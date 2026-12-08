@@ -63,7 +63,9 @@ If the task changes consensus, signing, a wire format, a storage format or econo
 5. When findings come back, use `superpowers:receiving-code-review`:
    - verify each finding against the code and spec;
    - fix it with a test, or answer it in the pull request with evidence.
-6. Use `superpowers:finishing-a-development-branch`. The owner merges with a merge commit: no squash, no force-push.
+6. Use `superpowers:finishing-a-development-branch`. Merges are merge commits: no squash, no force-push.
+   - Docs, tooling, CI, hooks or the CLI's output style only: after opening, enable auto-merge with `gh pr merge <n> --auto --merge`.
+   - Crypto, protocol, consensus, signer, execution, storage, wire formats or any hard rule: never auto-merge. Wait for Codex review and the owner's merge.
 7. Update `docs/STATUS.md`: what is done, the next step, open issues, and the production line count at a milestone end.
 
 ## Usage budget

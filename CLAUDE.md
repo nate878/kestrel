@@ -32,7 +32,9 @@ Kestrel 3 is a post-quantum proof-of-stake payments chain for a small community.
 - **Network input** never causes unbounded queues, retries or allocations.
 - **Never commit** keys, mnemonics, signer journals, wallet files, node data directories or `.env` files.
 - **Changes that need a spec update and owner approval first:** consensus, signing, wire format, storage format and economics.
-- **Git:** never push to `main`, force-push or rewrite history. Small pull requests; the owner merges.
+- **Git:** never push to `main`, force-push or rewrite history. Small pull requests; merges are merge commits.
+  - A pull request that only touches docs, tooling, CI, hooks or the CLI's output style: after opening it, enable auto-merge with `gh pr merge <n> --auto --merge`.
+  - A pull request that touches crypto, protocol, consensus, signer, execution, storage, wire formats or any hard rule: never auto-merge. It waits for Codex review and the owner's merge.
 
 ## Repository map
 
