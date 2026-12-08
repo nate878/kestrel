@@ -98,7 +98,7 @@ The crypto spec uses this layout for composite contexts or supersedes it in a de
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `format = 0x01` |
-| 1 | 24 | `validator`: the validator's account address hash (execution spec) |
+| 1 | 24 | `validator`: the validator's 24-byte account address hash |
 | 25 | 8 | `rotation_seq: u64` BE; must equal the stored value + 1 |
 | 33 | 2 | `key_suite: u16` BE |
 | 35 | 2 | `key_len: u16` BE (1,344 for suite `0x0001`) |
@@ -122,7 +122,7 @@ That is 1,381 bytes for suite `0x0001`. The authority signature is SLH-DSA-SHA2-
 A file holding:
 - the highest finality certificate the node holds, with the header it certifies;
 - the epoch handoff records needed to verify that certificate from the node's checkpoint;
-- the operator's rotation authorization, with its authority signature, for a freshly generated replacement key.
+- only if this node's key is retired: the rotation authorization for its replacement key, signed by the authority key (K6).
 
 The report needs no channel authentication, because every part verifies on its own.
 
@@ -137,11 +137,11 @@ The report needs no channel authentication, because every part verifies on its o
 | `export_state_root` | 32 |
 | `snapshot_hash`: SHA-256 of the canonical state snapshot | 32 |
 | `rotation_count` | 2 BE |
-| `rotations`: authorization ‖ signature, each 9,237 bytes for suite `0x0001` | variable |
+| `rotations`: authorization ‖ signature for each retired key, 9,237 bytes each for suite `0x0001` | variable |
 
 - **New chain ID:** `chain_id = SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`. Because `previous_chain_id` is in the body, the new ID always differs from the old one.
 - **Release signature:** SLH-DSA-SHA2-128s over `genesis_body` with `ctx(release-genesis, previous_chain_id)`.
-- **Ownership:** the protocol spec owns any other genesis fields and must keep this derivation (open question 1).
+- **Ownership:** every chain's ID is the hash of its genesis, restart or not. The protocol spec owns the other genesis fields and the general derivation; this layout is the restart case.
 
 ## Rules
 
@@ -217,7 +217,7 @@ A1. An ordinary restart trusts the journal and the signer record under exactly t
 Under A1, a crash, a power cut or a whole-committee power loss followed by a simultaneous restart never produces a conflicting vote.
 - Proved by: S5 tests T1 and T4.
 
-A2. The wizard's flush test refuses a data directory that fails any check below. Constants are fixed and nothing is configurable.
+A2. The wizard's flush test refuses a data directory that fails any check below. Constants are testnet defaults that S5 tunes; operators cannot configure them.
 
 | Check | Linux | Windows |
 | --- | --- | --- |
@@ -234,13 +234,13 @@ Software cannot prove that a drive honours flushes. A drive that acknowledges a 
 
 K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node reads the signer record and applies, in order:
 1. no KEY: run without voting;
-2. BINDING present and `chain_id ≠ c`: retire;
+2. BINDING present and `chain_id ≠ c`: if `c`'s genesis is a restart genesis whose `previous_chain_id` equals BINDING's `chain_id`, treat BINDING as absent (the key carried over, C4); otherwise retire;
 3. BINDING present and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote);
 4. BINDING present, `last_voted_epoch = e`, and partition `voter-…-e` holds no blob: retire (missing journal);
 5. otherwise start.
 
 Commonware opens an absent partition as an empty journal without error (CW `storage/src/journal/segmented/manager.rs:280-300`). This check is the only thing that tells a lost journal from a new one.
-- Proved by: `kestrel-signer` tests `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition`, `start_on_new_epoch`.
+- Proved by: `kestrel-signer` tests `retire_on_chain_mismatch`, `carry_over_on_restart_genesis`, `retire_on_older_epoch`, `retire_on_missing_partition`, `start_on_new_epoch`.
 
 K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 4 retires the key.
 - Proved by: `sim::signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`.
@@ -255,13 +255,13 @@ K5. Retiring means:
 - remove KEY from the signer record;
 - sync the record twice, so that both Commonware `Metadata` copies are rewritten (each sync writes the next version to the other copy, CW `storage.rs:358-362`);
 - drop the in-memory key;
-- exit with the reason and the instruction to run `kestrel validator setup`.
+- exit with a clear message naming the reason and the command, for example: `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
 
 A retired key is never written back; there is no un-retire path.
 - Proved by: `kestrel-signer` test `retired_key_absent_from_both_copies`.
 
-K6. The wizard never reuses a consensus key. It always generates a new one, and on a machine with an existing signer record it retires the old key first (K5). It then produces the rotation authorization for the operator to sign offline. A restored disk that goes through the wizard therefore always gets a new key.
-- Proved by: wizard test `setup_never_reuses_existing_key`.
+K6. `kestrel validator rotate-key` retires any existing key (K5), generates a new one, and writes the rotation authorization for the operator to sign offline. The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
+- Proved by: CLI tests `rotate_key_never_reuses_existing_key`, `setup_never_reuses_existing_key`.
 
 ### Rotation
 
@@ -290,7 +290,7 @@ R4. Authority keys sign only rotation authorizations, under role `authority-rota
 
 ### Halt detection
 
-H1. The node tracks *available weight*: the frozen weight of committee members whose votes it has verified (Commonware's `AttributableReporter`, CW `config.rs:184-190`) within the last 60 s of local time. The node is *halted* when no finalization has arrived for 60 s and available weight < Q.
+H1. The node tracks *available weight*: the frozen weight of committee members whose votes it has verified (Commonware's `AttributableReporter`, CW `config.rs:184-190`) within the last 60 s of local time. The node is *halted* when no finalization has arrived for 60 s and available weight < Q. Both 60 s values are testnet defaults that S5 tunes.
 - Proved by: `sim::signer::halt_reported_when_weight_below_quorum`, `…_not_reported_at_quorum`.
 
 H2. `kestrel validator status` shows:
@@ -307,18 +307,17 @@ Status output reads local time only and never affects consensus or execution.
 C1. **Trigger.** The owner declares a coordinated restart when the chain is halted (H1) and the missing weight cannot return, for example because retired keys cannot be replaced while the epoch handoff itself needs Q. The declaration names the old chain ID and a report deadline 48 h later.
 - Proved by: restart drill T7 (procedure).
 
-C2. **Reports.** Each operator stops the old node and runs `kestrel validator restart-report`, which generates a fresh replacement key (K6) and the restart report. The operator then signs the authorization offline, with `rotation_seq` = stored + 1 under the old chain ID. The owner verifies every report and discards any that fail.
+C2. **Reports.** Each operator stops the old node and runs `kestrel validator restart-report`. An operator whose key is retired first runs `kestrel validator rotate-key` (K6) and signs the authorization offline, with `rotation_seq` = stored + 1 under the old chain ID; the report then includes it. Healthy keys carry over and need no authorization. The owner verifies every report and discards any that fail.
 - Proved by: `restart::report_roundtrip`, `restart::invalid_report_rejected`.
 
 C3. **Export point.** Collection ends when every operator has reported or the deadline passes, whichever is first, but never before reports from validators holding ≥ Q of the halted epoch's weight are in. The export point is the highest finality certificate among the valid reports.
 - Proved by: `restart::export_point_is_highest_valid_certificate`.
 
 C4. **Export.** The owner exports the canonical state at the export block, checks its root against `export_state_root`, and builds the genesis body:
-- the valid rotations replace every validator's key (each must also pass R1 against the exported state);
-- a validator without a valid rotation keeps its stake but is not eligible for a seat until it rotates on the new chain;
+- each valid rotation replaces that validator's key (it must also pass R1 against the exported state); every other key carries over unchanged;
 - the epoch-0 committee is computed by the normal staking rules from the exported state;
 - balances, stake, accounts, nonces and the ever-registered set carry over unchanged.
-- Proved by: `restart::export_reproducible` (two exports of the same block give identical bytes), `restart::all_old_keys_replaced`.
+- Proved by: `restart::export_reproducible` (two exports of the same block give identical bytes), `restart::retired_keys_replaced_others_carried`.
 
 C5. **Release.** The owner signs the genesis body with the release key (`ctx(release-genesis, previous_chain_id)`) and ships it, with the snapshot hash, as a signed release. A node accepts the new chain only if:
 - the release signature verifies;
@@ -326,7 +325,7 @@ C5. **Release.** The owner signs the genesis body with the release key (`ctx(rel
 - the snapshot hashes to `snapshot_hash` and its root equals `export_state_root`.
 - Proved by: `restart::genesis_rejects_*` vectors.
 
-C6. **Resume.** Operators install the release and start the node with the replacement key. The new chain resumes by ordinary consensus once validators holding ≥ Q of epoch 0's weight are online. There is no other resume rule. Old-chain signatures never count, because every signature context binds the chain ID.
+C6. **Resume.** Operators install the release and start the node with its carried-over or replacement key. A carried-over key's signer record is rebound on its first vote (K1 step 2, K3). The new chain resumes by ordinary consensus once validators holding ≥ Q of epoch 0's weight are online. There is no other resume rule. Old-chain signatures never count, because every signature context binds the chain ID.
 - Proved by: restart drill T7.
 
 C7. **Wallets.** A wallet moves to the new chain only through the release-key-signed genesis. If it holds a verified old-chain finality certificate above `export_height`, it warns and lists its own transactions in blocks above the export point as lost. It drops unsent and pending old-chain transactions and re-signs only on the user's request.
@@ -367,7 +366,7 @@ C8. **Loss case.** A block finalized on the old chain above the export point but
   - a detected loss retires the key on this machine (K5).
 - **Fencing:**
   - the retired key leaves the committee at the next freeze (R3) and can never return (R2);
-  - a coordinated restart replaces every key and changes the chain ID (C4, C5), so no old signature counts.
+  - a coordinated restart changes the chain ID (C4, C5), so no old-chain signature counts on the new chain, and retired keys are replaced in the new genesis.
 - **Evidence:**
   - D4 makes evidence a property of messages, so neither encoding malleability nor deterministic retries can frame an honest validator.
 - **The remaining gaps** are exactly the accepted risks below.
@@ -393,7 +392,7 @@ C8. **Loss case.** A block finalized on the old chain above the export point but
 | T4 Whole-committee power loss | Cut power to all validators within 100 ms, restart together and in random order. | J2, J3, D1, A1 |
 | T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to earlier snapshots in the same and in an earlier epoch. | K1 (a, b, earlier-epoch c); AR4 (same-epoch c) |
 | T6 Windows sleep and wake | Sleep mid-view and wake after 10 s, 10 min and across an epoch boundary. | J2, A1, K1; voter clock-jump rule (design) |
-| T7 Restart drill | Retire keys until available weight < Q, then run C1–C8 end to end, with one block withheld (C8) and one wallet holding a later certificate (C7). | H1, H2, C1–C8, R2 |
+| T7 Restart drill | Retire keys until available weight < Q, then run C1–C8 end to end, with one block withheld (C8), one wallet holding a later certificate (C7), and carried-over keys voting on the new chain. | H1, H2, K1, C1–C8, R2 |
 | T8 Flush test | Each A2 check fails one at a time on each operating system. | A2 |
 | T9 Rotation | Valid rotation, every R1 rejection, a second rotation replacing a pending one, a key reused after retirement. | R1–R4 |
 
@@ -408,17 +407,20 @@ C8. **Loss case.** A block finalized on the old chain above the export point but
   - Patch 2's scheme signs deterministically;
   - equivocation is judged by message, not encoding (D4), checked against CW `config.rs:158-160`;
   - there is no proposer signature (D3).
-- **Protocol:** the chain ID derivation (`SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`) and the rotate-consensus-key payload.
+- **Protocol:** every chain's ID is the hash of its genesis (`SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`), including testnet resets and the first genesis; the rotate-consensus-key payload; `validator` is the 24-byte account address hash.
 - **Execution and staking:** the ever-registered set, `rotation_seq`, the pending key, the freeze point, and double-vote evidence per D4.
 
 ## Open questions
 
-1. Chain ID derivation for every genesis, not only restarts: the protocol spec has to keep it or replace it. Owner.
-2. `validator` field: confirm that the 24-byte account hash identifies a validator (execution spec). Owner.
-3. Restart report deadline (48 h) and halt thresholds (60 s): confirm the fixed values. Owner.
-4. On retirement (K5), should the node exit as specified, or keep following the chain as a non-voter? Owner.
-5. Is the Windows directory sync in Commonware (CW `runtime/src/storage/mod.rs:78-95`) effective on NTFS? S5 measures it; until then it is unverified.
+1. Is the Windows directory sync in Commonware (CW `runtime/src/storage/mod.rs:78-95`) effective on NTFS? S5 measures it; until then it is unverified.
+
+Resolved by the owner on 2026-12-08:
+- the chain ID is the genesis hash for every chain;
+- `validator` is the 24-byte account hash;
+- 48 h, 60 s and 30 ms are testnet defaults that S5 tunes;
+- on retirement the node exits with a message naming `kestrel validator rotate-key`.
 
 ## Changelog
 
 - 2026-12-08: first draft.
+- 2026-12-08: owner review: keys carry over at a coordinated restart and only retired keys rotate; open questions 1–4 resolved; `rotate-key` named.
