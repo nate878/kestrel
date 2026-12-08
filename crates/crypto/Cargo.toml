@@ -1,0 +1,9 @@
+[package]
+name = "kestrel-crypto"
+description = "Kestrel 3 suite labels, composite signatures, addresses and key derivation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true

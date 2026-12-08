@@ -1,0 +1,22 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    # Placeholder: runs every cargo-fuzz target in fuzz/ once wire formats exist.
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "No fuzz targets yet."
+
+  long-simulation:
+    # Placeholder: runs the long kestrel-sim scenarios once the simulation suite exists.
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "No long simulations yet."
