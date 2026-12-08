@@ -25,6 +25,7 @@ Kestrel 3 is a post-quantum proof-of-stake payments chain for a small community.
 - **Finalizing:** finalize only a complete block that has been executed, validated and stored durably. A certified block reaches the write-ahead log before any state is published.
 - **Signatures:** every signature is the RFC 10073 MLDSA44-Ed25519 composite, with chain ID, version and role in its context, and both halves must verify.
 - **IDs:** transaction and vote IDs hash the message, never the signature bytes.
+- **Transport:** validator links are always encrypted and authenticated, using the hybrid X25519 + ML-KEM-768 handshake with chain ID and version bound in. No plaintext or classical-only fallback.
 - **Crypto code:** one pinned verifier per scheme. No custom cryptography and no new math.
 - **Execution is deterministic:** no floating point, no wall-clock time, and no hash-map iteration order in state.
 - **Corruption stops the node.** It is never treated as missing data or as success.
