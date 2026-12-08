@@ -21,3 +21,10 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nate878/kestrel"
 publish = false
+
+[workspace.lints.clippy]
+# No unwrap, expect or panic on paths reachable from network or disk input.
+# Tests may still unwrap and expect (see clippy.toml).
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

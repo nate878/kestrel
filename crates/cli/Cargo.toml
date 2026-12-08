@@ -11,3 +11,6 @@ publish.workspace = true
 [[bin]]
 name = "kestrel"
 path = "src/main.rs"
+
+[lints]
+workspace = true
