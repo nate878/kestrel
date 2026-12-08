@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/crypto",
+    "crates/protocol",
+    "crates/consensus",
+    "crates/execution",
+    "crates/signer",
+    "crates/node",
+    "crates/wallet",
+    "crates/cli",
+    "sim",
+]
+# Fuzz targets build with cargo-fuzz on nightly, outside the workspace.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/nate878/kestrel"
+publish = false

@@ -1,0 +1,8 @@
+# Build output
+target/
+
+# Node data directories, environment files, keys and signer journals: never committed
+*-data/
+.env*
+*.key
+*.journal

@@ -2,18 +2,18 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** run `prompts/01-repo-setup.md` in Claude Code.
+**Next step:** Spec: signer. Run `prompts/02-spec-signer.md` in Claude Code.
 
 ## Done
 
 - 2026-12-08: design approved (`docs/design/kestrel-3-testnet-plan.md`) after reviews by Codex (twice), Gemini and ChatGPT (twice). The final verdict was GO for specs and spikes.
+- 2026-12-08: repository setup (branch `setup/workspace`): the Cargo workspace with nine empty crates, Rust 1.100.1 and edition 2024, cargo-fuzz layout, cargo-deny, cargo-audit and cargo-vet, CI on Linux and Windows, a nightly placeholder, MIT OR Apache-2.0. Commonware v2026.11.0 (`2a4fd93`) recorded in `docs/spec/consensus.md`; crates get it when they first use it. A transport hard rule was added to `CLAUDE.md`.
 
 ## Up next, in order
 
-1. Repository setup: the workspace skeleton, CI on Linux and Windows, and these docs.
-2. Spec: signer restore, key rotation and coordinated restart (`docs/spec/signer.md`).
-3. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
-4. Spikes S1–S5, as listed in the design's Build plan.
+1. Spec: signer restore, key rotation and coordinated restart (`docs/spec/signer.md`).
+2. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
+3. Spikes S1–S5, as listed in the design's Build plan.
 
 ## Open questions for the owner
 

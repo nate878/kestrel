@@ -1,0 +1,9 @@
+[package]
+name = "kestrel-protocol"
+description = "Kestrel 3 transaction, block, certificate and handoff formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
