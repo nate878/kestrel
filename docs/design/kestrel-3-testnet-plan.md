@@ -142,7 +142,7 @@ Every key and signature carries an algorithm label, and the chain keeps a list o
 | Validator links | X25519 + ML-KEM-768 inside Commonware's handshake | RustCrypto `ml-kem` 0.3.x |
 | Hashing, addresses, roots | SHA-256 | RustCrypto `sha2` |
 
-**Hybrid signature format.** Kestrel uses RFC 10073's standard MLDSA44-Ed25519-SHA512 composite exactly, rather than a custom variant: a fixed prefix, the suite label, a one-byte context length, the context, then a SHA-512 prehash of the message. The context encodes chain ID, protocol version and role (`tx`, `vote`, `proposal`, `handshake`) unambiguously. Both halves sign the same bytes, the label is also passed to ML-DSA, and both must verify. Weak and small-order Ed25519 keys are rejected at registration, and acceptance test vectors, including ZIP-215 edge cases, are published.
+**Hybrid signature format.** Kestrel uses RFC 10073's standard MLDSA44-Ed25519-SHA512 composite exactly, rather than a custom variant: a fixed prefix, the suite label, a one-byte context length, the context, then a SHA-512 prehash of the message. The context encodes chain ID, protocol version and role (`tx`, `vote`, `handshake`) unambiguously. There is no separate proposer signature: a leader commits to its proposal only through its durable notarize vote (decision 0002). Both halves sign the same bytes, the label is also passed to ML-DSA, and both must verify. Weak and small-order Ed25519 keys are rejected at registration, and acceptance test vectors, including ZIP-215 edge cases, are published.
 
 **Identity never depends on signature bytes.** Transaction IDs, vote de-duplication and block transaction roots hash the signed message, not the signature. ML-DSA encodings have had second valid forms, and once Ed25519 falls to a quantum computer the hybrid becomes malleable.
 
@@ -238,7 +238,7 @@ Anyone holding 1 KSTL can delegate; 1,000 KSTL of self-stake runs a validator. R
 | Unbonding | 7 days |
 | Voting-power cap | Weights are frozen per epoch, with defined rounding and ties; the top f validators together must hold less than one-third (with n ≥ 3f+1), so any f seats can fail safely; the set is checked with integers (3 × the top f's weight < W), rounding and tie rules ship with test vectors, and if too few seats qualify the previous set stays; excess stake earns rewards but no extra voting power (Sui style) |
 | Commission | 0–25%; a raise is at most +2 points, takes effect 7 days after announcement, at most one raise per 7 days; cuts are immediate |
-| Double vote or double proposal | About 1% slashed at once and removal at the next epoch boundary; a correlation penalty (3× the share of stake slashed within 7 days) arrives with mainnet; delegators share it; slashable conflicts are specified exactly, penalties use stake at the time of the offense, total penalties cap at 100%, and stake stays slashable through unbonding and redelegation until evidence windows close |
+| Double vote (a leader's conflicting proposals count as conflicting notarize votes) | About 1% slashed at once and removal at the next epoch boundary; a correlation penalty (3× the share of stake slashed within 7 days) arrives with mainnet; delegators share it; slashable conflicts are specified exactly, penalties use stake at the time of the offense, total penalties cap at 100%, and stake stays slashable through unbonding and redelegation until evidence windows close |
 | Downtime | Lost rewards; long absence loses the seat at the epoch boundary; no slashing |
 | Fees | A fixed fee per byte on the testnet, burned; transactions already carry a maximum fee, so an EIP-1559-style adjusting base fee can switch on by upgrade. A tip goes to the leader. A fixed per-signature verification charge is a separate fee component, so large proofs can be priced later |
 | Account creation | One-time burned fee, about 10× a normal fee |
@@ -298,7 +298,7 @@ A validator keeps current state, an hour of signed blocks, a week of payments wi
 
 - Every stored record carries a checksum; corruption stops the node and is never treated as missing data.
 - A block, its state changes and its receipts commit atomically, and a certified block reaches the write-ahead log before state is published or the next height starts.
-- The signer journal is flushed before any vote or proposal signature is released.
+- The signer journal is flushed before any vote signature is released.
 - When the disk is nearly full, the node stops cleanly before anything is half-written.
 - On restart, the node re-verifies its last committed block against its certificate, fetches what it missed from peers and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and Windows.
 
@@ -362,7 +362,7 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 
 **Invariants (never weakened)**
 
-1. The signer journal is flushed before any vote or proposal signature is released; signing floors only move forward.
+1. The signer journal is flushed before any vote signature is released; signing floors only move forward.
 2. A validator finalizes only a complete block it has executed, validated and stored durably; notarize votes follow Commonware's coded verification, and cached or partial data never substitutes for execution.
 3. A certified block reaches the write-ahead log before state publication, receipts or the next height.
 4. Every quorum is more than two-thirds of stake; every threshold in the stake-weighting spec has a written safety argument.
