@@ -1,44 +1,60 @@
 # Spec: signer
 
-Status: draft
+Status: draft (revised after Codex review)
 Owner approval: pending
 
 ## Purpose
 
-The signer decides when a validator may sign a consensus vote and what it keeps so that it never signs two conflicting votes. Kestrel keeps the safety work in Commonware Simplex's own vote journal and adds only what Commonware lacks. That means deterministic signatures, so a retry is byte-identical; a small signer record that detects a missing or older journal; permanent key retirement; key rotation through the offline authority key; halt detection; and a coordinated restart when too little signing weight remains. This closes risk O1 (cloned or rolled-back signing state can double-sign) as far as a home validator can. What it cannot close is listed under accepted risks.
+The signer decides when a validator may sign a consensus vote and what it keeps so that it never signs two conflicting votes. Kestrel keeps the safety work in Commonware Simplex's own vote journal and adds only what Commonware lacks:
+- deterministic signatures, so a retry is byte-identical;
+- a small signer record that detects a missing or older journal;
+- permanent key retirement;
+- key rotation through the offline authority key;
+- halt detection;
+- a coordinated restart when too little signing weight remains.
+
+This narrows risk O1 (cloned or rolled-back signing state can double-sign) but does not close it. O1 stays open with open finding F1 and the accepted gaps AR1–AR5.
 
 ## Scope
 
 **Covers:**
 - the vote journal guarantees Kestrel relies on;
 - what is signed and re-sent;
+- the conflict table;
 - the cross-view exclusions;
 - the restart assumptions and the setup wizard's flush test;
 - the signer record and key retirement;
-- the rotation authorization and its effect;
+- rotation;
 - halt detection;
 - coordinated restart by state export;
 - the S5 test plan.
 
 **Does not cover (owned elsewhere):**
 - the composite signature context layout for votes, suite registry and canonical encodings (crypto spec);
-- Patch 2's certificate format and the equivocation comparison (consensus spec);
-- the transaction envelope, chain ID and genesis formats (protocol spec);
-- the committee freeze point and slashing evidence (staking and handoff spec, M3);
+- Patch 2's certificate format (consensus spec);
+- the transaction envelope and the general genesis format (protocol spec);
+- the committee freeze point, the handoff record and slashing evidence (staking and handoff spec, M3);
 - release-key formats other than the restart genesis (wallet-trust spec).
 
-**Not built:** same-chain disaster recovery, proposer signatures (decision 0002), any Commonware storage patch (decision 0004), and machine binding of keys (decision 0005).
+**Not built:**
+- same-chain disaster recovery;
+- proposer signatures (decision 0002);
+- a Kestrel journal fix (F1 stays open until closed, decision 0004);
+- machine binding of keys (decision 0005);
+- native Windows validators (decision 0008).
 
 ## Definitions
 
-- **CW `path:line`**: a location in `commonwarexyz/monorepo` at `2a4fd93` (tag v2026.11.0). Voter paths are under `consensus/src/simplex/actors/voter/`.
+- **CW `path:line`**: a location in `commonwarexyz/monorepo` at `2a4fd93` (tag v2026.11.0). Voter paths are under `consensus/src/simplex/actors/voter/`; batcher paths under `consensus/src/simplex/actors/batcher/`.
 - **Vote**: a Simplex `notarize(proposal)`, `nullify(round)` or `finalize(proposal)` signed by this validator's consensus key.
-- **Slot**: (chain ID, epoch, view, vote kind).
-- **Journal**: Simplex's write-ahead log, one Commonware segmented journal per epoch partition, with one section per view (CW `actor.rs:321-336`, `config.rs:208-212`).
+- **Vote kind byte**: Commonware's `Vote` wire tag: `0` notarize, `1` nullify, `2` finalize (CW `consensus/src/simplex/types.rs:227-241`).
+- **Slot**: (chain ID, epoch, view, vote kind byte).
+- **Journal**: Simplex's write-ahead log, one Commonware segmented journal per epoch partition. The voter appends each artifact to the section numbered by its view (CW `voter/actor.rs:321-336`, `config.rs:208-212`).
 - **Signer record**: the Commonware `Metadata` partition `signer` that holds the consensus key and its binding (format below).
 - **Consensus key**: the validator's hot RFC 10073 MLDSA44-Ed25519 key, used for votes and the validator handshake.
-- **Authority key**: the validator's offline SLH-DSA-SHA2-128s key, from its own mnemonic. It signs rotation authorizations only.
-- **Release key**: the owner's offline hash-based key (trust anchor). It signs the restart genesis.
+- **Authority key**: the validator's offline standalone SLH-DSA-SHA2-128s key, from its own mnemonic. It signs rotation authorizations and restart reports only.
+- **Release key**: the owner's offline standalone SLH-DSA key (trust anchor). It signs the restart genesis.
+- **Handoff record**: the durable record that establishes an epoch's frozen committee (staking and handoff spec).
 - **W, Q**: an epoch's total frozen weight, and the quorum ⌊2W/3⌋ + 1.
 - **Retire**: permanently stop a consensus key from signing on this machine and require a new key through rotation.
 
@@ -46,14 +62,14 @@ The signer decides when a validator may sign a consensus vote and what it keeps 
 
 ### Vote bytes (Commonware's encoding; Kestrel adds deterministic signing)
 
-- **Signed subject** (CW `consensus/src/simplex/types.rs:197-205`):
+- **Signed subject** (CW `types.rs:197-205`):
   - notarize and finalize sign a `Proposal` = `Round` ‖ parent `View` ‖ payload digest (CW `types.rs:732-738`);
   - nullify signs a `Round`;
   - `Round` = epoch ‖ view (CW `consensus/src/types.rs:849-854`);
-  - epoch and view use Commonware's `UInt` varint (CW `consensus/src/types.rs:132-136`, `473-477`);
-  - the payload digest is the 32-byte SHA-256 block digest.
-- **Domain separation:** each vote kind signs under the namespace plus `_NOTARIZE`, `_NULLIFY` or `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-174`). Kestrel's Patch 2 scheme maps the namespace into the composite context with role `vote` (crypto spec).
-- **Sent bytes:** a vote is sent as the Commonware encoding of the subject plus an `Attestation` (signer index and signature) (CW `types.rs:1157-1162`; `cryptography/src/certificate.rs:115-120`).
+  - epoch and view are `UInt` varints (CW `consensus/src/types.rs:132-136`, `473-477`), and the decoder rejects non-canonical varints (CW `codec/src/varint.rs:490-491`);
+  - the payload is the 32-byte SHA-256 block digest.
+- **Domain separation:** each kind signs under the namespace plus `_NOTARIZE`, `_NULLIFY` or `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-174`). Kestrel's Patch 2 scheme maps the namespace into the composite context with role `vote` (crypto spec).
+- **Sent bytes:** the vote kind byte, then the Commonware encoding of the vote: subject ‖ `Attestation` (signer index, signature) (CW `types.rs:227-241`, `1157-1162`; `cryptography/src/certificate.rs:115-120`).
 - **Signature:** the RFC 10073 MLDSA44-Ed25519-SHA512 composite.
   - The ML-DSA half uses FIPS 204's deterministic variant, rnd = {0}^32 (FIPS 204 §3.4; Algorithm 2 line 5).
   - RFC 10073 §3.2 step 4 calls `ML-DSA.Sign(mldsaSK, M', mldsa_ctx=Label)` without fixing rnd, and §10.2 adds no requirement on the components.
@@ -62,18 +78,22 @@ The signer decides when a validator may sign a consensus vote and what it keeps 
 
 ### Signer record (Commonware `Metadata`, partition `signer`)
 
-Commonware `Metadata` keeps two checksummed copies and commits each sync atomically (CW `storage/src/metadata/mod.rs:1-40`). If both copies fail validation, it returns `Corruption` instead of an empty store (CW `storage/src/metadata/storage.rs:99-112`). Keys are Commonware `U64`; values are fixed-layout byte arrays.
+Commonware `Metadata` writes each sync to the older of two checksummed copies (CW `storage/src/metadata/mod.rs:24-30`, `storage/src/metadata/storage.rs:358-362`). If both copies fail validation, it returns `Corruption` instead of an empty store (CW `storage.rs:104-112`). Keys are Commonware `U64`; values are fixed-layout byte arrays, big-endian.
 
-| Key | Name | Value layout (big-endian) | Written |
+| Key | Name | Value layout | Written by |
 | --- | --- | --- | --- |
-| 1 | KEY | `suite: u16` ‖ `len: u16` ‖ `secret: [u8; len]`. For suite `0x0001` (MLDSA44-Ed25519-SHA512, provisional until the crypto registry), `len = 64` and `secret` = RFC 10073 §4 SerializePrivateKey (ML-DSA seed 32 ‖ Ed25519 private key 32). | Once, by the wizard |
-| 2 | BINDING | `chain_id: [u8; 32]` ‖ `last_voted_epoch: u64` | On the first durable own vote of each epoch (K3) |
+| 1 | KEY | `suite: u16` ‖ `len: u16` ‖ `secret: [u8; len]`. For suite `0x0001` (MLDSA44-Ed25519-SHA512, provisional until the crypto registry), `len = 64` and `secret` = RFC 10073 §4 SerializePrivateKey (ML-DSA seed 32 ‖ Ed25519 private key 32). | K6, together with BINDING |
+| 2 | BINDING | `chain_id: [u8; 32]` ‖ `voted: u8` (0 = no vote yet, 1 = voted) ‖ `last_voted_epoch: u64` (0 when `voted = 0`) | K6 (`voted = 0`), K3 (`voted = 1`), C6 (successor adoption, `voted = 0`) |
 
-No other keys exist. Absent KEY means this node does not vote. Absent BINDING means this key has never voted.
+No other keys exist.
+- **Empty record:** a node that does not vote.
+- **KEY with BINDING:** a voting key.
+- **BINDING without KEY:** a retired key whose rotation has not yet run (K5).
+- **KEY without BINDING:** an inconsistent record (K1).
 
 ### Journal partition name
 
-`voter-<chain_id hex, first 8 bytes>-<epoch, decimal>`. This is unique per epoch, as Commonware requires (CW `config.rs:208-212`).
+`voter-<chain_id, 64 lowercase hex>-<epoch, decimal>`. This is unique per chain and epoch, as Commonware requires (CW `config.rs:208-212`).
 
 ### Context for authority and release signatures (SLH-DSA, FIPS 205 pure mode with context)
 
@@ -89,7 +109,8 @@ ctx = "KESTREL"            7 bytes ASCII
 | Role | Signer | chain_id | ctx length |
 | --- | --- | --- | --- |
 | `authority-rotate` | Validator authority key | The chain the rotation applies to | 59 |
-| `release-genesis` | Release key | The chain being restarted (old chain) | 58 |
+| `authority-restart-report` | Validator authority key | The chain being restarted | 67 |
+| `release-genesis` | Release key | The chain being restarted | 58 |
 
 The crypto spec uses this layout for composite contexts or supersedes it in a decision record.
 
@@ -104,12 +125,12 @@ The crypto spec uses this layout for composite contexts or supersedes it in a de
 | 35 | 2 | `key_len: u16` BE (1,344 for suite `0x0001`) |
 | 37 | key_len | `new_key`: RFC 10073 §4 SerializePublicKey (ML-DSA-44 pk 1,312 ‖ Ed25519 pk 32) |
 
-That is 1,381 bytes for suite `0x0001`. The authority signature is SLH-DSA-SHA2-128s over these bytes with `ctx(authority-rotate, chain_id)`: 7,856 bytes.
+That is 1,381 bytes for suite `0x0001`. The authority signature is SLH-DSA-SHA2-128s over these bytes with `ctx(authority-rotate, chain_id)`: 7,856 bytes. A *signed rotation* is the authorization followed by its signature: 9,237 bytes for suite `0x0001`.
 
 ### Rotate-consensus-key transaction
 
 - **Envelope:** an ordinary transaction (protocol spec) of type *rotate consensus key*. Any account may send and pay for it, normally the validator's fee key.
-- **Payload:** `authorization (1,381) ‖ authority_signature (7,856)` = 9,237 bytes for suite `0x0001`.
+- **Payload:** one signed rotation.
 - **Why it splits this way:** the offline step has no validity window; replay is stopped by `rotation_seq` (decision 0006).
 
 ### Ever-registered key set (execution state)
@@ -117,14 +138,21 @@ That is 1,381 bytes for suite `0x0001`. The authority signature is SLH-DSA-SHA2-
 - **Entry:** `H = SHA-256("KESTREL-CONSENSUS-KEY" ‖ key_suite u16 BE ‖ key bytes)`, 32 bytes each.
 - **Lifetime:** entries are never removed. The set is part of the canonical state root and is carried by a restart export.
 
-### Restart report (produced by `kestrel validator restart-report`)
+### Restart report (written by `kestrel validator restart-report`)
 
-A file holding:
-- the highest finality certificate the node holds, with the header it certifies;
-- the epoch handoff records needed to verify that certificate from the node's checkpoint;
-- only if this node's key is retired: the rotation authorization for its replacement key, signed by the authority key (K6).
+| Field | Size |
+| --- | --- |
+| `format = 0x01` | 1 |
+| `validator` | 24 |
+| `cert_len: u32` BE | 4 |
+| Highest finality certificate held ‖ the header it certifies (protocol spec encodings) | cert_len |
+| `handoff_len: u32` BE | 4 |
+| Handoff records needed to verify the certificate beyond the halted epoch (normally empty) | handoff_len |
+| `has_rotation: u8` (0 or 1) | 1 |
+| Signed rotation, present only when `has_rotation = 1` (the key is retired) | 0 or 9,237 |
+| `report_signature`: SLH-DSA-SHA2-128s by the validator's authority key over every byte above, with `ctx(authority-restart-report, old chain_id)` | 7,856 |
 
-The report needs no channel authentication, because every part verifies on its own.
+A report is at most 1 MiB (1,048,576 bytes). A larger file is rejected before parsing.
 
 ### Restart genesis body (signed by the release key)
 
@@ -137,65 +165,87 @@ The report needs no channel authentication, because every part verifies on its o
 | `export_state_root` | 32 |
 | `snapshot_hash`: SHA-256 of the canonical state snapshot | 32 |
 | `rotation_count` | 2 BE |
-| `rotations`: authorization ‖ signature for each retired key, 9,237 bytes each for suite `0x0001` | variable |
+| `rotations`: signed rotations, sorted by `validator` | 9,237 each for suite `0x0001` |
 
-- **New chain ID:** `chain_id = SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`. Because `previous_chain_id` is in the body, the new ID always differs from the old one.
+- **Chain ID:** every chain's ID is the hash of its genesis, `chain_id = SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`. A restart genesis contains `previous_chain_id`, so its ID always differs from the old one. The protocol spec owns the general genesis format and keeps this derivation.
 - **Release signature:** SLH-DSA-SHA2-128s over `genesis_body` with `ctx(release-genesis, previous_chain_id)`.
-- **Ownership:** every chain's ID is the hash of its genesis, restart or not. The protocol spec owns the other genesis fields and the general derivation; this layout is the restart case.
 
 ## Rules
 
 ### Journal guarantees (Commonware, as pinned)
 
-J1. A locally built vote is appended to the journal and the section is synced before the vote reaches the batcher, the reporter or the network.
-- Each event-loop iteration appends to one section and syncs it with a single sync before publishing (CW `actor.rs:313-362`, `1415-1462`).
+J1. A locally built vote is appended to the journal, and that section is synced, before the vote reaches the batcher, the reporter or the network.
+- Each event-loop iteration appends to a single section and syncs it once before publishing (CW `voter/actor.rs:313-362`, `1415-1462`).
 - `notify` asserts that the journal is synced (CW `actor.rs:974-987`).
 - `publish_vote` requires a prior sync (CW `actor.rs:365-391`).
 - The reporter sees local votes only after they are durable (CW `config.rs:191-193`).
 - Proved by: `sim::signer::vote_never_leaves_before_sync` (crash injected at every sync).
 
-J2. On restart the voter replays the journal of its epoch partition and restores its own notarize, nullify and finalize decisions, the certificates and the certification results (CW `actor.rs:1110-1181`, `state.rs:860-899`, `round.rs:806-859`).
-- A restored round never re-signs a slot it already voted.
-- It does not re-seed the batcher with replayed votes. A cluster-wide stop recovers through timeouts (CW `actor.rs:1171-1179`).
+J2. On restart the voter replays the journal of its epoch partition and restores its own vote decisions, the certificates and the certification results (CW `actor.rs:1110-1181`, `state.rs:860-899`, `round.rs:806-859`).
+- **Notarize and finalize:** a restored round does not sign them again (CW `round.rs:808-818`, `833-845`).
+- **Nullify:** a restored nullify is re-signed on each retry, with identical bytes (D1).
+- The batcher is not re-seeded with replayed votes. A cluster-wide stop recovers through timeouts (CW `actor.rs:1171-1179`).
 - Proved by: `sim::signer::replay_restores_decisions`.
 
 J3. Floor behaviour:
 - the voter resumes from the highest finalization in its journal, or from the configured floor if that is higher;
 - it skips replayed artifacts at or below the floor (CW `config.rs:89-95`, `actor.rs:1098-1131`);
-- it journals and syncs the floor finalization when the journal holds none at or above it (CW `actor.rs:1190-1197`);
-- it prunes sections below the retention window behind the last finalized view (CW `actor.rs:284-311`, `config.rs:248-250`);
-- it never votes at or below the last finalized view (CW `state.rs:765-769`).
+- it journals and syncs the floor finalization when the journal holds none at or above it (CW `actor.rs:1190-1196`);
+- it prunes sections below the retention window behind the last finalized view (CW `actor.rs:284-311`, `config.rs:248-250`).
+
+It votes only where Commonware allows:
+- finalize: only above the last finalized view (CW `state.rs:765-769`);
+- nullify: only for the current view (CW `state.rs:550-552`);
+- notarize: only for views its lookahead admits (CW `state.rs:723-728`).
 - Proved by: `sim::signer::floor_only_moves_forward`.
 
 J4. Failure handling on replay:
-- **Stops the voter:** a journal that cannot be opened or replayed, a complete entry that fails to decode, or a replayed vote that conflicts with another replayed vote (CW `actor.rs:1084`, `1114`, `1181`; `storage/src/journal/segmented/variable.rs:405-407`; `round.rs:809-845`).
-- **Repaired by truncation:** a torn page and every later page of the same section (CW `variable.rs:405-407`, `660-737`; test `variable.rs:2311-2370`). Commonware's crash model allows an interior torn page during an in-flight sync (CW `runtime/src/utils/buffer/paged/mod.rs:150-152`).
+- **Stops the node:** a journal that cannot be opened or replayed, a complete entry that fails to decode, or a replayed vote that conflicts with another replayed vote (CW `actor.rs:1084`, `1114`, `1181`; `storage/src/journal/segmented/variable.rs:405-407`; `round.rs:809-844`).
+- **Repaired by truncation:** a page that fails its checksum is treated as a torn write, and the section is cut at the last valid entry before it, even when later pages are valid (CW `variable.rs:405-407`, `660-737`; test `variable.rs:2311-2370`).
+  - The failure is detected but cannot be told apart from a crash's torn write. Commonware's test helper documents that an in-flight sync can lose an interior page while later pages persist (CW `runtime/src/utils/buffer/paged/mod.rs:150-152`).
+  - This repair is open finding F1.
 - **Never lost by a torn rewrite:** the durable prefix of a partial page (CW `paged/mod.rs:30-49`).
-- Kestrel runs the runtime with `catch_panics` false (the default, CW `runtime/src/tokio/runtime.rs:183`), so a voter panic stops the node.
-- Proved by: `sim::signer::conflicting_journal_stops_node`, `sim::signer::undecodable_entry_stops_node`.
+- **How a voter panic stops the node:** Kestrel runs the runtime with `catch_panics` false (the default, CW `runtime/src/tokio/runtime.rs:183`). A task panic is then propagated to the runtime (CW `runtime/src/utils/handle.rs:559-620`).
+- Proved by: `sim::signer::conflicting_journal_stops_node`, `sim::signer::undecodable_entry_stops_node`, `sim::signer::interior_page_truncated_documents_f1`.
 
 ### What Kestrel adds to votes
 
-D1. Every vote signature is deterministic: the same key and subject give the same bytes. A nullify retry re-signs every time, including after a restart (CW `state.rs:545-566`, `round.rs:578-585`), and Commonware requires deterministic schemes because it compares encoded votes (CW `config.rs:158-160`). A retry therefore produces bytes identical to the first attempt and to the journal entry.
+D1. Every vote signature is deterministic: the same key and subject give the same bytes.
+- **Why it matters:** a nullify retry re-signs every time, including after a restart (CW `state.rs:545-566`, `round.rs:578-585`), and Commonware requires deterministic schemes (CW `config.rs:158-160`).
+- **What peers do otherwise:** a peer blocks a sender whose second vote has the same subject but different bytes, as "invalid signature" for notarize and finalize, or "conflicting nullify" (CW `batcher/round.rs:268-270`, `302-306`, `342-344`).
+- A retry therefore produces bytes identical to the first attempt and to the journal entry.
 - Proved by: vector `crypto/vectors/composite-deterministic.json` (the same key and message signed twice give identical bytes); `sim::signer::nullify_retry_identical_after_restart`.
 
 D2. No signature leaves the process except a vote produced through the Simplex voter (J1) or a handshake signature (handshake spec). The Patch 2 scheme's `sign` is the only signing path for votes. Test-only signing helpers are `#[cfg(test)]` and absent from release builds.
-- Proved by: `kestrel-signer` unit test `release_build_has_no_test_signer` (build check), plus review.
+- Proved by: `kestrel-signer` test `release_build_has_no_test_signer` (build check), plus review.
 
 D3. There is no proposer signature. A leader commits to a proposal only through its notarize vote. Commonware relays a proposal before that vote is durable and may relay a different payload after a crash (CW `consensus/src/simplex/mod.rs:886-891`; `actor.rs:781-796`). Neither payload is signed, so a crash produces no slashable artifact (decision 0002).
 - Proved by: `sim::signer::leader_crash_between_relay_and_sync_is_not_equivocation`.
 
-D4. Equivocation evidence is two votes by one key whose signed messages differ in the same slot:
-- two notarizes for different proposals;
-- two finalizes for different proposals;
-- a nullify and a finalize for the same view.
+D4. **Conflict table.** This is the single definition of equivocation, shared verbatim with the consensus spec. Two votes conflict only when the same consensus key signed both for the same chain, epoch and view, and the pair is in this table.
 
-Two encodings of one message are never evidence. Verifiers reject non-canonical encodings of both signature halves and of public keys: a decode followed by re-encoding must reproduce the input bytes exactly. ZIP-215 verification in `ed25519-consensus` alone accepts some non-canonical encodings. The consensus spec must check Commonware's encoded-vote comparison (CW `config.rs:158-160`) against this rule (decision 0003).
-- Proved by: vectors `crypto/vectors/noncanonical-reject.json`; `consensus` unit test `same_message_two_encodings_not_evidence`.
+| Kinds (kind bytes) | Conflict when | Commonware evidence |
+| --- | --- | --- |
+| notarize, notarize (0, 0) | The decoded proposals differ (parent or payload) | `ConflictingNotarize` (CW `batcher/round.rs:262-270`) |
+| finalize, finalize (2, 2) | The decoded proposals differ | `ConflictingFinalize` (CW `batcher/round.rs:336-344`) |
+| nullify, finalize (1, 2) | Always | `NullifyFinalize` (CW `batcher/round.rs:292-298`, `326-332`) |
+
+**Never a conflict:**
+- notarize and nullify for the same view (an honest timeout after voting);
+- two votes with the same decoded subject but different bytes.
+
+**Canonical decoding.** Subjects are compared as decoded values, and both votes must decode canonically, or they are rejected as invalid, not treated as evidence:
+- non-canonical varints are rejected by Commonware's decoder (CW `codec/src/varint.rs:490-491`);
+- each signature half and public key must re-encode to exactly the input bytes. ZIP-215 verification in `ed25519-consensus` alone accepts some non-canonical encodings.
+
+Commonware's batcher already raises evidence by comparing proposals, not bytes (CW `batcher/round.rs:262-270`, `336-344`). Decision 0003.
+- Proved by:
+  - vectors `crypto/vectors/noncanonical-reject.json` and `consensus/vectors/conflict-table.json` (every row, both "never" cases, and the kind bytes);
+  - `consensus` unit test `same_subject_two_encodings_not_evidence`.
 
 ### Cross-view exclusions (Commonware's, pinned by Kestrel tests)
 
-X1. At most one notarize per (epoch, view). There is no notarize after a nullify in that view (CW `round.rs:747-769`); replay restores the "notarize sent" flag (CW `round.rs:808-818`).
+X1. At most one notarize per (epoch, view), and no notarize after a nullify in that view (CW `round.rs:747-769`). Replay restores the "notarize sent" flag (CW `round.rs:808-818`).
 - Proved by: `sim::signer::one_notarize_per_view_across_restart`.
 
 X2. At most one finalize per (epoch, view), and none for a view at or below the last finalized view (CW `round.rs:774-802`, `state.rs:765-769`).
@@ -205,76 +255,87 @@ X3. Never nullify and finalize the same view:
 - no nullify after a finalize (CW `round.rs:578-585`);
 - no finalize after a nullify (CW `round.rs:778-780`);
 - the same-term finalize gate (CW `state.rs:776-787`; `consensus/src/simplex/mod.rs:191-211`);
-- replay rejects either order (CW `round.rs:819-845`).
+- replay rejects either order (CW `round.rs:819-844`).
 - Proved by: `sim::signer::nullify_finalize_exclusive_across_restart`.
 
 ### Restart assumptions
 
 A1. An ordinary restart trusts the journal and the signer record under exactly two assumptions:
 - **one machine per key:** only one process, on one machine, ever holds a given consensus key;
-- **storage keeps what it reports as flushed:** after `fdatasync` returns on Linux, or `FlushFileBuffers` (`sync_all`) on Windows, the bytes survive power loss. Commonware uses these calls (CW `runtime/src/storage/tokio/blob.rs:166-175`; directory sync `runtime/src/storage/mod.rs:78-95`).
+- **storage keeps what it reports as flushed:** after `fdatasync` returns, the bytes survive power loss. Commonware uses this call on Linux (CW `runtime/src/storage/tokio/blob.rs:166-175`; directory sync `runtime/src/storage/mod.rs:78-95`).
 
-Under A1, a crash, a power cut or a whole-committee power loss followed by a simultaneous restart never produces a conflicting vote.
-- Proved by: S5 tests T1 and T4.
+Validators run on Linux, or on Windows under WSL2 with the data directory inside the WSL2 Linux filesystem (decision 0008). Under A1, a crash, a power cut, a WSL2 shutdown, or a whole-committee power loss followed by a simultaneous restart never produces a conflicting vote.
+- Proved by: S5 tests T1, T4 and T6.
 
-A2. The wizard's flush test refuses a data directory that fails any check below. Constants are testnet defaults that S5 tunes; operators cannot configure them.
+A2. The wizard's flush test refuses a data directory that fails any check below, on Linux and inside WSL2. The constants are testnet defaults that S5 tunes; operators cannot configure them.
 
-| Check | Linux | Windows |
-| --- | --- | --- |
-| Filesystem | ext4, xfs or btrfs (`statfs` magic) | NTFS (`GetVolumeInformationW`) |
-| Local device | Not network, FUSE, tmpfs or overlay; not USB-attached (`/sys/block/<dev>` transport) | `GetDriveTypeW` = `DRIVE_FIXED`; bus type not USB (`IOCTL_STORAGE_QUERY_PROPERTY`) |
-| Flushes enabled | No `nobarrier` or `barrier=0` in `/proc/self/mountinfo` | Write-cache property has `UserDefinedPowerProtection` false (that is, "Turn off Windows write-cache buffer flushing" is off) |
-| Flush latency | 64 × (append 4 KiB, `fdatasync`) in the data directory: p99 ≤ 30 ms | 64 × (append 4 KiB, `FlushFileBuffers`): p99 ≤ 30 ms |
-| Directory durability | Create, rename and directory `fsync` succeed | Create and rename succeed; S5 confirms Commonware's directory sync on NTFS |
+| Check | Rule |
+| --- | --- |
+| Filesystem | ext4, xfs or btrfs (`statfs` magic). This excludes WSL2's `/mnt/c` (9p/drvfs) and network filesystems. |
+| Local device | Not network, FUSE, tmpfs or overlay; not USB-attached (`/sys/block/<dev>` transport) |
+| Flushes enabled | No `nobarrier` or `barrier=0` in `/proc/self/mountinfo` |
+| Flush latency | 64 × (append 4 KiB, `fdatasync`) in the data directory; p99 ≤ 30 ms |
+| Directory durability | Create, rename and directory `fsync` succeed |
 
-Software cannot prove that a drive honours flushes. A drive that acknowledges a flush and then loses the data passes this test; that is accepted risk AR1.
-- Proved by: `kestrel-node` wizard unit tests per check on both operating systems (fault-injected `statfs` and mountinfo fixtures).
+Software cannot prove that a drive, or a WSL2 host's virtual disk, honours flushes. Storage that acknowledges a flush and then loses the data passes this test; that is AR1. S5 measures it by power-cut tests on representative Linux and Windows hosts.
+- Proved by: `kestrel-node` wizard unit tests, one per check (fault-injected `statfs`, mountinfo and sysfs fixtures); S5 T8.
 
 ### Signer record and key retirement
 
+K0. Before the engine for epoch `e` starts, the handoff record that establishes `e`'s committee is durable in node storage. After a restart, the node's current epoch is the highest epoch whose handoff record is durable. A node therefore never starts an epoch's engine on handoff state it could lose.
+- Proved by: `sim::signer::crash_between_handoff_and_engine_start`, `sim::signer::restart_resumes_durable_epoch`.
+
 K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node reads the signer record and applies, in order:
-1. no KEY: run without voting;
-2. BINDING present and `chain_id ≠ c`: if `c`'s genesis is a restart genesis whose `previous_chain_id` equals BINDING's `chain_id`, treat BINDING as absent (the key carried over, C4); otherwise retire;
-3. BINDING present and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote);
-4. BINDING present, `last_voted_epoch = e`, and partition `voter-…-e` holds no blob: retire (missing journal);
-5. otherwise start.
+1. KEY and BINDING both absent: run without voting.
+2. KEY absent and BINDING present: finish an interrupted retirement (K5), then exit with the retirement message.
+3. KEY present and BINDING absent: retire (inconsistent record).
+4. BINDING `chain_id ≠ c`: retire.
+5. `voted = 1` and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote).
+6. `voted = 1`, `last_voted_epoch = e`, and partition `voter-<c>-<e>` holds no blob: retire (missing journal).
+7. Otherwise start.
 
 Commonware opens an absent partition as an empty journal without error (CW `storage/src/journal/segmented/manager.rs:280-300`). This check is the only thing that tells a lost journal from a new one.
-- Proved by: `kestrel-signer` tests `retire_on_chain_mismatch`, `carry_over_on_restart_genesis`, `retire_on_older_epoch`, `retire_on_missing_partition`, `start_on_new_epoch`.
+- Proved by: `kestrel-signer` tests `no_record_runs_without_voting`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition`, `start_on_new_epoch`, `start_with_no_vote_yet`.
 
-K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 4 retires the key.
+K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 6 retires the key.
 - Proved by: `sim::signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`.
 
-K3. When the reporter delivers this node's first own vote of epoch `e` (after it is durable, CW `config.rs:191-193`) and BINDING is absent or older than `e`, the node writes BINDING = (`c`, `e`) and syncs the record. This write never delays voting. A crash before it lands leaves BINDING older and the journal non-empty, which K1 accepts.
+K3. When the reporter delivers this node's first own vote of epoch `e` (after it is durable, CW `config.rs:191-193`) and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) and syncs the record. This write never delays voting. A crash before it lands leaves BINDING older and the journal non-empty, which K1 accepts (see AR4).
 - Proved by: `sim::signer::binding_written_after_first_vote`, with a crash injected between the vote sync and the record sync.
 
-K4. When finalized state records double-vote evidence against this node's current consensus key (staking spec, M3), the node retires the key. Before M3 there is no signal for a copy of the key voting elsewhere (accepted risk AR3).
+K4. When finalized state records double-vote evidence (D4) against this node's current consensus key (staking spec, M3), the node retires the key. Before M3 there is no signal for a copy of the key voting elsewhere (AR2).
 - Proved by: M3 test `retire_on_own_slashing_evidence`.
 
-K5. Retiring means:
-- remove KEY from the signer record;
-- sync the record twice, so that both Commonware `Metadata` copies are rewritten (each sync writes the next version to the other copy, CW `storage.rs:358-362`);
-- drop the in-memory key;
-- exit with a clear message naming the reason and the command, for example: `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
+K5. Retiring a key does the following, in order:
+1. remove KEY from the signer record, keeping BINDING, and sync;
+2. sync again, so the older `Metadata` copy is also rewritten without KEY (CW `storage.rs:358-362`);
+3. drop the in-memory key;
+4. exit with a clear message naming the reason and the command, for example: `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
 
-A retired key is never written back; there is no un-retire path.
-- Proved by: `kestrel-signer` test `retired_key_absent_from_both_copies`.
+A crash after step 1 leaves BINDING without KEY, and K1 step 2 repeats step 2 on the next start. A crash before step 1 leaves the trigger in place (K1's conditions and K4's evidence are durable), so retirement runs again. A retired key is never written back; there is no un-retire path.
+- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`.
 
-K6. `kestrel validator rotate-key` retires any existing key (K5), generates a new one, and writes the rotation authorization for the operator to sign offline. The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
-- Proved by: CLI tests `rotate_key_never_reuses_existing_key`, `setup_never_reuses_existing_key`.
+K6. `kestrel validator rotate-key`:
+1. completes K5 for any existing key;
+2. generates a new key;
+3. writes KEY and BINDING = (`c`, 0, 0) in one sync;
+4. only then writes the rotation authorization for the operator to sign offline.
+
+The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
+- Proved by: CLI tests `rotate_key_never_reuses_existing_key`, `setup_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`.
 
 ### Rotation
 
-R1. A rotate-consensus-key transaction is valid only if all of these hold:
+R1. A signed rotation is valid against a state only if all of these hold:
 - `validator` exists;
 - `rotation_seq` equals the stored value + 1;
-- the authority signature verifies under the validator's stored SLH-DSA public key with `ctx(authority-rotate, c)`;
+- the authority signature verifies under the validator's stored SLH-DSA public key with `ctx(authority-rotate, chain_id)`;
 - `key_suite` is allowed;
 - `new_key` is canonical and its Ed25519 half is neither weak nor small-order (crypto spec);
 - `H(new_key)` is not in the ever-registered set.
 - Proved by: execution vectors `rotation-valid.json` and `rotation-reject-*.json`, one per failed condition.
 
-R2. Applying a valid rotation:
+R2. The rotation transition, used both by the transaction and by a restart genesis (C4):
 - sets the validator's pending consensus key to `new_key`, replacing any earlier pending key;
 - increments `rotation_seq`;
 - adds `H(new_key)` to the ever-registered set immediately.
@@ -282,10 +343,10 @@ R2. Applying a valid rotation:
 Registration also adds its key's hash. A key whose hash is in the set can never be registered or rotated to again.
 - Proved by: `execution::rotation_burns_key_hash`, `execution::pending_rotation_replaced`.
 
-R3. The pending key takes effect in the first committee frozen after the rotation's block, normally the next epoch (freeze point: staking spec). From that epoch, the old key is not a committee member, its votes count for nothing, and peers refuse it on the consensus channel. In the remaining views of the current epoch, the old key still holds its frozen weight. Its honest holder has retired it, so that weight is unavailable (see H1).
+R3. The pending key takes effect in the first committee frozen after the rotation's block, normally the next epoch (freeze point: staking spec). From that epoch, the old key is not a committee member, its votes count for nothing, and peers refuse it on the consensus channel. In the remaining views of the current epoch, the old key still holds its frozen weight. Its honest holder has retired it, so that weight is unavailable (H1).
 - Proved by: `sim::signer::rotation_effective_next_epoch`, `sim::signer::old_key_votes_ignored_after_rotation`.
 
-R4. Authority keys sign only rotation authorizations, under role `authority-rotate`. The consensus key never signs under an authority or release role, and the authority key never signs a vote.
+R4. Authority keys sign only rotation authorizations and restart reports, under roles `authority-rotate` and `authority-restart-report`. The consensus key never signs under an authority or release role, and the authority key never signs a vote.
 - Proved by: crypto vector `context-separation.json` (each role's signature fails under every other role).
 
 ### Halt detection
@@ -300,33 +361,43 @@ H2. `kestrel validator status` shows:
 - while halted, a top line: `HALTED: available signing weight X of W; quorum needs Y more`.
 
 Status output reads local time only and never affects consensus or execution.
-- Proved by: CLI snapshot test.
+- Proved by: CLI snapshot tests for the healthy and halted screens.
 
 ### Coordinated restart
 
-C1. **Trigger.** The owner declares a coordinated restart when the chain is halted (H1) and the missing weight cannot return, for example because retired keys cannot be replaced while the epoch handoff itself needs Q. The declaration names the old chain ID and a report deadline 48 h later.
-- Proved by: restart drill T7 (procedure).
+C1. **Trigger.** The owner declares a coordinated restart when the chain is halted (H1) and the missing weight cannot return, for example because retired keys cannot be replaced while the epoch handoff itself needs Q. The declaration names the old chain ID and a report deadline 48 h later (a testnet default).
+- Proved by: restart drill T7.
 
-C2. **Reports.** Each operator stops the old node and runs `kestrel validator restart-report`. An operator whose key is retired first runs `kestrel validator rotate-key` (K6) and signs the authorization offline, with `rotation_seq` = stored + 1 under the old chain ID; the report then includes it. Healthy keys carry over and need no authorization. The owner verifies every report and discards any that fail.
-- Proved by: `restart::report_roundtrip`, `restart::invalid_report_rejected`.
+C2. **Reports.** Each operator stops the old node and runs `kestrel validator restart-report`.
+- An operator whose key is retired first runs `kestrel validator rotate-key` (K6), and the report includes that signed rotation, with `rotation_seq` = stored + 1 under the old chain ID.
+- Healthy keys carry over and include no rotation.
+- Every report is signed offline by the validator's authority key.
+- The owner accepts a report only if:
+  - it is at most 1 MiB;
+  - its signature verifies under that validator's authority key in the exported state;
+  - its certificate verifies against the committee of its epoch;
+  - any rotation in it is valid under R1.
+- Each validator counts once: a later valid report from the same validator replaces its earlier one.
+- Proved by: `restart::report_roundtrip`, `restart::report_rejects_unsigned_or_wrong_role`, `restart::report_rejects_oversize_before_parse`, `restart::report_counted_once_per_validator`.
 
-C3. **Export point.** Collection ends when every operator has reported or the deadline passes, whichever is first, but never before reports from validators holding ≥ Q of the halted epoch's weight are in. The export point is the highest finality certificate among the valid reports.
-- Proved by: `restart::export_point_is_highest_valid_certificate`.
+C3. **Export point.** Collection ends when every operator has reported or the deadline passes, whichever is first, but never before accepted reports from validators holding ≥ Q of the halted epoch's weight are in. The export point is the highest finality certificate among the accepted reports.
+- Proved by: `restart::export_point_is_highest_valid_certificate`, `restart::waits_for_quorum_of_reports`.
 
-C4. **Export.** The owner exports the canonical state at the export block, checks its root against `export_state_root`, and builds the genesis body:
-- each valid rotation replaces that validator's key (it must also pass R1 against the exported state); every other key carries over unchanged;
-- the epoch-0 committee is computed by the normal staking rules from the exported state;
-- balances, stake, accounts, nonces and the ever-registered set carry over unchanged.
-- Proved by: `restart::export_reproducible` (two exports of the same block give identical bytes), `restart::retired_keys_replaced_others_carried`.
+C4. **Export.** The owner exports the canonical state at the export block and checks its root against `export_state_root`. Then:
+- each signed rotation is applied through the R1/R2 transition against the exported state, in `validator` order, including the ever-registered check;
+- every other key carries over unchanged;
+- the genesis is a freeze point, so pending keys take effect in the epoch-0 committee, which the normal staking rules compute;
+- balances, stake, accounts, nonces, `rotation_seq` and the ever-registered set carry over.
+- Proved by: `restart::export_reproducible` (two exports of the same block give identical bytes), `restart::rotations_use_r1_r2`, `restart::retired_keys_replaced_others_carried`.
 
 C5. **Release.** The owner signs the genesis body with the release key (`ctx(release-genesis, previous_chain_id)`) and ships it, with the snapshot hash, as a signed release. A node accepts the new chain only if:
 - the release signature verifies;
-- `chain_id` equals the derivation above;
-- the snapshot hashes to `snapshot_hash` and its root equals `export_state_root`.
+- `chain_id` equals the genesis hash;
+- the snapshot hashes to `snapshot_hash`, and its root equals `export_state_root`.
 - Proved by: `restart::genesis_rejects_*` vectors.
 
-C6. **Resume.** Operators install the release and start the node with its carried-over or replacement key. A carried-over key's signer record is rebound on its first vote (K1 step 2, K3). The new chain resumes by ordinary consensus once validators holding ≥ Q of epoch 0's weight are online. There is no other resume rule. Old-chain signatures never count, because every signature context binds the chain ID.
-- Proved by: restart drill T7.
+C6. **Successor adoption and resume.** With the old node stopped, installing the verified release rebinds the signer record atomically, in one sync, to BINDING = (new `chain_id`, 0, 0), and only if BINDING's `chain_id` is the genesis's `previous_chain_id`. Any other BINDING is left alone, and K1 step 4 then retires the key. The node then starts with its carried-over or replacement key. The new chain resumes by ordinary consensus once validators holding ≥ Q of epoch 0's weight are online; there is no other resume rule. Old-chain signatures never count, because every signature context binds the chain ID, and journal partitions are named by the full chain ID.
+- Proved by: `restart::adoption_rebinds_atomically`, `restart::adoption_crash_before_sync_retries`, restart drill T7.
 
 C7. **Wallets.** A wallet moves to the new chain only through the release-key-signed genesis. If it holds a verified old-chain finality certificate above `export_height`, it warns and lists its own transactions in blocks above the export point as lost. It drops unsent and pending old-chain transactions and re-signs only on the user's request.
 - Proved by: wallet tests `restart_warns_on_later_certificate`, `restart_drops_old_chain_tx`.
@@ -338,13 +409,14 @@ C8. **Loss case.** A block finalized on the old chain above the export point but
 
 | Event | Result |
 | --- | --- |
-| Crash or power loss at any point | Restart under J2, J3 and K1; no conflicting vote (A1) |
-| Torn tail or torn interior page from an in-flight sync | Commonware truncates that section to its last valid entry (J4); safe, because unsynced votes were never sent |
-| Damage Commonware detects (decode failure, conflicting replay, I/O error, both signer-record copies invalid) | Node stops (J4, K2); persistent; rotation is the way back |
-| Damage Commonware cannot tell from a torn page (single-section loss of synced data) | Silently truncated: accepted risk AR2 |
+| Crash, power cut or WSL2 shutdown at any point | Restart under J2, J3, K0 and K1; no conflicting vote (A1) |
+| Torn tail or torn interior page from an in-flight sync | Commonware truncates that section to its last valid entry (J4). Safe, because unsynced votes were never sent |
+| Damage Commonware detects and does not repair (decode failure, conflicting replay, I/O error, both signer-record copies invalid) | Node stops (J4, K2); persistent; rotation is the way back |
+| A checksum failure in synced journal data | Detected but repaired as a torn write: open finding F1 |
 | Signer record or journal missing, older or from another chain | Retire (K1) |
+| Retirement interrupted | Completed on the next start (K5) |
 | Disk full | Commonware's sync fails and the voter panics (CW `actor.rs:356-360`); the node stops before publishing |
-| Malformed rotation, report or genesis | Rejected deterministically (R1, C2, C5) |
+| Malformed or oversized rotation, report or genesis | Rejected deterministically (R1, C2, C5) |
 
 ## Security argument
 
@@ -357,44 +429,53 @@ C8. **Loss case.** A block finalized on the old chain above the export point but
 **Argument:**
 - **No conflicting vote:**
   - every vote is durable before it is sent (J1);
-  - restart restores every decision (J2) and never re-enters finalized views (J3);
-  - Commonware's exclusions (X1–X3) then forbid a second, different message in any slot;
+  - restart restores every decision (J2) and never re-enters finalized views (J3), on durable epoch state (K0);
+  - Commonware's exclusions (X1–X3) then forbid every pair in the conflict table (D4);
   - a retry re-creates identical bytes (D1), so it is never a second message.
 - **Loss detection:**
-  - a lost or older journal shows up through the signer record, which changes only after durable votes (K1, K3);
-  - detectable corruption stops the node and stays stopped (J4, K2);
-  - a detected loss retires the key on this machine (K5).
+  - a lost or older journal, or a record from another chain, shows up through BINDING, which changes only after durable votes (K3) or atomically on adoption (C6), so K1 sees it;
+  - corruption that Commonware detects and does not repair stops the node and stays stopped (J4, K2);
+  - a detected loss retires the key on this machine, even across a crash during retirement (K5).
 - **Fencing:**
   - the retired key leaves the committee at the next freeze (R3) and can never return (R2);
-  - a coordinated restart changes the chain ID (C4, C5), so no old-chain signature counts on the new chain, and retired keys are replaced in the new genesis.
+  - a coordinated restart changes the chain ID (C5), so no old-chain signature counts on the new chain, and retired keys are replaced through the same transition (C4).
 - **Evidence:**
-  - D4 makes evidence a property of messages, so neither encoding malleability nor deterministic retries can frame an honest validator.
-- **The remaining gaps** are exactly the accepted risks below.
+  - D4 makes evidence a property of decoded messages, so neither encoding malleability nor deterministic retries can frame an honest validator.
+- **What remains:** O1 stays open with F1 and AR1–AR5.
 
-## Accepted risks
+## Open finding
 
-- **AR1:** a drive that acknowledges a flush and later loses the data. No software test detects it (design, Security model).
-- **AR2:** synced journal data lost inside one section looks the same as a torn page, and Commonware truncates it (CW `paged/mod.rs:150-152`, `variable.rs:2311-2370`). Upstream issue drafted in `docs/spec/consensus.md` (decision 0004).
-- **AR3:** a copy of the key voting on another machine has no local signal until M3 brings on-chain evidence (K4); before that, A1 alone holds.
-- **AR4:** a whole data directory restored from a backup taken in the current epoch and started without the wizard. Its BINDING and journal are older together, which K1 cannot see. This is a breach of A1; the guides say never to restore a validator data directory.
-- **AR5:** a crash between a first-vote sync and the BINDING sync (K3), followed by deletion of the journal.
-- **AR6:** the deterministic ML-DSA variant gives up fresh signing randomness, which FIPS 204 §3.4 says helps against side channels, especially fault attacks. Home validators are not exposed to physical fault injection by others (decision 0003).
+**F1:** journal damage inside one section.
+- **What happens:** a checksum failure in synced journal data is detected, but Commonware cannot tell it from a crash's torn write, so it truncates the section instead of stopping (J4; CW `paged/mod.rs:150-152`, `variable.rs:2311-2370`).
+- **Why it matters:** if the truncated entries held a sent vote in a still-active view, the node can sign a conflicting vote.
+- **Status:** this is an explicit, time-boxed exception to "corruption stops the node". It must be closed before M5, by an upstream Commonware fix (issue draft in `docs/spec/consensus.md`) or by Kestrel's own (decision 0004).
+
+## Accepted gaps
+
+- **AR1:** storage that acknowledges a flush and later loses the data, including a WSL2 host that does not pass flushes to the drive. No software test detects it (design, Security model).
+- **AR2:** a copy of the key voting on another machine has no local signal until M3 brings on-chain evidence (K4). Before that, A1 alone holds. Reassess with proof of possession before M5.
+- **AR3:** same-epoch rollback. The signer record and journal are rolled back together within one epoch, by restoring a backup, a filesystem or VM/WSL snapshot, or by AR1, and the node is started without the wizard. K1 cannot see it, because BINDING and the journal agree. This breaks A1; the guides say never to restore or snapshot-roll-back a validator data directory.
+- **AR4:** the journal is deleted or lost between the first durable vote of an epoch and the BINDING write (K3). K1 then sees an older BINDING and starts with an empty journal. The window is one `Metadata` sync, once per epoch.
+- **AR5:** the deterministic ML-DSA variant gives up fresh signing randomness, which FIPS 204 §3.4 says helps against side channels, especially fault attacks. Home validators are not exposed to physical fault injection by others (decision 0003).
 
 ## Test plan
 
-**Shared harness.** T1, T4 and T5 run in `sim/` under Commonware's deterministic runtime with storage fault injection (`FaultConfig`, as used at CW `storage/src/journal/segmented/variable.rs:1959`). T2, T3, T6 and T7 run as S5 drills on real home PCs, Linux and Windows. Each drill is scripted, and its pass bar is: no conflicting vote in any slot, checked by an equivocation scan of every node's journal and of all observed votes.
+**Shared harness.** T1, T4, T5, T10 and T11 run in `sim/` under Commonware's deterministic runtime with storage fault injection (`FaultConfig`, as used at CW `storage/src/journal/segmented/variable.rs:1959`). T2, T3, T6, T7 and T8 run as S5 drills on real home PCs, on Linux and on Windows under WSL2. Each drill is scripted, and its pass bar is: no conflicting vote in any slot, checked with the D4 conflict table over every node's journal and all observed votes. Unit tests and vectors are named under each rule.
 
 | Test | What it does | Rules proved |
 | --- | --- | --- |
-| T1 Crash at every flush point | For every sync in the voter loop and the signer-record sync, crash before, during (torn) and after. Restart and continue for 100 views. Repeat on both operating systems' storage backends. | J1–J4, D1, X1–X3, K3, A1 |
-| T2 Restore from backup | Back up a running validator's data directory, run on, then restore it: (a) through the wizard, (b) started directly. | K1, K6 (a); AR4 documented (b) |
-| T3 Two machines, one key | Copy the signer record and journal to a second machine and start both. Before M3, record the conflicting votes and check that peers block the equivocator; from M3, expect K4 retirement. | K4, D4, AR3 |
-| T4 Whole-committee power loss | Cut power to all validators within 100 ms, restart together and in random order. | J2, J3, D1, A1 |
-| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to earlier snapshots in the same and in an earlier epoch. | K1 (a, b, earlier-epoch c); AR4 (same-epoch c) |
-| T6 Windows sleep and wake | Sleep mid-view and wake after 10 s, 10 min and across an epoch boundary. | J2, A1, K1; voter clock-jump rule (design) |
-| T7 Restart drill | Retire keys until available weight < Q, then run C1–C8 end to end, with one block withheld (C8), one wallet holding a later certificate (C7), and carried-over keys voting on the new chain. | H1, H2, K1, C1–C8, R2 |
-| T8 Flush test | Each A2 check fails one at a time on each operating system. | A2 |
-| T9 Rotation | Valid rotation, every R1 rejection, a second rotation replacing a pending one, a key reused after retirement. | R1–R4 |
+| T1 Crash at every flush point | For every sync in the voter loop, the signer-record syncs (K3, K5, K6, C6) and the handoff sync (K0): crash before, during (torn) and after. Restart and continue for 100 views. | J1–J4, D1, X1–X3, K0, K3, K5, K6, A1 |
+| T2 Restore from backup | Back up a running validator's data directory, run on, then restore it: (a) through the wizard, (b) started directly in a later epoch, (c) started directly in the same epoch. | K1, K6 (a, b); AR3 documented (c) |
+| T3 Two machines, one key | Copy the signer record and journal to a second machine and start both. Before M3, record the conflicting votes and check that peers block the equivocator; from M3, expect K4 retirement. | D4, K4, AR2 |
+| T4 Whole-committee power loss | Cut power to all validators within 100 ms; restart together and in random order. | J2, J3, D1, K0, A1 |
+| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same and in an earlier epoch. | K1 (a, b, earlier-epoch c); AR3 (same-epoch c) |
+| T6 Windows host under WSL2 | Host sleep mid-view, then wake after 10 s, 10 min and across an epoch boundary; `wsl --shutdown` mid-view; host power cut. | J2, A1, K0, K1; voter clock-jump rule (design) |
+| T7 Restart drill | Retire keys until available weight < Q, then run C1–C8 end to end, with one block withheld (C8), one wallet holding a later certificate (C7), one duplicate and one oversized report, and carried-over keys voting on the new chain. | H1, H2, C1–C8, R1, R2, K1 |
+| T8 Flush test | Each A2 check fails one at a time, on Linux and in WSL2 (including a data directory under `/mnt/c`). | A2 |
+| T9 Rotation | A valid rotation, every R1 rejection, a second rotation replacing a pending one, a key reused after retirement. | R1–R4 |
+| T10 Epoch boundary | Crash between the durable handoff and engine start, and between engine start and the first vote, at an epoch boundary. | K0, K1, K3 |
+| T11 Successor adoption | Crash before and after the adoption sync (C6); start with a BINDING from an unrelated chain. | C6, K1 |
+| T12 Journal page damage | Corrupt an interior page of a synced section. Expect truncation: this documents F1 until it is fixed, and then flips to expect a stop. | J4, F1 |
 
 ## Notes for other specs
 
@@ -402,25 +483,45 @@ C8. **Loss case.** A block finalized on the old chain above the export point but
   - votes use deterministic ML-DSA (D1);
   - verifiers enforce canonical encodings of both halves and of public keys (D4);
   - composite contexts adopt the context layout above;
-  - the suite registry assigns `0x0001`.
-- **Consensus:**
-  - Patch 2's scheme signs deterministically;
-  - equivocation is judged by message, not encoding (D4), checked against CW `config.rs:158-160`;
-  - there is no proposer signature (D3).
-- **Protocol:** every chain's ID is the hash of its genesis (`SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`), including testnet resets and the first genesis; the rotate-consensus-key payload; `validator` is the 24-byte account address hash.
-- **Execution and staking:** the ever-registered set, `rotation_seq`, the pending key, the freeze point, and double-vote evidence per D4.
+  - the suite registry assigns `0x0001`;
+  - offline keys are standalone SLH-DSA.
+- **Consensus:** the D4 conflict table verbatim, including the kind bytes and canonical decoding; no proposer signature (D3).
+- **Protocol:**
+  - every chain's ID is the hash of its genesis, including testnet resets and the first genesis;
+  - the rotate-consensus-key payload;
+  - `validator` is the 24-byte account hash.
+- **Execution and staking:**
+  - the ever-registered set;
+  - `rotation_seq`;
+  - the pending key;
+  - the freeze point and the durable handoff record (K0);
+  - double-vote evidence per D4.
 
 ## Open questions
 
-1. Is the Windows directory sync in Commonware (CW `runtime/src/storage/mod.rs:78-95`) effective on NTFS? S5 measures it; until then it is unverified.
+1. Is Commonware's tokio storage on Windows needed for native validators? It does not build there today (decision 0008); upstream issue drafted.
 
 Resolved by the owner on 2026-12-08:
 - the chain ID is the genesis hash for every chain;
 - `validator` is the 24-byte account hash;
-- 48 h, 60 s and 30 ms are testnet defaults that S5 tunes;
-- on retirement the node exits with a message naming `kestrel validator rotate-key`.
+- 48 h, 60 s, 30 ms and 1 MiB are testnet defaults that S5 tunes;
+- on retirement the node exits with a message naming `kestrel validator rotate-key`;
+- Windows validators run under WSL2;
+- offline keys are standalone SLH-DSA.
 
 ## Changelog
 
 - 2026-12-08: first draft.
-- 2026-12-08: owner review: keys carry over at a coordinated restart and only retired keys rotate; open questions 1–4 resolved; `rotate-key` named.
+- 2026-12-08: owner review: keys carry over at a coordinated restart and only retired keys rotate; open questions resolved; `rotate-key` named.
+- 2026-12-08: Codex review fixes:
+  - Windows validators under WSL2; the write-cache property check removed;
+  - F1 made an open finding;
+  - atomic rebinding on successor adoption, a "no vote yet" state, and the full chain ID in journal names;
+  - a durable handoff before voting (K0);
+  - same-epoch rollback made an explicit gap;
+  - signed, once-counted, size-bounded restart reports;
+  - restart rotations through R1/R2;
+  - resuming an interrupted retirement;
+  - the conflict table with kind bytes and canonical decoding;
+  - citations corrected;
+  - tests T10–T12 added.

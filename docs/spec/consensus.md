@@ -4,16 +4,19 @@ Commonware is pinned at release v2026.11.0, commit `2a4fd93` (published crates `
 
 ## Patches
 
-None yet. Patches 1–3 (stake weighting, post-quantum votes, local certificates) are specified in S1. The signer spec adds no patch: Commonware's journal recovery is used as pinned (decision 0004).
+None yet. Patches 1–3 (stake weighting, post-quantum votes, local certificates) are specified in S1. The signer spec adds no patch: Commonware's journal recovery is used as pinned, and its single-section damage gap is open finding F1, which must close before M5 (decision 0004).
 
 ## Requirements carried from the signer spec
 
 - **Deterministic votes.** Patch 2's vote scheme signs deterministically (FIPS 204 deterministic ML-DSA; Ed25519). A retry, which Commonware re-signs (`consensus/src/simplex/actors/voter/state.rs:545-566`), must produce identical bytes, as Commonware requires (`consensus/src/simplex/config.rs:158-160`). Decision 0003.
-- **Equivocation by message.** Evidence is two different signed messages for the same role, epoch and view, never two encodings of one message. Check Commonware's encoded-vote comparison (`config.rs:158-160`) against this rule. The verifier rejects non-canonical encodings of both halves and of public keys; `ed25519-consensus` (ZIP-215) alone accepts some. Decision 0003.
+- **Conflict table.** Equivocation is defined only by the signer spec's D4 table, which this spec adopts verbatim. The table is keyed by vote kind byte (`0` notarize, `1` nullify, `2` finalize; `consensus/src/simplex/types.rs:227-241`), compares canonically decoded subjects, and never treats two encodings of one subject as evidence. Commonware's batcher already raises evidence by comparing proposals (`consensus/src/simplex/actors/batcher/round.rs:262-270`, `336-344`). For same-subject votes with different bytes it only blocks the sender (`round.rs:268-270`, `302-306`, `342-344`). The verifier rejects non-canonical encodings of both halves and of public keys; `ed25519-consensus` (ZIP-215) alone accepts some. Decision 0003.
 - **No proposer signature.** A leader commits only through its notarize vote. Commonware may send a different payload for the same round after a crash (`consensus/src/simplex/mod.rs:886-891`). Decision 0002.
-- **One partition per epoch.** The voter partition is `voter-<chain_id prefix>-<epoch>` (`config.rs:208-212`). The runtime keeps `catch_panics` false so a voter panic stops the node (`runtime/src/tokio/runtime.rs:183`).
+- **One partition per chain and epoch.** The voter partition is `voter-<chain_id, 64 hex>-<epoch>` (`config.rs:208-212`). The runtime keeps `catch_panics` false, so a voter panic propagates and stops the node (`runtime/src/tokio/runtime.rs:183`, `runtime/src/utils/handle.rs:559-620`).
+- **Platforms.** Validators run on Linux, or on Windows under WSL2. Commonware's tokio storage does not build on Windows (decision 0008).
 
-## Upstream issue draft (Commonware)
+## Upstream issue drafts (Commonware)
+
+### 1. Journal recovery (closes Kestrel open finding F1)
 
 **Title:** segmented journal recovery cannot tell a torn in-flight write from loss of synced data
 
@@ -21,7 +24,7 @@ None yet. Patches 1–3 (stake weighting, post-quantum votes, local certificates
 
 At `v2026.11.0` (`2a4fd93`), `journal::segmented::variable` recovery treats any page checksum failure as a torn write. It truncates the section at the first invalid page, even when later pages in the section are valid, and recovery succeeds with only a `warn!` (`storage/src/journal/segmented/variable.rs:405-407`, `660-737`). The test `test_segmented_variable_replay_repairs_torn_interior_page_when_reached` (`variable.rs:2311-2370`) shows this: it syncs 15 items, corrupts interior page 1, and replay returns items 0–6, truncates, and `finish()` returns Ok.
 
-This matches the paged-blob crash model ("a crash during an in-flight fsync can lose an interior page while later pages persist", `runtime/src/utils/buffer/paged/mod.rs:150-152`). However, it also silently drops items that were durable before the last sync, for example after bit rot or a filesystem error.
+The checksum failure is detected, but recovery cannot distinguish it from a torn in-flight write. The paged-blob test helper documents that "a crash during an in-flight fsync can lose an interior page while later pages persist" (`runtime/src/utils/buffer/paged/mod.rs:150-152`). So recovery also silently drops items that were durable before the last sync, for example after bit rot or a filesystem error.
 
 For the Simplex voter this matters, because each section is a view and synced items include the node's own votes (`consensus/src/simplex/actors/voter/actor.rs:313-362`). If a synced vote is truncated and the view is still active after restart, the node can sign a conflicting vote. The voter cannot see that a repair happened.
 
@@ -33,3 +36,20 @@ A simple tail-only rule does not work. The voter writes sections other than the 
 3. Document the gap as a property of the journal.
 
 We are happy to help with a patch for whichever direction you prefer.
+
+### 2. Windows storage
+
+**Title:** `runtime::storage::tokio` does not build on Windows
+
+**Body:**
+
+At `v2026.11.0` (`2a4fd93`), `runtime::storage::tokio` is gated only on `not(target_arch = "wasm32")` (`runtime/src/storage/mod.rs:161-163`). But `runtime/src/storage/tokio/blob.rs:23` imports `std::os::unix::fs::FileExt` unconditionally, and the non-Linux paths use its positional I/O (`read_exact_at`, `write_all_at`; `blob.rs:354-362`). The durability barrier already has a non-Linux branch that calls `sync_all` (`blob.rs:166-175`), which suggests Windows is meant to be supported.
+
+We run validators on home PCs, including Windows ones, and currently ask Windows operators to use WSL2.
+
+Would you accept Windows support for the tokio storage backend? That means:
+- positional I/O through `std::os::windows::fs::FileExt` (`seek_read`/`seek_write`);
+- `FlushFileBuffers` as the barrier;
+- a defined directory-durability story on NTFS, because `sync_dir` (`runtime/src/storage/mod.rs:78-95`) opens the directory as a file.
+
+We can help test on Windows 11 with NTFS, including power-cut runs.

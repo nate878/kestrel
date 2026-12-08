@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Codex spec review of `docs/spec/signer.md` (prompt in `prompts/reviews/signer-spec-codex.md`), then owner approval. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
@@ -13,7 +13,7 @@
 - 2026-12-08: signer spec drafted (branch `spec/signer`): `docs/spec/signer.md`, decisions 0002–0007, requirements and an upstream issue draft in `docs/spec/consensus.md`. Owner decisions taken while drafting:
   - no proposer signature (the design's signing roles and slashing table were updated);
   - deterministic ML-DSA for votes;
-  - no Commonware storage patch: single-section journal damage is accepted risk AR2;
+  - no Commonware storage patch: single-section journal damage, later reclassified as open finding F1;
   - one BINDING field in the signer record;
   - a never-reused key set;
   - no proof of possession;
@@ -21,6 +21,20 @@
   - no own-key double-vote signal before M3;
   - at a coordinated restart keys carry over and only retired keys rotate;
   - the chain ID is the genesis hash for every chain.
+- 2026-12-08: signer spec revised after Codex rejected PR #4. Owner decisions:
+  - Windows validators run under WSL2 (decision 0008);
+  - the root `CLAUDE.md` signature rule now covers consensus, transaction and network-identity signatures, with offline keys standalone SLH-DSA (decision 0009, hard-rule change approved);
+  - journal damage became open finding F1 (decision 0004).
+  Fixes:
+  - atomic rebinding on successor adoption, a "no vote yet" state, and the full chain ID in journal names;
+  - a durable handoff before voting (K0);
+  - same-epoch rollback as an explicit gap;
+  - signed, once-counted, size-bounded restart reports;
+  - restart rotations through R1/R2;
+  - resuming an interrupted retirement;
+  - the D4 conflict table with kind bytes and canonical decoding;
+  - corrected citations, and tests T10–T12.
+  O1 stays open.
 
 ## Up next, in order
 
@@ -28,13 +42,20 @@
 2. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
 3. Spikes S1–S5, as listed in the design's Build plan.
 
+## Open findings
+
+- **F1 (journal damage inside one section).** A checksum failure in synced signer-journal data is detected but repaired as a torn write. This is a time-boxed exception to "corruption stops the node": close it with an upstream Commonware fix or our own before M5 (decision 0004, upstream issue draft 1 in `docs/spec/consensus.md`).
+- **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
+
 ## Reminders
 
 - In the first pull request that adds tests, remove `--no-tests=warn` from the nextest step in `.github/workflows/ci.yml`.
 - Crypto spec: deterministic ML-DSA for votes, canonical-encoding rejection for both halves and public keys (`ed25519-consensus` alone accepts some non-canonical encodings), the signer spec's context layout, and suite `0x0001` (signer spec, Notes for other specs).
 - Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
-- File the Commonware upstream issue drafted in `docs/spec/consensus.md` once the owner approves.
+- File the two Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage) once the owner approves.
+- Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
+- Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
 
 ## Open questions for the owner
 

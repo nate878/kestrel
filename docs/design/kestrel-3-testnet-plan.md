@@ -15,7 +15,7 @@ Kestrel 3 trades raw throughput for three things no chain offers together: post-
 | Throughput limit | About 300 payments/s at launch on a 50 Mbps home upload; about 1,000/s after the planned batch-spreading upgrade |
 | Validators | 4, 7, 10 or 13 at launch (counts of the form 3f+1); cap raisable toward 100 |
 | Validator hardware | Home PC: 4+ cores, 8 GB RAM, 150 GB free SSD, 50 Mbps upload (see Performance and hardware requirements) |
-| Platforms | Linux and Windows (native), CLI wallet and validator |
+| Platforms | Validator: Linux, and Windows through WSL2 on the testnet. CLI wallet: Linux, and native Windows if it needs no Commonware storage |
 | User and vote signatures | ML-DSA-44 + Ed25519, both required (hybrid) |
 | Recovery keys | SLH-DSA-SHA2-128s, from the same phrase by default (optional separate phrase) |
 | Validator links | Commonware handshake extended with X25519 + ML-KEM-768 |
@@ -70,7 +70,7 @@ These are settled; the reviewer should challenge them only with evidence that on
 | Privacy | Deferred; operation types reserved | No production post-quantum privacy exists; classical schemes would break under quantum attack |
 | Public nodes | Separate from validators; the owner runs 1–2, anyone can add one | Keeps validator IPs private; the wallet verifies, so a node can only go offline, not lie |
 | Code | Public from day one, MIT/Apache | Lets anyone check it |
-| Platforms | Linux and Windows, native | The owner's and friends' machines |
+| Platforms | Linux; Windows validators run under WSL2 on the testnet, and native Windows waits for upstream Commonware storage support; the CLI wallet stays native on Windows if it does not need Commonware's storage backend | The owner's and friends' machines; Commonware's tokio storage backend is Unix-only (decision 0008) |
 | KSTL | Handed out at genesis, earned by staking, possibly traded later | Supply and reward rate are open (see open questions) |
 | Launch validators | Home-friendly floor (50 Mbps upload); limits raised by vote if validators move to fiber or servers | Friends can validate from home; a $9 VPS or fiber would allow about 10× more without code changes |
 | Testing | Lean: thorough on safety-critical code, one simulation suite, little elsewhere | Earlier versions drowned in tests nobody could follow |
@@ -253,16 +253,16 @@ Anyone holding 1 KSTL can delegate; 1,000 KSTL of self-stake runs a validator. R
 
 A validator is one home PC running `kestrel validator setup`; the wizard does the networking, keys and sync, and refuses the setups that cause double-signing elsewhere.
 
-**Hardware.** A home PC with 4+ cores, 8 GB RAM, 150 GB free on an SSD and a 50 Mbps upload, on Linux or native Windows; the full table is under Performance and hardware requirements. At friend-scale traffic the real load is far lower; the launch limits are sized so that full load still fits.
+**Hardware.** A home PC with 4+ cores, 8 GB RAM, 150 GB free on an SSD and a 50 Mbps upload, on Linux or on Windows through WSL2; the full table is under Performance and hardware requirements. At friend-scale traffic the real load is far lower; the launch limits are sized so that full load still fits.
 
 **What `kestrel validator setup` does**
 
-1. Checks the machine: disk flush latency and whether the drive honours flushes, upload speed, clock sync (within 500 ms), on Windows the sleep, automatic-restart and Defender settings for the data folder, and whether other validators can reach it (about 30% of home connections need a forwarded port or a relay, per the largest NAT-traversal study).
+1. Checks the machine: disk flush latency and whether the drive honours flushes, upload speed, clock sync (within 500 ms), on Windows that the data folder is inside the WSL2 Linux filesystem (not under `/mnt/c`) and the host's sleep and automatic-restart settings, and whether other validators can reach it (about 30% of home connections need a forwarded port or a relay, per the largest NAT-traversal study).
 2. Creates three keys with separate roles: a hot consensus key held by the signer, a hot fee key with a small balance, and a cold authority key from a separate mnemonic that never touches the validator PC.
 3. Syncs from a verified snapshot: the state root is checked against a finality certificate reached through the handoff chain from the checkpoint pinned in the release.
 4. Registers the validator and its stake, then shows a one-screen status.
 
-**Signer safety.** Kestrel uses Commonware Simplex's own vote journal: a validator's votes are written durably before they leave the process, replayed on restart, and the voter resumes from the highest floor recorded there. Kestrel's signer spec lists the exact state kept at each signing boundary (every vote decision and its exact bytes, so a retry re-sends the same signature) and enforces Simplex's exclusions across views. An ordinary restart, including a whole-committee power loss, trusts that journal under two stated assumptions, the same ones production proof-of-stake chains make: one machine per key, and a disk that keeps what it reports as flushed. The setup wizard rejects drives that fail a flush test. **A consensus key is never restored from a backup**: any sign of a restored disk, a copied key or a damaged journal retires that key for good, and the validator registers a new one through its offline authority key, effective at the next epoch. Authority keys sign key rotations and nothing else, under their own signature context.
+**Signer safety.** Kestrel uses Commonware Simplex's own vote journal: a validator's votes are written durably before they leave the process, replayed on restart, and the voter resumes from the highest floor recorded there. Kestrel's signer spec lists the exact state kept at each signing boundary (every vote decision and its exact bytes, so a retry re-sends the same signature) and enforces Simplex's exclusions across views. An ordinary restart, including a whole-committee power loss, trusts that journal under two stated assumptions, the same ones production proof-of-stake chains make: one machine per key, and a disk that keeps what it reports as flushed. The setup wizard rejects drives that fail a flush test. **A consensus key is never restored from a backup**: any sign of a restored disk, a copied key or a damaged journal retires that key for good, and the validator registers a new one through its offline authority key, effective at the next epoch. Authority keys sign key rotations and coordinated-restart reports and nothing else, under their own signature contexts.
 
 **Networking.** Validators connect directly to every other validator over the post-quantum handshake, which binds the chain ID, so nodes from different testnet resets never mix; on the consensus channel they accept only known validator keys. Public nodes use a separate, rate-limited ingress channel that only submits payments and fetches blocks, certificates and proofs; it never carries votes. Validator IP addresses are shared only within the validator set, and leaders rotate every view, so a flooded home connection costs one timeout, not a stalled chain. An optional relay for validators behind strict NAT comes later; at launch the wizard asks for a forwarded port.
 
@@ -300,7 +300,7 @@ A validator keeps current state, an hour of signed blocks, a week of payments wi
 - A block, its state changes and its receipts commit atomically, and a certified block reaches the write-ahead log before state is published or the next height starts.
 - The signer journal is flushed before any vote signature is released.
 - When the disk is nearly full, the node stops cleanly before anything is half-written.
-- On restart, the node re-verifies its last committed block against its certificate, fetches what it missed from peers and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and Windows.
+- On restart, the node re-verifies its last committed block against its certificate, fetches what it missed from peers and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and on Windows under WSL2.
 
 ## Performance and hardware requirements
 
@@ -340,7 +340,7 @@ The block byte limit is set so a full coded block leaves a 50 Mbps leader in abo
 | Upload | 50 Mbps | 100 Mbps or more (fiber) |
 | Download | 100 Mbps | 300 Mbps or more |
 | Monthly data | Under 1 TB at friend-scale traffic; about 7 TB each way at sustained full load | Unmetered |
-| Operating system | Linux (Ubuntu 24.04 LTS) or Windows 11 | Same |
+| Operating system | Linux (Ubuntu 24.04 LTS), or Windows 11 with WSL2 (Ubuntu 24.04) | Same |
 | Router | A forwarded port (the setup wizard checks); an optional relay comes later | A forwarded port |
 | Power | None | A UPS is optional; an outage costs only rewards |
 
@@ -389,7 +389,9 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 | A panic in new code halts the chain | Execution rejects bad input deterministically; feature gates; drilled halt-and-restart path |
 | After batch spreading arrives: a validator floods or poisons batches | Per-block byte quota per validator; deterministic admission limits identical on every validator; every included payment pays fees |
 
-**O1 (cloned or rolled-back signing state can double-sign)** stays open until the signer spec and S5 show the rules above hold: Commonware's durable vote journal, one machine per key, retirement of any restored or copied key, rotation through the authority key, and coordinated restart when too little signing weight remains. A silent whole-disk rollback on a drive that lies about flushes is a documented residual risk, as on every proof-of-stake chain. Tests cover restore from backup, two machines holding one key, a whole-committee power loss and simultaneous restart, and filesystem rollback, on Linux and Windows. An independent specialist reviews the signer, the consensus patches and the handshake before the public testnet.
+**O1 (cloned or rolled-back signing state can double-sign)** stays open until the signer spec and S5 show the rules above hold: Commonware's durable vote journal, one machine per key, retirement of any restored or copied key, rotation through the authority key, and coordinated restart when too little signing weight remains. A silent whole-disk rollback on a drive that lies about flushes is a documented residual risk, as on every proof-of-stake chain. Tests cover restore from backup, two machines holding one key, a whole-committee power loss and simultaneous restart, and filesystem rollback, on Linux and on Windows under WSL2. An independent specialist reviews the signer, the consensus patches and the handshake before the public testnet.
+
+**Open finding F1 (journal damage inside one section).** Commonware's journal detects a checksum failure in already-flushed signer journal data but cannot tell it from a crash's torn write, so it truncates the section instead of stopping. This is an explicit, time-boxed exception to invariant 7 (corruption stops the node). It must be closed by an upstream Commonware fix or Kestrel's own before M5 (decision 0004).
 
 **Trust anchors.** Beyond the validators' stake, users trust exactly three owner-held keys: the release key (software and restart genesis), its backup key, and the checkpoint key (fresh checkpoints for long-offline wallets). They are hash-based, kept offline, signed under separate contexts and revocable by the release key. A wallet that stays online and follows epoch handoffs needs none of them after installation.
 
@@ -416,11 +418,11 @@ Two specs come first, because each changes what gets signed or stored: signer re
 
 | Spike | What it builds and tests | Pass bar |
 | --- | --- | --- |
-| S1 Consensus on home links | Stake-weighting spec with a small Quint model and twins tests; the post-quantum vote scheme; local certificates. 7 and 13 validators on real home PCs (Linux and Windows) across North America and Europe, with 5% packet loss, 100–200 ms jitter, kill -9 mid-block, exactly one-third of stake cut off and reconnected, skewed stake weights, epoch-boundary pruning, wallet restore, signer rollback, a flooded leader, and consensus votes prioritized over block traffic on a saturated home link | No safety violation in any run; p50 block finality at most 0.35 s and p99 at most 1 s in healthy runs, and wallet-observed payment p50 at most 0.5 s, with p95 and p99 reported; sustained upload at most 25 Mbps at 300 payments/s; the chain resumes after every fault |
+| S1 Consensus on home links | Stake-weighting spec with a small Quint model and twins tests; the post-quantum vote scheme; local certificates. 7 and 13 validators on real home PCs (Linux, and Windows under WSL2) across North America and Europe, with 5% packet loss, 100–200 ms jitter, kill -9 mid-block, exactly one-third of stake cut off and reconnected, skewed stake weights, epoch-boundary pruning, wallet restore, signer rollback, a flooded leader, and consensus votes prioritized over block traffic on a saturated home link | No safety violation in any run; p50 block finality at most 0.35 s and p99 at most 1 s in healthy runs, and wallet-observed payment p50 at most 0.5 s, with p95 and p99 reported; sustained upload at most 25 Mbps at 300 payments/s; the chain resumes after every fault |
 | S2 Cryptography | Hybrid format and published test vectors, message-hash IDs, key derivation, canonical encodings, differential tests against aws-lc-rs and libcrux | Zero disagreements across millions of mutated signatures; every non-canonical encoding rejected |
 | S3 Handshake | Commonware's handshake with X25519 + ML-KEM-768 and an ML-DSA-44 + Ed25519 identity | Transcript-binding and downgrade tests pass; switch to Commonware's version if it merges first |
 | S4 Storage and wallet proofs | Canonical state root over QMDB; absence and historical-root proofs; handoff-chain verification from a pinned checkpoint | From a checkpoint up to 6 days old, the wallet proves a balance using under 1 MB and verifies a 6-day-old receipt after one-hour signature pruning |
-| S5 Validator setup | Flush-latency and lying-drive tests, NAT detection, Commonware's vote journal, the one-machine-per-key check and the coordinated-restart drill on Linux and Windows | A crash injected at every flush point never produces a double vote; a whole-committee power loss, simultaneous restart, Windows sleep and wake, and filesystem rollback all end in a safe restart or a safe halt |
+| S5 Validator setup | Flush-latency and lying-drive tests, NAT detection, Commonware's vote journal, the one-machine-per-key check and the coordinated-restart drill on Linux and on Windows under WSL2 | A crash injected at every flush point never produces a double vote; a whole-committee power loss, simultaneous restart, Windows host sleep and wake under WSL2, and filesystem rollback all end in a safe restart or a safe halt |
 
 **Milestones** (each starts only with the owner's approval; safety-critical changes get an independent review)
 
@@ -516,7 +518,7 @@ The biggest risk is the Commonware patches, because they touch consensus; everyt
 | Local certificate assembly misses a path and stalls liveness | Medium | Liveness | S1 fault runs; resolver fetch on every missing certificate |
 | Home links miss the latency or upload targets | Medium | Experience | S1 measures first; lower the block limit or slow the block time |
 | A young ML-DSA crate has another verifier bug | Medium | Chain split | One pinned verifier; differential tests; fast patch release |
-| Windows flush behaviour weakens the signer journal | Medium | Double-sign | S5 tests; the setup wizard refuses drives that fail the flush test |
+| WSL2's virtual disk weakens flushes on Windows hosts | Medium | Double-sign | S5 tests; the setup wizard refuses drives that fail the flush test |
 | Few validators, concentrated stake | High early | Liveness, collusion | Voting-power cap; diversity published; the owner seeds independent operators |
 | Commonware upstream diverges from the fork | Medium | Maintenance | Small documented patches; offer them upstream; rebase per release |
 | QMDB format changes again | Low | Rebuild | Canonical state root independent of the database layout |

@@ -9,14 +9,19 @@ The design retires a consensus key on a damaged or missing journal, a journal ol
 
 ## Decision
 
-- **The record.** The consensus key lives in a Commonware `Metadata` store (`signer`) together with one BINDING value: chain ID and last epoch in which this key voted.
-- **When it is written.** BINDING is written after the first durable own vote of each epoch, which the reporter sees only after the journal sync.
+- **The record.** The consensus key lives in a Commonware `Metadata` store (`signer`) together with one BINDING value: chain ID, whether the key has voted yet, and the last epoch in which it voted.
+- **When it is written.**
+  - with the key, in one sync, as "no vote yet";
+  - after the first durable own vote of each epoch, which the reporter sees only after the journal sync;
+  - atomically, as "no vote yet" on the new chain, when a node adopts a verified restart genesis naming its old chain.
+- **Durable epochs.** An epoch's engine starts only after its handoff record is durable.
+- **Journal names.** They carry the full chain ID.
 - **Start checks.** Before each epoch's engine starts, a chain mismatch, an older journal, or a missing journal for the last voted epoch retires the key.
 - **Damage Commonware detects** stops the node on every start.
 - **The wizard never reuses a key.**
 - **Own key voting elsewhere** is detected only from on-chain evidence in M3.
 - **No machine-ID binding.**
-- **Retiring** removes the key from both `Metadata` copies.
+- **Retiring** removes the key from both `Metadata` copies. An interrupted retirement is completed on the next start: BINDING without KEY marks it.
 
 ## Alternatives considered
 
@@ -26,4 +31,9 @@ The design retires a consensus key on a damaged or missing journal, a journal ol
 
 ## Consequences
 
-One small value, written once per epoch, with nothing for operators to configure. Not detected: a whole data directory restored within the same epoch and started without the wizard (AR4), and a copy of the key voting elsewhere before M3 (AR3).
+One small value, written once per epoch, with nothing for operators to configure. Not detected (signer spec):
+- a copy of the key voting elsewhere before M3 (AR2);
+- a same-epoch rollback of the record and journal together (AR3);
+- journal loss between the first vote and the BINDING write (AR4).
+
+Reassess duplicate-key detection before M5.
