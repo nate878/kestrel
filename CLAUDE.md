@@ -32,7 +32,10 @@ Kestrel 3 is a post-quantum proof-of-stake payments chain for a small community.
 - **Network input** never causes unbounded queues, retries or allocations.
 - **Never commit** keys, mnemonics, signer journals, wallet files, node data directories or `.env` files.
 - **Changes that need a spec update and owner approval first:** consensus, signing, wire format, storage format and economics.
-- **Git:** never push to `main`, force-push or rewrite history. Small pull requests; the owner merges.
+- **Git:** never push to `main`, force-push or rewrite history. Small pull requests; merges are merge commits.
+  - Auto-merge only a pull request that touches nothing but `docs/` (except `docs/spec/` and `docs/decisions/`), README files, `prompts/` and the CLI's output style: after opening it, run `gh pr merge <n> --auto --merge`.
+  - Everything else waits for Codex review and the owner's merge, explicitly including `.claude/` (hooks, settings, skills), every `CLAUDE.md`, `.github/workflows/`, `deny.toml`, `supply-chain/`, `Cargo.toml`, `Cargo.lock`, `docs/spec/` and `docs/decisions/`.
+  - A pull request that mixes both waits for the owner.
 
 ## Repository map
 
