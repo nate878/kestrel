@@ -1,0 +1,82 @@
+---
+name: kestrel-dev
+description: The Kestrel 3 development workflow. Use when starting, continuing or finishing any Kestrel milestone task, spec, pull request, bug fix or review response.
+---
+
+# Kestrel development workflow
+
+Kestrel is built spec-first, in small reviewed steps, with lean tests and a careful usage budget.
+
+## 1. Orient (every session)
+
+1. Read `docs/STATUS.md` and the spec pages for the task.
+2. Read the `CLAUDE.md` and README of every crate you will touch.
+3. State the task in one sentence, the spec section it implements, and what "done" means.
+
+If the task changes consensus, signing, a wire format, a storage format or economics, and no approved spec section covers it, **stop and write or update the spec first**.
+
+## 2. Spec work
+
+- Start from `docs/templates/spec.md`.
+- Every rule is numbered and testable.
+- Every rule names the test, vector or model case that will prove it.
+- Byte layouts are exact.
+- Record why something is done in a new `docs/decisions/NNNN-title.md` (template in `docs/templates/decision.md`). Never edit an accepted decision; supersede it.
+- When the spec is ready:
+  - fill `prompts/codex-review.md` for Codex in **spec mode**;
+  - stop and tell the owner it is ready for review.
+- Do not write code against an unapproved spec.
+
+## 3. Plan
+
+- Use `superpowers:writing-plans` for anything over about 100 lines of change.
+- Split the work into pull requests: one concern each, aiming for about 400 lines of hand-written logic. Dependencies, generated files, lockfiles and pure moves don't count.
+- Each pull request in the stack must build and pass on its own.
+
+## 4. Build
+
+- **Safety-critical code** (signer, consensus patches, crypto formats, storage and crash recovery, execution determinism): use `superpowers:test-driven-development`. Write the failing test first.
+- **Every bug fix:** reproduce it with a failing test, then fix it. Use `superpowers:systematic-debugging` when the cause is unclear.
+- **Everything else** (CLI, setup wizard, tooling): add a test only when a bug is found.
+- **Tests:**
+  - they live next to the code they test;
+  - no home-made test frameworks;
+  - every safety invariant has at least one reproducible case: a test vector, a model case or a regression test.
+- **While working,** run only the affected crates:
+  - `cargo nextest run -p <crate>` for the crates you changed;
+  - also `-p kestrel-sim` if consensus, the signer, storage or execution changed.
+- Never rerun the full suite by hand; CI does that.
+
+## 5. Specialist checks (only when relevant)
+
+| Change touches | Run |
+| --- | --- |
+| Crypto, signer or key handling | Trail of Bits `constant-time-analysis` and `zeroize-audit` |
+| End of a major milestone | Trail of Bits `rust-review`, at most once per milestone because it is expensive |
+
+## 6. Finish a pull request
+
+1. Use `superpowers:verification-before-completion`: run the affected tests and Clippy, then read the output before claiming anything works.
+2. Update the spec, the crate README and the crate `CLAUDE.md` if behaviour or invariants changed.
+3. Fill `.github/pull_request_template.md` completely.
+4. Prepare a Codex review with `prompts/codex-review.md` in **diff mode**. The input is the diff plus the spec pages it touches, never the whole repository.
+5. When findings come back, use `superpowers:receiving-code-review`:
+   - verify each finding against the code and spec;
+   - fix it with a test, or answer it in the pull request with evidence.
+6. Use `superpowers:finishing-a-development-branch`. The owner merges with a merge commit: no squash, no force-push.
+7. Update `docs/STATUS.md`: what is done, the next step, open issues, and the production line count at a milestone end.
+
+## Usage budget
+
+- Do one milestone task per session.
+- Read only the files the task touches.
+- Don't re-read whole specs once you have the relevant section.
+- Don't use parallel subagents or subagent-driven development unless the owner asks.
+- Keep benchmark output and logs out of git; put a small results table in the pull request.
+
+## Stop and ask the owner when
+
+- a spec is ambiguous or contradicts itself;
+- a fix would weaken a hard rule in the root `CLAUDE.md`;
+- a dependency or upstream change is needed;
+- a test fails for a reason you cannot explain after one focused debugging pass.

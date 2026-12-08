@@ -1,0 +1,78 @@
+# Kestrel 3
+
+Kestrel 3 is a post-quantum proof-of-stake payments chain for a small community.
+
+- Validators run on home PCs.
+- The CLI wallet verifies everything itself.
+- The chain runs as a testnet for about a year before mainnet.
+
+## Where the truth lives
+
+- **Overview:** `docs/design/kestrel-3-testnet-plan.md`.
+- **Exact behaviour:** `docs/spec/<subsystem>.md`. If the code disagrees with a spec, one of them has a bug. Fix it before moving on.
+- **Why things are the way they are:** `docs/decisions/`, numbered records that are never rewritten. A later record supersedes an earlier one.
+
+## Start every session
+
+1. Read `docs/STATUS.md`. It holds the current milestone and next step.
+2. Read the spec for the area you will touch, plus that crate's `CLAUDE.md`.
+3. For any milestone work, use the `kestrel-dev` skill. It holds the whole workflow.
+
+## Hard rules (never weaken; changing one needs a spec update and owner approval)
+
+- **Quorum:** more than two-thirds of the epoch's frozen stake, with n ≥ 3f+1. Never adopt a protocol that needs n ≥ 5f+1.
+- **Votes:** a validator's votes are durable in Commonware's vote journal before they leave the process. A restored or copied consensus key is retired, never reused.
+- **Finalizing:** finalize only a complete block that has been executed, validated and stored durably. A certified block reaches the write-ahead log before any state is published.
+- **Signatures:** every signature is the RFC 10073 MLDSA44-Ed25519 composite, with chain ID, version and role in its context, and both halves must verify.
+- **IDs:** transaction and vote IDs hash the message, never the signature bytes.
+- **Crypto code:** one pinned verifier per scheme. No custom cryptography and no new math.
+- **Execution is deterministic:** no floating point, no wall-clock time, and no hash-map iteration order in state.
+- **Corruption stops the node.** It is never treated as missing data or as success.
+- **Network input** never causes unbounded queues, retries or allocations.
+- **Never commit** keys, mnemonics, signer journals, wallet files, node data directories or `.env` files.
+- **Changes that need a spec update and owner approval first:** consensus, signing, wire format, storage format and economics.
+- **Git:** never push to `main`, force-push or rewrite history. Small pull requests; the owner merges.
+
+## Repository map
+
+| Path | Owns |
+| --- | --- |
+| `crates/crypto` | Suite labels, composite signatures, addresses, key derivation |
+| `crates/protocol` | Transaction, block, certificate and handoff formats; canonical encodings |
+| `crates/consensus` | Kestrel's Simplex patches: stake weighting, post-quantum vote scheme, local certificates |
+| `crates/execution` | Ledger, staking, fees, canonical state root over QMDB |
+| `crates/signer` | Signing rules on top of Commonware's vote journal; key rotation |
+| `crates/node` | Validator and public-node runtime, sync, setup wizard |
+| `crates/wallet` | Light-client verification, wallet keys, payment requests |
+| `crates/cli` | The `kestrel` binary and its output style |
+| `sim/` | The single deterministic simulation suite |
+| `fuzz/` | Fuzz targets for every wire format |
+
+Commonware is pinned at v2026.11.0 (`2a4fd93`). Every patch to it is listed in `docs/spec/consensus.md`.
+
+## Commands
+
+```bash
+cargo fmt --all
+cargo clippy -p <crate> --all-targets --locked -- -D warnings
+cargo nextest run -p <crate>                   # only the crates you changed
+cargo nextest run -p kestrel-sim               # also when consensus, signer, storage or execution changed
+```
+
+The full suite, fuzzing and long simulations run in CI. Do not rerun the full suite by hand.
+
+## Code rules
+
+- Files stay under about 500 lines.
+- No trait or abstraction until there are two real implementations.
+- Errors carry context.
+- No `unwrap`, `expect` or `panic!` on any path reachable from network or disk input.
+- No configuration option without a user who needs it.
+- Each crate's README lists what it owns, its public interface and its invariants, and changes together with the code.
+
+## Done means
+
+- The changed crates' tests pass and Clippy is clean.
+- The spec and the crate README match the code.
+- `docs/STATUS.md` is updated.
+- Nothing half-done is left uncommitted.
