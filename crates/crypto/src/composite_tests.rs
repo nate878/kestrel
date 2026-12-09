@@ -230,7 +230,7 @@ fn noncanonical_json() -> Value {
     let k = key(0x21);
     let (ctx, msg) = (vote_ctx(), b"kestrel noncanonical vector".to_vec());
     let mp = m_prime(LABEL, ctx.as_bytes(), &msg);
-    let ml_sig = k.mldsa_sign(&mp, false).unwrap();
+    let ml_sig = k.mldsa_sign(&mp, None::<&mut getrandom::SysRng>).unwrap();
     let pk = k.public_key();
     let ml_pk = &pk.as_bytes()[..MLDSA_PK_LEN];
     let a_bytes: [u8; 32] = pk.as_bytes()[MLDSA_PK_LEN..].try_into().unwrap();
