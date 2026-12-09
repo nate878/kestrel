@@ -1,4 +1,4 @@
-//! Arbitrary strings through the address decoder (crypto spec A3). Must never panic, and any
+//! Arbitrary strings through the address decoder (crypto spec A2). Must never panic, and any
 //! accepted string must be the canonical encoding of what it decodes to.
 #![no_main]
 
