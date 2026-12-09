@@ -163,10 +163,10 @@ The CLI is the product: calm defaults, full power behind flags, and verification
 **Addresses.** An address is `k1`, a type character (wallet now, contract later), then the Bech32m encoding of a 32-byte hash: SHA-256 over a `KESTREL-ADDR` tag, the type, the suite, the canonical ML-DSA-44 and Ed25519 public keys, and the fingerprint of the account's SLH-DSA recovery key (crypto spec, Addresses). Because the recovery fingerprint is part of the address, every account is covered from the moment it exists, even one that only ever receives. That is 61 characters, all lowercase, with a 6-character checksum guaranteed to catch up to four wrong characters. The security target is explicit: finding keys for one chosen address costs about 2^128 quantum queries, and attacking all accounts at once costs about 2^128/√T for T accounts, about 2^113 even at a billion accounts. Contract addresses, when contracts arrive, use their own type.
 
 ```
-k1qf7x 9ms2 lw4h 8c3r dy6v 0kt5 e2gz j9p4 nu8a 7xqw 3lcm 6d
+k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3
 ```
 
-The example is invented. The CLI always prints addresses in full, in groups of four; copying gives the address without spaces.
+The example is the first account of the crypto spec's test phrase (`vectors/addresses.json`). The CLI always prints addresses in full, in groups of four; copying gives the address without spaces.
 
 **Commands**
 
