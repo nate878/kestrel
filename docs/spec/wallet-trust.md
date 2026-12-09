@@ -42,7 +42,7 @@ All formats are fixed now, because validators write them into headers and storag
 | M4 | Trust updates and revocation (A3–A6) | Release-key tooling |
 | M4–M5 | Old receipt proofs through `history_root` (H1 kind 1); 7-day history and phrase restore (RT6); the receipt-sum warning over older history (H5) | 7-day retention and serving (RT1–RT5) |
 
-In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Included, unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
+In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Nonce advanced; payment unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
 
 ## Definitions
 
@@ -57,8 +57,10 @@ In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). 
 - **Finalization**: Commonware's `Proposal` ‖ certificate (CW `consensus/src/simplex/types.rs:1496-1501`, `1591-1596`), with Patch 2's certificate.
 - **Terminal header**: the header at height last(e) of epoch e. It commits the committee of e + 1.
 - **Anchor state**: the wallet's latest accepted header A, the committee K for epoch k that verifies the next header, and A's `origin`.
-- **Origin**: 0 if the anchor's trust starts at the pinned genesis or the binary's pinned checkpoint. Otherwise, the `seq` of the trust update that installed the checkpoint key that signed the checkpoint the anchor descends from.
-- **Usable anchor**: one that is not suspended (A4) and, from M3, is within the window (C3).
+- **Origin**: zero if the anchor's trust starts at the pinned genesis or the binary's pinned checkpoint. Otherwise, the SHA-256 fingerprint of the checkpoint key that signed the adopted checkpoint the anchor descends from.
+- **Usable anchor**: one that is not suspended (A4) and, from M3, is within the window (C3), judged with a fresh read of the local clock each time (E6).
+- **Recorded checkpoint**: the highest validly signed checkpoint that passed the conflict check. It is used only for conflict checks and the monotonic filter, never for output.
+- **Adopted checkpoint**: a checkpoint that became the anchor through E4 (C2 step 5).
 - **Release key R, backup key B, checkpoint key C**: the owner's three offline SLH-DSA keys.
 
 ## State and formats
@@ -186,7 +188,7 @@ A served receipt proof comes with an **anchor bundle** (`header_len u16 ‖ head
 
 57 bytes, followed by C's SLH-DSA signature under `ctx(checkpoint, chain_id)`: 7,913 bytes in total.
 
-### Trust update (decision 0017, which supersedes 0012)
+### Trust update (format from decision 0012; effects in decision 0020)
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -211,7 +213,7 @@ It is followed by an SLH-DSA signature under `ctx(trust-update, 0³²)`: at most
 
 - **Commonware `Metadata` partition `wallet-trust`.** It keeps two checksummed copies and writes the older one on each sync (CW `storage/src/metadata/mod.rs:23-30`). Keys:
   - 1, network state: `generation`, `seq`, `authority` (R or B), `checkpoint_key` and the `seq` that installed it, and the revoked key set. It survives chain resets;
-  - 2, chain state for the pinned `chain_id`: the anchor state (A's digest, K's digest, k, `origin`, suspended flag), the highest accepted checkpoint, and the latest verified balance per account (H5);
+  - 2, chain state for the pinned `chain_id`: the anchor state (A's digest, K's digest, k, `origin`, suspended flag), the recorded checkpoint, the adopted checkpoint (if any), and the latest verified balance per account (H5);
   - 3, the object index: the sorted list of (kind, digest, origin) of every committed object.
 - **Objects**: anchor bundles, committee records, checkpoints and saved proofs. Each is a file named by the lowercase hex SHA-256 of its bytes.
 
@@ -238,26 +240,30 @@ E3. **Committee handoff.** A genesis or terminal header H hands over to committe
 - Proved by: vectors `handoff-valid.json` and `handoff-reject-*.json`.
 
 E4. **The acceptance predicate.** Catch-up, the latest-header query and checkpoint adoption all go through this one rule. Given anchor state (A, K, k, origin), a candidate header H with evidence is accepted only if all of these hold:
+0. **Usability, rechecked now:** for finalization evidence, the current anchor is usable (E6). Checkpoint evidence exists for an unusable anchor (C4), but the checkpoint itself must be within the window: `now < checkpoint.timestamp_ms + Window` (C3).
 1. H passes E1.
 2. **Monotonic:** `H.height > A.height` and `H.timestamp_ms > A.timestamp_ms`. A candidate at `A.height` with a different digest raises the trust alarm (C5). One with the same digest is a no-op. A lower one is refused, and its node is treated as behind.
 3. **Evidence:**
    - a finalization passing E2 under K, which requires `H.epoch = k`;
-   - or a checkpoint, accepted only under C4, that names H, passes C2, and has a terminal H.
+   - or a checkpoint, accepted only under C4 and within the window (step 0), that names H, passes C2 steps 1–3, and has a terminal H.
 4. If H is genesis or terminal, its committee record passes E3.
 
 On acceptance, in one commit (W2):
 - A becomes H;
 - if H is terminal, K becomes R and k becomes `H.epoch + 1`;
-- `origin` is kept for finalization evidence, or set from the checkpoint (A4) for checkpoint evidence.
-- Proved by: T3, T4; `kestrel-wallet` tests `accept_rejects_lower_height`, `accept_same_height_other_digest_alarms`, `accept_requires_epoch_of_committee`.
+- `origin` is kept for finalization evidence, or set to the signing checkpoint key's fingerprint for checkpoint evidence.
+- Proved by: T3, T4, T12; `kestrel-wallet` tests `accept_rejects_lower_height`, `accept_same_height_other_digest_alarms`, `accept_requires_epoch_of_committee`, `stale_checkpoint_not_adopted_when_anchor_expired`.
 
 E5. **Catch-up** (M3). From a usable anchor:
 1. Fetch the latest finalized header and its finalization.
-2. While its epoch is greater than k, fetch the bundle for epoch k: the terminal header at last(k), its finalization, and the committee record of k + 1. Accept it with E4. One bundle per epoch; no block between terminal headers is fetched.
+2. While its epoch is greater than k, and the anchor is still usable (E4 step 0, rechecked before every bundle), fetch the bundle for epoch k: the terminal header at last(k), its finalization, and the committee record of k + 1. Accept it with E4. One bundle per epoch; no block between terminal headers is fetched.
 3. Accept the latest header with E4.
 
 A failure leaves the committed state at the last accepted step. At most 64 bundles per run (B2).
 - Proved by: `sim::wallet::catch_up_one_bundle_per_epoch` (asserts the request count), `kestrel-wallet` test `catch_up_crash_resumes_from_last_epoch`.
+
+E6. **Recheck before output.** Before every trust transition (E4) and before any verified current-state output (a balance, an absence, a freshness mark, or a ✓), the wallet reads the clock again and rechecks that the anchor it rests on is usable. If the anchor expired or was suspended during the command, the output is withheld and C4 or C6 applies. A command never shows verified output on usability it checked only at its start.
+- Proved by: T12; `kestrel-wallet` test `anchor_expires_mid_command`.
 
 ### Trust anchors (A)
 
@@ -280,18 +286,18 @@ A3. A trust update is valid only if all of these hold:
 - Proved by: vectors `wallet/vectors/trust-update-*.json` (each condition, plus B signing before R is revoked).
 
 A4. **Effects of an accepted update:**
-- **Action 1** sets `checkpoint_key` and records its installing `seq`.
-- **Action 2** (R revoked):
-  1. the authority becomes B, R joins the revoked set, and `checkpoint_key` is cleared until B sets one;
-  2. anchors with `origin = 0` stay usable. They rest on the binary, not on R;
-  3. every anchor with `1 ≤ origin < 2⁶³` rests on a checkpoint key that R installed, so it is **suspended**:
-     - the anchor state falls back to the highest held anchor with `origin = 0`, or to the binary's pins;
-     - suspended anchors are left out of E4's monotonic check and C2's conflict check, so a forged chain cannot block the real one;
-     - if the fallback anchor is not usable, the wallet gives no verified output until a checkpoint signed by a key B installed is adopted through E4;
-  4. saved proofs whose anchor was suspended keep their record and are shown "verified before release-key revocation; not rechecked".
+- **Action 1** sets `checkpoint_key`. If it replaces an existing key, the old key is revoked for this purpose: the old key joins the revoked set and its trust is suspended, as below.
+- **Action 2** (R revoked): the authority becomes B, R joins the revoked set, and `checkpoint_key` is cleared until B sets one. The cleared key's trust is suspended, as below.
+- **Suspension**, whenever a checkpoint key is replaced or cleared:
+  1. every anchor whose `origin` is the old key's fingerprint is **suspended**. Anchors with origin zero (rooted in the binary) are unaffected;
+  2. the anchor state falls back to the highest held anchor that is not suspended, or to the binary's pins;
+  3. suspended anchors are left out of E4's monotonic check and C2's conflict check, so a forged chain cannot block the real one;
+  4. if the fallback anchor is not usable, the wallet gives no verified output until a checkpoint signed by the current key is adopted through E4;
+  5. saved proofs whose anchor was suspended keep their record and are shown "verified before a trust-key change; not rechecked".
+- **Durability:** the commit is a revocation commit (W2), so both Metadata copies hold it.
 
-R signs its own revocation when it is created, and the owner stores it offline (decision 0017).
-- Proved by: `kestrel-wallet` tests `revocation_clears_checkpoint_key`, `revocation_suspends_r_rooted_anchor`, `revocation_keeps_binary_rooted_anchor`, `revoked_release_key_ignored`.
+R signs its own revocation when it is created, and the owner stores it offline (decision 0020, which supersedes 0017).
+- Proved by: `kestrel-wallet` tests `revocation_clears_checkpoint_key`, `revocation_suspends_anchors_of_cleared_key`, `replacing_checkpoint_key_suspends_its_anchors`, `binary_rooted_anchor_unaffected`, `revoked_release_key_ignored`.
 
 A5. **Binary precedence.** The network state survives chain resets (X1). On start, the binary's pins replace the stored network state only if both hold:
 - (`generation`, `pinned_seq`) is greater than the stored pair (compared lexicographically);
@@ -318,11 +324,16 @@ C1. Once C0 holds, the owner signs a checkpoint with C at least every 72 h. It n
 
 C2. **Handling a received checkpoint**, in this order:
 1. Verify the signature under the current `checkpoint_key`. A failure discards the checkpoint.
-2. **Conflict check:** compare it with the stored checkpoint and with any terminal anchor held for the same epoch, except suspended ones (A4). A different digest raises the trust alarm (C5), whatever the heights.
-3. **Monotonic filter:** an epoch at or below the stored checkpoint's is ignored.
-4. Store it as the highest checkpoint (W2).
-5. Adopt it as the anchor only under C4, through E4. Its header must hash to `block_digest` and match `epoch`, `height` and `timestamp_ms`.
-- Proved by: T4; vectors `wallet/vectors/checkpoint-*.json`.
+2. **Conflict check:** compare it with the recorded checkpoint, the adopted checkpoint and any terminal anchor held for the same epoch, except suspended ones (A4). A different digest raises the trust alarm (C5), whatever the heights.
+3. **Monotonic filter:** an epoch at or below the recorded checkpoint's is ignored.
+4. **Record** it as the recorded checkpoint (W2). Recording grants no trust.
+5. **Adopt** it only if all of these hold:
+   - C4 allows it: there is no usable anchor;
+   - it is within the window: `now < timestamp_ms + Window` (C3);
+   - E4 accepts its header, which must hash to `block_digest` and match `epoch`, `height` and `timestamp_ms`.
+
+   It then becomes the adopted checkpoint and the anchor.
+- Proved by: T4, T12; vectors `wallet/vectors/checkpoint-*.json`.
 
 C3. **Window.** An anchor with certified time T is usable only while `now < T + Window`, where Window = U − E − K − J = 168 h − 12 h − 2 h − 1 h = **153 h**:
 - U: unbonding (7 days);
@@ -333,7 +344,7 @@ C3. **Window.** An anchor with certified time T is usable only while `now < T + 
 The window is valid only under C0. The constants are testnet defaults (decision 0016, which supersedes 0013).
 - Proved by: `kestrel-wallet` tests `anchor_usable_until_window`, `anchor_refused_after_window`.
 
-C4. **Precedence.** A usable anchor is never overridden. A checkpoint is adopted only when there is no usable anchor: none yet, expired (C3), or suspended (A4). When catch-up data is unavailable, the wallet keeps its anchor and reports it, without jumping through a checkpoint: `Cannot catch up: no node served the handoff for epoch 41. Nothing shown as verified; try again later.`
+C4. **Precedence.** A usable anchor is never overridden. A checkpoint is adopted only when there is no usable anchor (none yet, expired under C3, or suspended under A4), and only if the checkpoint is itself within the window (C2 step 5). A checkpoint outside the window is recorded at most, never adopted, and C6 applies. When catch-up data is unavailable, the wallet keeps its anchor and reports it, without jumping through a checkpoint: `Cannot catch up: no node served the handoff for epoch 41. Nothing shown as verified; try again later.`
 - Proved by: `kestrel-wallet` tests `usable_anchor_never_overridden`, `missing_handoff_reported_not_jumped`.
 
 C5. **Trust alarm.** It is raised by a conflicting checkpoint (C2 step 2) or by a second digest at an anchor's height (E4 step 2). The wallet commits nothing new, and stops every verified command with `TRUST ALARM: the chain data for epoch 41 conflicts with what this wallet verified. Do not send. Report this to the Kestrel maintainers.`
@@ -371,10 +382,14 @@ H1. A receipt proof is valid only if all of these hold:
   - **kind 1:** an anchor A accepted by E4 covers it. `mmr_leaves = A.height`, `inactive_peaks = 0`, and `Proof::verify_element_inclusion(Standard<Sha256>(ForwardFold), loc = header.height, element = block digest, root = A.history_root)` holds (CW `storage/src/merkle/proof.rs:59-68`, `138-152`; leaf hashing CW `merkle/hasher.rs:44-47`). Built in M4–M5.
 - Proved by: vectors `wallet/vectors/receipt-proof-*.json`; T2, T8.
 
-H2. "Sent ✓" means a valid receipt for the wallet's own `tx_id` with `status = 0`. "Received ✓" means a valid receipt naming the account as `recipient`. Either is shown only after the saved proof and its anchor are committed (W2). A saved proof re-verifies with no network, from the binary's pins plus the committed objects.
-- Proved by: `kestrel-wallet` tests `verified_only_after_commit`, `saved_proof_reverifies_offline`.
+H2. "Sent ✓" and "Received ✓" have the same conditions on the receipt:
+- **Sent ✓:** a valid receipt (H1) for the wallet's own `tx_id`, with `status = 0` and `tx_type` = the type the wallet sent;
+- **Received ✓:** a valid receipt naming the account as `recipient`, with `status = 0` and `tx_type` = transfer (protocol spec).
 
-H3. A sender's nonce advancing past the payment's nonce in a verified state, without a valid receipt, is shown as `Included, unconfirmed: waiting for the receipt proof`. It is never shown as verified.
+A failed or non-transfer receipt is shown as what it is, never as a ✓ payment. Either is shown only after the saved proof and its anchor are committed (W2). A saved proof re-verifies with no network, from the binary's pins plus the committed objects.
+- Proved by: T8, T12; `kestrel-wallet` tests `verified_only_after_commit`, `saved_proof_reverifies_offline`, `failed_or_non_transfer_receipt_not_received`.
+
+H3. A sender's nonce advancing past the payment's nonce in a verified state, without a valid receipt, is shown as `Nonce advanced; payment unconfirmed`. It is never shown as verified.
 - Proved by: CLI snapshot test `nonce_only_is_unconfirmed`.
 
 H4. `kestrel history` lists each entry as verified only through H1, and only the receipts that nodes returned. Completeness is not proven.
@@ -427,7 +442,9 @@ W2. **Commit point.** Every change to trust state, anchors or saved proofs commi
 3. sync the Metadata.
 
 The Metadata sync is the single commit point. Nothing is shown as verified, and no later step starts, until it returns.
-- Proved by: T7.
+
+**Revocation commits.** A commit that adds or changes a revocation syncs the Metadata a second time, so both copies hold it. That covers R revoked, a checkpoint key replaced or cleared, or a change to the revoked set. Commonware writes each sync to the older copy (CW `storage/src/metadata/mod.rs:23-30`), so after one sync the other copy still lacks the revocation. If the newer copy were later damaged, recovery would load the older one and lose the revocation silently. This reuses the signer spec's K5 step 2. Both copies invalid fails closed (W3).
+- Proved by: T7, T12; `kestrel-wallet` test `revocation_survives_newer_copy_corruption`.
 
 W3. **Recovery on start:**
 - both Metadata copies invalid is corruption, and the wallet stops (CW `storage/src/metadata/storage.rs:104-112`);
@@ -503,9 +520,10 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 **Argument:**
 - **Authenticity:** every committee comes from the pinned genesis or an adopted checkpoint through E3, and every value is bound to a header accepted by E4 (S1, H1). Forging one needs a quorum of a bonded committee, or C at a moment when the wallet has no usable anchor.
 - **Long-range forks** (from M3): an anchor is used only within U − E − K − J of its certified time (C3). Under C0, any fork its committee signs in that time is slashable, and the slash lands before that stake is free. Each later committee is introduced by a bonded predecessor.
+- **Freshness of trust:** usability is rechecked against a fresh clock read before every transition and every verified output (E6), and a checkpoint is adopted only inside its own window (C2).
 - **Monotonicity:** E4 accepts only higher headers. A second digest at a known height alarms. Checkpoints are conflict-checked before lower ones are filtered out (C2). Every step commits durably before the next (W2).
-- **A compromised C:** it can mislead only a wallet with no usable anchor, and only until R replaces C (A3, A4). A conflict with a held anchor alarms (C5).
-- **A compromised R:** it can install an attacker's C (action 1), which misleads wallets with no usable anchor, and it can use up R's sequence range. It cannot sign B's range, and it cannot undo a revocation. Once the revocation reaches a wallet, every anchor resting on an R-installed C is suspended, and the wallet falls back to its last binary-rooted anchor (A4). Binary-rooted anchors are unaffected. A binary pinning the revoked R is refused (A5).
+- **A compromised C:** it can mislead only a wallet with no usable anchor, through a checkpoint inside the window, and only until C is replaced. Replacement suspends every anchor rooted in it (A4). A conflict with a held anchor alarms (C5).
+- **A compromised R:** it can install an attacker's C (action 1), which misleads wallets with no usable anchor, and it can use up R's sequence range. It cannot sign B's range, and it cannot undo a revocation. Once the revocation reaches a wallet, the checkpoint key is cleared, every anchor rooted in it is suspended, and the wallet falls back to its highest anchor that is not suspended (A4). Both Metadata copies hold the revocation (W2). Binary-rooted anchors are unaffected. A binary pinning the revoked R is refused (A5).
 - **History:** a saved proof binds a receipt to a header a verified committee finalized, through the BMT and MMR roots (H1, H2). IDs are message hashes, so malleable signature bytes cannot change a receipt. Omitted receipts show up through H5, but cannot be proven absent.
 - **Resources:** every input is bounded before allocation, and every command has byte, verification and time budgets (B1, B2).
 
@@ -546,6 +564,7 @@ S4 builds the formats on Commonware's deterministic runtime in `sim/`, with 7 an
 | T8 Recent payment in M2 | Send and receive under a fixed committee; a node that withholds the receipt; one that serves a receipt for another `tx_id`; the sender's nonce advanced by a different transaction with the same nonce, sent from another device | ✓ only with a valid kind-0 proof for the requested `tx_id`; withholding or another transaction gives H3's line, never ✓; a wrong receipt is rejected | H1–H3, P3, RT0 |
 | T9 Root equivalence | The same blocks executed (a) with permuted staging order, (b) with a restart mid-chain, (c) by a node synced from a snapshot, (d) with and without pruning, (e) replayed in full from genesis | Identical `state_root` at every height | S3 |
 | T10 Budgets and sum check | A node streaming endless bundles; oversized proofs; a node that stalls one request past 10 s; nodes whose responses together exceed 60 s, 4 MiB or the verification count; a node omitting one receipt | The stalled request is abandoned and the next node tried; each cumulative limit stops the command with B2's message; H5 warning | B1, B2, H5 |
+| T12 Round-2 regressions | (a) The anchor has expired and the only checkpoint served is itself outside the window. (b) The anchor expires mid-command, between catch-up bundles and between proof verification and output. (c) A receipt naming the account as recipient with `status ≠ 0`, and one with a non-transfer `tx_type`. (d) A revocation commit, then the newer Metadata copy is corrupted; then both copies | (a) recorded at most, not adopted, C6; (b) no verified output after expiry, C6; (c) no Received ✓; (d) the revocation survives; with both copies corrupt, the wallet stops | C2–C4, E4, E6, H2, W2, W3 |
 | T11 Window boundary | Anchors at T + 153 h − 1 s and T + 153 h, with certified time skewed by ±J and the wallet clock by ±K; the staking model cases named in C0 supply the liability side | Usable just inside the window and refused at it, with every skew; the margins cover the skews | C0, C3 |
 
 Fuzzing covers every decoder in B1. Vectors are published under `crates/wallet/vectors/`.
@@ -576,6 +595,7 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
 ## Changelog
 
 - 2026-12-08: first draft. Owner decisions: `history_root` (0011), trust updates with a pre-signed revocation (0012), staged build (0015). Also the trust window (0013) and state scheme 1 (0014).
+- 2026-12-08: revised after Codex round 2. A checkpoint must itself be within the window before adoption (C2, C4). Usability is rechecked before every transition and every verified output (E6). Received ✓ needs `status = 0` and a transfer (H2). Revocation commits sync the Metadata twice (W2). Replacing C suspends trust through the old C (A4). Recorded checkpoints are separate from adopted ones (C2). The H3 label is "Nonce advanced; payment unconfirmed". Origin is now a checkpoint-key fingerprint (decision 0020, which supersedes 0017). Test T12.
 - 2026-12-08: revised after Codex round 1 (`prompts/reviews/wallet-trust-spec-codex-findings.md`):
   - recent receipt proofs moved to M2, and nonce-only is "included, unconfirmed" (0018 supersedes 0015);
   - the window is conditional on the staking accountability invariant and the timestamp error J, so 153 h; checkpoints are gated on it; F2 added (0016 supersedes 0013);

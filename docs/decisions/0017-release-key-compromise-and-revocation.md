@@ -1,7 +1,7 @@
 # 0017: Release-key compromise model and what revocation undoes
 
 Date: 2026-12-08
-Status: accepted
+Status: superseded by 0020
 
 ## Context
 

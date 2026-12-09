@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Codex re-reviews the wallet-trust spec (`prompts/reviews/wallet-trust-spec-codex-rereview.md`), then the owner merges PR #7 (branch `spec/wallet-trust`). After that, spikes S1–S5.
+**Next step:** the owner merges PR #7 (wallet-trust spec, branch `spec/wallet-trust`; no further Codex round) and PR #8 (design merge policy). After that, spikes S1–S5.
 
 ## Done
 
@@ -85,11 +85,17 @@
     - tests T8–T11, checked against Codex's missing-tests list;
     - H5 may be dropped by the execution spec if it would need receipts for every reward or fee change;
     - the signer spec's payload is corrected to the 100-byte coding commitment.
+- 2026-12-08: Codex round 2 on the wallet-trust spec found four Highs; the owner's summary is saved as Round 2 in the findings file (verbatim text not available). All four fixed (decision 0020 supersedes 0017):
+  - a checkpoint is adopted only if it is itself within the window, and recorded checkpoints are kept separate from adopted ones;
+  - usability is rechecked before every trust transition and every verified output (E6);
+  - Received ✓ needs `status = 0` and a transfer;
+  - revocation commits sync the Metadata twice (the signer spec's K5 pattern).
+  Also, replacing the checkpoint key suspends its anchors, and H3 reads "Nonce advanced; payment unconfirmed". Regression test T12. Review closed by the owner: no round 3.
 - 2026-12-08: merge policy (branch `policy/design-owner-merge`): `docs/design/` joins the owner-merge list in `CLAUDE.md` and the kestrel-dev skill.
 
 ## Up next, in order
 
-1. Wallet-trust spec: Codex re-review (merge rule: only Blocker or High findings where the wallet could show false data as verified block), then owner merge. Owner merge of the design-merge-policy PR.
+1. Owner merges PR #7 (wallet-trust spec) and PR #8 (design merge policy).
 2. Spikes S1–S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings

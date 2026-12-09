@@ -73,3 +73,23 @@ Unverified: measured proof sizes, S4’s sub-1-MB target, Patch 2 implementation
 Merge recommendation: Hold PR #7 until the High findings are closed and the remaining format ambiguities are resolved. S4 can qualify the implementation and performance, but it cannot substitute for the missing trust-window argument.
 
 No repository changes were made. Attachments were absent, so I reviewed the matching repository revision instead. This was a static specification review, not an executed test or formal proof.
+
+## Round 2 (at `5922977`): four High findings
+
+Codex's verbatim round-2 text was not available to Claude; it was not in the owner's message or on the pull request. This is the owner's summary, saved on 2026-12-08. Paste the verbatim review here to complete the record. The owner closed review after this round: no round 3.
+
+### High
+
+1. **C2–C4.** A candidate checkpoint must itself satisfy C3, being within the window, before adoption.
+2. **E4–E5.** Recheck anchor usability before every trust transition and before any verified current-state output.
+3. **H2.** Received ✓ requires `status = 0` and the correct payment type, as Sent ✓ does.
+4. **W3 and A4.** Any trust-state commit that adds or changes a revocation syncs the Metadata store twice, so both copies hold it, as in the signer spec's K5. Both copies invalid fails closed.
+
+### Follow-ups
+
+- **A4.** Replacing C suspends trust established through the old C, as action 2 does.
+- **C2.** Separate recorded checkpoints from adopted ones.
+- **H3.** The label is "Nonce advanced; payment unconfirmed".
+- Add the four regression tests Codex listed. Codex's list was not available. T12 (a)–(d) adds one regression per High finding above; check it against the verbatim list.
+
+The owner's decisions are recorded in decision 0020.
