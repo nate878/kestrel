@@ -1,6 +1,4 @@
 # Fuzz targets for every Kestrel wire format, run nightly in CI with cargo-fuzz.
-# There are no targets yet: the first one arrives with kestrel-protocol's first
-# encoding (`cargo fuzz add <format>`), together with the dependencies it needs.
 [package]
 name = "kestrel-fuzz"
 version = "0.0.0"
@@ -10,6 +8,17 @@ publish = false
 
 [package.metadata]
 cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+kestrel-crypto = { path = "../crates/crypto" }
+
+[[bin]]
+name = "crypto_composite_verify"
+path = "fuzz_targets/crypto_composite_verify.rs"
+test = false
+doc = false
+bench = false
 
 # Standalone workspace: excluded from the main one.
 [workspace]

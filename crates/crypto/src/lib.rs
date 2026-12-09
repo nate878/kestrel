@@ -11,3 +11,10 @@ pub use error::Error;
 
 #[cfg(test)]
 mod testutil;
+
+#[cfg(test)]
+#[path = "differential_tests.rs"]
+mod differential;
+#[cfg(test)]
+#[path = "reference_tests.rs"]
+mod references;

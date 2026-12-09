@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** spike S2 (cryptography): the crypto spec (`docs/spec/crypto.md`, branch `spike/s2-crypto`) awaits Codex review and the owner; the S2 code is stacked on it.
+**Next step:** spike S2 (cryptography) met its pass bar. Its five stacked pull requests (spec, composite, IDs and SLH-DSA, key derivation, differential tests) await Codex review and the owner, along with the crypto spec's four open questions.
 
 ## Done
 
@@ -94,10 +94,17 @@
 - 2026-12-08: merge policy (branch `policy/design-owner-merge`): `docs/design/` joins the owner-merge list in `CLAUDE.md` and the kestrel-dev skill.
 - 2026-12-09: owner merged PR #7 (wallet-trust spec) and PR #8 (design merge policy).
 - 2026-12-09: crypto spec drafted for spike S2 (branch `spike/s2-crypto`): `docs/spec/crypto.md` and decision 0021 (deterministic signing for every role, the ID preimage, the ZIP-215 difference). Codex spec-mode prompt in `prompts/reviews/crypto-spec-codex.md`.
+- 2026-12-09: spike S2 built test-first in `kestrel-crypto` on stacked branches `spike/s2-composite`, `spike/s2-ids-slh`, `spike/s2-kdf` and `spike/s2-difftest`:
+  - the RFC 10073 composite with deterministic signing and canonical decoding (passes the RFC 10073 vector and the NIST ACVP ML-DSA-44 sigVer vectors; 21 non-canonical vectors, 12 of which ZIP-215 alone accepts);
+  - message-hash IDs; SLH-DSA-SHA2-128s (passes the ACVP keyGen and sigVer vectors); context separation across all seven roles;
+  - BIP-39 → PBKDF2 → HKDF derivation (passes the BIP-39 reference vectors);
+  - **pass bar met:** zero disagreements with libcrux and aws-lc-rs across 2,041,239 mutated composite, 1,029,999 ML-DSA-44 and 1,037,466 Ed25519 inputs (release build), and no mutated input accepted by any verifier. Every non-canonical vector is rejected. Two classified differences are pinned by vectors: Kestrel accepts small-order-component signatures that cofactorless verifiers reject (N5), and it rejects small-order keys under which the references accept forgeries;
+  - constant-time and zeroize checks recorded in the spec (Z1, Z2): the residual risk is compiler copies of secrets on the stack (open question 4);
+  - nightly CI runs the full differential counts and the new fuzz target `crypto_composite_verify`; PR CI runs 400 inputs per test.
 
 ## Up next, in order
 
-1. Spike S2: Codex review of the crypto spec, then the stacked code pull requests.
+1. Spike S2: Codex review (spec mode, then diff mode with `prompts/reviews/crypto-s2-code-codex.md`) and the owner's merge of the five stacked pull requests; owner answers to crypto spec open questions 1–4.
 2. Spikes S1, S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
@@ -108,7 +115,8 @@
 
 ## Reminders
 
-- In the first pull request that adds tests, remove `--no-tests=warn` from the nextest step in `.github/workflows/ci.yml`.
+- The Windows CI job now builds aws-lc-rs and libcrux (crypto dev-dependencies) for the first time; if it fails there, limit the differential tests to Linux.
+- cargo-vet: S2 added 135 exemptions. Importing audits from established sets (for example Mozilla, Google, Bytecode Alliance) would shrink them; owner decides.
 - Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.

@@ -385,3 +385,15 @@ fn regenerate_vectors() {
     );
     store("noncanonical-reject.json", &noncanonical_json());
 }
+
+#[test]
+fn acvp_mldsa44_sigver() {
+    let v = load("acvp-mldsa44-sigver.json");
+    for t in v["sigVer"].as_array().unwrap() {
+        let pk = decode_mldsa_pk(&unhex(field(t, "pk"))).unwrap();
+        let (msg, ctx) = (unhex(field(t, "message")), unhex(field(t, "context")));
+        let ok = decode_mldsa_sig(&unhex(field(t, "signature")))
+            .is_ok_and(|s| pk.verify_with_context(&msg, &ctx, &s));
+        assert_eq!(ok, t["testPassed"].as_bool().unwrap(), "tcId {}", t["tcId"]);
+    }
+}

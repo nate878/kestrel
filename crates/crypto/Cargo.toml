@@ -28,4 +28,11 @@ slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+aws-lc-rs = "=1.19.0"
+libcrux-ed25519 = "=0.0.11"
+libcrux-ml-dsa = "=0.0.12"
 serde_json = "1"
+
+# The AVX2 backend, so the differential tests run both libcrux ML-DSA code paths (spec D5).
+[target.'cfg(target_arch = "x86_64")'.dev-dependencies]
+libcrux-ml-dsa = { version = "=0.0.12", features = ["simd256"] }
