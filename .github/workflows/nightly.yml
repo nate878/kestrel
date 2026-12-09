@@ -10,10 +10,38 @@ permissions:
 
 jobs:
   fuzz:
-    # Placeholder: runs every cargo-fuzz target in fuzz/ once wire formats exist.
+    name: cargo-fuzz targets
     runs-on: ubuntu-latest
     steps:
-      - run: echo "No fuzz targets yet."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-fuzz
+      - name: Run every target for 10 minutes
+        working-directory: fuzz
+        run: |
+          for t in $(cargo +nightly fuzz list); do
+            cargo +nightly fuzz run "$t" -- -max_total_time=600
+          done
+
+  crypto-differential:
+    # Crypto spec D5: the S2 pass bar, against libcrux and aws-lc-rs, in a release build.
+    name: crypto differential tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: KESTREL_DIFF_ITERS=2000000 cargo nextest run -p kestrel-crypto --release --locked differential::d1_composite
+      - run: KESTREL_DIFF_ITERS=1000000 cargo nextest run -p kestrel-crypto --release --locked differential::d2_mldsa differential::d3_ed25519
 
   long-simulation:
     # Placeholder: runs the long kestrel-sim scenarios once the simulation suite exists.

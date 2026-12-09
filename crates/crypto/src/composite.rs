@@ -110,12 +110,7 @@ impl CompositePublicKey {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let bytes: [u8; PUBLIC_KEY_LEN] = exact(bytes, "composite public key")?;
         let mldsa = decode_mldsa_pk(&bytes[..MLDSA_PK_LEN])?;
-        let a = canonical_point(&bytes[MLDSA_PK_LEN..], "A")?;
-        if a.decompress().is_none_or(|p| p.is_small_order()) {
-            return Err(Error::SmallOrderKey);
-        }
-        let ed = ed25519_consensus::VerificationKey::try_from(a.to_bytes())
-            .map_err(|_| Error::NonCanonicalPoint("A"))?;
+        let ed = decode_ed25519_key(&bytes[MLDSA_PK_LEN..])?;
         Ok(Self { mldsa, ed, bytes })
     }
 
@@ -139,18 +134,13 @@ impl CompositePublicKey {
         }
         let sig: [u8; SIGNATURE_LEN] = exact(sig, "composite signature")?;
         let mldsa_sig = decode_mldsa_sig(&sig[..MLDSA_SIG_LEN])?;
-        canonical_point(&sig[MLDSA_SIG_LEN..MLDSA_SIG_LEN + 32], "R")?;
-        let s: [u8; 32] = exact(&sig[MLDSA_SIG_LEN + 32..], "Ed25519 S")?;
-        if Scalar::from_canonical_bytes(s).is_none() {
-            return Err(Error::ScalarNotReduced);
-        }
+        let ed_sig = decode_ed25519_sig(&sig[MLDSA_SIG_LEN..])?;
         let mp = m_prime(LABEL, ctx, msg);
         if !self.mldsa.verify_with_context(&mp, LABEL, &mldsa_sig) {
             return Err(Error::MlDsaRejected);
         }
-        let ed_sig: [u8; 64] = exact(&sig[MLDSA_SIG_LEN..], "Ed25519 signature")?;
         self.ed
-            .verify(&ed25519_consensus::Signature::from(ed_sig), &mp)
+            .verify(&ed_sig, &mp)
             .map_err(|_| Error::Ed25519Rejected)
     }
 }
@@ -210,6 +200,27 @@ pub(crate) fn decode_mldsa_sig(enc: &[u8]) -> Result<ml_dsa::Signature<MlDsa44>,
         return Err(Error::MlDsaSignatureEncoding);
     }
     Ok(sig)
+}
+
+/// N1: A must be canonical and not of small order.
+pub(crate) fn decode_ed25519_key(a: &[u8]) -> Result<ed25519_consensus::VerificationKey, Error> {
+    let a = canonical_point(a, "A")?;
+    if a.decompress().is_none_or(|p| p.is_small_order()) {
+        return Err(Error::SmallOrderKey);
+    }
+    ed25519_consensus::VerificationKey::try_from(a.to_bytes())
+        .map_err(|_| Error::NonCanonicalPoint("A"))
+}
+
+/// N2: R must be canonical and S < L. ZIP-215 verification follows in the caller.
+pub(crate) fn decode_ed25519_sig(sig: &[u8]) -> Result<ed25519_consensus::Signature, Error> {
+    let sig: [u8; 64] = exact(sig, "Ed25519 signature")?;
+    canonical_point(&sig[..32], "R")?;
+    let s: [u8; 32] = exact(&sig[32..], "Ed25519 S")?;
+    if Scalar::from_canonical_bytes(s).is_none() {
+        return Err(Error::ScalarNotReduced);
+    }
+    Ok(ed25519_consensus::Signature::from(sig))
 }
 
 /// N1, N2: the point must decompress, and re-compressing it must give back exactly the input.

@@ -13,7 +13,7 @@ Owns the algorithm suite labels, the composite signature format, addresses, key 
 - `kdf`: `Phrase` (`parse`, `from_entropy`, `as_str`, `seed`), `MasterSeed`, `Network::Testnet`, and one function per purpose: `account_spending_key`, `account_recovery_key`, `validator_authority_key`.
 - `Error`: names the failed check; `Error::kind()` is the stable name used in the vectors.
 
-Published vectors are in `vectors/` (spec V1).
+Published vectors are in `vectors/` (spec V1). The differential tests against libcrux and aws-lc-rs are `src/differential_tests.rs` (spec D1–D5); the nightly workflow runs the full pass bar.
 
 ## Invariants
 

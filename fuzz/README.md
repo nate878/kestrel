@@ -2,4 +2,8 @@
 
 cargo-fuzz targets for every Kestrel wire format, outside the main workspace. They need a nightly toolchain and run in the nightly CI workflow.
 
-There are no targets yet. The first arrives with the first encoding in `kestrel-protocol`: `cargo fuzz add <format>`.
+Targets:
+
+- `crypto_composite_verify`: arbitrary key, signature, context and message bytes through the composite decoders and `Verify` (crypto spec, Failure handling).
+
+Add one per wire format with `cargo fuzz add <format>`.

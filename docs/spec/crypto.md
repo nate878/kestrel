@@ -152,15 +152,15 @@ N3. **ML-DSA-44 public key.** `pkDecode` followed by `pkEncode` gives back exact
 - Proved by: unit test `mldsa_pk_reencodes`.
 
 N4. **ML-DSA-44 signature.** `sigDecode` (FIPS 204, Algorithm 27) must succeed, including `HintBitUnpack` (Algorithm 21: cut values non-decreasing and ≤ ω, indices strictly increasing within each row, unused index bytes zero) and ‖z‖∞ < γ1 − β. `sigEncode` then gives back exactly the input.
-- Proved by: vector `vectors/noncanonical-reject.json` (each hint violation, z at the bound); vector `vectors/acvp-mldsa44-sigver.json` (NIST ACVP).
+- Proved by: vector `vectors/noncanonical-reject.json` (each hint violation, z at the bound); vector `vectors/acvp-mldsa44-sigver.json` (NIST ACVP pure sigVer with context, through the same decode-and-verify path).
 
-N5. **ZIP-215 versus cofactorless verifiers.** With N1 and N2 in force, Kestrel's Ed25519 acceptance differs from a cofactorless RFC 8032 verifier only when [S]B − R − [k]A is a non-zero small-order point. That needs a torsion component in R or A, and only the holder of A's secret key can produce one, because k hashes R and A. Kestrel accepts these signatures. The composite still needs the ML-DSA half, which also needs the key holder, and every node runs the same verifier, so this is not a split. These inputs are published as vectors and are not mutations in D1–D3 (decision 0021).
-- Proved by: vector `vectors/ed25519-torsion.json` (Kestrel accepts; the test also records that aws-lc-rs and libcrux reject).
+N5. **ZIP-215 versus cofactorless verifiers.** Kestrel rejects more than aws-lc-rs and libcrux in one class: they do not reject small-order keys, so a forged signature under such a key (for example R = [s]B, S = s under the identity) passes them, while N1 rejects the key. Kestrel accepts more in one class too: with N1 and N2 in force, its Ed25519 acceptance differs from a cofactorless RFC 8032 verifier only when [S]B − R − [k]A is a non-zero small-order point. That needs a torsion component in R or A, and only the holder of A's secret key can produce one, because k hashes R and A. Kestrel accepts these signatures. The composite still needs the ML-DSA half, which also needs the key holder, and every node runs the same verifier, so this is not a split. These inputs are published as vectors and are not mutations in D1–D3 (decision 0021).
+- Proved by: vector `vectors/ed25519-torsion.json` (Kestrel accepts; aws-lc-rs and libcrux reject); test `noncanonical_rejected_by_references` (the references reject every encoding case in `noncanonical-reject.json`, and accept a forgery only under a small-order key).
 
 ### Message-hash IDs
 
 I1. A transaction or vote ID is `SHA-256("KESTREL-ID" ‖ ctx(role, chain_id) ‖ M)`, where M is the signed message. Signature bytes are never an input. The ctx is self-delimiting (a fixed layout with a length-prefixed role), so distinct (role, chain, version, M) give distinct preimages.
-- Proved by: unit test `id::ignores_signature` (two valid signatures over one message give one ID); vector `vectors/ids.json`.
+- Proved by: unit tests `id::ignores_signature` (two valid signatures over one message give one ID) and `binds_role_and_chain`; vector `vectors/ids.json`.
 
 ### SLH-DSA
 
@@ -173,10 +173,10 @@ H2. Verification accepts only a 32-byte public key and a 7,856-byte signature. S
 ### Key derivation
 
 K1. **Phrase.** A phrase is exactly 24 words from the BIP-39 English wordlist (256-bit entropy, 8-bit checksum). Words are separated by runs of ASCII whitespace, and leading or trailing whitespace is ignored. Any other input is rejected: a wrong checksum, another word count, an unknown or upper-case word, or a non-ASCII character. The canonical phrase joins the words with single spaces; since it is ASCII, NFKD leaves it unchanged.
-- Proved by: unit tests `phrase_rejects_*`; the 24-word BIP-39 reference vectors (Trezor `vectors.json`).
+- Proved by: unit tests `phrase_rejects_*` and `phrase_normalizes_ascii_whitespace`; vector `vectors/bip39-trezor.json` (the eight 24-word BIP-39 reference vectors).
 
 K2. **Seed.** seed = PBKDF2-HMAC-SHA512(password = canonical phrase, salt = "mnemonic", 2,048 iterations, 64 bytes). Kestrel uses no BIP-39 passphrase. A separate recovery phrase is a second phrase, not a passphrase.
-- Proved by: the BIP-39 reference vectors (computed with their passphrase "TREZOR" through the same function); a cross-check against the `bip39` crate's seed.
+- Proved by: `bip39_reference_vectors` (computed with their passphrase "TREZOR" through the same function); `seed_matches_bip39_crate`.
 
 K3. **Keys.** PRK = HKDF-Extract-SHA256(salt = "KESTREL-KDF", IKM = seed). Each key = HKDF-Expand-SHA256(PRK, info, output length), with info and the output as in the key-derivation table.
 - Proved by: vector `vectors/kdf.json` (restore vectors for an account phrase and an authority phrase: phrase → seed → each purpose's public key, for indices 0 and 1).
@@ -202,13 +202,13 @@ D3. **Ed25519 alone.** Kestrel's Ed25519 path (N1, N2, ZIP-215) is compared with
 
 D4. **Mutations.** Flips of one to three bits; byte overwrites; truncation and extension; S + L; non-canonical R; hint rewrites (unsorted indices, a decreasing cut, a cut above ω, non-zero padding); z coefficients at ±(γ1 − β); half-splicing between two signatures; another message, context or key.
 
-D5. **Pass bar.** Zero disagreements, meaning every verdict equals every reference's verdict, across at least 2,000,000 mutated composite signatures (D1) and 1,000,000 each for D2 and D3, in a release build. A pull-request CI run uses a smaller count. Every non-canonical case in `vectors/noncanonical-reject.json` is rejected.
-- Proved by: `tests/differential.rs`, iteration count from `KESTREL_DIFF_ITERS`; the run's results table in the pull request.
+D5. **Pass bar.** Zero disagreements, meaning every verdict equals every reference's verdict, across at least 2,000,000 mutated composite signatures (D1) and 1,000,000 each for D2 and D3, in a release build. A mutation that leaves its input unchanged is not counted, and no mutated input may be accepted by every verifier (that would be a second valid encoding). Every non-canonical case in `vectors/noncanonical-reject.json` is rejected.
+- Proved by: `src/differential_tests.rs` (`d1_composite`, `d2_mldsa`, `d3_ed25519`), with the count from `KESTREL_DIFF_ITERS`: 400 by default on every pull request, and the full counts in the nightly workflow.
 
 ### Vectors
 
-V1. Vectors live in `crates/crypto/vectors/` as JSON with hex fields. Each file names its source. External vectors are copied from a pinned commit: RFC 10073 from `lamps-wg/draft-composite-sigs` at `f0627ab`, and NIST ACVP from `usnistgov/ACVP-Server` at `c719d09`. Kestrel's own vectors are generated once by an ignored test and checked on every run. A vector never changes without a spec change.
-- Proved by: `tests/vectors.rs`.
+V1. Vectors live in `crates/crypto/vectors/` as JSON with hex fields. Each file names its source. External vectors are copied from a pinned commit: RFC 10073 from `lamps-wg/draft-composite-sigs` at `f0627ab`, and NIST ACVP from `usnistgov/ACVP-Server` at `c719d09`. The BIP-39 reference vectors come from `trezor/python-mnemonic` at `b57a5ad`. Kestrel's own vectors are generated once by the ignored `regenerate_vectors` tests and compared with the code on every run (the SLH-DSA signatures only in release builds, where signing is fast). A vector never changes without a spec change.
+- Proved by: the tests next to each module that load the vectors.
 
 ## Failure handling
 
@@ -232,12 +232,12 @@ V1. Vectors live in `crates/crypto/vectors/` as JSON with hex fields. Each file 
 | C1, C2 | `context::layout_matches_spec`, `context_separation`, `vectors/context-separation.json` |
 | M1–M3 | `composite::m_prime_matches_rfc_sample`, `vectors/rfc10073-mldsa44-ed25519.json`, `vectors/composite-deterministic.json`, D1 |
 | N1–N4 | `vectors/noncanonical-reject.json`, `mldsa_pk_reencodes`, `vectors/acvp-mldsa44-sigver.json` |
-| N5 | `vectors/ed25519-torsion.json` |
-| I1 | `id::ignores_signature`, `vectors/ids.json` |
-| H1, H2 | `vectors/acvp-slhdsa-sha2-128s.json`, `slh_mutations_rejected`, `vectors/context-separation.json` |
-| K1–K3 | `phrase_rejects_*`, BIP-39 reference vectors, `bip39` cross-check, `vectors/kdf.json` |
+| N5 | `vectors/ed25519-torsion.json`, `noncanonical_rejected_by_references` |
+| I1 | `id::ignores_signature`, `binds_role_and_chain`, `vectors/ids.json` |
+| H1, H2 | `vectors/acvp-slhdsa-sha2-128s.json`, `slh_mutations_rejected`, `slh_signing_is_deterministic`, `vectors/context-separation.json` |
+| K1–K3 | `phrase_rejects_*`, `vectors/bip39-trezor.json`, `seed_matches_bip39_crate`, `info_layout`, `spending_key_is_hkdf_output`, `vectors/kdf.json` |
 | Z1, Z2 | `debug_is_redacted`; `zeroize-audit` and `constant-time-analysis` runs |
-| D1–D5 | `tests/differential.rs`, fuzz target `crypto_composite_verify` |
+| D1–D5 | `src/differential_tests.rs`, fuzz target `crypto_composite_verify` |
 
 ## Open questions
 
@@ -248,3 +248,4 @@ V1. Vectors live in `crates/crypto/vectors/` as JSON with hex fields. Each file 
 ## Changelog
 
 - 2026-12-09: first draft for spike S2, from the requirements in the signer, consensus and wallet-trust specs and decisions 0003 and 0009.
+- 2026-12-09: aligned with the S2 code: test locations, the ACVP and BIP-39 sources, and N5 extended after the references were found to accept forgeries under small-order keys.
