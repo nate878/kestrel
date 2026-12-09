@@ -15,7 +15,7 @@ Kestrel 3 trades raw throughput for three things no chain offers together: post-
 | Throughput limit | About 300 payments/s at launch on a 50 Mbps home upload; about 1,000/s after the planned batch-spreading upgrade |
 | Validators | 4, 7, 10 or 13 at launch (counts of the form 3f+1); cap raisable toward 100 |
 | Validator hardware | Home PC: 4+ cores, 8 GB RAM, 150 GB free SSD, 50 Mbps upload (see Performance and hardware requirements) |
-| Platforms | Linux and Windows (native), CLI wallet and validator |
+| Platforms | Validator: Linux, and Windows through WSL2 on the testnet. CLI wallet: Linux, and native Windows if it needs no Commonware storage |
 | User and vote signatures | ML-DSA-44 + Ed25519, both required (hybrid) |
 | Recovery keys | SLH-DSA-SHA2-128s, from the same phrase by default (optional separate phrase) |
 | Validator links | Commonware handshake extended with X25519 + ML-KEM-768 |
@@ -70,7 +70,7 @@ These are settled; the reviewer should challenge them only with evidence that on
 | Privacy | Deferred; operation types reserved | No production post-quantum privacy exists; classical schemes would break under quantum attack |
 | Public nodes | Separate from validators; the owner runs 1–2, anyone can add one | Keeps validator IPs private; the wallet verifies, so a node can only go offline, not lie |
 | Code | Public from day one, MIT/Apache | Lets anyone check it |
-| Platforms | Linux and Windows, native | The owner's and friends' machines |
+| Platforms | Linux; Windows validators run under WSL2 on the testnet, and native Windows waits for upstream Commonware storage support; the CLI wallet stays native on Windows if it does not need Commonware's storage backend | The owner's and friends' machines; Commonware's tokio storage backend is Unix-only (decision 0008) |
 | KSTL | Handed out at genesis, earned by staking, possibly traded later | Supply and reward rate are open (see open questions) |
 | Launch validators | Home-friendly floor (50 Mbps upload); limits raised by vote if validators move to fiber or servers | Friends can validate from home; a $9 VPS or fiber would allow about 10× more without code changes |
 | Testing | Lean: thorough on safety-critical code, one simulation suite, little elsewhere | Earlier versions drowned in tests nobody could follow |
@@ -116,7 +116,7 @@ Kestrel runs Commonware Simplex (pinned at release v2026.11.0, commit `2a4fd93`)
 
 **Patch 3 — local certificates.** Routine certificate broadcasts are suppressed: each validator assembles certificates from votes it has verified. Two paths keep their certificates because a lagging validator may not know what to ask for: the nullify retry still carries its best entry certificate, and validators exchange their certified tips whenever they join or reconnect. Missing certificates are fetched through Commonware's resolver, and boundary evidence (each epoch's last certificate) is kept. At 20 validators a certificate is about 35 KB, and broadcasting two per block would use about 42 Mbps of a 50 Mbps upload.
 
-**Later — batch spreading (Patch 4).** When real traffic regularly passes about 150 payments/s, or before a wider public push, an upgrade replaces erasure-coded block spreading with Aptos-style batches: each validator sends its own payments once to everyone, and proposals list batch IDs. That roughly triples throughput on the same home links, to about 1,000/s. The reviewed design is ready: batches written to disk before voting, every vote gated on local execution, deterministic admission limits, batch IDs that bind epoch, author, sequence, count and both indexed roots, and a bounded inline fallback. It gets its own spec and milestone; the proposal format carries a version number, so the switch is an upgrade, not a redesign.
+**Later — batch spreading.** When real traffic regularly passes about 150 payments/s, or before a wider public push, an upgrade replaces erasure-coded block spreading with Aptos-style batches: each validator sends its own payments once to everyone, and proposals list batch IDs. That roughly triples throughput on the same home links, to about 1,000/s. The reviewed design is ready: batches written to disk before voting, every vote gated on local execution, deterministic admission limits, batch IDs that bind epoch, author, sequence, count and both indexed roots, and a bounded inline fallback. It gets its own spec and milestone; the proposal format carries a version number, so the switch is an upgrade, not a redesign.
 
 **Execution and payment flow.** A validator finalizes a block only after it holds the complete block, has executed and validated it, and has stored it durably; nothing is built on or finalized before certification. The header commits the post-state root and the receipts root, so payment finality equals block finality. Wallets send payments to a public node, which forwards them to the next two leaders and re-forwards them to later leaders every \~2 s until each is included or expires, so no single leader can censor it. There is no mempool gossip.
 
@@ -142,7 +142,7 @@ Every key and signature carries an algorithm label, and the chain keeps a list o
 | Validator links | X25519 + ML-KEM-768 inside Commonware's handshake | RustCrypto `ml-kem` 0.3.x |
 | Hashing, addresses, roots | SHA-256 | RustCrypto `sha2` |
 
-**Hybrid signature format.** Kestrel uses RFC 10073's standard MLDSA44-Ed25519-SHA512 composite exactly, rather than a custom variant: a fixed prefix, the suite label, a one-byte context length, the context, then a SHA-512 prehash of the message. The context encodes chain ID, protocol version and role (`tx`, `vote`, `proposal`, `handshake`) unambiguously. Both halves sign the same bytes, the label is also passed to ML-DSA, and both must verify. Weak and small-order Ed25519 keys are rejected at registration, and acceptance test vectors, including ZIP-215 edge cases, are published.
+**Hybrid signature format.** Kestrel uses RFC 10073's standard MLDSA44-Ed25519-SHA512 composite exactly, rather than a custom variant: a fixed prefix, the suite label, a one-byte context length, the context, then a SHA-512 prehash of the message. The context encodes chain ID, protocol version and role (`tx`, `vote`, `handshake`) unambiguously. There is no separate proposer signature: a leader commits to its proposal only through its durable notarize vote (decision 0002). Both halves sign the same bytes, the label is also passed to ML-DSA, and both must verify. Weak and small-order Ed25519 keys are rejected at registration, and acceptance test vectors, including ZIP-215 edge cases, are published.
 
 **Identity never depends on signature bytes.** Transaction IDs, vote de-duplication and block transaction roots hash the signed message, not the signature. ML-DSA encodings have had second valid forms, and once Ed25519 falls to a quantum computer the hybrid becomes malleable.
 
@@ -238,7 +238,7 @@ Anyone holding 1 KSTL can delegate; 1,000 KSTL of self-stake runs a validator. R
 | Unbonding | 7 days |
 | Voting-power cap | Weights are frozen per epoch, with defined rounding and ties; the top f validators together must hold less than one-third (with n ≥ 3f+1), so any f seats can fail safely; the set is checked with integers (3 × the top f's weight < W), rounding and tie rules ship with test vectors, and if too few seats qualify the previous set stays; excess stake earns rewards but no extra voting power (Sui style) |
 | Commission | 0–25%; a raise is at most +2 points, takes effect 7 days after announcement, at most one raise per 7 days; cuts are immediate |
-| Double vote or double proposal | About 1% slashed at once and removal at the next epoch boundary; a correlation penalty (3× the share of stake slashed within 7 days) arrives with mainnet; delegators share it; slashable conflicts are specified exactly, penalties use stake at the time of the offense, total penalties cap at 100%, and stake stays slashable through unbonding and redelegation until evidence windows close |
+| Double vote (a leader's conflicting proposals count as conflicting notarize votes) | About 1% slashed at once and removal at the next epoch boundary; a correlation penalty (3× the share of stake slashed within 7 days) arrives with mainnet; delegators share it; slashable conflicts are specified exactly, penalties use stake at the time of the offense, total penalties cap at 100%, and stake stays slashable through unbonding and redelegation until evidence windows close |
 | Downtime | Lost rewards; long absence loses the seat at the epoch boundary; no slashing |
 | Fees | A fixed fee per byte on the testnet, burned; transactions already carry a maximum fee, so an EIP-1559-style adjusting base fee can switch on by upgrade. A tip goes to the leader. A fixed per-signature verification charge is a separate fee component, so large proofs can be priced later |
 | Account creation | One-time burned fee, about 10× a normal fee |
@@ -253,11 +253,11 @@ Anyone holding 1 KSTL can delegate; 1,000 KSTL of self-stake runs a validator. R
 
 A validator is one home PC running `kestrel validator setup`; the wizard does the networking, keys and sync, and refuses the setups that cause double-signing elsewhere.
 
-**Hardware.** A home PC with 4+ cores, 8 GB RAM, 150 GB free on an SSD and a 50 Mbps upload, on Linux or native Windows; the full table is under Performance and hardware requirements. At friend-scale traffic the real load is far lower; the launch limits are sized so that full load still fits.
+**Hardware.** A home PC with 4+ cores, 8 GB RAM, 150 GB free on an SSD and a 50 Mbps upload, on Linux or on Windows through WSL2; the full table is under Performance and hardware requirements. At friend-scale traffic the real load is far lower; the launch limits are sized so that full load still fits.
 
 **What `kestrel validator setup` does**
 
-1. Checks the machine: disk flush latency and whether the drive honours flushes, upload speed, clock sync (within 500 ms), on Windows the sleep, automatic-restart and Defender settings for the data folder, and whether other validators can reach it (about 30% of home connections need a forwarded port or a relay, per the largest NAT-traversal study).
+1. Checks the machine: disk flush latency and whether the drive honours flushes, upload speed, clock sync (within 500 ms), on Windows that the data folder is inside the WSL2 Linux filesystem (not under `/mnt/c`) and the host's sleep and automatic-restart settings, and whether other validators can reach it (about 30% of home connections need a forwarded port or a relay, per the largest NAT-traversal study).
 2. Creates three keys with separate roles: a hot consensus key held by the signer, a hot fee key with a small balance, and a cold authority key from a separate mnemonic that never touches the validator PC.
 3. Syncs from a verified snapshot: the state root is checked against a finality certificate reached through the handoff chain from the checkpoint pinned in the release.
 4. Registers the validator and its stake, then shows a one-screen status.
@@ -272,7 +272,7 @@ A validator is one home PC running `kestrel validator setup`; the wizard does th
 
 **Releases and upgrades.** Releases are reproducible `--locked` builds, confirmed by an independent second rebuild and signed with an offline release key that has a backup key and a published revocation procedure. On the testnet, operators install signed releases by hand after `kestrel` checks the signature and the hash approved on-chain; automatic installation comes later. Upgrade approval, the release version and the activation height are all recorded in finalized state, and an upgrade is tested for compatibility and migration before activation. Feature switches that affect consensus or execution are set only by finalized state, never locally, so every validator runs the same rules at the same height.
 
-**Coordinated restart.** The chain halts whenever the available signing weight falls below the quorum, for example when retired keys cannot be replaced because the epoch handoff itself needs a quorum. A signature cannot prove which block was the last one finalized or that the old committee has stopped signing, so recovery does not pretend to continue the same chain. Following Cosmos's genesis-export upgrades, operators report the highest finality certificate each holds, the owner exports the state at the highest one into a new genesis with a fresh chain ID and the replacement validator keys, and publishes it as a signed release. Balances, stake and accounts carry over; a block finalized after the export point but known to no reporting operator would be lost, which is the documented cost. The fresh chain ID keeps any old-key signature from ever counting on the new chain. Wallets move over through the release-key-signed genesis and warn if they hold a later finality certificate than the export point. Same-chain recovery waits for its own formal spec. The drill runs on real home PCs before the public testnet.
+**Coordinated restart (specified in M4; until then a halted testnet is reset with a fresh genesis and fresh keys).** The chain halts whenever the available signing weight falls below the quorum, for example when retired keys cannot be replaced because the epoch handoff itself needs a quorum. A signature cannot prove which block was the last one finalized or that the old committee has stopped signing, so recovery does not pretend to continue the same chain. Following Cosmos's genesis-export upgrades, operators report the highest finality certificate each holds, the owner exports the state at the highest one into a new genesis with a fresh chain ID and the replacement validator keys, and publishes it as a signed release. Balances, stake and accounts carry over; a block finalized after the export point but known to no reporting operator would be lost, which is the documented cost. The fresh chain ID keeps any old-key signature from ever counting on the new chain. Wallets move over through the release-key-signed genesis and warn if they hold a later finality certificate than the export point. Same-chain recovery waits for its own formal spec. The drill runs on real home PCs before the public testnet.
 
 ## Storage
 
@@ -298,9 +298,9 @@ A validator keeps current state, an hour of signed blocks, a week of payments wi
 
 - Every stored record carries a checksum; corruption stops the node and is never treated as missing data.
 - A block, its state changes and its receipts commit atomically, and a certified block reaches the write-ahead log before state is published or the next height starts.
-- The signer journal is flushed before any vote or proposal signature is released.
+- The signer journal is flushed before any vote signature is released.
 - When the disk is nearly full, the node stops cleanly before anything is half-written.
-- On restart, the node re-verifies its last committed block against its certificate, fetches what it missed from peers and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and Windows.
+- On restart, the node re-verifies its last committed block against its certificate, fetches what it missed from peers and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and on Windows under WSL2.
 
 ## Performance and hardware requirements
 
@@ -340,7 +340,7 @@ The block byte limit is set so a full coded block leaves a 50 Mbps leader in abo
 | Upload | 50 Mbps | 100 Mbps or more (fiber) |
 | Download | 100 Mbps | 300 Mbps or more |
 | Monthly data | Under 1 TB at friend-scale traffic; about 7 TB each way at sustained full load | Unmetered |
-| Operating system | Linux (Ubuntu 24.04 LTS) or Windows 11 | Same |
+| Operating system | Linux (Ubuntu 24.04 LTS), or Windows 11 with WSL2 (Ubuntu 24.04) | Same |
 | Router | A forwarded port (the setup wizard checks); an optional relay comes later | A forwarded port |
 | Power | None | A UPS is optional; an outage costs only rewards |
 
@@ -362,7 +362,7 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 
 **Invariants (never weakened)**
 
-1. The signer journal is flushed before any vote or proposal signature is released; signing floors only move forward.
+1. The signer journal is flushed before any vote signature is released; signing floors only move forward.
 2. A validator finalizes only a complete block it has executed, validated and stored durably; notarize votes follow Commonware's coded verification, and cached or partial data never substitutes for execution.
 3. A certified block reaches the write-ahead log before state publication, receipts or the next height.
 4. Every quorum is more than two-thirds of stake; every threshold in the stake-weighting spec has a written safety argument.
@@ -389,7 +389,9 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 | A panic in new code halts the chain | Execution rejects bad input deterministically; feature gates; drilled halt-and-restart path |
 | After batch spreading arrives: a validator floods or poisons batches | Per-block byte quota per validator; deterministic admission limits identical on every validator; every included payment pays fees |
 
-**O1 (cloned or rolled-back signing state can double-sign)** stays open until the signer spec and S5 show the rules above hold: Commonware's durable vote journal, one machine per key, retirement of any restored or copied key, rotation through the authority key, and coordinated restart when too little signing weight remains. A silent whole-disk rollback on a drive that lies about flushes is a documented residual risk, as on every proof-of-stake chain. Tests cover restore from backup, two machines holding one key, a whole-committee power loss and simultaneous restart, and filesystem rollback, on Linux and Windows. An independent specialist reviews the signer, the consensus patches and the handshake before the public testnet.
+**O1 (cloned or rolled-back signing state can double-sign)** stays open until the signer spec and S5 show the rules above hold: Commonware's durable vote journal, one machine per key, retirement of any restored or copied key, rotation through the authority key, and, from M4, coordinated restart when too little signing weight remains. A silent whole-disk rollback on a drive that lies about flushes is a documented residual risk, as on every proof-of-stake chain. Tests cover restore from backup, two machines holding one key, a whole-committee power loss and simultaneous restart, and filesystem rollback, on Linux and on Windows under WSL2. An independent specialist reviews the signer, the consensus patches and the handshake before the public testnet.
+
+**Open finding F1 (journal damage inside one section).** Commonware's journal detects a checksum failure in already-flushed signer journal data but cannot tell it from a crash's torn write, so it truncates the section instead of stopping. This is an explicit, time-boxed exception to invariant 7 (corruption stops the node). It must be closed by an upstream Commonware fix or Kestrel's own before M5 (decision 0004).
 
 **Trust anchors.** Beyond the validators' stake, users trust exactly three owner-held keys: the release key (software and restart genesis), its backup key, and the checkpoint key (fresh checkpoints for long-offline wallets). They are hash-based, kept offline, signed under separate contexts and revocable by the release key. A wallet that stays online and follows epoch handoffs needs none of them after installation.
 
@@ -403,7 +405,7 @@ A fresh public Rust workspace that writes only what no proven crate provides; th
 | `kestrel-protocol` | Transaction, block header, certificate and handoff formats; canonical encodings | Commonware codec |
 | `kestrel-consensus` | The Simplex patches and their specs; batch spreading later | Commonware Simplex, marshal, resolver, broadcast |
 | `kestrel-execution` | Ledger, staking, fees, canonical state root | Commonware QMDB |
-| `kestrel-signer` | Signer journal and its integrity checks, cross-view exclusions, key rotation, coordinated-restart support | Commonware storage primitives |
+| `kestrel-signer` | Signer journal and its integrity checks, cross-view exclusions, key rotation; coordinated-restart support in M4 | Commonware storage primitives |
 | `kestrel-node` | Validator and public-node runtime, sync, setup wizard | Commonware runtime, p2p (handshake extended), deterministic simulation |
 | `kestrel-wallet` | Light-client verification, wallet keys, payment requests | `kestrel-protocol`, `kestrel-crypto` |
 | `kestrel-cli` | The `kestrel` binary and its output style | `clap` |
@@ -416,11 +418,11 @@ Two specs come first, because each changes what gets signed or stored: signer re
 
 | Spike | What it builds and tests | Pass bar |
 | --- | --- | --- |
-| S1 Consensus on home links | Stake-weighting spec with a small Quint model and twins tests; the post-quantum vote scheme; local certificates. 7 and 13 validators on real home PCs (Linux and Windows) across North America and Europe, with 5% packet loss, 100–200 ms jitter, kill -9 mid-block, exactly one-third of stake cut off and reconnected, skewed stake weights, epoch-boundary pruning, wallet restore, signer rollback, a flooded leader, and consensus votes prioritized over block traffic on a saturated home link | No safety violation in any run; p50 block finality at most 0.35 s and p99 at most 1 s in healthy runs, and wallet-observed payment p50 at most 0.5 s, with p95 and p99 reported; sustained upload at most 25 Mbps at 300 payments/s; the chain resumes after every fault |
+| S1 Consensus on home links | Stake-weighting spec with a small Quint model and twins tests; the post-quantum vote scheme; local certificates. 7 and 13 validators on real home PCs (Linux, and Windows under WSL2) across North America and Europe, with 5% packet loss, 100–200 ms jitter, kill -9 mid-block, exactly one-third of stake cut off and reconnected, skewed stake weights, epoch-boundary pruning, wallet restore, signer rollback, a flooded leader, and consensus votes prioritized over block traffic on a saturated home link | No safety violation in any run; p50 block finality at most 0.35 s and p99 at most 1 s in healthy runs, and wallet-observed payment p50 at most 0.5 s, with p95 and p99 reported; sustained upload at most 25 Mbps at 300 payments/s; the chain resumes after every fault |
 | S2 Cryptography | Hybrid format and published test vectors, message-hash IDs, key derivation, canonical encodings, differential tests against aws-lc-rs and libcrux | Zero disagreements across millions of mutated signatures; every non-canonical encoding rejected |
 | S3 Handshake | Commonware's handshake with X25519 + ML-KEM-768 and an ML-DSA-44 + Ed25519 identity | Transcript-binding and downgrade tests pass; switch to Commonware's version if it merges first |
 | S4 Storage and wallet proofs | Canonical state root over QMDB; absence and historical-root proofs; handoff-chain verification from a pinned checkpoint | From a checkpoint up to 6 days old, the wallet proves a balance using under 1 MB and verifies a 6-day-old receipt after one-hour signature pruning |
-| S5 Validator setup | Flush-latency and lying-drive tests, NAT detection, Commonware's vote journal, the one-machine-per-key check and the coordinated-restart drill on Linux and Windows | A crash injected at every flush point never produces a double vote; a whole-committee power loss, simultaneous restart, Windows sleep and wake, and filesystem rollback all end in a safe restart or a safe halt |
+| S5 Validator setup | Flush-latency and lying-drive tests, NAT detection, Commonware's vote journal, the one-machine-per-key check on Linux and on Windows under WSL2 | A crash injected at every flush point never produces a double vote; a whole-committee power loss, simultaneous restart, Windows host sleep and wake under WSL2, and filesystem rollback all end in a safe restart or a safe halt |
 
 **Milestones** (each starts only with the owner's approval; safety-critical changes get an independent review)
 
@@ -516,7 +518,7 @@ The biggest risk is the Commonware patches, because they touch consensus; everyt
 | Local certificate assembly misses a path and stalls liveness | Medium | Liveness | S1 fault runs; resolver fetch on every missing certificate |
 | Home links miss the latency or upload targets | Medium | Experience | S1 measures first; lower the block limit or slow the block time |
 | A young ML-DSA crate has another verifier bug | Medium | Chain split | One pinned verifier; differential tests; fast patch release |
-| Windows flush behaviour weakens the signer journal | Medium | Double-sign | S5 tests; the setup wizard refuses drives that fail the flush test |
+| WSL2's virtual disk weakens flushes on Windows hosts | Medium | Double-sign | S5 tests; the setup wizard refuses drives that fail the flush test |
 | Few validators, concentrated stake | High early | Liveness, collusion | Voting-power cap; diversity published; the owner seeds independent operators |
 | Commonware upstream diverges from the fork | Medium | Maintenance | Small documented patches; offer them upstream; rebase per release |
 | QMDB format changes again | Low | Rebuild | Canonical state root independent of the database layout |

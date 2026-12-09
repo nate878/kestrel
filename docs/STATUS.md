@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Spec: signer. Run `prompts/02-spec-signer.md` in Claude Code.
+**Next step:** owner checks and merges PR #4 (signer spec; Codex round 3 passed under the merge rule, no further round). After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
@@ -10,16 +10,75 @@
 - 2026-12-08: repository setup (branch `setup/workspace`): the Cargo workspace with nine empty crates, Rust 1.100.1 and edition 2024, cargo-fuzz layout, cargo-deny, cargo-audit and cargo-vet, CI on Linux and Windows, a nightly placeholder, MIT OR Apache-2.0. Commonware v2026.11.0 (`2a4fd93`) recorded in `docs/spec/consensus.md`; crates get it when they first use it. A transport hard rule was added to `CLAUDE.md`.
 - 2026-12-08: guards and lints (branch `fix/guards-and-lints`): `guard_bash.py` checks each `git push` by its refspec destination, so "main" later on the line no longer blocks a push (smoke tests: `python3 -m unittest discover -s .claude/hooks`). Workspace Clippy lints deny `unwrap_used`, `expect_used` and `panic`; `clippy.toml` allows unwrap and expect in tests.
 - 2026-12-08: merge policy (`CLAUDE.md`, kestrel-dev skill): only pull requests limited to non-spec docs, READMEs, `prompts/` and the CLI's output style are auto-merged; everything else, and any mix, waits for the owner. Project plugins enabled in `.claude/settings.json`.
+- 2026-12-08: signer spec drafted (branch `spec/signer`): `docs/spec/signer.md`, decisions 0002–0007, requirements and an upstream issue draft in `docs/spec/consensus.md`. Owner decisions taken while drafting:
+  - no proposer signature (the design's signing roles and slashing table were updated);
+  - deterministic ML-DSA for votes;
+  - no Commonware storage patch: single-section journal damage, later reclassified as open finding F1;
+  - one BINDING field in the signer record;
+  - a never-reused key set;
+  - no proof of possession;
+  - no machine-ID binding;
+  - no own-key double-vote signal before M3;
+  - at a coordinated restart keys carry over and only retired keys rotate;
+  - the chain ID is the genesis hash for every chain.
+- 2026-12-08: signer spec revised after Codex rejected PR #4. Owner decisions:
+  - Windows validators run under WSL2 (decision 0008);
+  - the root `CLAUDE.md` signature rule now covers consensus, transaction and network-identity signatures, with offline keys standalone SLH-DSA (decision 0009, hard-rule change approved);
+  - journal damage became open finding F1 (decision 0004).
+  Fixes:
+  - atomic rebinding on successor adoption, a "no vote yet" state, and the full chain ID in journal names;
+  - a durable handoff before voting (K0);
+  - same-epoch rollback as an explicit gap;
+  - signed, once-counted, size-bounded restart reports;
+  - restart rotations through R1/R2;
+  - resuming an interrupted retirement;
+  - the D4 conflict table with kind bytes and canonical decoding;
+  - corrected citations, and tests T10–T12.
+  O1 stays open.
+- 2026-12-08: Codex findings saved (`prompts/reviews/signer-spec-codex-findings.md`) and checked one by one. Second pass:
+  - replay guarantees stated exactly;
+  - canonical point decoding;
+  - old-chain refusal after adoption;
+  - report quorum from frozen committee members, anchored at the checkpoint;
+  - importers re-apply rotations sequentially;
+  - AR3 broadened to journal-only rollback;
+  - tests T13–T15.
+- 2026-12-08: Codex re-review at `36ec2a5` rejected again; findings appended to `prompts/reviews/signer-spec-codex-findings.md`. Owner decisions:
+  - Patch 4 stops the node on conflicting own votes at replay (decision 0010, upstream issue draft 3);
+  - AR3 widened to any joint rollback of the signer record and journal: restores are safe only through the wizard;
+  - restart reports carry a declaration ID.
+  Fixes:
+  - adoption checks predecessor eligibility and persists the genesis before rebinding;
+  - retirement always leaves a marker that `rotate-key` also resumes;
+  - the highest certificate per reporter is kept;
+  - WSL2 USB scope;
+  - an ordered trace for the finalize pass bar;
+  - test corrections.
+- 2026-12-08: scope cut on the signer spec. Coordinated restart is deferred to M4 (decision 0007); until then a halted testnet is reset with a fresh genesis and fresh keys. Removed: restart reports and genesis, the declaration ID, the `authority-restart-report` role, adoption and rebinding, tests T7 and T11. Rotation (R1–R4) stays as spec and is built in M3; in M2 a retired validator sits out until M3 or a reset. The flush test no longer detects devices. `docs/spec/signer.md` went from 586 to 462 lines.
+- 2026-12-08: Codex round 3 (saved in the findings file) passed under the merge rule: no released conflicting vote. Applied its follow-ups: the safety property is "never releases two conflicting votes", with a signing-boundary test (T16); the conflict stop is limited to views above the replay floor; K5 returns to its caller and prints an M2 sit-out message; design restart references are marked M4; batch spreading is no longer called Patch 4.
 
 ## Up next, in order
 
-1. Spec: signer restore, key rotation and coordinated restart (`docs/spec/signer.md`).
+1. Signer spec: owner check and merge of PR #4.
 2. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
 3. Spikes S1–S5, as listed in the design's Build plan.
+
+## Open findings
+
+- **F1 (journal damage inside one section).** A checksum failure in synced signer-journal data is detected but repaired as a torn write. This is a time-boxed exception to "corruption stops the node": close it with an upstream Commonware fix or our own before M5 (decision 0004, upstream issue draft 1 in `docs/spec/consensus.md`).
+- **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
 
 ## Reminders
 
 - In the first pull request that adds tests, remove `--no-tests=warn` from the nextest step in `.github/workflows/ci.yml`.
+- Crypto spec: deterministic ML-DSA for votes, canonical-encoding rejection for both halves and public keys (`ed25519-consensus` alone accepts some non-canonical encodings), the signer spec's context layout, and suite `0x0001` (signer spec, Notes for other specs).
+- Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
+- Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
+- File the three Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
+- M4: specify coordinated restart, starting from the inputs listed in decision 0007.
+- Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
+- Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
+- When the Windows CI job changes, update the required status checks in the GitHub ruleset in the same pull request.
 
 ## Open questions for the owner
 
