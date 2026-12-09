@@ -122,6 +122,7 @@
   - Commonware's batcher assembles after 2f + 1 signers and `expect`s success, so a weighted scheme alone would panic on light quorums. Under n = 3f + 1 and the design's cap (3 × top-f weight < W), seat counts and weights always agree (spec W3, proved by hand and in Quint), so Patch 1 is a committee check plus weighted certificate verification and changes no Commonware file (owner question O-C1);
   - without certificate broadcasts, a node stuck in its current view has no way out, because the resolver only fetches lower views. Patch 3 adds a fetch of the current view on each nullify retry (new mechanism, O-C2);
   - the fork is a vendored `commonware-consensus` with one patch file per patch (O-C3).
+- 2026-12-09: Quint runs reset to 5,000 samples per instance with a 10-minute cap (spec M5). All instances pass in 3–6 minutes with every witness reached, and the negative control fails as required. To reach the witnesses, the model's steering was improved; it now loads in Apalache too, but bounded `quint verify` stops at depth 4 within the cap, too shallow for a finalization. The 100,000-sample runs moved to a new nightly CI job, `quint-model`.
 
 ## Up next, in order
 

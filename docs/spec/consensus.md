@@ -16,7 +16,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 - local certificate assembly and the stalled-view fetch (Patch 3, L1–L5);
 - stopping on conflicting own votes at replay (Patch 4, R1–R3);
 - how a block travels from proposal to finalization under weights (B1–B4);
-- the Quint model (M1–M4) and the deterministic simulation suite for S1 part 1 (T1–T16);
+- the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T16);
 - requirements carried from the signer spec, and upstream issue drafts.
 
 **Does not cover (owned elsewhere):**
@@ -246,7 +246,19 @@ M2. **Protocol.** Members vote notarize, nullify and finalize as Simplex does (o
 
 M3. **Safety.** Over everything ever signed: at most one notarized proposal per view (`UniqueNotarization`); no view both finalized and nullified (`NoFinalizeAndNullify`); every finalized proposal is notarized (`FinalizedIsNotarized`); every later notarized proposal descends through the finalized view (`NoSkipOfFinalized`). Together these give agreement on the finalized chain.
 
-M4. **Checks and controls.** Instances: n = 4 equal weights; n = 4 and n = 7 skewed under the cap with the heaviest members Byzantine; n = 5 with the cap broken (safety must hold, M1's cap lemmas do not apply); and a negative control with half the weight Byzantine, where the simulator must find a violation. Witness counts show the runs reach finalizations, finalizations over nullified views, honest votes split between two proposals and Byzantine equivocation. Results are recorded in the README.
+M4. **Checks and controls.** Instances: n = 4 equal weights; n = 4 and n = 7 skewed under the cap with the heaviest members Byzantine; n = 5 with the cap broken (safety must hold, M1's cap lemmas do not apply); and a negative control with half the weight Byzantine, where the simulator must find a violation. Witness counts show the runs reach finalizations, finalizations over nullified views, honest votes split between two proposals and Byzantine equivocation.
+
+M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with a 10-minute cap each. Every instance must finish no violation (the negative control must find one), and every witness must be observed at least once. The nightly CI job (`quint-model`) repeats them at 100,000 samples, with seed 0x5151 + the run number, and enforces the same conditions. Recorded 2026-12-09 (Quint 0.35.0, Rust backend, one core per run):
+
+| Instance | Samples | Seed | Max steps | Wall time | Result |
+| --- | --- | --- | --- | --- | --- |
+| `n4_equal` | 5,000 | 0x5151 | 60 | 178 s | no violation; all four witnesses observed |
+| `n4_skewed` | 5,000 | 0x5151 | 60 | 191 s | no violation; all four witnesses observed |
+| `n5_uncapped` | 5,000 | 0x5151 | 60 | 190 s | no violation; all four witnesses observed |
+| `n7_skewed` | 5,000 | 0x5151 | 80 | 334 s | no violation; all four witnesses observed (only 5 finalizations over a nullified view) |
+| `n4_too_byzantine` | up to 5,000 | 0x5151 | 60 | 1 s | violation found, as required |
+
+`n7_skewed` needs 80 steps: at 60 it reached no finalization over a nullified view. Witness counts are in the README. Bounded model checking (`quint verify`, Apalache) runs on the model, but it is not a gate: on `n4_equal` and `n4_skewed`, `Safety` holds to depth 4 (about 30 s), and depth 5 does not finish in 10 minutes. A finalization needs at least 7 steps, so it adds nothing beyond the random runs.
 
 ### Requirements carried from the signer spec
 
@@ -318,7 +330,7 @@ Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation 
 | T12 Signer rollback | Restore one member's voter journal to a non-empty earlier snapshot in the same epoch and restart it without the wizard (signer spec AR3) | The chain stays safe with that member counted as Byzantine; any conflicting vote it sends is reported as D4 evidence by peers | signer spec AR3, D4 |
 | T13 Conflicting own-vote replay | Write two different own notarizes (then finalizes) for a view above the replay floor into a member's journal, both orders | That member stops at replay; the rest continue | R1–R3 |
 | T14 Weighted acceptance | Feed every member certificates of weight Q − 1, wrong bitmap length, extra signatures, and one bad signature | Every one rejected before voting on it | V5, V7 |
-| T15 Model | Quint lemmas and safety runs (M1–M4) | As recorded in the Quint README | M1–M4 |
+| T15 Model | Quint lemmas and safety runs (M1–M5) | M5's conditions, each night in CI | M1–M5 |
 | T16 Upstream suite | CW's consensus tests on the vendored crate | Pass except the listed broadcast tests | F2 |
 
 Fuzz targets: `consensus_certificate_decode`, `consensus_vote_decode` (nightly).
@@ -415,3 +427,4 @@ Would you accept a change that moves the proof types and their `verify` function
 
 - 2026-12-08: pin recorded; Patch 4, the carried requirements and the upstream issue drafts added from the signer spec.
 - 2026-12-09: first full draft for spike S1 part 1: fork rules (F1–F3), Patch 1 by committee shape and weighted acceptance (W1–W6), Patch 2 (V1–V11), Patch 3 with the stalled-view fetch (L1–L5), Patch 4 as rules R1–R3, the block path (B1–B4), the Quint model (M1–M4), simulation tests T1–T16 and decision 0022.
+- 2026-12-09: Quint runs set at 5,000 samples with a 10-minute cap per instance, recorded in M5; the 100,000-sample runs move to the nightly CI job. The model's random-run steering was improved (`byzFollow`, `catchUp`; in `n4_skewed` and `n7_skewed` the Byzantine leader now leads view 2) so that every witness is reached; the two shortcuts do not change the reachable states. The model now also loads in Apalache.

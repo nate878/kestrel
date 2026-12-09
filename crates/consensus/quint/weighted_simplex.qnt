@@ -63,7 +63,7 @@ module weighted_simplex {
   pure def nullProp(v: int): Proposal = { view: v, pview: -1, pid: "", id: "" }
 
   val ALL_PROPS: Set[Proposal] = 1.to(MAX_VIEW).map(v =>
-    0.to(v - 1).map(pv =>
+    0.to(MAX_VIEW).filter(pv => pv < v).map(pv =>
       (if (pv == 0) Set("g") else BLOCKS).map(x =>
         BLOCKS.map(y => { view: v, pview: pv, pid: x, id: y })
       ).flatten()
@@ -89,7 +89,8 @@ module weighted_simplex {
   // Simplex validity: a notarized parent and a nullification for every view
   // between the parent and the proposal.
   def validProposal(votes: Set[Vote], p: Proposal): bool =
-    parentKnown(votes, p) and (p.pview + 1).to(p.view - 1).forall(u => nullified(votes, u))
+    parentKnown(votes, p) and
+      1.to(MAX_VIEW).forall(u => (p.pview < u and u < p.view) implies nullified(votes, u))
 
   // ---- state ----------------------------------------------------------------
   var sent: Set[Vote]               // every vote ever signed
@@ -156,7 +157,7 @@ module weighted_simplex {
   // Finalize a locally notarized proposal of any entered view not nullified.
   action honestFinalize = {
     nondet n = HONEST.oneOf()
-    nondet v = 1.to(cur.get(n)).oneOf()
+    nondet v = 1.to(MAX_VIEW).filter(u => u <= cur.get(n)).oneOf()
     nondet p = propsAt(v).filter(q => hasCert(recv.get(n), "notarize", v, q)).oneOf()
     all {
       not(didNullify.get(n).contains(v)),
@@ -212,6 +213,20 @@ module weighted_simplex {
     }
   }
 
+  // A Byzantine signer copies an honest vote (same kind, view and proposal).
+  // A special case of `byzSign`, listed so random runs see Byzantine weight
+  // complete quorums that honest votes alone would not.
+  action byzFollow = {
+    nondet b = BYZ.oneOf()
+    nondet m = sent.filter(x => HONEST.contains(x.signer)).oneOf()
+    all {
+      sent' = sent.union(Set({ ...m, signer: b })),
+      recv' = recv, cur' = cur,
+      didNotarize' = didNotarize, didNullify' = didNullify, didFinalize' = didFinalize,
+      proposed' = proposed,
+    }
+  }
+
   // The network delivers any signed vote to any honest node (no certificate
   // broadcast: Patch 3). Selective delivery of Byzantine votes is included.
   action deliver = {
@@ -225,14 +240,31 @@ module weighted_simplex {
     }
   }
 
-  // Honest actions are listed more than once only to steer the random
-  // simulator toward deep runs; it does not change the reachable states.
+  // Catch-up: one honest node receives every vote signed so far.
+  // The same states are reachable through repeated `deliver`; this only
+  // shortens the path so random runs reach finalizations.
+  action catchUp = {
+    nondet n = HONEST.oneOf()
+    all {
+      recv' = recv.set(n, recv.get(n).union(sent)),
+      sent' = sent, cur' = cur,
+      didNotarize' = didNotarize, didNullify' = didNullify, didFinalize' = didFinalize,
+      proposed' = proposed,
+    }
+  }
+
+  // Honest actions are listed more than once, and byzFollow and catchUp are
+  // included, only to steer the random simulator toward deep runs; none of
+  // this changes the reachable states. Ranges are over constants (filtered)
+  // so that Apalache (`quint verify`) accepts the model.
   action step = any {
     propose, honestNotarize, honestNullify, honestFinalize, honestAdvance,
     propose, honestNotarize, honestFinalize, honestAdvance,
     honestNotarize, honestFinalize, honestAdvance,
     all { BYZ.size() > 0, byzSign },
+    all { BYZ.size() > 0, sent.exists(x => HONEST.contains(x.signer)), byzFollow },
     all { sent.size() > 0, deliver },
+    all { sent.size() > 0, catchUp },
   }
 
   // ---- safety (spec M3), over everything ever signed -------------------------
@@ -290,7 +322,8 @@ module n4_equal {
   ).*
 }
 
-// n = 4, skewed weights under the cap; the heaviest seat is Byzantine.
+// n = 4, skewed weights under the cap; the heaviest seat is Byzantine and
+// leads view 2.
 module n4_skewed {
   import weighted_simplex(
     NODES = Set("v1", "v2", "v3", "v4"),
@@ -298,11 +331,12 @@ module n4_skewed {
     BYZ = Set("v1"),
     MAX_VIEW = 3,
     BLOCKS = Set("a", "b"),
-    ORDER = ["v1", "v2", "v3", "v4"]
+    ORDER = ["v4", "v2", "v1", "v3"]
   ).*
 }
 
-// n = 7, skewed weights under the cap; the two heaviest seats are Byzantine.
+// n = 7, skewed weights under the cap; the two heaviest seats are Byzantine
+// and v2 leads view 2, between honest views 1 and 3.
 module n7_skewed {
   import weighted_simplex(
     NODES = Set("v1", "v2", "v3", "v4", "v5", "v6", "v7"),
@@ -310,7 +344,7 @@ module n7_skewed {
     BYZ = Set("v1", "v2"),
     MAX_VIEW = 3,
     BLOCKS = Set("a", "b"),
-    ORDER = ["v1", "v2", "v3", "v4", "v5", "v6", "v7"]
+    ORDER = ["v1", "v3", "v2", "v4", "v5", "v6", "v7"]
   ).*
 }
 

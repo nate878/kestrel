@@ -9,12 +9,12 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 - **V5:** that certificate acceptance is weighted for every committee, including ones a wallet accepts that break W1, and that the certificate encoding and bounds (State and formats, V7) match Commonware's `Signers` and vector codecs.
 - **L1–L3:** that removing the routine certificate broadcasts (`actors/voter/actor.rs:1013-1039`) and adding the stalled-view fetch on nullify retry restores liveness in every case broadcasts covered (selective Byzantine vote delivery, reconnect, late join), using the resolver's `produce` as shipped (`actors/resolver/state.rs:325-348`, `376-395`).
 - **B1–B3:** the reconstruction and finalization argument under weights.
-- **The Quint model** (`crates/consensus/quint/weighted_simplex.qnt`, README): whether M2 models Simplex faithfully enough for M3's safety claims, and whether the runs are non-vacuous.
+- **The Quint model** (`crates/consensus/quint/weighted_simplex.qnt`, README): whether M2 models Simplex faithfully enough for M3's safety claims, and whether the runs are non-vacuous (M5's recorded results; the `byzFollow` and `catchUp` shortcuts must not add reachable states); and the nightly `quint-model` job in `.github/workflows/nightly.yml`.
 - **T1–T16:** whether each scenario can fail if its rule is broken.
 
 **Attached:**
 - `CLAUDE.md`, `crates/consensus/CLAUDE.md`
-- the spec pages this touches: `docs/spec/consensus.md` (rewritten); `docs/decisions/0022-consensus-spec-choices.md` (new); `crates/consensus/quint/weighted_simplex.qnt` and `README.md` (new); `docs/spec/signer.md` (D4, J1–J4, AR3); `docs/spec/crypto.md` (C1–C4, I1); `docs/spec/wallet-trust.md` (committee record, E2, E3, RT3); `docs/decisions/0002`, `0003`, `0010`; `docs/design/kestrel-testnet-plan.md` sections Consensus, Staking and Build plan
+- the spec pages this touches: `docs/spec/consensus.md` (rewritten); `docs/decisions/0022-consensus-spec-choices.md` (new); `crates/consensus/quint/weighted_simplex.qnt` and `README.md` (new); `.github/workflows/nightly.yml` (the `quint-model` jobs); `docs/spec/signer.md` (D4, J1–J4, AR3); `docs/spec/crypto.md` (C1–C4, I1); `docs/spec/wallet-trust.md` (committee record, E2, E3, RT3); `docs/decisions/0002`, `0003`, `0010`; `docs/design/kestrel-testnet-plan.md` sections Consensus, Staking and Build plan
 - spec mode: the full spec draft
 
 ## Check

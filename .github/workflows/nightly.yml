@@ -63,6 +63,59 @@ jobs:
           tool: cargo-nextest@0.9.152
       - run: cargo nextest run -p kestrel-crypto --release --locked
 
+  quint-model:
+    # Consensus spec M4: the Quint safety runs at 100,000 samples per instance (5,000 run in
+    # the spec stage). The seed changes every night and is printed for reproduction.
+    name: Quint model (${{ matrix.instance }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { instance: n4_equal, steps: 60 }
+          - { instance: n4_skewed, steps: 60 }
+          - { instance: n5_uncapped, steps: 60 }
+          - { instance: n7_skewed, steps: 80 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: crates/consensus/quint
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm install --no-save @informalsystems/quint@0.35.0
+      - name: Committee lemmas (M1)
+        run: >
+          npx quint run weighted_simplex.qnt --main=${{ matrix.instance }} --max-samples=1 --max-steps=0
+          --invariant="UnconditionalLemmas and CapLemmas and ByzBound"
+      - name: Safety with witnesses (M3, M4)
+        run: |
+          seed=$((0x5151 + GITHUB_RUN_NUMBER))
+          echo "seed=$seed"
+          npx quint run weighted_simplex.qnt --main=${{ matrix.instance }} --seed=$seed \
+            --max-samples=100000 --max-steps=${{ matrix.steps }} --invariant=Safety \
+            --witnesses SomeFinalization FinalizationOverNullified HonestSplit ByzEquivocated | tee run.txt
+          # Quint exits 0 with a warning when a witness is never reached; that is a failure here.
+          ! grep -q '^\[warning\]' run.txt
+
+  quint-negative-control:
+    # Consensus spec M4: with half the weight Byzantine the simulator must find a violation.
+    name: Quint model (negative control)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: crates/consensus/quint
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm install --no-save @informalsystems/quint@0.35.0
+      - run: >
+          ! npx quint run weighted_simplex.qnt --main=n4_too_byzantine --seed=$((0x5151 + GITHUB_RUN_NUMBER))
+          --max-samples=100000 --max-steps=60 --invariant=Safety
+
   long-simulation:
     # Placeholder: runs the long kestrel-sim scenarios once the simulation suite exists.
     runs-on: ubuntu-latest
