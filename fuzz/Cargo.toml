@@ -20,6 +20,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "crypto_address_decode"
+path = "fuzz_targets/crypto_address_decode.rs"
+test = false
+doc = false
+bench = false
+
 # Standalone workspace: excluded from the main one.
 [workspace]
 members = ["."]
