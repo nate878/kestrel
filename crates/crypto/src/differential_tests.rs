@@ -1,7 +1,8 @@
 //! Spike S2 differential tests (spec D1–D6). Kestrel's production decode-and-verify paths are
-//! compared with libcrux and aws-lc-rs on honest signatures and their mutations. The input count per
-//! test comes from `KESTREL_DIFF_ITERS` (default 400 when absent); the pass-bar run uses a release
-//! build. No difference is allowed: any disagreement, and any rejected honest signature, fails.
+//! compared with libcrux and aws-lc-rs on honest signatures (composite: hedged and deterministic)
+//! and their mutations. The input count per test comes from `KESTREL_DIFF_ITERS` (default 400
+//! when absent); the pass-bar run uses a release build. No difference is allowed: any
+//! disagreement, and any rejected honest signature, fails.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -80,26 +81,53 @@ impl Rng {
     }
 }
 
+/// Hedged ML-DSA bases draw their randomness from the same stream, so every input stays
+/// reproducible from its seed.
+impl getrandom::rand_core::TryRng for Rng {
+    type Error = core::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(self.next() as u32)
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(self.next())
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        dst.iter_mut().for_each(|b| *b = self.next() as u8);
+        Ok(())
+    }
+}
+
+impl getrandom::rand_core::TryCryptoRng for Rng {}
+
+/// D1: half the composite bases are hedged, half deterministic.
+fn composite_base(sk: [u8; 64], msg: Vec<u8>, rng: &mut Rng, hedged: bool) -> Input {
+    let len = rng.below(80);
+    let ctx = rng.bytes(len);
+    let k = CompositeSigningKey::from_bytes(&sk, CompositePurpose::ValidatorConsensus).unwrap();
+    let mp = m_prime(LABEL, &ctx, &msg);
+    let ml = match hedged {
+        true => k.mldsa_sign(&mp, Some(&mut *rng)),
+        false => k.mldsa_sign(&mp, None::<&mut Rng>),
+    };
+    let mut sig = ml.unwrap().to_vec();
+    let ed = ed25519_dalek::SigningKey::from_bytes(k.ed_seed());
+    sig.extend_from_slice(&ed.sign(&mp).to_bytes());
+    Input {
+        pk: k.public_key().as_bytes().to_vec(),
+        ctx,
+        msg,
+        sig,
+    }
+}
+
 fn base(kind: Kind, rng: &mut Rng) -> Input {
     let sk: [u8; 64] = rng.bytes(64).try_into().unwrap();
     let len = rng.below(200);
     let msg = rng.bytes(len);
     match kind {
         Kind::Composite => {
-            let len = rng.below(80);
-            let ctx = rng.bytes(len);
-            let k =
-                CompositeSigningKey::from_bytes(&sk, CompositePurpose::ValidatorConsensus).unwrap();
-            let mp = m_prime(LABEL, &ctx, &msg);
-            let mut sig = k.mldsa_sign(&mp, false).unwrap().to_vec();
-            let ed = ed25519_dalek::SigningKey::from_bytes(k.ed_seed());
-            sig.extend_from_slice(&ed.sign(&mp).to_bytes());
-            Input {
-                pk: k.public_key().as_bytes().to_vec(),
-                ctx,
-                msg,
-                sig,
-            }
+            let hedged = rng.below(2) == 1;
+            composite_base(sk, msg, rng, hedged)
         }
         Kind::MlDsa => {
             let k = ml_dsa::SigningKey::<MlDsa44>::from_seed(&sk[..32].try_into().unwrap());
@@ -422,6 +450,14 @@ fn differential_positive_controls() {
             assert!(ours && refs.iter().all(|&r| r), "{}: {refs:?}", kind.name());
             judge(true, ours, &refs).unwrap();
         }
+    }
+    for hedged in [true, false] {
+        let sk: [u8; 64] = rng.bytes(64).try_into().unwrap();
+        let (ours, refs) = verdicts(
+            Kind::Composite,
+            &composite_base(sk, b"m".to_vec(), &mut rng, hedged),
+        );
+        assert!(ours && refs.iter().all(|&r| r), "hedged {hedged}: {refs:?}");
     }
     // Negative controls: a unanimous rejection of an honest signature, and single dissents.
     assert!(judge(true, false, &[false, false]).is_err());

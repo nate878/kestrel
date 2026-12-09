@@ -183,7 +183,7 @@ fn torsion_json() -> Value {
     );
     let msg = b"kestrel torsion vector".to_vec();
     let mp = m_prime(LABEL, ctx.as_bytes(), &msg);
-    let ml_sig = k.mldsa_sign(&mp, false).unwrap();
+    let ml_sig = k.mldsa_sign(&mp, None::<&mut getrandom::SysRng>).unwrap();
     let ml_pk = k.public_key().as_bytes()[..MLDSA_PK_LEN].to_vec();
     let a = ed_scalar(k.ed_seed());
     let (honest, t, none) = (
