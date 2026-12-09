@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-wallet"
-description = "Kestrel 3 light-client verification and wallet"
+description = "Kestrel light-client verification and wallet"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

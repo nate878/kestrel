@@ -2,9 +2,9 @@
 
 Use the kestrel-dev skill. This task sets up the repository only. Write no protocol code.
 
-**Task:** create the Kestrel 3 workspace skeleton and CI so that every later pull request lands in a clean, checked structure.
+**Task:** create the Kestrel workspace skeleton and CI so that every later pull request lands in a clean, checked structure.
 
-**Context:** the kit files are already in the repository. Read `CLAUDE.md`, `docs/STATUS.md` and the Codebase and Development plan sections of `docs/design/kestrel-3-testnet-plan.md` first.
+**Context:** the kit files are already in the repository. Read `CLAUDE.md`, `docs/STATUS.md` and the Codebase and Development plan sections of `docs/design/kestrel-testnet-plan.md` first.
 
 ## Build
 

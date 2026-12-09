@@ -1,6 +1,6 @@
-# Kestrel 3 starter kit
+# Kestrel starter kit
 
-These files go at the root of the new Kestrel 3 repository. They give Claude Code everything it needs to work the Kestrel way, without a long instruction file.
+These files go at the root of the new Kestrel repository. They give Claude Code everything it needs to work the Kestrel way, without a long instruction file.
 
 | File | What it does |
 | --- | --- |

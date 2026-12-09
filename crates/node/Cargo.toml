@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-node"
-description = "Kestrel 3 validator and public-node runtime"
+description = "Kestrel validator and public-node runtime"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

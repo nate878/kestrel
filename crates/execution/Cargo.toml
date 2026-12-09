@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-execution"
-description = "Kestrel 3 ledger, staking, fees and canonical state root"
+description = "Kestrel ledger, staking, fees and canonical state root"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
