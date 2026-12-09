@@ -61,11 +61,11 @@ This narrows risk O1 (cloned or rolled-back signing state can double-sign) but d
 ### Vote bytes (Commonware's encoding; Kestrel adds deterministic signing)
 
 - **Signed subject** (CW `types.rs:197-205`):
-  - notarize and finalize sign a `Proposal` = `Round` ‖ parent `View` ‖ payload digest (CW `types.rs:732-738`);
+  - notarize and finalize sign a `Proposal` = `Round` ‖ parent `View` ‖ payload (CW `types.rs:732-738`);
   - nullify signs a `Round`;
   - `Round` = epoch ‖ view (CW `consensus/src/types.rs:849-854`);
   - epoch and view are `UInt` varints (CW `consensus/src/types.rs:132-136`, `473-477`), and the decoder rejects non-canonical varints (CW `codec/src/varint.rs:490-491`);
-  - the payload is the 32-byte SHA-256 block digest.
+  - the payload is Commonware's 100-byte coding commitment, `block digest ‖ coding root ‖ context digest ‖ coding config`, because Kestrel uses coded block spreading (CW `consensus/src/types.rs:957-979`). The block digest is defined in the wallet-trust spec.
 - **Domain separation:** each kind signs under the namespace plus `_NOTARIZE`, `_NULLIFY` or `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-174`). Kestrel's Patch 2 scheme maps the namespace into the composite context with role `vote` (crypto spec).
 - **Sent bytes:** the vote kind byte, then the Commonware encoding of the vote: subject ‖ `Attestation` (signer index, signature) (CW `types.rs:227-242`, `1157-1162`; `cryptography/src/certificate.rs:115-120`).
 - **Signature:** the RFC 10073 MLDSA44-Ed25519-SHA512 composite.
@@ -470,3 +470,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-08: first draft, then three rounds of Codex review (`prompts/reviews/signer-spec-codex-findings.md`). Owner decisions along the way: decisions 0002–0010, F1 as a time-boxed open finding, Windows validators under WSL2, Patch 4, AR3 widened to joint rollback.
 - 2026-12-08: scope cut. Coordinated restart moved to M4 (decision 0007), with its report and genesis formats, the `authority-restart-report` and `release-genesis` roles, adoption and tests T7 and T11. Device detection dropped from the flush test, which times syncs on the data directory itself.
 - 2026-12-08: Codex round 3 passed under the merge rule (no released conflicting vote). The safety property is stated as never releasing two conflicting votes, with a signing-boundary test (T16). The conflict stop is qualified to views above the replay floor. K5 returns to its caller, with an M2 sit-out message.
+- 2026-12-08: the signed subject's payload corrected to the 100-byte coding commitment (Codex round 1 on the wallet-trust spec). No rule changed.

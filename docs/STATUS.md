@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** owner merges the rename pull request (branch `docs/rename-kestrel`). After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** the owner merges PR #7 (wallet-trust spec, branch `spec/wallet-trust`; no further Codex round) and PR #8 (design merge policy). After that, spikes S1–S5.
 
 ## Done
 
@@ -58,17 +58,51 @@
 - 2026-12-08: Codex round 3 (saved in the findings file) passed under the merge rule: no released conflicting vote. Applied its follow-ups: the safety property is "never releases two conflicting votes", with a signing-boundary test (T16); the conflict stop is limited to views above the replay floor; K5 returns to its caller and prints an M2 sit-out message; design restart references are marked M4; batch spreading is no longer called Patch 4.
 - 2026-12-08: owner merged PR #4 (signer spec).
 - 2026-12-08: rename (branch `docs/rename-kestrel`): "Kestrel 3" is now "Kestrel" across the repository, and the design moved to `docs/design/kestrel-testnet-plan.md`. Mentions of Kestrel 1 and 2 and of `kestrel-pos` are unchanged. The signer spec's opening line now says the signer "never releases two conflicting votes", matching its safety property. No rule or meaning changed.
+- 2026-12-08: owner merged PR #5 (rename) and PR #6, which names the earlier prototypes in the design as "the earlier Kestrel prototypes, `kestrel-pos` and its successor".
+- 2026-12-08: wallet-trust spec drafted (branch `spec/wallet-trust`): `docs/spec/wallet-trust.md`, decisions 0011–0015. It covers the trust anchors and their revocation, checkpoints and the 154 h trust window, terminal epoch headers and catch-up, the three promises and their CLI screens, state, receipt and saved proofs, retention, sizes at 7 and 20 validators, and S4 tests T1–T7. Owner decisions:
+  - a `history_root` header field, a Commonware MMR over earlier block digests (decision 0011);
+  - trust updates with the release key's pre-signed self-revocation (decision 0012);
+  - **staged build** (decision 0015): every format is fixed now, and validators write all header fields from M2. The M2 wallet verifies only finality certificates and balance and absence proofs, plus freshness. M3 adds epoch handoff, catch-up and checkpoints. Trust updates and revocation come in M4. Receipt proofs (recent and old), saved proofs, the history promise, retention and the 7-day restore come in M4–M5.
+- 2026-12-08: Codex round 1 rejected the wallet-trust spec. The verbatim review is saved in `prompts/reviews/wallet-trust-spec-codex-findings.md`. Revised.
+  - Owner decisions:
+    - recent receipt proofs move to M2, and a nonce advancing alone is "Included, unconfirmed" (decision 0018 supersedes 0015);
+    - the trust window (now 153 h, with validator timestamp error J) and M3 checkpoints are gated on the staking spec's accountability invariant (decision 0016 supersedes 0013), with new open finding F2;
+    - the release-key compromise model is corrected: revocation suspends anchors rooted in R-installed checkpoint keys, revocation state survives resets, and binary pins are ordered by generation (decision 0017 supersedes 0012);
+    - the Windows wallet runs under WSL2 (decision 0019), and upstream issue draft 4 asks to split QMDB proof verification from the runtime;
+    - epochs are a fixed block count of about one day, with the exact number set in M3;
+    - history completeness is accepted, with a receipt-sum warning (H5);
+    - account keys are stored apart from the balance leaf (note for the execution spec).
+  - Fixes:
+    - one anchor-acceptance predicate (E4), with canonical epoch mapping, terminal boundaries and monotonic anchors;
+    - a usable anchor is never overridden;
+    - conflict checks run before monotonic filtering;
+    - one commit point (Commonware `Metadata` plus content-addressed objects);
+    - per-command budgets, and a finalization fuzz target;
+    - the canonical QMDB operation order, with root-equivalence test T9;
+    - bounds from Commonware's `max_encode_size`;
+    - RT6 wording;
+    - corrected citations;
+    - tests T8–T11, checked against Codex's missing-tests list;
+    - H5 may be dropped by the execution spec if it would need receipts for every reward or fee change;
+    - the signer spec's payload is corrected to the 100-byte coding commitment.
+- 2026-12-08: Codex round 2 on the wallet-trust spec found four Highs; the owner's summary is saved as Round 2 in the findings file (verbatim text not available). All four fixed (decision 0020 supersedes 0017):
+  - a checkpoint is adopted only if it is itself within the window, and recorded checkpoints are kept separate from adopted ones;
+  - usability is rechecked before every trust transition and every verified output (E6);
+  - Received ✓ needs `status = 0` and a transfer;
+  - revocation commits sync the Metadata twice (the signer spec's K5 pattern).
+  Also, replacing the checkpoint key suspends its anchors, and H3 reads "Nonce advanced; payment unconfirmed". Regression test T12. Review closed by the owner: no round 3.
+- 2026-12-08: merge policy (branch `policy/design-owner-merge`): `docs/design/` joins the owner-merge list in `CLAUDE.md` and the kestrel-dev skill.
 
 ## Up next, in order
 
-1. Signer spec: owner check and merge of PR #4.
-2. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
-3. Spikes S1–S5, as listed in the design's Build plan.
+1. Owner merges PR #7 (wallet-trust spec) and PR #8 (design merge policy).
+2. Spikes S1–S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
 
 - **F1 (journal damage inside one section).** A checksum failure in synced signer-journal data is detected but repaired as a torn write. This is a time-boxed exception to "corruption stops the node": close it with an upstream Commonware fix or our own before M5 (decision 0004, upstream issue draft 1 in `docs/spec/consensus.md`).
 - **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
+- **F2 (no evidence for forks across views).** The signer spec's D4 covers conflicts within one view. The wallet's trust window needs any two finalizations of different blocks at one height to be slashable. The M3 staking spec owns it, together with evidence inclusion and historical stake liability. Checkpoints stay disabled until it is approved (wallet-trust spec C0, decision 0016). It must close before M5.
 
 ## Reminders
 
@@ -76,11 +110,18 @@
 - Crypto spec: deterministic ML-DSA for votes, canonical-encoding rejection for both halves and public keys (`ed25519-consensus` alone accepts some non-canonical encodings), the signer spec's context layout, and suite `0x0001` (signer spec, Notes for other specs).
 - Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
-- File the three Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
+- File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
 - When the Windows CI job changes, update the required status checks in the GitHub ruleset in the same pull request.
+
+- Wallet build stages (decision 0018), with validators writing `receipts_root`, `history_root` and `next_committee` from M2:
+  - **M2:** certificates, balance and absence proofs, recent receipt proofs, saved proofs and the commit point, the three promises for recent payments, and budgets;
+  - **M3:** handoff and catch-up, plus checkpoints once C0 is approved;
+  - **M4:** trust updates and revocation;
+  - **M4–M5:** old receipt proofs, 7-day retention and the phrase restore.
+- M3 staking spec: state and prove the accountability invariant (wallet-trust C0: fork evidence across views, evidence inclusion within 12 h, historical stake liability), and set L, about one day of blocks.
 
 ## Open questions for the owner
 

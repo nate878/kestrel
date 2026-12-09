@@ -87,3 +87,17 @@ Would you accept a change that:
 - leaves certificates out of the comparison, so the Twins case in `slot.rs` is unaffected?
 
 We carry this as a small local patch and would be glad to upstream it with tests.
+
+### 4. QMDB proof verification without the runtime
+
+**Title:** storage: verify `qmdb::current` proofs without `std` or `commonware-runtime`
+
+**Body:**
+
+At `v2026.11.0` (`2a4fd93`), the whole `qmdb` module sits in the `std`-gated scope (`storage/src/lib.rs:19-35`), and the `std` feature enables `commonware-runtime` (`storage/Cargo.toml:62-71`). On Windows, `runtime::storage::tokio` does not build (issue 2 above). So a light client that only needs to *verify* `current::ordered` `KeyValueProof` and `ExclusionProof` (`storage/src/qmdb/current/ordered/proof.rs:59-75`, `148-164`) cannot build there.
+
+`bmt` and `merkle` are already available without `std` (`storage/src/lib.rs:130-137`). Verification needs only those, the codec, the operation encodings and the grafting arithmetic.
+
+We build a self-verifying CLI wallet for home users, including on Windows, and currently ask Windows users to run it under WSL2.
+
+Would you accept a change that moves the proof types and their `verify` functions, plus the operation encodings they hash, into a module available without `std`, leaving proof generation where it is? We are happy to help with the patch and the tests.
