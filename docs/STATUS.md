@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** spike S2 (cryptography) is revised after Codex round 1 on the spec and the code. Its six stacked pull requests (spec, composite, IDs and SLH-DSA, key derivation, differential tests, addresses) await one Codex re-check (`prompts/reviews/crypto-s2-code-codex.md`) and the owner.
+**Next step:** spike S1. Spike S2 (cryptography) is done: Codex's re-check approved it with fixes, which are applied, and its six stacked pull requests (#9–#14) await the owner's merge.
 
 ## Done
 
@@ -112,11 +112,16 @@
   - cargo-vet imports the Mozilla, Google and Bytecode Alliance audit sets.
   - **pass bar met again** with the new harness (release, i5-13600K, libcrux portable and AVX2): zero disagreements across 2,041,239 composite, 1,029,999 ML-DSA-44 and 1,037,466 Ed25519 inputs; every honest base (40,730, 29,608 and 37,172) accepted by every verifier.
 - 2026-12-09: owner approved the round-1 additions (hedged signing for handshake and payment-request; `ed25519-dalek`, `getrandom`, `bech32` and test-only AVX2; key purposes and `from_id` rejection; the 32-byte address changes). `zeroize-audit` and the constant-time check were rerun on the round-1 stack, and Z1 and Z2 were updated. Nothing new needed fixing: no missing wipes, the volatile wipes are present at O2, Kestrel's own code has no divisions, and only `bech32` encoding adds public-data divisions at opt-level `z`.
+- 2026-12-09: Codex re-check of S2 (round 2): APPROVE WITH FIXES, saved verbatim as Round 2 in both findings files. Fixes, closing S2:
+  - the scanning allocator in `tests/secret_cleanup.rs` read padding bytes that were never written, and Miri flagged it as undefined behaviour. It is replaced by a type-level check that every key type and secret buffer is `ZeroizeOnDrop`, with `ed25519-consensus`'s key and a plain array as positive controls; the test passes under Miri. Z1 now says exactly what is tested and what rests on upstream `ZeroizeOnDrop` and Rust's drops;
+  - hedged signing takes its generator as a parameter; `os_randomness_failure_is_an_error` shows that a failing generator gives an error, with no fallback and no panic;
+  - D1 signs half its composite bases with hedged ML-DSA, drawing randomness from the seeded stream. Release run: 2,041,188 composite inputs, 0 disagreements, and all 40,732 honest bases accepted by every verifier;
+  - new fuzz target `crypto_address_decode` (60 s locally, about 22 million runs, no failure).
 
 ## Up next, in order
 
-1. Spike S2: one Codex re-check of the spec and code (`prompts/reviews/crypto-s2-code-codex.md`), then the owner's merge of the six stacked pull requests.
-2. Spikes S1, S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
+1. Spike S1, as listed in the design's Build plan. The owner merges the S2 stack (#9–#14).
+2. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
 
