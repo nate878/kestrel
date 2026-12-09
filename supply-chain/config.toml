@@ -37,6 +37,10 @@ criteria = "safe-to-run"
 version = "1.8.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.bech32]]
+version = "0.12.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.bindgen]]
 version = "0.73.2"
 criteria = "safe-to-run"

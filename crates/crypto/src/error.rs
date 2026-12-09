@@ -38,6 +38,8 @@ pub enum Error {
     Suite(u16),
     /// A network byte that is not active: mainnet (`0x00`) or an unassigned value (K3).
     Network(u8),
+    /// The string is not a well-formed address (A2); names the check that failed.
+    Address(&'static str),
     /// The key's purpose does not allow this role (C3).
     KeyPurpose {
         purpose: &'static str,
@@ -65,6 +67,7 @@ impl Error {
             Self::Kdf => "key derivation",
             Self::Suite(_) => "suite",
             Self::Network(_) => "network",
+            Self::Address(reason) => reason,
             Self::KeyPurpose { .. } => "key purpose",
         }
     }
@@ -82,6 +85,7 @@ impl fmt::Display for Error {
             }
             Self::Suite(id) => write!(f, "suite {id:#06x} is not in the registry"),
             Self::Network(id) => write!(f, "network {id:#04x} is not active"),
+            Self::Address(reason) => write!(f, "{reason} is invalid"),
             Self::KeyPurpose { purpose, role } => {
                 write!(f, "a {purpose} key may not sign role {role}")
             }

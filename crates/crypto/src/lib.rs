@@ -1,5 +1,6 @@
 //! Suite labels, composite signatures, addresses and key derivation. Spec: `docs/spec/crypto.md`.
 
+pub mod address;
 pub mod composite;
 pub mod context;
 mod error;
