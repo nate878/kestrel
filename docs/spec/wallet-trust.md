@@ -127,17 +127,17 @@ Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch vari
 | 0 | 1 | `format = 0x01` |
 | 1 | 2 | `scheme = 0x0001` |
 | 3 | 1 | `kind`: 0 present, 1 absent |
-| 4 | 24 | `account`: the 24-byte address hash |
-| 28 | 32 | `qmdb_root` |
-| 60 | 4 | `body_len` (B1) |
-| 64 | body_len | kind 0: `value_len u32 ‖ value ‖ KeyValueProof`; kind 1: `ExclusionProof` |
+| 4 | 32 | `account`: the 32-byte address hash (crypto spec, Addresses) |
+| 36 | 32 | `qmdb_root` |
+| 68 | 4 | `body_len` (B1) |
+| 72 | body_len | kind 0: `value_len u32 ‖ value ‖ KeyValueProof`; kind 1: `ExclusionProof` |
 
 The proofs are Commonware's `current::ordered` codec encodings (CW `storage/src/qmdb/current/ordered/proof.rs:46-52`, `75-80`, `127-137`, `167-190`), not QMDB's disk layout.
 
 **Scheme 1** (decision 0014): `state_root = H("KESTREL-STATE", scheme u16 ‖ qmdb_root)`, where `qmdb_root` is the root of a QMDB `current::ordered` database with:
 - the MMR family, SHA-256 and `Bagging::ForwardFold`;
 - 32-byte bitmap chunks;
-- key = the 24-byte account hash;
+- key = the 32-byte account hash;
 - value = the execution spec's account encoding;
 - the canonical operation order of S3.
 
@@ -611,3 +611,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - bounds taken from Commonware's `max_encode_size`;
   - the Windows wallet under WSL2 (0019);
   - tests T8–T11, from Codex's missing-tests list (verbatim review saved in round 1).
+- 2026-12-09: the state proof's `account` and the QMDB key grow to 32 bytes (owner's address decision, crypto spec and decision 0021); later offsets shift by 8. The checkpoint-key fingerprint is the crypto spec's key fingerprint.
