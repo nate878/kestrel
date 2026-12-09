@@ -6,20 +6,28 @@ use crate::testutil::*;
 use curve25519_dalek_ng::scalar::Scalar;
 use serde_json::{Value, json};
 
-fn key(b: u8) -> CompositeSigningKey {
-    CompositeSigningKey::from_bytes(&[b; PRIVATE_KEY_LEN])
+pub(crate) fn key(b: u8) -> CompositeSigningKey {
+    CompositeSigningKey::from_bytes(&[b; PRIVATE_KEY_LEN], CompositePurpose::ValidatorConsensus)
+        .unwrap()
+}
+
+/// The purpose whose key signs `role` (spec C3).
+pub(crate) fn purpose_for(role: CompositeRole) -> CompositePurpose {
+    *CompositePurpose::ALL
+        .iter()
+        .find(|p| p.allows(role))
+        .unwrap()
+}
+
+pub(crate) fn key_for(sk: &[u8; PRIVATE_KEY_LEN], role: CompositeRole) -> CompositeSigningKey {
+    CompositeSigningKey::from_bytes(sk, purpose_for(role)).unwrap()
 }
 
 fn vote_ctx() -> CompositeContext {
     CompositeContext::new(CompositeRole::Vote, &ChainId([0x11; 32]))
 }
 
-const ROLES: [CompositeRole; 4] = [
-    CompositeRole::Tx,
-    CompositeRole::Vote,
-    CompositeRole::Handshake,
-    CompositeRole::PaymentRequest,
-];
+const ROLES: [CompositeRole; 4] = CompositeRole::ALL;
 
 #[test]
 fn m_prime_matches_rfc_sample() {
@@ -45,7 +53,7 @@ fn rfc10073_vector() {
     let sk: [u8; PRIVATE_KEY_LEN] = unhex(field(&v, "sk")).try_into().unwrap();
     let pk = unhex(field(&v, "pk"));
     assert_eq!(
-        CompositeSigningKey::from_bytes(&sk).public_key().as_bytes(),
+        key_for(&sk, CompositeRole::Vote).public_key().as_bytes(),
         pk.as_slice()
     );
     let pk = CompositePublicKey::from_bytes(&pk).unwrap();
@@ -64,7 +72,7 @@ fn sign_verify_and_reject_changes() {
     let sig = k.sign(&vote_ctx(), b"msg").unwrap();
     pk.verify(&vote_ctx(), b"msg", &sig).unwrap();
     assert!(pk.verify(&vote_ctx(), b"msh", &sig).is_err());
-    let tx = CompositeContext::new(CompositeRole::Tx, &ChainId([0x11; 32]));
+    let tx = CompositeContext::new(CompositeRole::Handshake, &ChainId([0x11; 32]));
     assert!(pk.verify(&tx, b"msg", &sig).is_err());
     let other = CompositePublicKey::from_bytes(key(2).public_key().as_bytes()).unwrap();
     assert!(other.verify(&vote_ctx(), b"msg", &sig).is_err());
@@ -118,7 +126,7 @@ fn lengths_are_exact() {
 #[test]
 fn private_key_roundtrips() {
     let sk = [9u8; PRIVATE_KEY_LEN];
-    assert_eq!(*CompositeSigningKey::from_bytes(&sk).to_bytes(), sk);
+    assert_eq!(*key_for(&sk, CompositeRole::Tx).to_bytes(), sk);
 }
 
 #[test]
@@ -131,7 +139,7 @@ fn mldsa_pk_reencodes() {
 
 #[test]
 fn debug_is_redacted() {
-    let k = CompositeSigningKey::from_bytes(&[0xab; PRIVATE_KEY_LEN]);
+    let k = key_for(&[0xab; PRIVATE_KEY_LEN], CompositeRole::Tx);
     let s = format!("{k:?}");
     assert!(
         s.contains("redacted") && !s.contains("ab, ab") && !s.contains("abab"),
@@ -148,17 +156,20 @@ fn deterministic_vectors() {
         "vectors drifted from the code"
     );
     for e in v["entries"].as_array().unwrap() {
-        let k = CompositeSigningKey::from_bytes(&unhex(field(e, "sk")).try_into().unwrap());
         let role = ROLES
             .iter()
             .find(|r| format!("{r:?}") == field(e, "role"))
             .unwrap();
+        let k = key_for(&unhex(field(e, "sk")).try_into().unwrap(), *role);
         let ctx = CompositeContext::new(
             *role,
             &ChainId(unhex(field(e, "chain_id")).try_into().unwrap()),
         );
         let msg = unhex(field(e, "msg"));
-        let (a, b) = (k.sign(&ctx, &msg).unwrap(), k.sign(&ctx, &msg).unwrap());
+        let (a, b) = (
+            k.sign_deterministic(&ctx, &msg).unwrap(),
+            k.sign_deterministic(&ctx, &msg).unwrap(),
+        );
         assert_eq!(a, b);
         assert_eq!(hex(&a), field(e, "sig"));
         k.public_key().verify(&ctx, &msg, &a).unwrap();
@@ -199,13 +210,11 @@ fn deterministic_vectors_json() -> Value {
             let chain = [i as u8 + 0x70; 32];
             let msg = format!("kestrel composite vector {i}").into_bytes();
             let ctx = CompositeContext::new(*role, &ChainId(chain));
-            let sig = CompositeSigningKey::from_bytes(&sk)
-                .sign(&ctx, &msg)
-                .unwrap();
+            let sig = key_for(&sk, *role).sign_deterministic(&ctx, &msg).unwrap();
             json!({
                 "role": format!("{role:?}"), "sk": hex(&sk), "chain_id": hex(&chain),
                 "ctx": hex(ctx.as_bytes()), "msg": hex(&msg),
-                "pk": hex(CompositeSigningKey::from_bytes(&sk).public_key().as_bytes()),
+                "pk": hex(key_for(&sk, *role).public_key().as_bytes()),
                 "sig": hex(&sig),
             })
         })
@@ -221,7 +230,7 @@ fn noncanonical_json() -> Value {
     let k = key(0x21);
     let (ctx, msg) = (vote_ctx(), b"kestrel noncanonical vector".to_vec());
     let mp = m_prime(LABEL, ctx.as_bytes(), &msg);
-    let ml_sig = k.mldsa_sign(&mp).unwrap();
+    let ml_sig = k.mldsa_sign(&mp, false).unwrap();
     let pk = k.public_key();
     let ml_pk = &pk.as_bytes()[..MLDSA_PK_LEN];
     let a_bytes: [u8; 32] = pk.as_bytes()[MLDSA_PK_LEN..].try_into().unwrap();
