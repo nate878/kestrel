@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`, diff `33ac5ba..HEAD`), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
