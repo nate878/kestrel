@@ -318,7 +318,7 @@ fn exact<const N: usize>(b: &[u8], what: &'static str) -> Result<[u8; N], Error>
 
 #[cfg(test)]
 #[path = "composite_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "composite_sign_tests.rs"]

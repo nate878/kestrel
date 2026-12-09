@@ -26,6 +26,10 @@ pub enum Error {
     Ed25519Rejected,
     /// FIPS 204 signing failed: the OS generator failed (hedged signing), or the input was refused.
     MlDsaSign,
+    /// The SLH-DSA signature does not verify (H2).
+    SlhRejected,
+    /// FIPS 205 signing refused its input; unreachable with Kestrel's contexts.
+    SlhSign,
     /// A suite value outside the registry, or the reserved `0x0002` (C3).
     Suite(u16),
     /// The key's purpose does not allow this role (C3).
@@ -49,6 +53,8 @@ impl Error {
             Self::MlDsaRejected => "ML-DSA rejected",
             Self::Ed25519Rejected => "Ed25519 rejected",
             Self::MlDsaSign => "ML-DSA signing",
+            Self::SlhRejected => "SLH-DSA rejected",
+            Self::SlhSign => "SLH-DSA signing",
             Self::Suite(_) => "suite",
             Self::KeyPurpose { .. } => "key purpose",
         }

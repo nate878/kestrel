@@ -71,7 +71,7 @@ pub enum SlhRole {
 }
 
 impl SlhRole {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::AuthorityRotate => "authority-rotate",
             Self::Checkpoint => "checkpoint",
@@ -99,24 +99,56 @@ impl CompositeContext {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_version(role: CompositeRole, chain_id: &ChainId, version: u16) -> Self {
+        let bytes = build(version, role.name(), &chain_id.0);
+        Self { role, bytes }
+    }
 }
 
 /// The context for an SLH-DSA signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SlhContext(Vec<u8>);
+pub struct SlhContext {
+    role: &'static str,
+    bytes: Vec<u8>,
+}
+
+/// The `trust-update` role name; it has no [`SlhRole`] variant because its chain ID is fixed.
+pub(crate) const TRUST_UPDATE: &str = "trust-update";
 
 impl SlhContext {
     pub fn new(role: SlhRole, chain_id: &ChainId) -> Self {
-        Self(build(PROTOCOL_VERSION, role.name(), &chain_id.0))
+        Self::build_with(PROTOCOL_VERSION, role.name(), &chain_id.0)
     }
 
     /// `trust-update` applies to the whole network, so its chain ID is 32 zero bytes.
     pub fn trust_update() -> Self {
-        Self(build(PROTOCOL_VERSION, "trust-update", &[0; 32]))
+        Self::build_with(PROTOCOL_VERSION, TRUST_UPDATE, &[0; 32])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_version(role: SlhRole, chain_id: &ChainId, version: u16) -> Self {
+        Self::build_with(version, role.name(), &chain_id.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trust_update_with_version(version: u16) -> Self {
+        Self::build_with(version, TRUST_UPDATE, &[0; 32])
+    }
+
+    fn build_with(version: u16, role: &'static str, chain_id: &[u8; 32]) -> Self {
+        let bytes = build(version, role, chain_id);
+        Self { role, bytes }
+    }
+
+    /// The role name, from the spec's role table.
+    pub fn role(&self) -> &'static str {
+        self.role
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
@@ -197,6 +229,10 @@ mod tests {
         for role in CompositeRole::ALL {
             assert!(!reserved.contains(&role.name()), "{role:?}");
         }
+        for role in [SlhRole::AuthorityRotate, SlhRole::Checkpoint] {
+            assert!(!reserved.contains(&role.name()), "{role:?}");
+        }
+        assert!(!reserved.contains(&SlhContext::trust_update().role()));
     }
 
     #[test]

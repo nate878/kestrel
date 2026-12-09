@@ -8,6 +8,8 @@ Owns the algorithm suite labels, the composite signature format, addresses, key 
 
 - `context`: `ChainId`, `CompositeRole` (`tx`, `vote`, `handshake`, `payment-request`), `SlhRole` (`authority-rotate`, `checkpoint`), `CompositeContext`, `SlhContext` (with `trust_update()`), `PROTOCOL_VERSION`. Contexts are built only from these roles.
 - `composite`: `CompositeSigningKey` (`from_bytes`, `to_bytes`, `public_key`, `sign`) and `CompositePublicKey` (`from_bytes`, `as_bytes`, `verify`); `PUBLIC_KEY_LEN` 1,344, `SIGNATURE_LEN` 2,484, `PRIVATE_KEY_LEN` 64.
+- `id`: `message_id(ctx, msg)`, `SHA-256("KESTREL-ID" ‖ ctx ‖ M)`.
+- `slh`: `SlhSigningKey` (`from_seed`, `public_key`, `sign`) and `SlhPublicKey` (`from_bytes`, `as_bytes`, `verify`) for SLH-DSA-SHA2-128s; `PUBLIC_KEY_LEN` 32, `SIGNATURE_LEN` 7,856, `KEY_SEED_LEN` 48.
 - `Error`: names the failed check; `Error::kind()` is the stable name used in the vectors.
 
 Published vectors are in `vectors/` (spec V1).

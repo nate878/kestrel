@@ -42,6 +42,12 @@ fn composite_key_types_wipe_on_drop() {
     assert!(wipes!(zeroize::Zeroizing<[u8; 64]>));
 }
 
+#[test]
+fn slh_key_type_wipes_on_drop() {
+    // SlhSigningKey holds SK.seed and SK.prf in this type.
+    assert!(wipes!(slh_dsa::SigningKey<slh_dsa::Sha2_128s>));
+}
+
 /// Positive controls: the check must catch a type that leaves secrets behind.
 #[test]
 fn wipe_check_catches_unwiped_types() {
