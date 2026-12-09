@@ -1,6 +1,6 @@
 # kestrel-signer
 
-Owns the signing rules on top of Commonware's vote journal, cross-view exclusions, key rotation and coordinated-restart support.
+Owns the signing rules on top of Commonware's vote journal, cross-view exclusions and key rotation. Coordinated restart is specified in M4.
 
 **Spec:** `docs/spec/signer.md` (draft, awaiting review).
 

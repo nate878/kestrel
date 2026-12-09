@@ -1,40 +1,53 @@
-# Codex re-review: signer spec, third pass (PR #4)
+# Codex re-review: signer spec after the scope cut (PR #4)
 
-You rejected PR #4 twice:
-- at `33ac5ba`;
-- at `36ec2a5`.
-
-Both reviews are in `prompts/reviews/signer-spec-codex-findings.md`, the second under "Round 2". Review only the changes made in response to round 2.
+Your earlier reviews are in `prompts/reviews/signer-spec-codex-findings.md`. Since then the owner has cut the scope. Coordinated restart moved to M4 (decision 0007): the restart reports, the declaration ID, the restart genesis, the `authority-restart-report` and `release-genesis` roles, adoption and rebinding, and tests T7 and T11 are all gone. Do not review restart. Until M4, a halted testnet is reset with a fresh genesis and fresh keys.
 
 **Attach:**
 - `CLAUDE.md`;
 - `prompts/reviews/signer-spec-codex-findings.md`;
 - `docs/spec/signer.md`;
-- `docs/spec/consensus.md`;
-- decisions `0005`, `0007` and `0010`;
+- `docs/spec/consensus.md` (requirements and Patch 4);
+- decisions `0003`, `0004`, `0005`, `0006`, `0007`, `0008`, `0009` and `0010`;
 - the diff from `git diff 36ec2a5..HEAD`.
 
 Commonware is pinned at `2a4fd93`. Treat `CLAUDE.md`'s hard rules as fixed.
 
-**Owner decisions (do not reopen unless one breaks a hard rule):**
-- Decisions 0004, 0008 and 0009 stand, as in round 2. F1 is closed before M5.
-- **Your blocker.** Conflicting own votes found at replay are closed by Patch 4. It is a few lines in `Round::replay`, also drafted as upstream issue 3. It covers views above the replay floor; views at or below it are finalized and never signed again (0010).
-- **Joint rollback.** AR3 now covers any joint rollback of the signer record and journal, and a same-epoch journal-only rollback to a non-empty prefix. The "restored key is retired" rule is enforced by the wizard path, not by detection. No durable record outside the data directory.
-- **Reports.** Restart reports carry a 32-byte declaration ID.
+## Merge rule
 
-**Check each round-2 finding is closed:**
-1. **Patch 4 (consensus spec, signer J4):** does it stop on two different own notarizes or own finalizes for one view, in either order, while still accepting an own vote plus a certificate for another proposal? Is the floor scope argument sound?
-2. **AR3, T2, T5:** are the gap and the test expectations now accurate for joint and journal-only rollback, in the same and earlier epochs, with and without handoff records?
-3. **C6:** predecessor eligibility (K1 for the old chain) before rebinding, the genesis persisted before the rebind, and idempotent recovery. Can any crash point erase a retirement trigger or retire a healthy key? Does K1 step 4's old-chain refusal now always find a durable genesis?
-4. **C1–C2:** the declaration ID, the highest certificate kept per validator regardless of arrival order, no rotation applied when a validator's reports disagree, and the caps checked before any signature work.
-5. **K5–K6:** retirement always leaves BINDING without KEY, including for a record that had no BINDING, and `rotate-key` resumes interrupted cleanup before any start.
-6. **A2:** USB detection scoped to guest-visible devices in WSL2. **0007:** the consensus key's roles (votes and the handshake) match D2 and the design.
-7. **Finalize pass bar:** an ordered in-process trace of `block_durable` and `finalize_sent` instead of timestamps.
-8. **Tests:** T2, T5, T7, T11 and T14, and the new tests named under J4, K5, K6, C1, C2 and C6. Does every rule name a test?
+Only Blocker or High findings on **honest-crash safety** block merge. Honest-crash safety means that while A1 holds, a validator that crashes, loses power or is shut down at any point, alone or with the whole committee:
+- never signs two votes the D4 table lists as conflicting;
+- never sends a finalize for a block before it is executed, validated and durably stored;
+- never loses or falsely retires a healthy key.
+
+Label everything else "follow-up". It is recorded and does not block merge. That includes cloned keys, rollback, lying storage, rotation details and test wording.
+
+## Owner decisions (do not reopen)
+
+- F1 is a time-boxed exception, closed before M5 (0004).
+- Patch 4 stops the node on conflicting own votes at replay (0010).
+- AR3 covers joint rollback, and restores are safe only through the wizard.
+- Windows validators run under WSL2 (0008).
+- Offline keys are standalone SLH-DSA (0009).
+- There is no proof of possession and no own-key detection before M3.
+- The consensus key signs votes and the validator handshake. Authority keys sign rotations only.
+- The flush test does no device detection. It times syncs in the data directory itself.
+- Rotation (R1–R4) is specified now and built in M3. In M2, a retired validator sits out until M3 or a reset.
+
+## Check, for the remaining sections only
+
+1. **J1–J4 and Patch 4:** are the replay guarantees Kestrel relies on stated accurately against the pinned code? Does Patch 4 close your round-2 blocker?
+2. **D1–D4, X1–X3:** deterministic signing, the conflict table and canonical decoding.
+3. **A1–A2:** restart assumptions and the flush test.
+4. **K0–K6:**
+   - Can any crash point retire a healthy key, or let a node vote twice?
+   - Does retirement always complete, including when it is resumed by `rotate-key`?
+5. **R1–R4 and H1–H2:** internally consistent, with nothing left that depends on restart.
+6. **Leftovers:** any remaining reference to coordinated restart beyond the placeholder, or a rule that still depends on it.
+7. **Tests:** does every remaining rule name a test? Does the finalize pass bar use the ordered trace?
 
 ## Output
 
 Keep it under about 500 words.
-1. Verdict: approve, approve with fixes, or reject.
-2. Findings table: severity | rule | issue | evidence | smallest fix. Only for the items above or for new problems the fixes introduce.
+1. Verdict: approve, approve with fixes, or reject. Reject only for a merge-blocking finding.
+2. Findings table: severity | blocks merge (yes/no) | rule | issue | evidence | smallest fix.
 3. Mark anything you cannot verify as "unverified".

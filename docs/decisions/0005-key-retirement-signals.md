@@ -12,8 +12,7 @@ The design retires a consensus key on a damaged or missing journal, a journal ol
 - **The record.** The consensus key lives in a Commonware `Metadata` store (`signer`) together with one BINDING value: chain ID, whether the key has voted yet, and the last epoch in which it voted.
 - **When it is written.**
   - with the key, in one sync, as "no vote yet";
-  - after the first durable own vote of each epoch, which the reporter sees only after the journal sync;
-  - atomically, as "no vote yet" on the new chain, when a node adopts a verified restart genesis naming its old chain.
+  - after the first durable own vote of each epoch, which the reporter sees only after the journal sync.
 - **Durable epochs.** An epoch's engine starts only after its handoff record is durable.
 - **Journal names.** They carry the full chain ID.
 - **Start checks.** Before each epoch's engine starts, a chain mismatch, an older journal, or a missing journal for the last voted epoch retires the key.

@@ -8,7 +8,7 @@ This crate decides when a validator may sign. A bug here can double-sign and get
 - **Exclusions across views.** Never nullify and finalize the same view. Never sign a pair of votes that the signer spec's D4 conflict table lists for one view.
 - **Restart.** The validator resumes from the journal's floor and never signs at or below it.
 - **Restored or copied keys.** A missing, older or other-chain journal (the signer record's BINDING check) or a restore through the wizard retires the consensus key permanently. Damage Commonware detects stops the node. Same-epoch rollback of the whole data directory and single-section journal damage (open finding F1) are known gaps. The only way back is a new key registered through the offline authority key, effective at the next epoch.
-- **Authority keys.** Standalone SLH-DSA. They sign key rotations and coordinated-restart reports only, each under its own signature context.
+- **Authority keys.** Standalone SLH-DSA. They sign key rotations only, under their own signature context.
 - **No back doors.** No code path signs without going through the journal. Test-only shortcuts are compiled out of release builds.
 
 ## Pitfalls

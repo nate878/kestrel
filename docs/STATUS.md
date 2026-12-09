@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`, diff `36ec2a5..HEAD`), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`; only Blocker or High findings on honest-crash safety block merge), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
@@ -54,6 +54,7 @@
   - WSL2 USB scope;
   - an ordered trace for the finalize pass bar;
   - test corrections.
+- 2026-12-08: scope cut on the signer spec. Coordinated restart is deferred to M4 (decision 0007); until then a halted testnet is reset with a fresh genesis and fresh keys. Removed: restart reports and genesis, the declaration ID, the `authority-restart-report` role, adoption and rebinding, tests T7 and T11. Rotation (R1–R4) stays as spec and is built in M3; in M2 a retired validator sits out until M3 or a reset. The flush test no longer detects devices. `docs/spec/signer.md` went from 586 to 462 lines.
 
 ## Up next, in order
 
@@ -73,6 +74,7 @@
 - Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
 - File the three Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
+- M4: specify coordinated restart, starting from the inputs listed in decision 0007.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
 - When the Windows CI job changes, update the required status checks in the GitHub ruleset in the same pull request.

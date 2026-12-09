@@ -20,4 +20,4 @@ The hard rule in `CLAUDE.md` said every signature is the RFC 10073 MLDSA44-Ed255
 
 ## Consequences
 
-The rule now matches the design. Every SLH-DSA role is listed in a spec's context table (the signer spec for authority and release-genesis roles; the wallet-trust spec for checkpoints and releases).
+The rule now matches the design. Every SLH-DSA role is listed in a spec's context table (the signer spec for the authority role; the wallet-trust spec for checkpoints and releases).
