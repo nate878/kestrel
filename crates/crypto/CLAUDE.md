@@ -12,15 +12,18 @@ Spec: `docs/spec/crypto.md`. Everything here implements published standards exac
 - **Context.** The signer spec's layout with chain ID, protocol version and a role from the spec's role table (composite: `tx`, `vote`, `handshake`, `payment-request`; SLH-DSA: `authority-rotate`, `checkpoint`, `trust-update`). Built only from the role enums, never from free-form bytes.
 - **One pinned verifier per scheme.**
   - ML-DSA: RustCrypto `ml-dsa` =0.1.2.
-  - Ed25519: ZIP-215 via `ed25519-consensus` =2.1.0, plus canonical A and R (decompress and re-compress, via `curve25519-dalek-ng` =4.1.1) and S < L.
+  - Ed25519: ZIP-215 via `ed25519-consensus` =2.1.0, plus canonical A and R (decompress and re-compress, via `curve25519-dalek-ng` =4.1.1) and S < L. `ed25519-dalek` =3.0.0 only signs, because it wipes its keys; never verify with it.
   - Upgrading a pinned verifier is a spec change: rerun the differential tests and the vectors.
   - Every acceptance rule has a published test vector.
 - **Key decoding.** Non-canonical and small-order Ed25519 keys are rejected on every decode, not only at registration.
-- **Signing** is deterministic in both halves (decisions 0003 and 0021).
+- **Signing.** ML-DSA is deterministic for `vote` (Commonware requires it) and hedged for every other role, with the OS generator (decision 0021). Ed25519 is RFC 8032 deterministic. Vectors use the test-only `sign_deterministic`.
+- **Key purposes.** Every signing key carries its purpose, and `sign` rejects a role outside it (spec C3). Reserved suites and roles have no constructor.
+- **Votes** sign Commonware's `union_unique(namespace ‖ kind suffix, subject)` under the `vote` context (spec C4).
 - **IDs** hash canonical messages, never signature bytes.
-- **Addresses** are `k1`, a type character, then Bech32m of the first 24 bytes of SHA-256 over the address tag, type, suite, both public keys and the recovery-key fingerprint.
+- **Addresses** are `k1`, a type character, then Bech32m of the 32-byte SHA-256 over the address tag, type, suite, both public keys and the recovery-key fingerprint (spec A1–A3).
 - **Key derivation.** A BIP-39 phrase (256-bit entropy), then PBKDF2-HMAC-SHA512, then hardened, versioned HKDF-SHA256 paths keyed by network, index, suite and purpose.
-- **Secrets** are zeroized on drop and never logged or formatted.
+- **Secrets** are zeroized on drop and never logged or formatted. `tests/secret_cleanup.rs` checks freed heap memory for key bytes; compiler copies on the stack are an accepted risk (spec Z1).
+- **Arbitrary contexts** (`verify_raw`) exist only in test builds.
 
 ## Pitfalls
 
