@@ -111,6 +111,7 @@
   - new branch `spike/s2-address`: fingerprints and addresses with `bech32` 0.12.0;
   - cargo-vet imports the Mozilla, Google and Bytecode Alliance audit sets.
   - **pass bar met again** with the new harness (release, i5-13600K, libcrux portable and AVX2): zero disagreements across 2,041,239 composite, 1,029,999 ML-DSA-44 and 1,037,466 Ed25519 inputs; every honest base (40,730, 29,608 and 37,172) accepted by every verifier.
+- 2026-12-09: owner approved the round-1 additions (hedged signing for handshake and payment-request; `ed25519-dalek`, `getrandom`, `bech32` and test-only AVX2; key purposes and `from_id` rejection; the 32-byte address changes). `zeroize-audit` and the constant-time check were rerun on the round-1 stack, and Z1 and Z2 were updated. Nothing new needed fixing: no missing wipes, the volatile wipes are present at O2, Kestrel's own code has no divisions, and only `bech32` encoding adds public-data divisions at opt-level `z`.
 
 ## Up next, in order
 
