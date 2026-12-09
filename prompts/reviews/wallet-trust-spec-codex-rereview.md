@@ -1,6 +1,6 @@
 # Codex re-review: wallet-trust spec after round 1 (PR #7)
 
-Your round-1 findings, as summarized by the owner, are in `prompts/reviews/wallet-trust-spec-codex-findings.md`. The spec has been revised to answer them.
+Your round-1 review is saved verbatim in `prompts/reviews/wallet-trust-spec-codex-findings.md`. The spec has been revised to answer them.
 
 **Attach:**
 - `CLAUDE.md`;
@@ -35,6 +35,7 @@ Only a Blocker or High finding where **the wallet could show false data as verif
 4. **W2–W3:** can a crash or corruption lead to something shown as verified that was not committed?
 5. **X1, B1–B2:** wrong-chain data, and unbounded input or work.
 6. **Citations:** any Commonware citation that does not support its claim.
+7. **Missing tests:** does T1–T11 now cover your round-1 list?
 
 ## Output
 

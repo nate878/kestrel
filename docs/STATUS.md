@@ -63,7 +63,7 @@
   - a `history_root` header field, a Commonware MMR over earlier block digests (decision 0011);
   - trust updates with the release key's pre-signed self-revocation (decision 0012);
   - **staged build** (decision 0015): every format is fixed now, and validators write all header fields from M2. The M2 wallet verifies only finality certificates and balance and absence proofs, plus freshness. M3 adds epoch handoff, catch-up and checkpoints. Trust updates and revocation come in M4. Receipt proofs (recent and old), saved proofs, the history promise, retention and the 7-day restore come in M4–M5.
-- 2026-12-08: Codex round 1 rejected the wallet-trust spec. The owner's summary is saved in `prompts/reviews/wallet-trust-spec-codex-findings.md`; Codex's verbatim text was not available. Revised.
+- 2026-12-08: Codex round 1 rejected the wallet-trust spec. The verbatim review is saved in `prompts/reviews/wallet-trust-spec-codex-findings.md`. Revised.
   - Owner decisions:
     - recent receipt proofs move to M2, and a nonce advancing alone is "Included, unconfirmed" (decision 0018 supersedes 0015);
     - the trust window (now 153 h, with validator timestamp error J) and M3 checkpoints are gated on the staking spec's accountability invariant (decision 0016 supersedes 0013), with new open finding F2;
@@ -82,7 +82,8 @@
     - bounds from Commonware's `max_encode_size`;
     - RT6 wording;
     - corrected citations;
-    - tests T8–T10;
+    - tests T8–T11, checked against Codex's missing-tests list;
+    - H5 may be dropped by the execution spec if it would need receipts for every reward or fee change;
     - the signer spec's payload is corrected to the 100-byte coding commitment.
 - 2026-12-08: merge policy (branch `policy/design-owner-merge`): `docs/design/` joins the owner-merge list in `CLAUDE.md` and the kestrel-dev skill.
 

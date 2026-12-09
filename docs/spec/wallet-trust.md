@@ -116,7 +116,7 @@ Members are in strictly ascending order of their public-key bytes, which is the 
 
 ### Finalization (as served)
 
-Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch varint ‖ view varint ‖ parent view varint ‖ payload (CW `types.rs:712-735`). The payload is Commonware's 100-byte coding commitment, `block digest ‖ coding root ‖ context digest ‖ coding config` (CW `consensus/src/types.rs:957-979`), because Kestrel uses coded block spreading. Its decoder rejects malformed fields and non-zero padding (CW `types.rs:1049-1065`, `1120-1144`). Patch 2's certificate follows.
+Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch varint ‖ view varint ‖ parent view varint ‖ payload (CW `consensus/src/simplex/types.rs:712-720`, encoding at `732-737`). The payload is Commonware's 100-byte coding commitment, `block digest ‖ coding root ‖ context digest ‖ coding config` (CW `consensus/src/types.rs:957-979`), because Kestrel uses coded block spreading. Its decoder rejects malformed fields and non-zero padding (CW `types.rs:1049-1065`, `1120-1144`). Patch 2's certificate follows.
 
 ### State proof
 
@@ -226,9 +226,9 @@ E1. **Canonical header shape.** A header is well-formed only if all of these hol
 - Proved by: vectors `wallet/vectors/header-shape-*.json` (wrong epoch, non-terminal header with a committee, terminal header without one, other chain).
 
 E2. **Finalization evidence.** A finalization F is evidence for header H under committee K of epoch k only if all of these hold:
-- `H.epoch = k` and `F.proposal.round.epoch = k`. Commonware's marshal places a block only in the epoch that contains its height (CW `consensus/src/marshal/application/validation.rs:83-91`, used at `marshal/coding/validation.rs:94`);
+- `H.epoch = k` and `F.proposal.round.epoch = k`. The wallet's own E1 check ties `H.epoch` to the height. Validators enforce the same mapping through Commonware's marshal (CW `consensus/src/marshal/application/validation.rs:83-91`, used at `marshal/coding/validation.rs:94`), but the wallet does not rely on that;
 - the payload decodes as a coding commitment whose block digest equals H's;
-- the certificate verifies with Patch 2's verifier (CW `cryptography/src/certificate.rs:259-273`; `Finalization::verify`, CW `simplex/types.rs:1551-1568`). The finalize subject is under the chain's namespace and `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-175`), the signers are distinct members of K, and their weights sum to at least Q.
+- the certificate verifies with Patch 2's verifier, called through `Finalization::verify` (CW `simplex/types.rs:1551-1568`) and Commonware's `Verifier::verify_certificate` interface (CW `cryptography/src/certificate.rs:259-273`). The finalize subject is under the chain's namespace and `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-175`). The signers must be distinct members of K whose weights sum to at least Q. Commonware's interface does not guarantee this weighted check: Patch 2 must implement it, and the consensus spec proves it (vectors `finalization-reject-weight-*.json`).
 - Proved by: vectors `wallet/vectors/finalization-reject-*.json`, one per condition.
 
 E3. **Committee handoff.** A genesis or terminal header H hands over to committee record R only if all of these hold:
@@ -311,7 +311,7 @@ C0. **Gate.** The trust window, checkpoint issuance and checkpoint adoption are 
 - **historical liability:** stake frozen in epoch e stays slashable for offences in e until at least U after the certified time of e's terminal header, through unbonding and redelegation.
 
 Before C0 holds, no checkpoints exist, and M2 anchors never expire, because M2's committee is fixed and nothing unbonds.
-- Proved by: staking-spec proof and model cases (M3); `kestrel-wallet` test `checkpoints_disabled_until_gate`.
+- Proved by: staking-spec proof and model cases (M3), including `cross_view_fork_slashable`, `evidence_included_within_e` and `liability_outlives_unbonding`; `kestrel-wallet` test `checkpoints_disabled_until_gate`.
 
 C1. Once C0 holds, the owner signs a checkpoint with C at least every 72 h. It names the newest terminal header finalized at signing time, whose certified time must be at most 6 h old. Epochs strictly increase across checkpoints. Public nodes serve the latest, and every release pins one.
 - Proved by: checkpoint tool test `refuses_old_or_non_terminal_header`.
@@ -380,7 +380,7 @@ H3. A sender's nonce advancing past the payment's nonce in a verified state, wit
 H4. `kestrel history` lists each entry as verified only through H1, and only the receipts that nodes returned. Completeness is not proven.
 - Proved by: CLI snapshot test `history_labels`.
 
-H5. **Sum check.** For two verified balances b₁ at height h₁ and b₂ at h₂ > h₁, the wallet sums its verified receipts in (h₁, h₂] that name the account: + amount as recipient, − (amount + fee_paid) as sender. If the sum differs from b₂ − b₁, it shows `History may be incomplete: the listed payments do not add up to the balance change since 14:02.` This needs every balance change to appear in a receipt (Notes for other specs).
+H5. **Sum check.** For two verified balances b₁ at height h₁ and b₂ at h₂ > h₁, the wallet sums its verified receipts in (h₁, h₂] that name the account: + amount as recipient, − (amount + fee_paid) as sender. If the sum differs from b₂ − b₁, it shows `History may be incomplete: the listed payments do not add up to the balance change since 14:02.` This needs every balance change to appear in a receipt (Notes for other specs). If that would require receipts for every reward or fee change, the execution spec may drop H5 instead. History then stays unproven complete (H4), with no warning.
 - Proved by: `kestrel-wallet` tests `sum_check_warns_on_missing_receipt`, `sum_check_silent_when_complete`.
 
 ### The three promises (P)
@@ -538,14 +538,15 @@ S4 builds the formats on Commonware's deterministic runtime in `sim/`, with 7 an
 | --- | --- | --- | --- |
 | T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators | C2–C4, E1–E5, S1, S2 |
 | T2 Old receipt after pruning | Payment at day 0; certificates pruned after 1 hour; at day 6, a phrase-only restore fetches the receipt | Kind-1 proof verifies against the newest header; no node still holds the old block's finalization | H1, RT1–RT6 |
-| T3 Forged handoff | Terminal bundles with: wrong committee digest; weight Q − 1; a duplicate signer; a signer outside the committee; another chain's ID; another epoch in the round; another header's digest in the payload; an unsorted, duplicate-key or zero-weight committee; a wrong activation height; a non-terminal header carrying `next_committee`; a header whose epoch is not ⌊height / L⌋ | Every case rejected; committed state unchanged | E1–E4, B1 |
-| T4 Stale and conflicting checkpoints | (a) older than the window; (b) below the stored checkpoint; (c) two for one epoch with different digests; (d) one conflicting with a held terminal anchor; (e) signed by a revoked key; (f) case c where the conflicting one is lower than the stored checkpoint; (g) a newer checkpoint while the anchor is usable | a, b, e refused; c, d, f alarm; g stored, not adopted | C2–C5, A3, A4 |
-| T5 Trust updates | Every A3 condition; R's revocation then a B update; suspension of an R-rooted anchor on a forged chain higher than the real one, then recovery through a B-installed checkpoint; a binary-rooted anchor kept; a newer generation; a binary pinning a revoked key; a revocation across a chain reset | As A3–A6, X1 | A3–A6, X1 |
+| T3 Forged handoff | Terminal bundles with: wrong committee digest; weight Q − 1; a duplicate signer; a signer outside the committee; another chain's ID; another epoch in the round; another header's digest in the payload; an unsorted, duplicate-key or zero-weight committee; a wrong activation height; a non-terminal header carrying `next_committee`; a header whose epoch is not ⌊height / L⌋; a terminal header without `next_committee`; a committee carried at a height other than last(e); then non-monotonic anchors: a lower height, the same height with another digest, and a higher height with a timestamp not above the anchor's | Every case rejected (the same-height case raises the alarm); committed state unchanged | E1–E4, C5, B1 |
+| T4 Stale and conflicting checkpoints | (a) older than the window; (b) below the stored checkpoint; (c) two for one epoch with different digests; (d) one conflicting with a held terminal anchor; (e) signed by a revoked key; (f) case c where the conflicting one is lower than the stored checkpoint; (g) a newer checkpoint while the anchor is usable; (h) the anchor is usable, every node withholds the next handoff bundle, and a valid newer checkpoint is served | a, b, e refused; c, d, f alarm; g stored, not adopted; h anchor kept, C4's message, nothing shown verified | C2–C5, A3, A4 |
+| T5 Trust updates | Every A3 condition; R's revocation then a B update; suspension of an R-rooted anchor on a forged chain higher than the real one, then recovery through a B-installed checkpoint; a binary-rooted anchor kept; a newer generation; a binary pinning a revoked key; a revocation that persists across a wallet restart, a replacement by an older-generation binary, and a chain reset | As A3–A6, X1; the revocation is never undone | A3–A6, X1, W3 |
 | T6 Freshness and clock | Headers 59 s and 61 s old; a clock 3 min behind | P2 screens | P2 |
 | T7 Crash and corruption | Crash before, during and after each step of W2, during catch-up and a proof save; flip one byte of each Metadata copy, then both; delete or alter an indexed object; leave an unindexed object | Resumes at the last commit; nothing shown verified before it; corruption stops with the file named; unindexed object deleted | E5, H2, W2, W3 |
-| T8 Recent payment in M2 | Send and receive under a fixed committee; a node that withholds the receipt; one that serves a receipt for another `tx_id` | ✓ only with a valid kind-0 proof; withholding gives H3's line; a wrong receipt is rejected | H1–H3, P3, RT0 |
-| T9 Root equivalence | The same blocks executed (a) with permuted staging order, (b) with a restart mid-chain, (c) by a node synced from a snapshot, (d) with and without pruning | Identical `state_root` at every height | S3 |
-| T10 Budgets and sum check | A node streaming endless bundles, oversized proofs and slow responses; a node omitting one receipt | B2 messages; H5 warning | B1, B2, H5 |
+| T8 Recent payment in M2 | Send and receive under a fixed committee; a node that withholds the receipt; one that serves a receipt for another `tx_id`; the sender's nonce advanced by a different transaction with the same nonce, sent from another device | ✓ only with a valid kind-0 proof for the requested `tx_id`; withholding or another transaction gives H3's line, never ✓; a wrong receipt is rejected | H1–H3, P3, RT0 |
+| T9 Root equivalence | The same blocks executed (a) with permuted staging order, (b) with a restart mid-chain, (c) by a node synced from a snapshot, (d) with and without pruning, (e) replayed in full from genesis | Identical `state_root` at every height | S3 |
+| T10 Budgets and sum check | A node streaming endless bundles; oversized proofs; a node that stalls one request past 10 s; nodes whose responses together exceed 60 s, 4 MiB or the verification count; a node omitting one receipt | The stalled request is abandoned and the next node tried; each cumulative limit stops the command with B2's message; H5 warning | B1, B2, H5 |
+| T11 Window boundary | Anchors at T + 153 h − 1 s and T + 153 h, with certified time skewed by ±J and the wallet clock by ±K; the staking model cases named in C0 supply the liability side | Usable just inside the window and refused at it, with every skew; the margins cover the skews | C0, C3 |
 
 Fuzzing covers every decoder in B1. Vectors are published under `crates/wallet/vectors/`.
 
@@ -558,7 +559,7 @@ Fuzzing covers every decoder in B1. Vectors are published under `crates/wallet/v
   - the provisional receipt;
   - `receipts_root` and `history_root` from M2;
   - store account keys apart from the balance leaf, so balance proofs stay small;
-  - every change to an account's balance, including fees, creation fees, rewards and slashing, appears in a receipt naming the account (H5).
+  - every change to an account's balance, including fees, creation fees, rewards and slashing, appears in a receipt naming the account (H5). If that would require receipts for every reward or fee change, the execution spec may drop H5 instead.
 - **Staking (M3):** the accountability invariant (C0) and F2; the committee order and canonical checks (E3); L ≈ 1 day of blocks.
 - **Crypto:** the roles `checkpoint`, `trust-update`, `release-genesis` and `release-binary`.
 
@@ -589,4 +590,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - the H5 sum check;
   - bounds taken from Commonware's `max_encode_size`;
   - the Windows wallet under WSL2 (0019);
-  - tests T8–T10.
+  - tests T8–T11, from Codex's missing-tests list (verbatim review saved in round 1).

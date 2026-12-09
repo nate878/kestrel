@@ -2,42 +2,74 @@
 
 ## Round 1 (at `5ec255a`): reject
 
-Codex's verbatim output was not available to Claude; it was not posted on the pull request. This record is the owner's summary of the findings and the owner's instructions, saved on 2026-12-08. Paste the verbatim review below this section to complete the record.
+Saved verbatim on 2026-12-08. The paste's link placeholders are removed, and its tab-separated table is shown as a Markdown table. The owner's decisions on this round are in decisions 0016–0019, the spec's Open questions section and `docs/STATUS.md`.
 
-### High
+---
 
-- **Payment verification.** Nonce advancement is not proof that a given payment landed. Move recent receipt proofs (transaction and receipt inclusion in a certified block) into M2, so that M2's "sent ✓" and "received ✓" mean a verified receipt. Old receipts through `history_root` stay M4–M5. Nonce advancement alone is reported as "included, unconfirmed", never as verified.
-- **Trust window.** The 154 h window rests on an unstated accountability invariant. Make it conditional on the M3 staking spec's invariant (cross-view fork evidence, evidence inclusion, historical stake liability) plus validator timestamp error, and gate M3 checkpoints on it. Log open finding F2 (cross-view fork evidence), which must close before M5.
-- **C4 and decision 0013.** A usable anchor must never be overridden. Unavailable catch-up data is reported, not used to jump to a checkpoint.
-- **E2–E4.** Define one anchor-acceptance predicate, reused by checkpoints and catch-up: canonical epoch mapping, terminal boundary checks and monotonic anchors.
-- **A3–A4.** The threat model for a compromised release key is wrong: R can install an attacker's checkpoint key. Define what revocation does to trust already established.
+Verdict: REJECT — spec corrections required
 
-### Medium and low
+Reviewed: PR #7, 5ec255a, including CLAUDE.md, wallet-trust, decisions 0011–0015, signer, consensus, relevant design sections and Commonware source at 2a4fd93.
 
-- Conflict detection must run before monotonic filtering (C2, C5).
-- Revocation state must survive chain resets. Define binary key precedence (A5, X1).
-- Use one durable commit point for the trust state, the trust log and saved proofs, with crash recovery.
-- Add per-command byte, verification and time budgets, and a fuzz target for the certificate decoder.
-- Fix the signer spec's proposal payload to the 100-byte coding commitment.
-- Fix a canonical QMDB operation order, and add S4 root-equivalence tests.
-- RT6 wording: "available, individually verified receipts".
-- Citation fixes.
-- Derive maximum sizes from Commonware's `max_encode_size` functions.
-- Add Codex's missing tests.
+The overall architecture is sound in direction. Keep the MMR, QMDB verifier, three-key architecture and staged implementation. However, several correctness requirements must be resolved before freezing the formats.
 
-### Owner answers to the spec's open questions
+1. Findings
 
-1. Deferred to the M3 staking spec, tracked as open finding F2.
-2. The Windows wallet runs under WSL2 for now. Draft upstream issue 4 to split QMDB proof verification from the runtime.
-3. The constants are testnet defaults.
-4. Epochs are a fixed block count of about 1 day; the exact number is set in M3.
-5. Accepted, but the wallet warns if the listed receipts don't sum to the proven balance change.
-6. A note for the execution spec: store account keys apart from the balance leaf.
+| Severity | Spec rule | Issue and evidence | Smallest fix |
+| --- | --- | --- | --- |
+| High | C3, §Security argument, OQ1 | The 154-hour window is not yet justified. D4 covers same-view conflicts only; cross-view accountability and historical stake liability remain unspecified. The calculation also omits validator timestamp uncertainty. | Make the window conditional on a reviewed staking/accountability invariant, including evidence inclusion and timestamp error. Gate M3 on it. |
+| High | C4, decision 0013 | Contradictory checkpoint precedence. C4 permits checkpoint adoption following unavailable catch-up data, while decision 0013 forbids overriding a usable anchor. | Preserve the usable anchor; report unavailable catch-up data. |
+| High | S1, decision 0015 | A certified account nonce does not establish that a particular payment succeeded. This violates the authenticity promise. | Before receipt verification ships, report nonce advancement without claiming payment verification. |
+| High | E2–E4 | Height-to-epoch validation is not an explicit wallet verification predicate. Handoff boundary validation is conditional, and intermediate anchors lack explicit monotonicity requirements. | Require canonical epoch mapping, terminal boundary validation and monotonic anchor progression. |
+| High | A3–A4, decision 0012 | The sequence partition is internally consistent, but the security claim about compromised R is incorrect. A3 authorizes R to replace C before revocation. | Correct the threat model and define revocation’s effect on previously established trust. |
+| Medium | C2, C5 | C2’s strictly increasing checkpoint-height requirement conflicts with C5’s requirement to detect conflicting checkpoints for the same epoch. | Perform authenticated conflict detection before monotonic acceptance filtering. |
+| Medium | A5, X1 | Binary re-keying and chain resets lack complete sequence-state semantics. Trust updates are network-wide, while trust state is chain-specific. | Preserve network-wide revocation state across chain resets; specify binary key-generation precedence. |
+| Medium | E4, H2, failure handling | Sync requirements do not define the atomic relationship between trust state, trust log and saved proofs. | Specify the durable commit point, recovery ordering and interrupted-append treatment. |
+| Medium | B1 | Response sizes and attempt counts are bounded, but request deadlines and command-wide resource budgets are absent. Finalization also lacks a dedicated fuzz target. | Define cumulative byte, verification and time limits; fuzz the bounded certificate decoder. |
+| Medium | HeaderV1, signer Signed subject | Wallet-trust specifies the 100-byte coding commitment, but signer still specifies a 32-byte payload. Line 456 acknowledges this without correcting it. | Update the authoritative signer format in this PR. |
+| Medium | Scheme 1, decision 0014 | Wrapping QMDB’s root versions it, but does not establish deterministic commitment generation or snapshot compatibility. | Specify canonical operation ordering and require S4 root-equivalence tests. |
+| Low | RT6, OQ5 | Phrase-only restoration promises seven days of receipts while explicitly disclaiming completeness. | Describe seven days of available, individually verified receipts. |
 
-### Also requested
+2. Commonware citation verification
 
-Add `docs/design/` to the owner-merge list in `CLAUDE.md` and the kestrel-dev skill.
+Verified against 2a4fd93
 
-### Re-review rule
+Coding commitment layout, Finalization encoding, finalize namespace, participant ordering, Epocher interface, marshal epoch checks, QMDB presence/absence verification, BMT verification, MMR inclusion verification, 122-digest bound and pinned-node retention.
 
-Only Blocker or High findings where the wallet could show false data as verified block merge.
+Corrections required
+
+Proposal encoding is in consensus/src/simplex/types.rs:732–737, not the ambiguous types.rs:712–735. The marshal check does not replace the wallet’s own epoch validation. Commonware’s certificate interface does not establish Kestrel’s weighted-verifier correctness.
+
+Windows limitation confirmed
+
+QMDB requires std; native consensus dependencies include runtime and storage, whose Tokio backend imports Unix-specific APIs.
+
+Relevant pinned sources: Consensus types, Simplex types, MMR verifier, QMDB verifier.
+
+3. Sizes and arithmetic
+
+The committee sizes of 9,497 and 27,099 bytes and equal-weight quorums of 5 and 14 are correct.
+
+The maximum finalization size needs correction: its 128-byte overhead allowance does not cover the maximum proposal encoding plus signer bitmap. Derive it from Commonware’s Finalization::max_encode_size.
+
+Unverified: measured proof sizes, S4’s sub-1-MB target, Patch 2 implementation, exact QMDB instantiation and full cross-platform execution.
+
+4. Missing tests
+
+* Trust-window boundary with timestamp uncertainty and historical stake liability.
+* Checkpoint precedence when catch-up data is unavailable.
+* Nonce advancement without confirmation of the requested payment.
+* Revocation persistence across restart, binary replacement and chain reset.
+* Incorrect epoch boundaries and non-monotonic anchor progression.
+* Crash before, during and after each trust-state commit.
+* QMDB root equivalence across replay, restart and snapshot restoration.
+* Certificate decoder fuzzing, request deadlines and cumulative resource limits.
+
+5. Anything to simplify
+
+* Define one authoritative anchor-acceptance predicate reused by checkpoints and catch-up.
+* Derive all proof and certificate bounds from canonical format constants.
+* Keep the existing staged wallet build; no additional cryptographic mechanism is needed.
+
+Merge recommendation: Hold PR #7 until the High findings are closed and the remaining format ambiguities are resolved. S4 can qualify the implementation and performance, but it cannot substitute for the missing trust-window argument.
+
+No repository changes were made. Attachments were absent, so I reviewed the matching repository revision instead. This was a static specification review, not an executed test or formal proof.
