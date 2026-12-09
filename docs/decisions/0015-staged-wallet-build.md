@@ -1,7 +1,7 @@
 # 0015: All wallet-trust formats fixed now; wallet built in stages
 
 Date: 2026-12-08
-Status: accepted
+Status: superseded by 0018
 
 ## Context
 

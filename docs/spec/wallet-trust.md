@@ -1,17 +1,18 @@
 # Spec: wallet trust
 
-Status: draft
+Status: draft (revised after Codex round 1)
 Owner approval: pending
 
 ## Purpose
 
-The CLI wallet shows a balance or a payment only after it has checked the data itself. It trusts the validators' finality certificates and three owner-held offline keys, and nothing else: no public node and no server. This spec fixes the formats and rules behind that:
+The CLI wallet shows a balance or a payment as verified only after it has checked the data itself. It trusts the validators' finality certificates and three owner-held offline keys, and nothing else: no public node and no server. This spec fixes the formats and rules behind that:
 - the trust anchors and how they are revoked;
-- checkpoints and how long the wallet trusts one;
+- the single rule by which the wallet accepts a new anchor, used by both catch-up and checkpoints;
+- checkpoints and how long an anchor stays usable;
 - the terminal epoch header that hands trust from one validator set to the next;
 - the wallet's three promises (authenticity, freshness, history) and what the CLI shows when one fails;
-- the proofs a public node serves and the proof the wallet saves;
-- what validators keep so that those proofs stay available for 7 days.
+- the proofs a public node serves, the proof the wallet saves, and the wallet's single durable commit point;
+- what validators keep so that proofs stay available.
 
 ## Scope
 
@@ -19,49 +20,50 @@ The CLI wallet shows a balance or a payment only after it has checked the data i
 
 **Does not cover (owned elsewhere):**
 - the Patch 2 certificate format, the quorum rule and the composite verifier (consensus and crypto specs). The wallet uses the same verifier as validators;
-- how the committee is chosen, the epoch length, and slashing evidence (staking spec, M3);
-- the transaction envelope and the fields of the header beyond those defined here (protocol spec);
-- the account value encoding and the execution of receipts (execution spec);
+- how the committee is chosen, the exact epoch length, slashing evidence and the accountability invariant (staking spec, M3);
+- the transaction envelope and any header fields beyond those defined here (protocol spec);
+- the account value encoding and execution (execution spec);
 - signed releases and the updater (M4).
 
 **Not built:**
 - coordinated restart (M4; placeholder below, decision 0007);
 - archive nodes;
-- proof that a node returned *every* receipt for an account (open question 5).
+- a native Windows wallet. On Windows the wallet runs under WSL2 until upstream splits QMDB proof verification from the runtime (decision 0019, upstream issue draft 4);
+- proof that a node returned *every* receipt for an account (H5 warns when the receipts the wallet holds don't add up).
 
 ## Build order
 
-All formats below are fixed now, because validators write them into headers and storage from the first block. The wallet's use of them is staged (decision 0015):
+All formats are fixed now, because validators write them into headers and storage from the first block. The wallet's use of them is staged (decision 0018, which supersedes 0015):
 
 | Milestone | Wallet builds | Validators and nodes build |
 | --- | --- | --- |
-| M2 | Finality certificate verification against the genesis committee (no epochs yet); balance and absence proofs (S1–S2); the freshness promise (P2); chain-ID refusal (X1) | Every header field, including `receipts_root`, `history_root` and `next_committee`; the state commitment; serving the latest header, its certificate and state proofs |
-| M3 | Epoch handoff and catch-up (E1–E5); checkpoints and the trust window (C1–C6) | Terminal headers with committee records; checkpoint issuance |
-| M4 | Trust updates and revocation (A3–A6); coordinated restart | Release-key tooling |
-| M4–M5 | Receipt proofs, recent and old (H1–H3); saved proofs and the history promise (P3); phrase-only restore of 7 days (RT6) | Retention and serving (RT1–RT5) |
+| M2 | Anchor acceptance under the fixed genesis committee (E1, E2, E4); balance and absence proofs (S1, S2); **recent receipt proofs** (H1 kind 0, H2, H3); the commit point (W1–W3); all three promises (P1–P3) for recent payments; chain-ID refusal (X1); budgets (B1, B2) | Every header field; the state commitment and its canonical order (S3); recent receipt serving (RT0) |
+| M3 | Epoch handoff and catch-up (E3, E5). Checkpoints and the trust window (C0–C6), gated on the staking spec's accountability invariant (C0) | Terminal headers with committee records; checkpoint issuance once C0 holds |
+| M4 | Trust updates and revocation (A3–A6) | Release-key tooling |
+| M4–M5 | Old receipt proofs through `history_root` (H1 kind 1); 7-day history and phrase restore (RT6); the receipt-sum warning over older history (H5) | 7-day retention and serving (RT1–RT5) |
 
-Until M4, `kestrel send` reports a payment as verified when a certified state shows the sender account's nonce at or past the payment's nonce (S1); `kestrel history` labels its entries "unverified". Spike S4 still tests every format before M1 (Test plan), so the staged parts are designed and measured before code depends on them.
+In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Included, unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
 
 ## Definitions
 
 - **CW `path:line`**: a location in `commonwarexyz/monorepo` at `2a4fd93` (tag v2026.11.0).
-- **Composite**: the RFC 10073 MLDSA44-Ed25519-SHA512 signature, suite `0x0001`. Public key 1,344 bytes (ML-DSA-44 1,312 ‖ Ed25519 32); signature 2,484 bytes (2,420 ‖ 64).
+- **Composite**: the RFC 10073 MLDSA44-Ed25519-SHA512 signature, suite `0x0001`. Public key 1,344 bytes (1,312 ‖ 32); signature 2,484 bytes (2,420 ‖ 64).
 - **SLH-DSA**: standalone SLH-DSA-SHA2-128s (FIPS 205, pure mode with context). Public key 32 bytes; signature 7,856 bytes.
 - **H(tag, x)**: `SHA-256(tag ‖ x)`, where `tag` is ASCII without a terminator.
-- **Block digest**: `H("KESTREL-BLOCK", header_bytes)`. It is the block's `Digestible` digest, which Commonware's coding commitment carries in its first 32 bytes (CW `consensus/src/types.rs:963-979`, `1021-1024`).
+- **Block digest**: `H("KESTREL-BLOCK", header_bytes)`. Commonware's coding commitment carries it in its first 32 bytes (CW `consensus/src/types.rs:963-979`, `1021-1024`).
 - **Certified time**: a header's `timestamp_ms`, set by the proposer and bounded by voters (design, Transaction format).
+- **L**: the epoch length in blocks, fixed in genesis and pinned by the binary. Epochs use Commonware's `FixedEpocher`: epoch(h) = ⌊h / L⌋, first(e) = e·L, last(e) = (e+1)·L − 1 (CW `consensus/src/types.rs:780-835`). From M3, L is about one day of blocks; the exact number is set in M3. M2 runs a single epoch: its genesis sets L = 2⁶³.
 - **Committee**: an epoch's ordered composite keys with integer weights. W is the total weight; Q = ⌊2W/3⌋ + 1.
-- **Finalization**: Commonware's `Finalization` = `Proposal` ‖ certificate (CW `consensus/src/simplex/types.rs:1496-1501`, `1591-1596`). Its certificate is Patch 2's.
-- **Terminal header**: the header at the last height of an epoch, which commits the next committee.
-- **Anchor**: a header the wallet has verified, kept with its finalization, or a header named by a checkpoint.
-- **Trust state**: the wallet's durable trust record (format below).
-- **Trust log**: the wallet's append-only store of anchors and committee records, which saved proofs refer to.
+- **Finalization**: Commonware's `Proposal` ‖ certificate (CW `consensus/src/simplex/types.rs:1496-1501`, `1591-1596`), with Patch 2's certificate.
+- **Terminal header**: the header at height last(e) of epoch e. It commits the committee of e + 1.
+- **Anchor state**: the wallet's latest accepted header A, the committee K for epoch k that verifies the next header, and A's `origin`.
+- **Origin**: 0 if the anchor's trust starts at the pinned genesis or the binary's pinned checkpoint. Otherwise, the `seq` of the trust update that installed the checkpoint key that signed the checkpoint the anchor descends from.
+- **Usable anchor**: one that is not suspended (A4) and, from M3, is within the window (C3).
 - **Release key R, backup key B, checkpoint key C**: the owner's three offline SLH-DSA keys.
-- **Window**: how long an anchor stays usable, 154 h (C3).
 
 ## State and formats
 
-All integers are big-endian unless they are Commonware varints. Every decoder rejects trailing bytes and inputs over the stated maximum before allocating.
+All integers are big-endian unless they are Commonware varints. Every decoder rejects trailing bytes, and any input over its bound (B1) before allocating.
 
 ### Offline-key signature context
 
@@ -74,7 +76,7 @@ ctx = "KESTREL" ‖ layout u8 = 0x01 ‖ protocol_ver u16 = 0x0001 ‖ role_len 
 | Role | Signer | chain_id | ctx length | Built |
 | --- | --- | --- | --- | --- |
 | `checkpoint` | C | The chain the checkpoint is for | 53 | M3 |
-| `trust-update` | R, or B after R is revoked | 32 zero bytes: an update applies to every chain of the network, across testnet resets | 55 | M4 |
+| `trust-update` | R, or B after R is revoked | 32 zero bytes: an update applies to the whole network, across testnet resets | 55 | M4 |
 | `release-genesis` | R | Reserved for coordinated restart | — | M4 |
 | `release-binary` | R | Reserved for signed releases | — | M4 |
 
@@ -89,13 +91,13 @@ The protocol spec owns the header. It must start with these fields, at these off
 | 0 | 1 | `version` | `0x01` |
 | 1 | 32 | `chain_id` | `H("KESTREL-CHAIN-ID", genesis_body)` |
 | 33 | 8 | `height` | Genesis is 0 |
-| 41 | 8 | `epoch` | The epoch this height belongs to (Commonware `Epocher`, CW `consensus/src/types.rs:754-778`) |
+| 41 | 8 | `epoch` | Must equal ⌊height / L⌋ (E1) |
 | 49 | 8 | `timestamp_ms` | Certified time, milliseconds since the Unix epoch; greater than the parent's |
 | 57 | 32 | `parent` | Block digest at `height − 1`; zero for genesis |
 | 89 | 32 | `tx_root` | Protocol spec |
-| 121 | 32 | `receipts_root` | Commonware BMT root over this block's receipt leaves (F3) |
-| 153 | 32 | `state_root` | State commitment after this block (F2) |
-| 185 | 32 | `history_root` | Commonware MMR root over the block digests of heights `0 … height − 1` (F4; decision 0011) |
+| 121 | 32 | `receipts_root` | Commonware BMT root over this block's receipt leaves |
+| 153 | 32 | `state_root` | State commitment after this block (scheme 1) |
+| 185 | 32 | `history_root` | Commonware MMR root over the block digests of heights `0 … height − 1` (decision 0011) |
 | 217 | 32 | `next_committee` | Genesis: H("KESTREL-COMMITTEE", committee record of epoch 0). Terminal header of epoch e: the same over the record of e + 1. Every other header: 32 zero bytes |
 
 Fixed part: 249 bytes.
@@ -106,19 +108,17 @@ Fixed part: 249 bytes.
 | --- | --- | --- |
 | 0 | 1 | `version = 0x01` |
 | 1 | 8 | `epoch` |
-| 9 | 8 | `activation_height`: the first height of `epoch` = the committing header's height + 1 |
+| 9 | 8 | `activation_height`: first(epoch), or 1 for epoch 0 (genesis is produced by no epoch, CW `consensus/src/types.rs:761-762`) |
 | 17 | 2 | `count`, 1 ≤ count ≤ 128 |
 | 19 | 1,354 × count | members, each `suite u16 = 0x0001 ‖ public key [1,344] ‖ weight u64` |
 
-Members are in strictly ascending order of their public-key bytes, which is the order of Commonware's sorted, de-duplicated participant `Set` (CW `utils/src/ordered.rs:38-40`, `139-145`; `cryptography/src/certificate.rs:394-395`). A certificate's signer index is a position in this order. Every weight is at least 1, and W fits in a u64.
-
-Size: 19 + 1,354 × count bytes; 9,497 at 7 members, 27,099 at 20, at most 173,331.
+Members are in strictly ascending order of their public-key bytes, which is the order of Commonware's sorted, de-duplicated participant `Set` (CW `utils/src/ordered.rs:38-40`, `139-146`; `cryptography/src/certificate.rs:394-395`). A certificate's signer index is a position in this order. Every weight is at least 1, and W fits in a u64. Size: 19 + 1,354 × count bytes (9,497 at 7 members, 27,099 at 20).
 
 ### Finalization (as served)
 
-Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch varint ‖ view varint ‖ parent view varint ‖ payload (CW `types.rs:712-735`). The payload is Commonware's 100-byte coding commitment, `block digest ‖ coding root ‖ context digest ‖ coding config` (CW `consensus/src/types.rs:957-979`), because Kestrel uses coded block spreading. The certificate follows (Patch 2: a signer bitmap, then one composite signature per signer). Maximum size: 128 × 2,484 + 128 bytes.
+Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch varint ‖ view varint ‖ parent view varint ‖ payload (CW `types.rs:712-735`). The payload is Commonware's 100-byte coding commitment, `block digest ‖ coding root ‖ context digest ‖ coding config` (CW `consensus/src/types.rs:957-979`), because Kestrel uses coded block spreading. Its decoder rejects malformed fields and non-zero padding (CW `types.rs:1049-1065`, `1120-1144`). Patch 2's certificate follows.
 
-### State proof (F2)
+### State proof
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -127,18 +127,19 @@ Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch vari
 | 3 | 1 | `kind`: 0 present, 1 absent |
 | 4 | 24 | `account`: the 24-byte address hash |
 | 28 | 32 | `qmdb_root` |
-| 60 | 4 | `body_len`, at most 16,384 |
+| 60 | 4 | `body_len` (B1) |
 | 64 | body_len | kind 0: `value_len u32 ‖ value ‖ KeyValueProof`; kind 1: `ExclusionProof` |
 
-The proofs are Commonware's `current::ordered` codec encodings (CW `storage/src/qmdb/current/ordered/proof.rs:46-52`, `127-137`, `75-80`, `167-190`), not QMDB's disk layout. They are decoded with at most `MAX_PROOF_DIGESTS_PER_ELEMENT` = 122 digests (CW `storage/src/merkle/proof.rs:1253-1256`) and a value of at most 4,096 bytes.
+The proofs are Commonware's `current::ordered` codec encodings (CW `storage/src/qmdb/current/ordered/proof.rs:46-52`, `75-80`, `127-137`, `167-190`), not QMDB's disk layout.
 
 **Scheme 1** (decision 0014): `state_root = H("KESTREL-STATE", scheme u16 ‖ qmdb_root)`, where `qmdb_root` is the root of a QMDB `current::ordered` database with:
 - the MMR family, SHA-256 and `Bagging::ForwardFold`;
 - 32-byte bitmap chunks;
 - key = the 24-byte account hash;
-- value = the execution spec's account encoding.
+- value = the execution spec's account encoding;
+- the canonical operation order of S3.
 
-S4 confirms these parameters before approval. A future QMDB change that alters roots becomes scheme 2, activated at a height, never a silent change.
+S4 confirms these parameters, and root equivalence (T9), before approval. A QMDB change that alters roots becomes scheme 2, activated at a height.
 
 ### Receipt (provisional; the execution spec adopts or supersedes it)
 
@@ -159,33 +160,33 @@ S4 confirms these parameters before approval. A future QMDB change that alters r
 
 `receipts_root` is the Commonware BMT root over the leaf digests in transaction order, `H(leaf_count ‖ tree_root)` with position-hashed leaves (CW `storage/src/bmt/mod.rs:1-15`, `104-113`). An empty block uses the BMT root of zero leaves (CW `bmt/mod.rs:116-121`).
 
-### Receipt proof (H1)
+### Receipt proof
 
 | Field | Size |
 | --- | --- |
 | `format = 0x01` | 1 |
 | `receipt` | 116 |
 | `index u32` | 4 |
-| `bmt_leaf_count u32` ‖ `n u8` (≤ 32) ‖ n × 32 siblings | 5 + 32n |
+| `bmt_leaf_count u32` ‖ `n u8` (≤ 32, the BMT's `MAX_LEVELS`, CW `bmt/mod.rs:59-62`) ‖ n × 32 siblings | 5 + 32n |
 | `header_len u16` ‖ `header` | 2 + ≤ 1,024 |
 | `anchor_kind u8`: 0 = the header is itself an anchor; 1 = through history | 1 |
 | kind 1 only: `anchor_digest [32]` ‖ `mmr_leaves u64` ‖ `m u8` (≤ 122) ‖ m × 32 digests | 41 + 32m |
 
-A served receipt proof comes with an **anchor bundle** (`header_len u16 ‖ header ‖ finalization`) unless the wallet already holds that anchor. A **saved proof** is the receipt proof alone. Its anchor is in the trust log.
+A served receipt proof comes with an **anchor bundle** (`header_len u16 ‖ header ‖ finalization`) unless the wallet already holds that anchor. A **saved proof** is the receipt proof alone. Its anchor is stored as an object (W1).
 
-### Checkpoint (C1)
+### Checkpoint
 
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `format = 0x01` |
 | 1 | 8 | `epoch`: the epoch whose terminal header this is |
-| 9 | 8 | `height` |
+| 9 | 8 | `height` = last(epoch) |
 | 17 | 32 | `block_digest` |
 | 49 | 8 | `timestamp_ms`: that header's certified time |
 
 57 bytes, followed by C's SLH-DSA signature under `ctx(checkpoint, chain_id)`: 7,913 bytes in total.
 
-### Trust update (A3; decision 0012)
+### Trust update (decision 0017, which supersedes 0012)
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -199,274 +200,393 @@ It is followed by an SLH-DSA signature under `ctx(trust-update, 0³²)`: at most
 
 ### What the binary pins
 
-- `network` name and `chain_id`;
-- the genesis header and the committee record of epoch 0;
-- R, B and C public keys, and `pinned_seq`, the trust-update sequence they reflect;
+- the network name;
+- `generation u32` and `pinned_seq`, which order binary pins against stored state (A5);
+- R, B and C public keys;
+- `chain_id`, L, the genesis header and the committee record of epoch 0;
 - from M3, the latest checkpoint at build time;
-- the list of public nodes.
+- the list of public nodes (at most 8).
 
-### Trust state (wallet file, checksummed)
+### Wallet storage (W1)
 
-- `chain_id`, `seq`, `authority` (R or B), `checkpoint_key` (C or none);
-- the highest accepted checkpoint, with its signature;
-- the current anchor (header, finalization), its committee record, and the latest verified height.
-
-The trust log lives beside it: anchors and committee records, append-only, each record checksummed.
+- **Commonware `Metadata` partition `wallet-trust`.** It keeps two checksummed copies and writes the older one on each sync (CW `storage/src/metadata/mod.rs:23-30`). Keys:
+  - 1, network state: `generation`, `seq`, `authority` (R or B), `checkpoint_key` and the `seq` that installed it, and the revoked key set. It survives chain resets;
+  - 2, chain state for the pinned `chain_id`: the anchor state (A's digest, K's digest, k, `origin`, suspended flag), the highest accepted checkpoint, and the latest verified balance per account (H5);
+  - 3, the object index: the sorted list of (kind, digest, origin) of every committed object.
+- **Objects**: anchor bundles, committee records, checkpoints and saved proofs. Each is a file named by the lowercase hex SHA-256 of its bytes.
 
 ## Rules
 
-### Trust anchors
+### Anchor acceptance (E)
 
-A1. The wallet trusts exactly: the committees it reaches from the pinned genesis or an accepted checkpoint through E1–E5; C for checkpoints (C1–C6); and the release authority for trust updates (A3–A6). A public node's word is never trusted, except under `--trust-node`, where every value is labelled unverified.
+E1. **Canonical header shape.** A header is well-formed only if all of these hold:
+- `version = 1`, the pinned `chain_id`, and length ≤ 1,024;
+- `epoch = ⌊height / L⌋` (canonical epoch mapping);
+- `next_committee` is non-zero exactly when `height = 0` or `height = last(epoch)` (terminal boundary).
+- Proved by: vectors `wallet/vectors/header-shape-*.json` (wrong epoch, non-terminal header with a committee, terminal header without one, other chain).
+
+E2. **Finalization evidence.** A finalization F is evidence for header H under committee K of epoch k only if all of these hold:
+- `H.epoch = k` and `F.proposal.round.epoch = k`. Commonware's marshal places a block only in the epoch that contains its height (CW `consensus/src/marshal/application/validation.rs:83-91`, used at `marshal/coding/validation.rs:94`);
+- the payload decodes as a coding commitment whose block digest equals H's;
+- the certificate verifies with Patch 2's verifier (CW `cryptography/src/certificate.rs:259-273`; `Finalization::verify`, CW `simplex/types.rs:1551-1568`). The finalize subject is under the chain's namespace and `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-175`), the signers are distinct members of K, and their weights sum to at least Q.
+- Proved by: vectors `wallet/vectors/finalization-reject-*.json`, one per condition.
+
+E3. **Committee handoff.** A genesis or terminal header H hands over to committee record R only if all of these hold:
+- `H("KESTREL-COMMITTEE", R) = H.next_committee`;
+- for genesis: `R.epoch = 0` and `R.activation_height = 1`. For a terminal header: `R.epoch = H.epoch + 1` and `R.activation_height = H.height + 1 = first(R.epoch)`;
+- R is canonical: ascending unique keys, suite `0x0001` with canonical keys (crypto spec), weights ≥ 1, W ≤ u64, and 1 ≤ count ≤ 128.
+- Proved by: vectors `handoff-valid.json` and `handoff-reject-*.json`.
+
+E4. **The acceptance predicate.** Catch-up, the latest-header query and checkpoint adoption all go through this one rule. Given anchor state (A, K, k, origin), a candidate header H with evidence is accepted only if all of these hold:
+1. H passes E1.
+2. **Monotonic:** `H.height > A.height` and `H.timestamp_ms > A.timestamp_ms`. A candidate at `A.height` with a different digest raises the trust alarm (C5). One with the same digest is a no-op. A lower one is refused, and its node is treated as behind.
+3. **Evidence:**
+   - a finalization passing E2 under K, which requires `H.epoch = k`;
+   - or a checkpoint, accepted only under C4, that names H, passes C2, and has a terminal H.
+4. If H is genesis or terminal, its committee record passes E3.
+
+On acceptance, in one commit (W2):
+- A becomes H;
+- if H is terminal, K becomes R and k becomes `H.epoch + 1`;
+- `origin` is kept for finalization evidence, or set from the checkpoint (A4) for checkpoint evidence.
+- Proved by: T3, T4; `kestrel-wallet` tests `accept_rejects_lower_height`, `accept_same_height_other_digest_alarms`, `accept_requires_epoch_of_committee`.
+
+E5. **Catch-up** (M3). From a usable anchor:
+1. Fetch the latest finalized header and its finalization.
+2. While its epoch is greater than k, fetch the bundle for epoch k: the terminal header at last(k), its finalization, and the committee record of k + 1. Accept it with E4. One bundle per epoch; no block between terminal headers is fetched.
+3. Accept the latest header with E4.
+
+A failure leaves the committed state at the last accepted step. At most 64 bundles per run (B2).
+- Proved by: `sim::wallet::catch_up_one_bundle_per_epoch` (asserts the request count), `kestrel-wallet` test `catch_up_crash_resumes_from_last_epoch`.
+
+### Trust anchors (A)
+
+A1. The wallet trusts exactly:
+- committees reached from the pinned genesis or an adopted checkpoint through E4;
+- C for checkpoints (C2);
+- the release authority for trust updates (A3).
+
+A public node's word is never trusted. Under `--trust-node`, every value is labelled unverified.
 - Proved by: `kestrel-wallet` test `trust_node_output_is_labelled`; T3 and T4.
 
-A2. Each offline key signs only under its own role (context table). A signature under one role never verifies under another, or under the signer spec's `authority-rotate`.
+A2. Each offline key signs only under its own role. A signature under one role never verifies under another, nor under the signer spec's `authority-rotate`.
 - Proved by: crypto vector `context-separation.json`, extended with the four roles here.
 
 A3. A trust update is valid only if all of these hold:
 - `seq` is greater than the stored `seq`;
 - action 1 is signed by the current authority, with `seq < 2⁶³` when the authority is R and `seq > 2⁶³` when it is B;
-- action 2 has `seq = 2⁶³` exactly, `key_len = 0`, and is signed by R;
+- action 2 has `seq = 2⁶³` exactly, `key_len = 0`, and is signed by R while R is the authority;
 - the encoding is canonical.
 - Proved by: vectors `wallet/vectors/trust-update-*.json` (each condition, plus B signing before R is revoked).
 
-A4. Accepting action 1 sets `checkpoint_key`. Accepting action 2 makes B the authority and clears `checkpoint_key` until B sets one. R is never trusted again. R signs its own revocation when it is created, and the owner stores it offline (decision 0012). A compromised R can therefore at worst hand over to B early.
-- Proved by: `kestrel-wallet` tests `revocation_clears_checkpoint_key`, `revoked_release_key_ignored`.
+A4. **Effects of an accepted update:**
+- **Action 1** sets `checkpoint_key` and records its installing `seq`.
+- **Action 2** (R revoked):
+  1. the authority becomes B, R joins the revoked set, and `checkpoint_key` is cleared until B sets one;
+  2. anchors with `origin = 0` stay usable. They rest on the binary, not on R;
+  3. every anchor with `1 ≤ origin < 2⁶³` rests on a checkpoint key that R installed, so it is **suspended**:
+     - the anchor state falls back to the highest held anchor with `origin = 0`, or to the binary's pins;
+     - suspended anchors are left out of E4's monotonic check and C2's conflict check, so a forged chain cannot block the real one;
+     - if the fallback anchor is not usable, the wallet gives no verified output until a checkpoint signed by a key B installed is adopted through E4;
+  4. saved proofs whose anchor was suspended keep their record and are shown "verified before release-key revocation; not rechecked".
 
-A5. On start, if `pinned_seq` is greater than the stored `seq`, the wallet replaces the stored keys, authority and `seq` with the binary's. Otherwise it keeps the stored state. A newer binary is how the owner re-keys after B is used.
-- Proved by: `kestrel-wallet` tests `newer_binary_pins_win`, `older_binary_keeps_stored_state`.
+R signs its own revocation when it is created, and the owner stores it offline (decision 0017).
+- Proved by: `kestrel-wallet` tests `revocation_clears_checkpoint_key`, `revocation_suspends_r_rooted_anchor`, `revocation_keeps_binary_rooted_anchor`, `revoked_release_key_ignored`.
+
+A5. **Binary precedence.** The network state survives chain resets (X1). On start, the binary's pins replace the stored network state only if both hold:
+- (`generation`, `pinned_seq`) is greater than the stored pair (compared lexicographically);
+- none of the binary's pinned keys is in the stored revoked set.
+
+A binary that pins a revoked key as its authority gets no verified output: `This kestrel build trusts a revoked release key. Install a newer release.` A new `generation` is how the owner re-keys after B is used.
+- Proved by: `kestrel-wallet` tests `newer_generation_pins_win`, `older_binary_keeps_stored_state`, `binary_with_revoked_key_refused`, `revocation_survives_chain_reset`.
 
 A6. Public nodes serve at most two trust updates: R's revocation, if one exists, and the latest action 1. The wallet applies them in `seq` order.
 - Proved by: `kestrel-wallet` test `applies_revocation_then_backup_update`.
 
-### Checkpoints and the trust window
+### Checkpoints and the trust window (C, M3)
 
-C1. The owner signs a checkpoint with C at least every 72 h. Each checkpoint names the newest terminal header finalized at signing time, whose certified time must be at most 6 h old. Heights strictly increase across checkpoints. Public nodes serve the latest checkpoint, and every release pins one.
+C0. **Gate.** The trust window, checkpoint issuance and checkpoint adoption are enabled only after the staking spec states and proves this **accountability invariant**, and the owner approves it:
+- **fork evidence:** any two finalizations of different blocks at one height, in the same view or different views, yield on-chain-verifiable evidence that slashes more than one-third of the committee's weight (open finding F2);
+- **inclusion:** valid evidence submitted to honest validators is finalized within E;
+- **historical liability:** stake frozen in epoch e stays slashable for offences in e until at least U after the certified time of e's terminal header, through unbonding and redelegation.
+
+Before C0 holds, no checkpoints exist, and M2 anchors never expire, because M2's committee is fixed and nothing unbonds.
+- Proved by: staking-spec proof and model cases (M3); `kestrel-wallet` test `checkpoints_disabled_until_gate`.
+
+C1. Once C0 holds, the owner signs a checkpoint with C at least every 72 h. It names the newest terminal header finalized at signing time, whose certified time must be at most 6 h old. Epochs strictly increase across checkpoints. Public nodes serve the latest, and every release pins one.
 - Proved by: checkpoint tool test `refuses_old_or_non_terminal_header`.
 
-C2. The wallet accepts a checkpoint only if all of these hold:
-- the signature verifies under the current `checkpoint_key`;
-- `height` is greater than the stored checkpoint's height;
-- the header it names is fetched, hashes to `block_digest`, and has the same `epoch`, `height` and `timestamp_ms`, a non-zero `next_committee`, and the pinned `chain_id`;
-- the committee record matches `next_committee` (E3);
-- it is within the window (C3).
-It then stores the checkpoint as the highest accepted. It never replaces it with a lower one.
+C2. **Handling a received checkpoint**, in this order:
+1. Verify the signature under the current `checkpoint_key`. A failure discards the checkpoint.
+2. **Conflict check:** compare it with the stored checkpoint and with any terminal anchor held for the same epoch, except suspended ones (A4). A different digest raises the trust alarm (C5), whatever the heights.
+3. **Monotonic filter:** an epoch at or below the stored checkpoint's is ignored.
+4. Store it as the highest checkpoint (W2).
+5. Adopt it as the anchor only under C4, through E4. Its header must hash to `block_digest` and match `epoch`, `height` and `timestamp_ms`.
 - Proved by: T4; vectors `wallet/vectors/checkpoint-*.json`.
 
-C3. An anchor with certified time T is usable only while `now < T + Window`, where Window = U − E − K = 168 h − 12 h − 2 h = 154 h:
-- U is unbonding (7 days);
-- E is a margin for evidence delay, so that a conflicting certificate can land on chain before the stake that signed it is free;
-- K is a margin for error in the wallet's clock.
+C3. **Window.** An anchor with certified time T is usable only while `now < T + Window`, where Window = U − E − K − J = 168 h − 12 h − 2 h − 1 h = **153 h**:
+- U: unbonding (7 days);
+- E: evidence inclusion (C0);
+- K: the wallet's clock error;
+- J: validator timestamp error. Voters accept a proposal at most 1 s ahead of or 10 s behind their own clocks, which are within 500 ms of true time, and J adds a generous margin around that.
 
-Online wallets refresh the anchor on every verified query. The window binds only after time offline. The constants are testnet defaults (open question 3).
+The window is valid only under C0. The constants are testnet defaults (decision 0016, which supersedes 0013).
 - Proved by: `kestrel-wallet` tests `anchor_usable_until_window`, `anchor_refused_after_window`.
 
-C4. **Precedence.** While the wallet's own anchor is usable, it catches up through handoffs (E1–E5) and does not adopt a checkpoint. It adopts a checkpoint only when its own anchor has expired, or is older than the checkpoint and catch-up from it fails for lack of data. When a checkpoint names an epoch for which the trust log holds a verified terminal header, the two digests must match.
-- Proved by: `kestrel-wallet` tests `own_anchor_preferred_over_checkpoint`, `checkpoint_cross_checked_against_trust_log`.
+C4. **Precedence.** A usable anchor is never overridden. A checkpoint is adopted only when there is no usable anchor: none yet, expired (C3), or suspended (A4). When catch-up data is unavailable, the wallet keeps its anchor and reports it, without jumping through a checkpoint: `Cannot catch up: no node served the handoff for epoch 41. Nothing shown as verified; try again later.`
+- Proved by: `kestrel-wallet` tests `usable_anchor_never_overridden`, `missing_handoff_reported_not_jumped`.
 
-C5. Two validly signed checkpoints for one epoch with different digests, or a checkpoint that differs from a verified terminal header, raise a **trust alarm**. The wallet keeps its stored state, adopts neither, and stops every verified command with `TRUST ALARM: the checkpoint for epoch 41 conflicts with the chain this wallet verified. Do not send. Report this to the Kestrel maintainers.`
-- Proved by: T4 (cases c and d).
+C5. **Trust alarm.** It is raised by a conflicting checkpoint (C2 step 2) or by a second digest at an anchor's height (E4 step 2). The wallet commits nothing new, and stops every verified command with `TRUST ALARM: the chain data for epoch 41 conflicts with what this wallet verified. Do not send. Report this to the Kestrel maintainers.`
+- Proved by: T4 (cases c, d, f).
 
-C6. When the anchor has expired and no usable checkpoint is available, the CLI shows: `Cannot verify: this wallet last verified the chain 9 days ago, longer than its 6-day trust window. Update kestrel, or run kestrel checkpoint import <file>.` `kestrel checkpoint import` applies C2 to a checkpoint from a file.
+C6. When no usable anchor exists and no checkpoint can be adopted: `Cannot verify: this wallet last verified the chain 9 days ago, longer than its 6-day trust window. Update kestrel, or run kestrel checkpoint import <file>.` `kestrel checkpoint import` applies C2 to a checkpoint from a file.
 - Proved by: CLI snapshot test `trust_expired_screen`.
-
-### Epoch handoff and catch-up
-
-E1. The committee of epoch 0 is the record the pinned genesis header commits to. The committee of epoch e + 1 is the record committed by the terminal header of epoch e, which epoch e's committee finalized. The wallet accepts a new committee only this way.
-- Proved by: T3.
-
-E2. A header H with finalization F is **verified** under committee C_e only if all of these hold:
-- `H.chain_id` is the pinned chain ID and `H.epoch = e`;
-- `F.proposal.round.epoch = e`. Commonware's marshal places a block only in the epoch that contains its height (CW `consensus/src/marshal/application/validation.rs:83-91`, used at `marshal/coding/validation.rs:94`);
-- the first 32 bytes of `F.proposal.payload` equal H's block digest;
-- the certificate verifies with Patch 2's verifier (CW `cryptography/src/certificate.rs:259-273`; `Finalization::verify`, CW `simplex/types.rs:1551-1568`). The finalize subject is under the chain's namespace and `_FINALIZE` (CW `consensus/src/simplex/scheme/mod.rs:145-175`), the signers are distinct members of C_e, and their weights sum to at least Q_e;
-- `next_committee` is zero unless H is terminal or genesis.
-- Proved by: vectors `wallet/vectors/handoff-reject-*.json`, one per condition.
-
-E3. A terminal header T of epoch e, verified under C_e, hands over to the committee record R only if all of these hold:
-- `H("KESTREL-COMMITTEE", R) = T.next_committee`;
-- `R.epoch = e + 1` and `R.activation_height = T.height + 1`;
-- R is canonical: ascending unique keys, suite `0x0001` with canonical keys (crypto spec), weights ≥ 1, W ≤ u64, and 1 ≤ count ≤ 128.
-
-When the staking spec uses a fixed-length epocher (CW `consensus/src/types.rs:780-835`), T's height must also equal `last(e)`.
-- Proved by: vectors `handoff-valid.json` and `handoff-reject-*.json`.
-
-E4. **Catch-up.** Starting from a usable anchor in epoch e:
-1. Fetch the latest finalized header L and its finalization.
-2. For each epoch from e to `L.epoch − 1`, fetch one bundle: the terminal header, its finalization and the next committee record. Verify it with E2 and E3, then write the new committee and the terminal anchor to the trust log, and sync, before going on.
-3. Verify L under `C_{L.epoch}` with E2.
-
-No block between terminal headers is fetched. A run covers at most 64 epochs. More needs a checkpoint. A failure leaves the stored state at the last verified epoch.
-- Proved by: `sim::wallet::catch_up_one_bundle_per_epoch` (asserts the request count), `kestrel-wallet` test `catch_up_crash_resumes_from_last_epoch`.
-
-E5. The wallet never accepts a header lower than its latest verified height as "latest". A node that serves one is treated as behind, and the wallet tries the next node.
-- Proved by: `kestrel-wallet` test `older_latest_header_is_node_behind`.
 
 ### Balance and absence proofs (S)
 
-S1. A balance is the value in a state proof of kind 0 for the account, verified against the `state_root` of a header verified by E2:
+S1. A balance is the value in a kind-0 state proof for the account, verified against the `state_root` of a header accepted by E4:
 - `state_root = H("KESTREL-STATE", scheme ‖ qmdb_root)` with `scheme = 1`;
 - `KeyValueProof::verify(key, value, qmdb_root)` holds (CW `qmdb/current/ordered/proof.rs:59-75`).
 
-An account that does not exist is shown as a zero balance only through a kind-1 proof: `ExclusionProof::verify(key, qmdb_root)` (CW `proof.rs:148-170`; generated at CW `current/ordered/db.rs:134-165`), including the empty-database `Commit` variant.
-
-`kestrel send` reports verified once a verified state shows the sender's nonce past the payment's nonce (M2–M3), or once the history promise holds (M4 on).
+An account that does not exist is shown as zero only through a kind-1 proof, `ExclusionProof::verify(key, qmdb_root)` (CW `proof.rs:148-164`; generated at CW `current/ordered/db.rs:134-165`), including the empty-database `Commit` variant.
 - Proved by: vectors `wallet/vectors/state-proof-*.json` (present, absent between neighbours, absent in an empty database, wrong scheme, wrong root, wrong key, tampered value); T1.
 
-S2. Nodes serve state proofs only against the state of a finalized header, with that header and its finalization in the same response. QMDB `current` proves only against its current root (CW `qmdb/current/mod.rs:26-31`), so no historical state proof is needed or used.
+S2. Nodes serve a state proof only against the state of a finalized header, sent with that header and its finalization. A `current` proof is built against the database's present root (CW `qmdb/current/db.rs:400-412`), so no historical state proof is used.
 - Proved by: `kestrel-node` test `state_proof_matches_served_header`.
 
-### Receipt proofs and history (H)
+S3. **Canonical operation order.** Each block's state changes are applied to QMDB as exactly one batch:
+- each touched account is staged once, with its final value or a delete;
+- the batch is merkleized with the default `merkleize`, which uses `floor::Proportional` (CW `storage/src/qmdb/mod.rs:26-28`);
+- there is no commit metadata.
+
+QMDB keeps staged mutations in a key-ordered map (CW `qmdb/any/batch.rs:348-349`), so staging order cannot change the root.
+- Proved by: T9 (root equivalence).
+
+### Receipts and history (H)
 
 H1. A receipt proof is valid only if all of these hold:
 - the receipt leaf verifies at `index` against `header.receipts_root` with Commonware's BMT verifier (CW `bmt/mod.rs:565-631`);
-- the header is
-  - kind 0: an anchor verified by E2, or
-  - kind 1: covered by an anchor A verified by E2, with `mmr_leaves = A.height`, `inactive_peaks = 0`, and `Proof::verify_element_inclusion(Standard<Sha256>(ForwardFold), loc = header.height, element = block digest, root = A.history_root)` (CW `storage/src/merkle/proof.rs:59-68`, `138-152`; leaf hashing CW `merkle/hasher.rs:44-47`).
-- Proved by: vectors `wallet/vectors/receipt-proof-*.json`; T2.
+- the header is covered in one of two ways:
+  - **kind 0:** the header is an anchor accepted by E4 (M2 on);
+  - **kind 1:** an anchor A accepted by E4 covers it. `mmr_leaves = A.height`, `inactive_peaks = 0`, and `Proof::verify_element_inclusion(Standard<Sha256>(ForwardFold), loc = header.height, element = block digest, root = A.history_root)` holds (CW `storage/src/merkle/proof.rs:59-68`, `138-152`; leaf hashing CW `merkle/hasher.rs:44-47`). Built in M4–M5.
+- Proved by: vectors `wallet/vectors/receipt-proof-*.json`; T2, T8.
 
-H2. Before the CLI reports a payment as verified, the wallet writes its saved proof and the anchor it refers to into the trust log and syncs. A saved proof re-verifies with no network, from the binary's pins plus the trust log. The trust log is never pruned while a saved proof refers to it.
-- Proved by: `kestrel-wallet` tests `verified_only_after_saved_proof_synced`, `saved_proof_reverifies_offline`.
+H2. "Sent ✓" means a valid receipt for the wallet's own `tx_id` with `status = 0`. "Received ✓" means a valid receipt naming the account as `recipient`. Either is shown only after the saved proof and its anchor are committed (W2). A saved proof re-verifies with no network, from the binary's pins plus the committed objects.
+- Proved by: `kestrel-wallet` tests `verified_only_after_commit`, `saved_proof_reverifies_offline`.
 
-H3. `kestrel history` shows each receipt as verified only through H1. It shows entries the node returned. Their completeness is not proven (open question 5).
+H3. A sender's nonce advancing past the payment's nonce in a verified state, without a valid receipt, is shown as `Included, unconfirmed: waiting for the receipt proof`. It is never shown as verified.
+- Proved by: CLI snapshot test `nonce_only_is_unconfirmed`.
+
+H4. `kestrel history` lists each entry as verified only through H1, and only the receipts that nodes returned. Completeness is not proven.
 - Proved by: CLI snapshot test `history_labels`.
+
+H5. **Sum check.** For two verified balances b₁ at height h₁ and b₂ at h₂ > h₁, the wallet sums its verified receipts in (h₁, h₂] that name the account: + amount as recipient, − (amount + fee_paid) as sender. If the sum differs from b₂ − b₁, it shows `History may be incomplete: the listed payments do not add up to the balance change since 14:02.` This needs every balance change to appear in a receipt (Notes for other specs).
+- Proved by: `kestrel-wallet` tests `sum_check_warns_on_missing_receipt`, `sum_check_silent_when_complete`.
 
 ### The three promises (P)
 
-P1. **Authenticity.** Every value shown comes from E2, S1 or H1. When a check fails, the wallet tries each configured node at most once per command. When every node fails: `Could not verify: every node sent data that failed verification (last: node2.example, invalid finality certificate).`, exit status 2. Nothing unverified is shown, except under `--trust-node`, where values carry `UNVERIFIED`.
+P1. **Authenticity.** Every value shown as verified comes from E4, S1 or H1. When a check fails, the wallet tries each configured node at most once per command. When every node fails: `Could not verify: every node sent data that failed verification (last: node2.example, invalid finality certificate).`, exit status 2. Nothing unverified is shown, except under `--trust-node`, where values carry `UNVERIFIED`.
 - Proved by: CLI snapshot test `all_nodes_fail_screen`; `kestrel-wallet` test `bad_node_skipped`.
 
-P2. **Freshness.** A result is fresh when its header's certified time is within F = 60 s of the local clock. Otherwise the result is still shown, marked:
-- older: `Balance 12.50 KSTL (stale: newest verified block is 4 min old; the chain may be halted or nodes behind)`;
+P2. **Freshness.** A result is fresh when its header's certified time is within F = 60 s of the local clock. Otherwise the result is shown, marked:
+- older: `(stale: newest verified block is 4 min old; the chain may be halted or nodes behind)`;
 - newer than the clock by more than F: `(stale: your clock is 3 min behind the chain; check the system time)`.
 - Proved by: CLI snapshot tests `stale_old_header`, `stale_clock_behind`.
 
-P3. **History** (M4 on). A payment is "verified" only after H2. Until then the CLI shows `Sent, waiting for proof`. After 30 s: `Sent but not yet verified (tx 3f9a…). Run kestrel history to check again.`
+P3. **History.** A payment shows `Sent, waiting for proof` until H2 holds. After 30 s without a receipt it shows H3's line if the nonce advanced, else `Sent but not yet verified (tx 3f9a…). Run kestrel history to check again.`
 - Proved by: CLI snapshot test `sent_not_verified`.
 
-### Retention (RT; built M4–M5)
+### Retention (RT)
 
 Windows are measured by certified time against the newest finalized header, never by the local clock.
 
-RT1. Every validator and public node keeps, for every finalized block from the last 7 days plus 1 hour, the header and its receipts.
-- Proved by: T2.
+RT0 (M2). Every validator and public node keeps, for the last hour, every block's header, finalization and receipts. Public nodes also keep an index from account to (height, index) of each receipt naming it as sender or recipient. Recent receipt proofs (kind 0) are therefore always available.
+- Proved by: `kestrel-node` test `recent_receipt_proof_served`.
+
+RT1 (M4–M5). They keep, for every finalized block from the last 7 days plus 1 hour, the header and its receipts.
 
 RT2. They keep the history MMR nodes needed to prove any RT1 block against the current `history_root`: those blocks' nodes plus the pinned nodes of the pruned prefix (CW `storage/src/merkle/mem.rs:27-36`).
-- Proved by: T2.
 
-RT3. They keep finalizations for 1 hour, and forever for genesis and every terminal header (checkpoints name only terminal headers). Committee records are kept forever. Signed blocks are kept for 1 hour (design, Storage).
-- Proved by: `kestrel-node` test `retention_keeps_terminal_finalizations`.
+RT3. They keep finalizations for 1 hour, and forever for genesis and every terminal header. Committee records are kept forever. Signed blocks are kept for 1 hour (design, Storage).
 
-RT4. Public nodes keep an index from account to (height, index) of every RT1 receipt naming it as sender or recipient.
-- Proved by: `kestrel-node` test `account_index_window`.
+RT4. Public nodes extend the RT0 account index to the RT1 window.
 
 RT5. A node serves a receipt proof older than 1 hour with `anchor_kind = 1` against its newest finalized header, sent with that header's finalization.
-- Proved by: T2.
+- RT1–RT5 proved by: T2; `kestrel-node` tests `retention_keeps_terminal_finalizations`, `account_index_window`.
 
-RT6. A wallet restored from its phrase alone gets back its balance and the receipts of the last 7 days, not more. The CLI says: `Restored. History before 2026-12-01 is not available from the network.`
+RT6. A wallet restored from its phrase alone gets back its balance and the available, individually verified receipts of the last 7 days, not more. The CLI says: `Restored. History before 2026-12-01 is not available from the network.`
 - Proved by: `sim::wallet::phrase_restore_gets_seven_days`.
+
+### Wallet storage and the commit point (W)
+
+W1. The layout above: one Commonware `Metadata` partition and content-addressed object files.
+
+W2. **Commit point.** Every change to trust state, anchors or saved proofs commits in this order:
+1. write each new object to a temporary file, sync it, rename it to its digest, and sync the directory;
+2. write the updated Metadata keys, including the new object index;
+3. sync the Metadata.
+
+The Metadata sync is the single commit point. Nothing is shown as verified, and no later step starts, until it returns.
+- Proved by: T7.
+
+W3. **Recovery on start:**
+- both Metadata copies invalid is corruption, and the wallet stops (CW `storage/src/metadata/storage.rs:104-112`);
+- an indexed object that is missing, or whose bytes do not hash to its name, is corruption, and the wallet stops, naming the file;
+- object files not in the index were never committed, and are deleted.
+
+The wallet never falls back to the pinned state silently. The way out is a phrase restore (RT6).
+- Proved by: T7.
 
 ### Chains and restarts (X)
 
-X1. The chain is the one the binary pins. Any header, finalization or proof with another `chain_id` is refused: `node2.example is on a different chain; skipped.` A binary that pins a new `chain_id` (a testnet reset) makes the wallet start a new trust state and history for that chain. The old chain's saved proofs stay readable and are marked "previous chain". Payment requests for the old chain are refused.
-- Proved by: `kestrel-wallet` tests `other_chain_refused`, `reset_starts_fresh_history`.
+X1. The chain is the one the binary pins. Any header, finalization or proof with another `chain_id` is refused: `node2.example is on a different chain; skipped.`
+
+A binary that pins a new `chain_id` (a testnet reset) starts:
+- a new chain state (Metadata key 2) and a new anchor from its pins;
+- keeping the network state (A5), so a revocation stays in force.
+
+The old chain's saved proofs stay readable and are marked "previous chain". Payment requests for the old chain are refused.
+- Proved by: `kestrel-wallet` tests `other_chain_refused`, `reset_starts_fresh_chain_state`, `revocation_survives_chain_reset`.
 
 X2. **Coordinated restart: specified in M4.** It will use the reserved `release-genesis` role. Until then a halted testnet is reset (X1).
 
-### Bounds (B)
+### Bounds and budgets (B)
 
-B1. The wallet rejects, before allocating:
-- a header over 1,024 bytes;
-- a committee record over 128 members;
-- a finalization over 128 signers;
-- a state proof body over 16,384 bytes;
-- a receipt proof over 8,192 bytes;
-- a response over 4 MiB.
+B1. **Decode bounds**, checked before allocating:
 
-It makes at most one attempt per node per command, and at most 64 catch-up bundles per run.
-- Proved by: fuzz targets `fuzz_wallet_header`, `fuzz_committee_record`, `fuzz_state_proof`, `fuzz_receipt_proof`, `fuzz_checkpoint`, `fuzz_trust_update`; test `oversized_inputs_rejected_early`.
+| Input | Bound |
+| --- | --- |
+| Header | ≤ 1,024 bytes |
+| Committee record | ≤ 128 members |
+| Finalization | ≤ `Finalization::max_encode_size(count)` for the verifying committee (CW `simplex/types.rs:1504-1508`), which uses Patch 2's `max_certificate_size` (CW `cryptography/src/certificate.rs:367-369`) |
+| BMT branch | ≤ 32 siblings, matching `bmt::Proof::max_encode_size(32)` (CW `bmt/mod.rs:557-561`) |
+| MMR branch | ≤ 122 digests, matching `merkle::Proof::max_encode_size(122)` (CW `merkle/proof.rs:128-134`, `1253-1256`) |
+| State proof body | ≤ 16,384 bytes, decoded with at most 122 digests and a value of at most 4,096 bytes |
+| Receipt proof | ≤ 8,192 bytes |
+
+- Proved by: fuzz targets `fuzz_wallet_header`, `fuzz_committee_record`, `fuzz_finalization`, `fuzz_state_proof`, `fuzz_receipt_proof`, `fuzz_checkpoint`, `fuzz_trust_update`; test `oversized_inputs_rejected_early`.
+
+B2. **Per-command budget** (testnet defaults):
+- at most 4 MiB received;
+- at most 10,000 composite and 8 SLH-DSA verifications;
+- at most 8 nodes, each tried once;
+- at most 10 s per request and 60 s per command;
+- at most 64 catch-up bundles.
+
+When a budget runs out, the command stops with `Stopped: verification budget exceeded (bytes); nothing shown as verified.`, and committed progress is kept.
+- Proved by: `kestrel-wallet` tests `budget_bytes_exceeded`, `budget_verifications_exceeded`, `budget_time_exceeded`.
 
 ## Failure handling
 
 | Event | Result |
 | --- | --- |
 | A proof, certificate or record fails a check | That node is skipped; P1 |
-| No usable anchor and no usable checkpoint | C6 |
-| Conflicting checkpoints, or a checkpoint against the trust log | Trust alarm (C5) |
-| Trust state or a trust-log record fails its checksum | The wallet stops every verified command, naming the file. It never falls back to the pinned state silently. The way out is a phrase restore (RT6) |
-| Crash during catch-up or a proof save | Durable state is at the last synced step (E4, H2) |
-| Node returns a lower height, or a different chain | E5, X1 |
-| Oversized or malformed input | Rejected before allocation (B1) |
-| Disk full while saving | The payment is not reported verified (P3) |
+| A node serves a lower header or another chain | E4 step 2, X1 |
+| No usable anchor and no adoptable checkpoint | C6 |
+| Catch-up data unavailable | C4: reported; the anchor is kept |
+| Conflicting checkpoint, or a second digest at an anchor's height | Trust alarm (C5) |
+| Metadata or object corruption | The wallet stops (W3) |
+| Crash at any point | Recovery returns to the last commit (W2, W3) |
+| Oversized input, or budget exhausted | B1, B2 |
+| Disk full while committing | No commit, so nothing is shown verified (W2) |
 
 ## Security argument
 
 **Assumptions:**
 - the binary the user runs is authentic (release signing is M4);
-- R, B and C stay offline. At most one of R and C is compromised at a time, and R's pre-signed revocation survives;
-- while a committee's stake is bonded, more than two-thirds of its weight is honest, and a conflicting certificate it signs becomes slashable evidence within E (open question 1);
-- the wallet's clock is within K of true time;
+- B is never compromised, and R's pre-signed revocation survives;
+- while a committee's stake is bonded, more than two-thirds of its weight is honest;
+- from M3, the accountability invariant C0;
+- the wallet's clock is within K, and certified times within J, of true time;
 - the Patch 2 verifier, SHA-256, and Commonware's BMT, MMR and QMDB proof verifiers are sound as pinned.
 
 **Argument:**
-- **Authenticity:** every committee comes from the pinned genesis or a C-signed checkpoint through finalized terminal headers (E1–E3), and every value is bound to a header that committee finalized (E2, S1, H1). Forging one needs a quorum of a bonded committee, or C.
-- **Long-range forks:** an anchor is used only within U − E − K of its certified time (C3). The committee it trusts therefore still has its stake bonded long enough for evidence to land. Each later committee is introduced by a bonded predecessor.
-- **Monotonicity:** the wallet never adopts a lower checkpoint (C2), never treats a lower header as latest (E5), and writes each step durably before the next (E4).
-- **A compromised C:** it cannot override a wallet with a usable anchor (C4). A conflict with verified history raises an alarm (C5). R replaces C (A3–A4).
-- **A compromised R:** it can only revoke itself early (A4). Its updates stop at `seq < 2⁶³`, and the revocation clears the checkpoint key it may have set.
-- **History:** a saved proof binds the receipt to a block finalized by a verified committee, through the BMT and MMR roots in certified headers (H1, H2). IDs are message hashes, so malleable signature bytes cannot change a receipt.
-- **Resources:** every input is size-bounded and retries are bounded (B1).
+- **Authenticity:** every committee comes from the pinned genesis or an adopted checkpoint through E3, and every value is bound to a header accepted by E4 (S1, H1). Forging one needs a quorum of a bonded committee, or C at a moment when the wallet has no usable anchor.
+- **Long-range forks** (from M3): an anchor is used only within U − E − K − J of its certified time (C3). Under C0, any fork its committee signs in that time is slashable, and the slash lands before that stake is free. Each later committee is introduced by a bonded predecessor.
+- **Monotonicity:** E4 accepts only higher headers. A second digest at a known height alarms. Checkpoints are conflict-checked before lower ones are filtered out (C2). Every step commits durably before the next (W2).
+- **A compromised C:** it can mislead only a wallet with no usable anchor, and only until R replaces C (A3, A4). A conflict with a held anchor alarms (C5).
+- **A compromised R:** it can install an attacker's C (action 1), which misleads wallets with no usable anchor, and it can use up R's sequence range. It cannot sign B's range, and it cannot undo a revocation. Once the revocation reaches a wallet, every anchor resting on an R-installed C is suspended, and the wallet falls back to its last binary-rooted anchor (A4). Binary-rooted anchors are unaffected. A binary pinning the revoked R is refused (A5).
+- **History:** a saved proof binds a receipt to a header a verified committee finalized, through the BMT and MMR roots (H1, H2). IDs are message hashes, so malleable signature bytes cannot change a receipt. Omitted receipts show up through H5, but cannot be proven absent.
+- **Resources:** every input is bounded before allocation, and every command has byte, verification and time budgets (B1, B2).
+
+## Open findings
+
+**F2: no evidence for forks across views.** The signer spec's D4 table covers conflicts within one view. The trust window (C3) needs evidence that two finalizations of different blocks at one height, possibly in different views, are slashable (C0). The M3 staking spec owns it. It must be closed before M5, and checkpoints stay disabled until then (C0).
 
 ## Sizes
 
-Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 of 20). A full set of signers is the maximum (7 or 20). State proofs are estimates for 1 million accounts that S4 replaces with measurements.
+Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 of 20). A full set of signers is the maximum. State proofs are estimates for 1 million accounts that S4 replaces with measurements.
 
 | Item | 7 validators | 20 validators |
 | --- | --- | --- |
 | Committee record (validator set on the device) | 9.5 KB | 27.1 KB |
 | Finalization (quorum, maximum) | 12.5 KB, 17.5 KB | 34.9 KB, 49.8 KB |
 | Latest header with its finalization | 12.8 KB | 35.1 KB |
-| Catching up one epoch (one day with daily epochs): terminal header, finalization, committee | 22.3 KB | 62.2 KB |
-| Balance or absence proof (account without stored keys; with them) | ≈ 1.7 KB; ≈ 3.1 KB | same |
-| Receipt proof, kind 0 (plus the anchor bundle unless held) | ≈ 0.6 KB | same |
-| Receipt proof, kind 1, 7 days at 4 blocks/s (≈ 43 MMR digests) | ≈ 2.0 KB | same |
+| Catching up one epoch (about one day): terminal header, finalization, committee | 22.3 KB | 62.2 KB |
+| Balance or absence proof (keys stored apart from the balance leaf, as proposed to the execution spec; with keys in the leaf) | ≈ 1.7 KB; ≈ 3.1 KB | same |
+| Recent receipt proof, kind 0 (plus the anchor bundle unless held) | ≈ 0.6 KB | same |
+| Old receipt proof, kind 1, 7 days at 4 blocks/s (≈ 43 MMR digests) | ≈ 2.0 KB | same |
 | Saved proof | 0.6–2.0 KB | same |
 | Checkpoint; trust update | 7.9 KB; ≤ 7.9 KB | same |
 | S4 balance from a 6-day-old checkpoint: checkpoint, its header and committee, 7 catch-up bundles, latest header and finalization, proof | ≈ 0.19 MB | ≈ 0.51 MB |
 
 ## Test plan (spike S4)
 
-S4 builds the formats on Commonware's deterministic runtime in `sim/`, with 7 and 20 validators, daily epochs compressed in time, and a public node. Byte counts are taken at the wallet's socket.
+S4 builds the formats on Commonware's deterministic runtime in `sim/`, with 7 and 20 validators, epochs compressed in time, and a public node. Byte counts are taken at the wallet's socket. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
 
 | Test | What it does | Pass bar | Rules |
 | --- | --- | --- | --- |
-| T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators | C2, C3, E1–E4, S1, S2 |
-| T2 Old receipt after pruning | Payment at day 0; certificates pruned after 1 hour; at day 6, a phrase-only restore fetches the receipt | Kind-1 proof verifies against the newest header; the old block's finalization is no longer held by any node | H1, RT1–RT6 |
-| T3 Forged handoff | Terminal bundles with: wrong committee digest; certificate under weight Q − 1; duplicate signer; signer outside the committee; another chain's ID; another epoch in the round; payload digest of another header; unsorted, duplicate-key or zero-weight committee; wrong activation height; a non-terminal header carrying `next_committee` | Every case rejected, and the stored state is unchanged | E1–E3, B1 |
-| T4 Stale checkpoint | (a) A checkpoint older than the window; (b) one lower than the stored checkpoint; (c) two for one epoch with different digests; (d) one conflicting with a verified terminal header; (e) one signed by a revoked key | a, b, e refused; c, d raise the trust alarm | C2–C5, A3, A4 |
-| T5 Trust updates | Every A3 condition; R revocation then a B update; a newer binary | As A3–A6 | A3–A6 |
+| T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators | C2–C4, E1–E5, S1, S2 |
+| T2 Old receipt after pruning | Payment at day 0; certificates pruned after 1 hour; at day 6, a phrase-only restore fetches the receipt | Kind-1 proof verifies against the newest header; no node still holds the old block's finalization | H1, RT1–RT6 |
+| T3 Forged handoff | Terminal bundles with: wrong committee digest; weight Q − 1; a duplicate signer; a signer outside the committee; another chain's ID; another epoch in the round; another header's digest in the payload; an unsorted, duplicate-key or zero-weight committee; a wrong activation height; a non-terminal header carrying `next_committee`; a header whose epoch is not ⌊height / L⌋ | Every case rejected; committed state unchanged | E1–E4, B1 |
+| T4 Stale and conflicting checkpoints | (a) older than the window; (b) below the stored checkpoint; (c) two for one epoch with different digests; (d) one conflicting with a held terminal anchor; (e) signed by a revoked key; (f) case c where the conflicting one is lower than the stored checkpoint; (g) a newer checkpoint while the anchor is usable | a, b, e refused; c, d, f alarm; g stored, not adopted | C2–C5, A3, A4 |
+| T5 Trust updates | Every A3 condition; R's revocation then a B update; suspension of an R-rooted anchor on a forged chain higher than the real one, then recovery through a B-installed checkpoint; a binary-rooted anchor kept; a newer generation; a binary pinning a revoked key; a revocation across a chain reset | As A3–A6, X1 | A3–A6, X1 |
 | T6 Freshness and clock | Headers 59 s and 61 s old; a clock 3 min behind | P2 screens | P2 |
-| T7 Crash and corruption | Crash at every sync of catch-up and of proof saving; flip one byte of the trust state and of a trust-log record | Resumes at the last durable step; corruption stops with the file named | E4, H2, Failure handling |
+| T7 Crash and corruption | Crash before, during and after each step of W2, during catch-up and a proof save; flip one byte of each Metadata copy, then both; delete or alter an indexed object; leave an unindexed object | Resumes at the last commit; nothing shown verified before it; corruption stops with the file named; unindexed object deleted | E5, H2, W2, W3 |
+| T8 Recent payment in M2 | Send and receive under a fixed committee; a node that withholds the receipt; one that serves a receipt for another `tx_id` | ✓ only with a valid kind-0 proof; withholding gives H3's line; a wrong receipt is rejected | H1–H3, P3, RT0 |
+| T9 Root equivalence | The same blocks executed (a) with permuted staging order, (b) with a restart mid-chain, (c) by a node synced from a snapshot, (d) with and without pruning | Identical `state_root` at every height | S3 |
+| T10 Budgets and sum check | A node streaming endless bundles, oversized proofs and slow responses; a node omitting one receipt | B2 messages; H5 warning | B1, B2, H5 |
 
 Fuzzing covers every decoder in B1. Vectors are published under `crates/wallet/vectors/`.
 
 ## Notes for other specs
 
-- **Protocol:** the HeaderV1 prefix and the block digest; the committee record; genesis commits epoch 0's committee in `next_committee`.
-- **Consensus:** the finalize payload is the 100-byte coding commitment, not a 32-byte digest (the signer spec's "Signed subject" says 32 bytes; correct it there). The wallet uses Patch 2's verifier unchanged.
-- **Execution:** state scheme 1; the provisional receipt; `receipts_root` and `history_root` are computed by every validator from M2.
-- **Staking (M3):** the committee order and the canonicality checks of E3; the epocher; evidence for conflicting finalizations in different views (open question 1).
+- **Protocol:** the HeaderV1 prefix and the block digest; the committee record; genesis commits epoch 0's committee in `next_committee`; genesis fixes L.
+- **Consensus:** the finalize payload is the 100-byte coding commitment (signer spec corrected). The wallet uses Patch 2's verifier unchanged.
+- **Execution:**
+  - state scheme 1 and its canonical order (S3);
+  - the provisional receipt;
+  - `receipts_root` and `history_root` from M2;
+  - store account keys apart from the balance leaf, so balance proofs stay small;
+  - every change to an account's balance, including fees, creation fees, rewards and slashing, appears in a receipt naming the account (H5).
+- **Staking (M3):** the accountability invariant (C0) and F2; the committee order and canonical checks (E3); L ≈ 1 day of blocks.
 - **Crypto:** the roles `checkpoint`, `trust-update`, `release-genesis` and `release-binary`.
 
 ## Open questions
 
-1. **Fork evidence across views.** The signer spec's D4 covers conflicts within one view. The trust window assumes that a bonded committee finalizing a conflicting block is slashable, which also needs evidence for two finalizations of different blocks at one height in different views. The staking spec defines it, or the owner accepts the gap. (Owner, M3.)
-2. **A native Windows wallet.** QMDB's proof verifiers are compiled only with `std` (CW `storage/src/lib.rs:19-35`), which pulls in `commonware-runtime`, and `commonware-consensus` depends on runtime and storage unconditionally (CW `consensus/Cargo.toml:41-42`). The tokio storage backend does not build on Windows (decision 0008). Options: ask upstream to expose verification without `std`, or run the wallet under WSL2 until then. Reimplementing the verifiers is ruled out. (Owner.)
-3. **Constants.** E = 12 h, K = 2 h, F = 60 s, a checkpoint every 72 h naming a header at most 6 h old, and at most 64 catch-up epochs per run. These are testnet defaults that S4 tunes. (Owner.)
-4. **Epoch length.** Commonware's `Epocher` needs each epoch's last height to be computable (CW `consensus/src/types.rs:754-778`). A "daily" epoch must therefore be a fixed height count or a custom epocher, and catch-up costs one bundle per epoch. (Staking spec, M3; design open question 6.)
-5. **History completeness.** A node can omit receipts. The balance is still authoritative. A per-account receipt commitment could close this later. (Owner.)
-6. **Account value size.** Stored keys make a sender's balance proof about 1.4 KB larger. The execution spec may commit keys separately. (Execution spec.)
+None open. Resolved by the owner on 2026-12-08 (Codex round 1):
+1. Fork evidence across views is deferred to the M3 staking spec as open finding F2, closed before M5; checkpoints are gated on it (C0).
+2. The Windows wallet runs under WSL2 for now (decision 0019); upstream issue draft 4 asks to split QMDB proof verification from the runtime.
+3. E, K, J, F, the checkpoint cadence and the budgets are testnet defaults that S4 tunes.
+4. Epochs are a fixed block count of about one day; the exact number is set in M3.
+5. History completeness is accepted as unproven; the wallet warns when receipts don't add up (H5).
+6. Account keys are stored apart from the balance leaf (note to the execution spec).
 
 ## Changelog
 
-- 2026-12-08: first draft. Owner decisions while drafting: `history_root` as a Commonware MMR in the header (decision 0011); trust updates with R's pre-signed self-revocation (decision 0012); the wallet build staged across M2–M5 with all formats fixed now (decision 0015). Recorded with them: the trust window (decision 0013) and state scheme 1 (decision 0014).
+- 2026-12-08: first draft. Owner decisions: `history_root` (0011), trust updates with a pre-signed revocation (0012), staged build (0015). Also the trust window (0013) and state scheme 1 (0014).
+- 2026-12-08: revised after Codex round 1 (`prompts/reviews/wallet-trust-spec-codex-findings.md`):
+  - recent receipt proofs moved to M2, and nonce-only is "included, unconfirmed" (0018 supersedes 0015);
+  - the window is conditional on the staking accountability invariant and the timestamp error J, so 153 h; checkpoints are gated on it; F2 added (0016 supersedes 0013);
+  - a usable anchor is never overridden;
+  - one acceptance predicate (E4) with the canonical epoch mapping, boundary checks and monotonic anchors;
+  - the release-key compromise model is corrected and revocation suspends R-rooted anchors (0017 supersedes 0012);
+  - conflict checks run before monotonic filtering;
+  - network state survives chain resets, and binary precedence is by generation;
+  - one commit point (W1–W3);
+  - budgets (B2), and finalization fuzzing;
+  - the canonical QMDB order and root-equivalence tests;
+  - the H5 sum check;
+  - bounds taken from Commonware's `max_encode_size`;
+  - the Windows wallet under WSL2 (0019);
+  - tests T8–T10.

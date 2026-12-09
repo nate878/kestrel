@@ -1,7 +1,7 @@
 # 0012: Trust updates with a pre-signed revocation of the release key
 
 Date: 2026-12-08
-Status: accepted
+Status: superseded by 0017
 
 ## Context
 

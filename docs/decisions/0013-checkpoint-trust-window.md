@@ -1,7 +1,7 @@
 # 0013: Checkpoint trust window and anchor precedence
 
 Date: 2026-12-08
-Status: accepted
+Status: superseded by 0016
 
 ## Context
 
