@@ -187,10 +187,11 @@ K4. **Hardened only.** Every key needs the seed; there is no public derivation. 
 ### Secrets
 
 Z1. Every value holding secret material is zeroized on drop: the phrase, the seed, the PRK, every derived output, ξ, the expanded ML-DSA key, the Ed25519 signing key and the SLH-DSA private key. `ed25519-consensus` zeroizes its key only on request, so Kestrel's wrapper calls it from `Drop`. Secret types implement neither `Clone`, `Display` nor `serde`, and their `Debug` prints `[redacted]`. Exporting the composite private key for the signer record returns a zeroize-on-drop buffer.
-- Proved by: unit test `debug_is_redacted`; a Trail of Bits `zeroize-audit` run on the crate.
+- **Residual risk:** copies the compiler makes are not wiped. These are moves of a returned secret (for example `to_bytes`'s 64-byte result built on the stack), register spills in signing and derivation, and the stack frames of upstream ML-DSA sampling. `zeroize` cannot reach them. Scrubbing the stack would be a new mechanism, so it is open question 4.
+- Proved by: unit tests `debug_is_redacted`; the S2 `zeroize-audit` run (2026-12-09: no missing source wipes, the volatile wipes survive at O2, and the residual copies above).
 
-Z2. Kestrel's own code never branches on, indexes by or divides by secret values. Secret-dependent arithmetic lives only in the pinned upstream crates.
-- Proved by: a Trail of Bits `constant-time-analysis` run on the crate.
+Z2. Kestrel's own code never divides by secret values or indexes by them, and branches on a secret in only one place: phrase parsing (K1), which also looks up words in `bip39`'s wordlist with secret-dependent timing. That happens once, locally, at a restore, and is accepted. Secret-dependent arithmetic otherwise lives only in the pinned upstream crates.
+- Proved by: the S2 constant-time check (2026-12-09, x86_64, rustc 1.100.1): Kestrel's own functions contain no integer division at opt-level 3, `s` or `z`; at opt-level 3 nothing compiled in the crate divides. At `s` and `z` the divisions are in slice-chunk, SHAKE and SLH-DSA tree-index arithmetic on public lengths, and in ML-DSA `use_hint` (verification, public data).
 
 ### Differential tests (spike S2)
 
@@ -244,6 +245,7 @@ V1. Vectors live in `crates/crypto/vectors/` as JSON with hex fields. Each file 
 1. Should transactions and payment requests use hedged ML-DSA instead of the deterministic variant? S2 makes every composite role deterministic (decision 0021). Owner decides.
 2. Should Kestrel also reject a torsion component in R, at about one extra scalar multiplication per verification, so that it matches cofactorless verifiers exactly (N5)? Owner decides.
 3. Addresses and the recovery-key fingerprint: specify before M2. Claude drafts, owner approves.
+4. Should signing and derivation scrub the stack afterwards, to remove the compiler's copies (Z1)? It is a new mechanism. Owner decides; a hardware or OS key store in the wallet is the alternative.
 
 ## Changelog
 
