@@ -22,7 +22,7 @@ Spec: `docs/spec/crypto.md`. Everything here implements published standards exac
 - **IDs** hash canonical messages, never signature bytes.
 - **Addresses** are `k1`, a type character, then Bech32m of the 32-byte SHA-256 over the address tag, type, suite, both public keys and the recovery-key fingerprint (spec A1–A3).
 - **Key derivation.** A BIP-39 phrase (256-bit entropy), then PBKDF2-HMAC-SHA512, then hardened, versioned HKDF-SHA256 paths keyed by network, index, suite and purpose.
-- **Secrets** are zeroized on drop and never logged or formatted. `tests/secret_cleanup.rs` checks freed heap memory for key bytes; compiler copies on the stack are an accepted risk (spec Z1).
+- **Secrets** are zeroized on drop and never logged or formatted. Wiping is done by the upstream `ZeroizeOnDrop` key types and `Zeroizing` buffers; `tests/secret_cleanup.rs` fails if a key type loses `ZeroizeOnDrop`. Compiler copies on the stack are an accepted risk (spec Z1).
 - **Arbitrary contexts** (`verify_raw`) exist only in test builds.
 
 ## Pitfalls

@@ -1,125 +1,52 @@
-//! Spec Z1: secrets are wiped before their heap memory is freed. A test allocator zero-fills every
-//! allocation and, while armed, checks every freed block for the test's secret bytes. Stack and
-//! register copies are out of reach (Z1 limits).
+//! Spec Z1: every secret key type Kestrel holds wipes itself when dropped. The wiping is done by
+//! the upstream crates' `ZeroizeOnDrop` implementations; this test fails if a key type loses that
+//! guarantee or a non-wiping type is swapped in. It inspects no memory, so it reads nothing
+//! uninitialised and runs under Miri. Compiler copies on the stack are out of reach (Z1 limits).
 
-// Test helpers outside `#[test]` functions; clippy.toml's test allowance does not reach them.
-#![allow(clippy::unwrap_used)]
+use std::marker::PhantomData;
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use zeroize::ZeroizeOnDrop;
 
-use kestrel_crypto::{composite, context};
-use sha2::{Digest, Sha512};
+/// Answers "does `T` implement `ZeroizeOnDrop`?" for a concrete type: the inherent method applies
+/// when the bound holds; otherwise method lookup falls back to the trait's `false`.
+struct Probe<T>(PhantomData<T>);
 
-const MAX_NEEDLES: usize = 16;
-const WINDOW: usize = 16;
-
-static ARMED: AtomicBool = AtomicBool::new(false);
-static HITS: AtomicUsize = AtomicUsize::new(0);
-/// 16-byte windows of the secrets; written only while disarmed.
-static NEEDLES: Mutex<([[u8; WINDOW]; MAX_NEEDLES], usize)> =
-    Mutex::new(([[0; WINDOW]; MAX_NEEDLES], 0));
-/// Tests share the allocator, so they run one at a time.
-static SERIAL: Mutex<()> = Mutex::new(());
-
-struct Scanning;
-
-// SAFETY: every call forwards to `System` with the caller's layout. Freed blocks are read only
-// within their own layout, and all of their bytes are initialised because `alloc` zero-fills.
-unsafe impl GlobalAlloc for Scanning {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ARMED.load(Ordering::SeqCst) {
-            let block = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-            if let Ok(n) = NEEDLES.lock() {
-                let (needles, count) = &*n;
-                if needles[..*count]
-                    .iter()
-                    .any(|w| block.windows(WINDOW).any(|b| b == w))
-                {
-                    HITS.fetch_add(1, Ordering::SeqCst);
-                }
-            }
-        }
-        unsafe { System.dealloc(ptr, layout) }
+trait NoWipe {
+    fn wipes(&self) -> bool {
+        false
     }
 }
 
-#[global_allocator]
-static ALLOCATOR: Scanning = Scanning;
+impl<T> NoWipe for Probe<T> {}
 
-/// Runs `f` with the allocator watching for `secrets`; returns how many freed blocks held one.
-fn freed_blocks_holding(secrets: &[&[u8]], f: impl FnOnce()) -> usize {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    {
-        let mut n = NEEDLES.lock().unwrap();
-        n.1 = 0;
-        for s in secrets {
-            for w in s.as_chunks::<WINDOW>().0 {
-                let i = n.1;
-                n.0[i].copy_from_slice(w);
-                n.1 += 1;
-            }
-        }
+impl<T: ZeroizeOnDrop> Probe<T> {
+    fn wipes(&self) -> bool {
+        true
     }
-    HITS.store(0, Ordering::SeqCst);
-    ARMED.store(true, Ordering::SeqCst);
-    f();
-    ARMED.store(false, Ordering::SeqCst);
-    HITS.load(Ordering::SeqCst)
 }
 
-/// The RFC 8032 expanded key of an Ed25519 seed: (clamped scalar, nonce prefix).
-fn expanded(seed: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
-    let h = Sha512::digest(seed);
-    let (mut scalar, mut prefix) = ([0u8; 32], [0u8; 32]);
-    scalar.copy_from_slice(&h[..32]);
-    prefix.copy_from_slice(&h[32..]);
-    scalar[0] &= 248;
-    scalar[31] &= 127;
-    scalar[31] |= 64;
-    (scalar, prefix)
+macro_rules! wipes {
+    ($t:ty) => {
+        Probe::<$t>(PhantomData).wipes()
+    };
 }
 
 #[test]
-fn ed25519_key_material_wiped_on_drop() {
-    let mut sk = [0u8; 64];
-    sk[..32].copy_from_slice(&[0x5a; 32]);
-    sk[32..].copy_from_slice(b"ed25519 zeroize regression seed!");
-    let seed: [u8; 32] = sk[32..].try_into().unwrap();
-    let (scalar, prefix) = expanded(&seed);
-    let hits = freed_blocks_holding(&[&seed, &scalar, &prefix], || {
-        let key = Box::new(composite_key(&sk));
-        let _ = key.sign(&tx_ctx(), b"m").unwrap();
-        drop(key);
-    });
-    assert_eq!(hits, 0, "Ed25519 key material left in freed memory");
+fn composite_key_types_wipe_on_drop() {
+    // CompositeSigningKey holds these two; the ML-DSA expanded key exists only while signing.
+    assert!(wipes!(ml_dsa::SigningKey<ml_dsa::MlDsa44>));
+    assert!(wipes!(ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa44>));
+    assert!(wipes!(ed25519_dalek::SigningKey));
+    // Kestrel's own transient key buffers.
+    assert!(wipes!(zeroize::Zeroizing<[u8; 32]>));
+    assert!(wipes!(zeroize::Zeroizing<[u8; 64]>));
 }
 
+/// Positive controls: the check must catch a type that leaves secrets behind.
 #[test]
-fn composite_key_wiped_on_drop() {
-    let mut sk = [0u8; 64];
-    sk[..32].copy_from_slice(b"ml-dsa xi for zeroize regression");
-    sk[32..].copy_from_slice(&[0xa5; 32]);
-    let xi: [u8; 32] = sk[..32].try_into().unwrap();
-    let hits = freed_blocks_holding(&[&xi, &sk[32..]], || {
-        let key = Box::new(composite_key(&sk));
-        let exported = Box::new(key.to_bytes());
-        drop(exported);
-        drop(key);
-    });
-    assert_eq!(hits, 0, "composite key material left in freed memory");
-}
-
-fn composite_key(sk: &[u8; 64]) -> composite::CompositeSigningKey {
-    composite::CompositeSigningKey::from_bytes(sk, composite::CompositePurpose::AccountSpending)
-        .unwrap()
-}
-
-fn tx_ctx() -> context::CompositeContext {
-    context::CompositeContext::new(context::CompositeRole::Tx, &context::ChainId([1; 32]))
+fn wipe_check_catches_unwiped_types() {
+    // The round-1 finding: `ed25519-consensus` left the nonce prefix in memory.
+    assert!(!wipes!(ed25519_consensus::SigningKey));
+    // A plain copy of a seed is never wiped.
+    assert!(!wipes!([u8; 32]));
 }

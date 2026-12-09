@@ -10,6 +10,7 @@ use core::fmt;
 use curve25519_dalek_ng::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek_ng::scalar::Scalar;
 use ed25519_dalek::Signer;
+use getrandom::rand_core::TryCryptoRng;
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa44, Seed};
 use sha2::{Digest, Sha512};
 use zeroize::Zeroizing;
@@ -107,7 +108,8 @@ impl CompositeSigningKey {
 
     /// RFC 10073 §3.2 Sign (M1): deterministic ML-DSA for `vote`, hedged for every other role.
     pub fn sign(&self, ctx: &CompositeContext, msg: &[u8]) -> Result<[u8; SIGNATURE_LEN], Error> {
-        self.sign_with(ctx, msg, ctx.role() != CompositeRole::Vote)
+        let hedged = ctx.role() != CompositeRole::Vote;
+        self.sign_with(ctx, msg, hedged.then_some(&mut getrandom::SysRng))
     }
 
     /// Deterministic ML-DSA for every role, so published vectors stay reproducible (M2).
@@ -117,14 +119,16 @@ impl CompositeSigningKey {
         ctx: &CompositeContext,
         msg: &[u8],
     ) -> Result<[u8; SIGNATURE_LEN], Error> {
-        self.sign_with(ctx, msg, false)
+        self.sign_with(ctx, msg, None::<&mut getrandom::SysRng>)
     }
 
-    fn sign_with(
+    /// Hedged ML-DSA draws its randomness from `rng`; `None` signs deterministically. A failed
+    /// draw is an error, never a fallback (M1).
+    pub(crate) fn sign_with<R: TryCryptoRng + ?Sized>(
         &self,
         ctx: &CompositeContext,
         msg: &[u8],
-        hedged: bool,
+        rng: Option<&mut R>,
     ) -> Result<[u8; SIGNATURE_LEN], Error> {
         if !self.purpose.allows(ctx.role()) {
             return Err(Error::KeyPurpose {
@@ -134,21 +138,20 @@ impl CompositeSigningKey {
         }
         let mp = m_prime(LABEL, ctx.as_bytes(), msg);
         let mut out = [0u8; SIGNATURE_LEN];
-        out[..MLDSA_SIG_LEN].copy_from_slice(&self.mldsa_sign(&mp, hedged)?);
+        out[..MLDSA_SIG_LEN].copy_from_slice(&self.mldsa_sign(&mp, rng)?);
         out[MLDSA_SIG_LEN..].copy_from_slice(&self.ed.sign(&mp).to_bytes());
         Ok(out)
     }
 
-    pub(crate) fn mldsa_sign(
+    pub(crate) fn mldsa_sign<R: TryCryptoRng + ?Sized>(
         &self,
         m_prime: &[u8],
-        hedged: bool,
+        rng: Option<&mut R>,
     ) -> Result<EncodedSignature<MlDsa44>, Error> {
         let key = self.mldsa.expanded_key();
-        let sig = if hedged {
-            key.sign_randomized(m_prime, LABEL, &mut getrandom::SysRng)
-        } else {
-            key.sign_deterministic(m_prime, LABEL)
+        let sig = match rng {
+            Some(rng) => key.sign_randomized(m_prime, LABEL, rng),
+            None => key.sign_deterministic(m_prime, LABEL),
         };
         sig.map(|s| s.encode()).map_err(|_| Error::MlDsaSign)
     }
