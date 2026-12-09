@@ -34,8 +34,7 @@ jobs:
           tool: cargo-nextest@0.9.152
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # --no-tests=warn only while the crates are empty; drop it once the first tests land.
-      - run: cargo nextest run --workspace --locked --no-tests=warn
+      - run: cargo nextest run --workspace --locked
 
   supply-chain:
     name: cargo-deny, cargo-audit, cargo-vet
