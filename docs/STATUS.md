@@ -35,6 +35,15 @@
   - the D4 conflict table with kind bytes and canonical decoding;
   - corrected citations, and tests T10–T12.
   O1 stays open.
+- 2026-12-08: Codex findings saved (`prompts/reviews/signer-spec-codex-findings.md`) and checked one by one. Second pass:
+  - replay guarantees stated exactly;
+  - canonical point decoding;
+  - old-chain refusal after adoption;
+  - report quorum from frozen committee members, anchored at the checkpoint;
+  - importers re-apply rotations sequentially;
+  - device-stack resolution in the flush test;
+  - AR3 broadened to journal-only rollback;
+  - tests T13–T15.
 
 ## Up next, in order
 
@@ -56,6 +65,7 @@
 - File the two Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage) once the owner approves.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
+- When the Windows CI job changes, update the required status checks in the GitHub ruleset in the same pull request.
 
 ## Open questions for the owner
 

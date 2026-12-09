@@ -13,9 +13,12 @@ The design restarts a halted chain from a state export with a fresh chain ID and
 
 ## Decision
 
-- **Keys.** Every signature context binds the chain ID, so no old-chain signature can count on the new chain. Healthy keys therefore carry over unchanged, and only retired keys rotate. A retired key's replacement is a standard signed rotation (decision 0006) under the old chain ID. The new genesis applies it through the same R1/R2 transition, including the ever-registered check.
-- **Reports.** Each validator's report is signed by its authority key under a new role, `authority-restart-report`. A report is at most 1 MiB, and each validator counts once.
-- **Rebinding.** Adopting a verified restart genesis rebinds the signer record atomically, in one sync, to the new chain as "no vote yet", and only if the record names the genesis's previous chain. Journal partitions carry the full chain ID.
+- **Keys.** Every signature context binds the chain ID, so no old-chain signature can count on the new chain. Healthy keys therefore carry over unchanged, and only retired keys rotate. A retired key's replacement is a standard signed rotation (decision 0006) under the old chain ID. The owner, and then every node importing the genesis, applies the rotations one after another in ascending validator order through the same R1/R2 transition, including the ever-registered check. There is at most one rotation per validator.
+- **Reports.** Each validator's report is signed by its authority key under a new role, `authority-restart-report`. That keeps the consensus key signing votes only.
+  - Only members of the halted epoch's frozen committee count toward quorum, each at its frozen weight and only once.
+  - Certificates are verified from the release-pinned checkpoint.
+  - A report is at most 1 MiB, with at most 8 handoff records.
+- **Rebinding.** Adopting a verified restart genesis rebinds the signer record atomically, in one sync, to the new chain as "no vote yet", and only if the record names the genesis's previous chain. After that, the node refuses to start on the old chain, and it does so without retiring the key. Journal partitions carry the full chain ID.
 - **Chain ID.** Every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`, restart or not. A restart genesis contains the previous chain ID, so its ID is always fresh.
 - **Collection.** It ends when every operator has reported or 48 h have passed (a testnet default), and never before reports holding a quorum of weight are in. The export point is the highest valid finality certificate.
 - **Resume.** The new chain resumes by ordinary consensus.

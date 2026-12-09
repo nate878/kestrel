@@ -11,8 +11,11 @@ Commonware signs a nullify again on every retry, including after a restart (`act
 
 - **Deterministic signing.** Votes use the FIPS 204 deterministic ML-DSA variant (rnd = {0}^32, FIPS 204 §3.4 and Algorithm 2 line 5); Ed25519 is already deterministic. RFC 10073 allows this: §3.2 step 4 calls `ML-DSA.Sign(mldsaSK, M', mldsa_ctx=Label)` without fixing rnd, and §10.2 adds no requirement on the components.
 - **Retries.** A retry produces identical bytes.
-- **Evidence.** Equivocation evidence is two different signed messages in the same slot (role, epoch, view), never two encodings of one message.
-- **Canonical encodings.** Verifiers reject any non-canonical encoding of either signature half or of a public key: decoding and then re-encoding must reproduce the input.
+- **Evidence.** Equivocation is defined by one conflict table (signer spec D4), shared with the consensus spec: two votes by one key in the same chain, epoch and view whose (kind, decoded subject) pair is listed. Two encodings of one subject are never evidence.
+- **Canonical encodings.** Verifiers reject any non-canonical encoding of either signature half or of a public key.
+  - Ed25519 points are checked by decompressing and re-compressing them, because a library byte type round-trips its input unchanged.
+  - S must be < L.
+  - ML-DSA values must decode under FIPS 204 and re-encode to the input.
 - **Carry-over.** These rules go to the crypto and consensus specs.
 
 ## Alternatives considered
