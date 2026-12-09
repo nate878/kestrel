@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** spike S2 (cryptography) met its pass bar. Its five stacked pull requests (spec, composite, IDs and SLH-DSA, key derivation, differential tests) await Codex review and the owner, along with the crypto spec's four open questions.
+**Next step:** spike S2 (cryptography) is revised after Codex round 1 on the spec and the code. Its six stacked pull requests (spec, composite, IDs and SLH-DSA, key derivation, differential tests, addresses) await one Codex re-check (`prompts/reviews/crypto-s2-code-codex.md`) and the owner.
 
 ## Done
 
@@ -101,10 +101,20 @@
   - **pass bar met:** zero disagreements with libcrux and aws-lc-rs across 2,041,239 mutated composite, 1,029,999 ML-DSA-44 and 1,037,466 Ed25519 inputs (release build), and no mutated input accepted by any verifier. Every non-canonical vector is rejected. Two classified differences are pinned by vectors: Kestrel accepts small-order-component signatures that cofactorless verifiers reject (N5), and it rejects small-order keys under which the references accept forgeries;
   - constant-time and zeroize checks recorded in the spec (Z1, Z2): the residual risk is compiler copies of secrets on the stack (open question 4);
   - nightly CI runs the full differential counts and the new fuzz target `crypto_composite_verify`; PR CI runs 400 inputs per test.
+- 2026-12-09: S2 revised after Codex round 1 on the spec (`prompts/reviews/crypto-spec-codex-findings.md`) and the code (`prompts/reviews/crypto-s2-code-codex-findings.md`). Owner decisions: hedged ML-DSA for transactions (votes stay deterministic), ZIP-215 kept, 32-byte Bech32m addresses, no stack scrubbing (decision 0021). Changes:
+  - spec: vote kinds mapped to Commonware's namespaced messages (C4), key purposes and reserved entries (C3), N5 classes (a)–(c), the exact differential contract (D5, D6), the zeroization guarantee and its limits (Z1), phrase and network bounds (K1, K3), addresses (A1–A3), cross-platform vectors (V2); the signer and wallet-trust specs and the design follow the 32-byte address;
+  - Ed25519 now signs with `ed25519-dalek` 3.0.0 (it wipes its expanded key; `ed25519-consensus` left the nonce prefix in freed memory), with byte-identical signatures checked on 500 random keys; `ed25519-consensus` stays the only verifier;
+  - every signing key carries a purpose checked at signing; `Suite::from_id` and `Network::from_id` reject reserved and inactive values; raw-context verification is test-only;
+  - `tests/secret_cleanup.rs` scans freed heap memory for key, phrase and seed bytes;
+  - the differential harness requires every honest base to pass every verifier, rejects malformed `KESTREL_DIFF_ITERS`, runs libcrux's portable and AVX2 ML-DSA explicitly, and pins every reference verdict on the N5 and non-canonical vectors;
+  - nightly runs the crypto suite in release on Linux and Windows (SLH-DSA signing vectors);
+  - new branch `spike/s2-address`: fingerprints and addresses with `bech32` 0.12.0;
+  - cargo-vet imports the Mozilla, Google and Bytecode Alliance audit sets.
+  - **pass bar met again** with the new harness (release, i5-13600K, libcrux portable and AVX2): zero disagreements across 2,041,239 composite, 1,029,999 ML-DSA-44 and 1,037,466 Ed25519 inputs; every honest base (40,730, 29,608 and 37,172) accepted by every verifier.
 
 ## Up next, in order
 
-1. Spike S2: Codex review (spec mode, then diff mode with `prompts/reviews/crypto-s2-code-codex.md`) and the owner's merge of the five stacked pull requests; owner answers to crypto spec open questions 1–4.
+1. Spike S2: one Codex re-check of the spec and code (`prompts/reviews/crypto-s2-code-codex.md`), then the owner's merge of the six stacked pull requests.
 2. Spikes S1, S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
@@ -116,9 +126,9 @@
 ## Reminders
 
 - The Windows CI job now builds aws-lc-rs and libcrux (crypto dev-dependencies) for the first time; if it fails there, limit the differential tests to Linux.
-- cargo-vet: S2 added 135 exemptions. Importing audits from established sets (for example Mozilla, Google, Bytecode Alliance) would shrink them; owner decides.
+- cargo-vet: the Mozilla, Google and Bytecode Alliance audit sets are imported, but they cover few of S2's crates: 19 are fully audited and 124 remain exempted at `spike/s2-address`.
 - Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
-- Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
+- Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
