@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`; only Blocker or High findings on honest-crash safety block merge), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** owner checks and merges PR #4 (signer spec; Codex round 3 passed under the merge rule, no further round). After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
@@ -55,10 +55,11 @@
   - an ordered trace for the finalize pass bar;
   - test corrections.
 - 2026-12-08: scope cut on the signer spec. Coordinated restart is deferred to M4 (decision 0007); until then a halted testnet is reset with a fresh genesis and fresh keys. Removed: restart reports and genesis, the declaration ID, the `authority-restart-report` role, adoption and rebinding, tests T7 and T11. Rotation (R1–R4) stays as spec and is built in M3; in M2 a retired validator sits out until M3 or a reset. The flush test no longer detects devices. `docs/spec/signer.md` went from 586 to 462 lines.
+- 2026-12-08: Codex round 3 (saved in the findings file) passed under the merge rule: no released conflicting vote. Applied its follow-ups: the safety property is "never releases two conflicting votes", with a signing-boundary test (T16); the conflict stop is limited to views above the replay floor; K5 returns to its caller and prints an M2 sit-out message; design restart references are marked M4; batch spreading is no longer called Patch 4.
 
 ## Up next, in order
 
-1. Signer spec: Codex review, then owner approval.
+1. Signer spec: owner check and merge of PR #4.
 2. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
 3. Spikes S1–S5, as listed in the design's Build plan.
 

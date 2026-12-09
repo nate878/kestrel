@@ -48,3 +48,22 @@ Saved verbatim on 2026-12-08.
 | Medium | T7, T13–T15 | Every numbered rule references planned coverage. The finalize pass criterion lacks a reliable ordering check. | File timestamps cannot establish when a durability barrier returned. | Record successful block-sync completion and finalize emission in one ordered trace. |
 
 Test execution and physical Linux/WSL2 power-loss behavior are **unverified**.
+
+---
+
+# Round 3: Codex re-review at `e79003e` (after the scope cut)
+
+Saved verbatim on 2026-12-08. The owner ruled that the merge criterion counts only votes released from the process, so this round passes. The follow-ups were applied before merge.
+
+**Verdict — reject under the stated “never signs” merge rule.** At `e79003e`, one honest-crash case allows the signer to compute two conflicting votes. The first signature never leaves the process. If the merge criterion counts only votes released from the process, I found no merge blocker. [Reviewed diff](https://github.com/nate878/kestrel/compare/36ec2a5..e79003e)
+
+| Severity | Blocks merge | Rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|---|
+| High | Yes | J1, D4, X1 | A crash can erase an already-signed decision before the journal records it. | `state.rs:754` signs notarize A. `actor.rs:685–692` appends it afterward. A crash between those operations respects A1. On recovery the leader can propose B in the same view and sign it. J1 still prevents publication of A. [Signing](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/state.rs#L754) · [Append](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/actor.rs#L685) · [Reproposal](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/actor.rs#L782) | To guarantee the stated property, durably record and replay the vote decision before invoking `sign`. Test the crash boundary at the signing call. |
+| follow-up | No | J4, Patch 4 | Patch 4 closes the earlier finding for views replay restores. Retained conflicts at or below the configured floor remain unchecked. | `actor.rs:1129–1133` skips those artifacts before `Round::replay`. [Floor check](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/actor.rs#L1129) | Qualify the blanket conflict-stop claim in `signer.md:349` and T14 to match J4’s scope. |
+| follow-up | No | K5–K6, R3 | K5’s unconditional exit conflicts with K6 continuing to generate a replacement. Its message also promises rotation during M2. | `signer.md:284,290–300`. | Return to the caller after scrubbing. Let startup exit and `rotate-key` continue. Give M2 operators the sit-out/reset message. |
+| follow-up | No | Scope, patch list | Some design references still assign coordinated restart to the signer, and two changes are called Patch 4. | Design lines 119, 392 and 408. No remaining R/H rule depends on coordinated restart. | Mark the restart references M4-only and remove the patch number from future batch spreading. |
+
+K0 makes the handoff durable before epoch activation. K3 records the epoch after the first durable vote. I found no A1 crash path through those checks that falsely retires a healthy key. Once K5’s marker is durable, startup and direct `rotate-key` both specify completion of the scrub.
+
+D1/D4 specify deterministic signing and canonical decoding. A2 tests the data directory under Linux or WSL2. All **26** remaining numbered rules reference planned tests. The finalize pass bar orders `block_durable` before `finalize_sent` for the matching digest. Patch 4 implementation, test execution and hardware power-cut behavior are **unverified**.

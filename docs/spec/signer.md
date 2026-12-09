@@ -142,12 +142,15 @@ Every chain's ID is the hash of its genesis, `chain_id = SHA-256("KESTREL-CHAIN-
 
 ### Journal guarantees (Commonware, as pinned)
 
+**Safety property.** The validator never *releases* two conflicting votes (D4). Released means the vote has left the voter for the batcher, the reporter or the network.
+
 J1. A locally built vote is appended to the journal, and that section is synced, before the vote reaches the batcher, the reporter or the network.
+- **Signed but not journaled:** Commonware signs a vote before appending it. For example, notarize is signed at CW `state.rs:754` and appended at CW `actor.rs:685-692`. After a crash between the two, the signature is gone and was never sent, and the node may sign a different vote for that view. Only the journaled vote is ever released, so this is harmless.
 - Each event-loop iteration appends to a single section and syncs it once before publishing (CW `voter/actor.rs:313-362`, `1415-1462`).
 - `notify` asserts that the journal is synced (CW `actor.rs:974-987`).
 - `publish_vote` requires a prior sync (CW `actor.rs:365-391`).
 - The reporter sees local votes only after they are durable (CW `config.rs:191-193`).
-- Proved by: `sim::signer::vote_never_leaves_before_sync` (crash injected at every sync).
+- Proved by: `sim::signer::vote_never_leaves_before_sync` (crash injected at every sync); T16.
 
 J2. On restart the voter replays the journal of its epoch partition and restores its own vote decisions, the certificates and the certification results (CW `actor.rs:1110-1181`, `state.rs:860-899`, `round.rs:806-859`).
 - **Notarize and finalize:** a restored round does not sign them again (CW `round.rs:808-818`, `833-845`).
@@ -193,7 +196,7 @@ D2. No signature leaves the process except a vote produced through the Simplex v
 D3. There is no proposer signature. A leader commits to a proposal only through its notarize vote. Commonware relays a proposal before that vote is durable and may relay a different payload after a crash (CW `consensus/src/simplex/mod.rs:886-891`; `actor.rs:781-796`). Neither payload is signed, so a crash produces no slashable artifact (decision 0002).
 - Proved by: `sim::signer::leader_crash_between_relay_and_sync_is_not_equivocation`.
 
-D4. **Conflict table.** This is the single definition of equivocation, shared verbatim with the consensus spec. Two votes conflict only when the same consensus key signed both in one view slot (same chain, epoch and view), both verify after canonical decoding, and their (kind, subject) pair is in this table.
+D4. **Conflict table.** This is the single definition of equivocation, shared verbatim with the consensus spec. Two votes conflict only when the same consensus key signed both in one view slot (same chain, epoch and view), both verify after canonical decoding, and their (kind, subject) pair is in this table. The table judges released votes; a signature that never left the process is not a vote anyone can hold (J1).
 
 | Kinds (kind bytes) | Conflict when | Commonware evidence |
 | --- | --- | --- |
@@ -217,7 +220,7 @@ Commonware's batcher already raises evidence by comparing proposals, not bytes (
 
 ### Cross-view exclusions (Commonware's, pinned by Kestrel tests)
 
-X1. At most one notarize per (epoch, view), and no notarize after a nullify in that view (CW `round.rs:747-769`). Replay restores the "notarize sent" flag (CW `round.rs:808-818`).
+X1. At most one notarize per (epoch, view), and no notarize after a nullify in that view (CW `round.rs:747-769`). Replay restores the "notarize sent" flag (CW `round.rs:808-818`). The exclusion covers journaled, and therefore releasable, notarizes. A notarize signed but not journaled before a crash was never released (J1).
 - Proved by: `sim::signer::one_notarize_per_view_across_restart`.
 
 X2. At most one finalize per (epoch, view), and none for a view at or below the last finalized view (CW `round.rs:774-802`, `state.rs:765-769`).
@@ -281,10 +284,15 @@ K5. Retiring a key does the following, in order:
 1. remove KEY from the signer record, keeping BINDING, or writing BINDING = (`c`, 0, 0) if it is absent, and sync. BINDING without KEY therefore always marks a retirement;
 2. sync again, so the older `Metadata` copy is also rewritten without KEY (CW `storage.rs:358-362`);
 3. drop the in-memory key;
-4. exit with a clear message naming the reason and the command, for example: `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
+4. return to the caller.
+
+**Callers.** On startup (K1, K2, K4), the node exits with a clear message naming the reason. `rotate-key` (K6) continues to generate the new key.
+- **In M2:** `Consensus key retired (journal missing for epoch 41). This validator sits out until key rotation arrives in M3, or until a testnet reset.`
+- **From M3:** `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
+
 
 A crash after step 1 leaves BINDING without KEY, and the next start (K1 step 2) or `rotate-key` (K6 step 1) repeats step 2. A crash before step 1 leaves the trigger in place (K1's conditions and K4's evidence are durable), so retirement runs again. A retired key is never written back; there is no un-retire path.
-- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `retire_key_without_binding_leaves_marker`.
+- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `retire_key_without_binding_leaves_marker`, `startup_exits_after_retirement`, `rotate_key_continues_after_retirement`.
 
 K6. `kestrel validator rotate-key`:
 1. if the record holds KEY, retires it (K5); if it holds BINDING without KEY, finishes K5 step 2 first;
@@ -344,12 +352,12 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 
 | Event | Result |
 | --- | --- |
-| Crash, power cut or WSL2 shutdown at any point | Restart under J2, J3, K0 and K1; no conflicting vote (A1) |
+| Crash, power cut or WSL2 shutdown at any point, including between signing and journaling | Restart under J2, J3, K0 and K1; never releases two conflicting votes (A1) |
 | Torn tail or torn interior page from an in-flight sync | Commonware truncates that section to its last valid entry (J4). Safe, because unsynced votes were never sent |
-| Damage that is detected and not repaired (decode failure, conflicting own votes for one view on replay, I/O error, both signer-record copies invalid) | Node stops (J4, K2); persistent; rotation is the way back |
+| Damage that is detected and not repaired (decode failure, conflicting own votes for one view above the replay floor, I/O error, both signer-record copies invalid; views at or below the floor are finalized and never voted again) | Node stops (J4, K2); persistent; rotation is the way back |
 | A checksum failure in synced journal data | Detected but repaired as a torn write: open finding F1 |
 | Signer record or journal missing, older or from another chain | Retire (K1) |
-| Retirement interrupted | Completed on the next start (K5) |
+| Retirement interrupted | Completed on the next start or by `rotate-key` (K5) |
 | Disk full | Commonware's sync fails and the voter panics (CW `actor.rs:356-360`); the node stops before publishing |
 | Malformed rotation | Rejected deterministically (R1) |
 
@@ -362,14 +370,14 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 - the pinned Commonware code behaves as cited.
 
 **Argument:**
-- **No conflicting vote:**
-  - every vote is durable before it is sent (J1);
+- **Never releases two conflicting votes:**
+  - every vote is durable before it is released (J1). A signature lost in a crash before journaling was never released;
   - restart restores every decision (J2) and never re-enters finalized views (J3), on durable epoch state (K0);
   - Commonware's exclusions (X1–X3) then forbid every pair in the conflict table (D4);
   - a retry re-creates identical bytes (D1), so it is never a second message.
 - **Loss detection:**
   - a lost or older journal, or a record from another chain, shows up through BINDING, which changes only after durable votes (K3), so K1 sees it. A joint rollback of the record and journal does not (AR3);
-  - corruption that is detected and not repaired, including conflicting own votes on replay (Patch 4), stops the node and stays stopped (J4, K2);
+  - corruption that is detected and not repaired, including conflicting own votes above the replay floor (Patch 4), stops the node and stays stopped (J4, K2);
   - a detected loss retires the key on this machine, even across a crash during retirement (K5).
 - **Fencing:**
   - the retired key leaves the committee at the next freeze (R3) and can never return (R2);
@@ -399,8 +407,8 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 
 ## Test plan
 
-**Shared harness.** T1, T4, T5, T10, T13 and T14 run in `sim/` under Commonware's deterministic runtime with storage fault injection (`FaultConfig`, as used at CW `storage/src/journal/segmented/variable.rs:1959`). T2, T3, T6, T8 and T13 run as S5 drills on real home PCs, on Linux and on Windows under WSL2. T12 and T15 are unit tests and vectors. T7 (restart drill) and T11 (successor adoption) move to M4 with coordinated restart. Each drill is scripted, and its pass bar has two parts:
-- no conflicting vote, checked with the D4 conflict table over every node's journal and all observed votes;
+**Shared harness.** T1, T4, T5, T10, T13, T14 and T16 run in `sim/` under Commonware's deterministic runtime with storage fault injection (`FaultConfig`, as used at CW `storage/src/journal/segmented/variable.rs:1959`). T2, T3, T6, T8 and T13 run as S5 drills on real home PCs, on Linux and on Windows under WSL2. T12 and T15 are unit tests and vectors. T7 (restart drill) and T11 (successor adoption) move to M4 with coordinated restart. Each drill is scripted, and its pass bar has two parts:
+- no two conflicting released votes, checked with the D4 conflict table over every node's journal and all observed votes;
 - no finalize vote for a block before that block is executed, validated and durably stored (hard rule "Finalizing").
   - It is checked from one ordered event trace per node: the node records `block_durable(height, digest)` after the block store's sync returns, and `finalize_sent(view, digest)` when a finalize leaves the voter, into the same in-process ordered log.
   - In `sim/` the deterministic runtime gives the order directly.
@@ -421,8 +429,9 @@ Unit tests and vectors are named under each rule.
 | T10 Epoch boundary | Crash between the durable handoff and engine start, and between engine start and the first vote, at an epoch boundary. | K0, K1, K3 |
 | T12 Journal page damage | Corrupt an interior page of a synced section. Expect truncation: this documents F1 until it is fixed, and then flips to expect a stop. | J4, F1 |
 | T13 Committee power cuts at transitions | Cut power to the whole committee at each of: just after a handoff sync; just before and just after the first vote of an epoch; and between that vote and its BINDING sync. On restart, every healthy key must survive (no false retirement). | K0, K1, K3 |
-| T14 Storage failures | (a) Crash before, between and after both retirement syncs (K5), for a record with and without BINDING; then either start, or run `rotate-key` directly before any start. (b) A non-empty same-epoch journal rollback and a joint rollback (both document AR3). (c) Journals holding a nullify and a finalize for one view, two different own notarizes, and two different own finalizes, each pair in both orders (stop); and an own notarize with a certificate for another proposal (no stop). (d) Disk full during a journal sync and during a signer-record sync. | K5, K6, J4, Patch 4, AR3, failure table |
+| T14 Storage failures | (a) Crash before, between and after both retirement syncs (K5), for a record with and without BINDING; then either start, or run `rotate-key` directly before any start. (b) A non-empty same-epoch journal rollback and a joint rollback (both document AR3). (c) Journals holding a nullify and a finalize for one view, two different own notarizes, and two different own finalizes, each pair in both orders, in views above the replay floor (stop); and an own notarize with a certificate for another proposal (no stop). (d) Disk full during a journal sync and during a signer-record sync. | K5, K6, J4, Patch 4, AR3, failure table |
 | T15 Evidence and chain separation | Votes with alternate encodings of one subject (never evidence, and rejected if non-canonical). A nullify and a finalize for one view (evidence). Two notarizes for different proposals (evidence). Votes and transactions from a chain with another ID (rejected). | D1, D4 |
+| T16 Crash at the signing boundary | For each vote kind, as leader and as non-leader, crash after the signature is computed and before the journal append (notarize: between CW `state.rs:754` and `actor.rs:685-692`). On restart the node may sign a different vote for that view. Check that only journaled votes are ever released and that no two released votes conflict. | J1, D4, X1–X3 |
 
 ## Notes for other specs
 
@@ -452,7 +461,7 @@ Resolved by the owner on 2026-12-08:
 - the chain ID is the genesis hash for every chain;
 - `validator` is the 24-byte account hash;
 - 60 s and 30 ms are testnet defaults that S5 tunes;
-- on retirement the node exits with a message naming `kestrel validator rotate-key`;
+- on retirement at startup the node exits with a message: sit out until M3 or a testnet reset in M2, and `kestrel validator rotate-key` from M3;
 - Windows validators run under WSL2;
 - offline keys are standalone SLH-DSA.
 
@@ -460,3 +469,4 @@ Resolved by the owner on 2026-12-08:
 
 - 2026-12-08: first draft, then three rounds of Codex review (`prompts/reviews/signer-spec-codex-findings.md`). Owner decisions along the way: decisions 0002–0010, F1 as a time-boxed open finding, Windows validators under WSL2, Patch 4, AR3 widened to joint rollback.
 - 2026-12-08: scope cut. Coordinated restart moved to M4 (decision 0007), with its report and genesis formats, the `authority-restart-report` and `release-genesis` roles, adoption and tests T7 and T11. Device detection dropped from the flush test, which times syncs on the data directory itself.
+- 2026-12-08: Codex round 3 passed under the merge rule (no released conflicting vote). The safety property is stated as never releasing two conflicting votes, with a signing-boundary test (T16). The conflict stop is qualified to views above the replay floor. K5 returns to its caller, with an M2 sit-out message.
