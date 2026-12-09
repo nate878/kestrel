@@ -7,6 +7,33 @@
 pub const PROTOCOL_VERSION: u16 = 0x0001;
 
 const MAGIC: &[u8; 7] = b"KESTREL";
+
+/// A suite from the registry (spec C3). Reserved and unassigned values have no variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suite {
+    /// `0x0001`: RFC 10073 MLDSA44-Ed25519-SHA512.
+    Composite,
+    /// `0x0101`: SLH-DSA-SHA2-128s.
+    SlhDsa,
+}
+
+impl Suite {
+    pub fn id(self) -> u16 {
+        match self {
+            Self::Composite => 0x0001,
+            Self::SlhDsa => 0x0101,
+        }
+    }
+
+    /// Rejects the reserved `0x0002` and every unassigned value.
+    pub fn from_id(id: u16) -> Result<Self, crate::Error> {
+        match id {
+            0x0001 => Ok(Self::Composite),
+            0x0101 => Ok(Self::SlhDsa),
+            other => Err(crate::Error::Suite(other)),
+        }
+    }
+}
 const LAYOUT: u8 = 0x01;
 
 /// A chain ID: `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)` (protocol spec).
@@ -23,7 +50,9 @@ pub enum CompositeRole {
 }
 
 impl CompositeRole {
-    fn name(self) -> &'static str {
+    pub const ALL: [Self; 4] = [Self::Tx, Self::Vote, Self::Handshake, Self::PaymentRequest];
+
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Tx => "tx",
             Self::Vote => "vote",
@@ -52,15 +81,23 @@ impl SlhRole {
 
 /// The context for a composite signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CompositeContext(Vec<u8>);
+pub struct CompositeContext {
+    role: CompositeRole,
+    bytes: Vec<u8>,
+}
 
 impl CompositeContext {
     pub fn new(role: CompositeRole, chain_id: &ChainId) -> Self {
-        Self(build(PROTOCOL_VERSION, role.name(), &chain_id.0))
+        let bytes = build(PROTOCOL_VERSION, role.name(), &chain_id.0);
+        Self { role, bytes }
+    }
+
+    pub fn role(&self) -> CompositeRole {
+        self.role
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 
     #[cfg(test)]
@@ -154,6 +191,27 @@ mod tests {
         let tu = SlhContext::trust_update();
         assert_eq!(tu.as_bytes(), expected("trust-update", [0; 32]).as_slice());
         assert_eq!(tu.as_bytes().len(), 55);
+    }
+
+    /// Spec C3: only registry suites decode, and reserved roles cannot be built.
+    #[test]
+    fn reserved_suite_and_role_rejected() {
+        assert_eq!(Suite::from_id(0x0001), Ok(Suite::Composite));
+        assert_eq!(Suite::from_id(0x0101), Ok(Suite::SlhDsa));
+        for id in [0x0000, 0x0002, 0x0003, 0x0100, 0x0102, 0xffff] {
+            assert_eq!(
+                Suite::from_id(id),
+                Err(crate::Error::Suite(id)),
+                "{id:#06x}"
+            );
+        }
+        for s in [Suite::Composite, Suite::SlhDsa] {
+            assert_eq!(Suite::from_id(s.id()), Ok(s));
+        }
+        let reserved = ["release-genesis", "release-binary", "recovery"];
+        for role in CompositeRole::ALL {
+            assert!(!reserved.contains(&role.name()), "{role:?}");
+        }
     }
 
     #[test]

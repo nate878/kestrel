@@ -115,13 +115,13 @@ The crypto spec uses this layout for composite contexts or supersedes it in a de
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0 | 1 | `format = 0x01` |
-| 1 | 24 | `validator`: the validator's 24-byte account address hash |
-| 25 | 8 | `rotation_seq: u64` BE; must equal the stored value + 1 |
-| 33 | 2 | `key_suite: u16` BE |
-| 35 | 2 | `key_len: u16` BE (1,344 for suite `0x0001`) |
-| 37 | key_len | `new_key`: RFC 10073 §4 SerializePublicKey (ML-DSA-44 pk 1,312 ‖ Ed25519 pk 32) |
+| 1 | 32 | `validator`: the validator's 32-byte account address hash (crypto spec, Addresses) |
+| 33 | 8 | `rotation_seq: u64` BE; must equal the stored value + 1 |
+| 41 | 2 | `key_suite: u16` BE |
+| 43 | 2 | `key_len: u16` BE (1,344 for suite `0x0001`) |
+| 45 | key_len | `new_key`: RFC 10073 §4 SerializePublicKey (ML-DSA-44 pk 1,312 ‖ Ed25519 pk 32) |
 
-That is 1,381 bytes for suite `0x0001`. The authority signature is SLH-DSA-SHA2-128s over these bytes with `ctx(authority-rotate, chain_id)`: 7,856 bytes. A *signed rotation* is the authorization followed by its signature: 9,237 bytes for suite `0x0001`.
+That is 1,389 bytes for suite `0x0001`. The authority signature is SLH-DSA-SHA2-128s over these bytes with `ctx(authority-rotate, chain_id)`: 7,856 bytes. A *signed rotation* is the authorization followed by its signature: 9,245 bytes for suite `0x0001`.
 
 ### Rotate-consensus-key transaction
 
@@ -445,7 +445,7 @@ Unit tests and vectors are named under each rule.
 - **Protocol:**
   - every chain's ID is the hash of its genesis, including testnet resets and the first genesis;
   - the rotate-consensus-key payload;
-  - `validator` is the 24-byte account hash.
+  - `validator` is the 32-byte account hash.
 - **Execution and staking:**
   - the ever-registered set;
   - `rotation_seq`;
@@ -459,7 +459,7 @@ Unit tests and vectors are named under each rule.
 
 Resolved by the owner on 2026-12-08:
 - the chain ID is the genesis hash for every chain;
-- `validator` is the 24-byte account hash;
+- `validator` is the 24-byte account hash (32 bytes since the owner's address decision of 2026-12-09);
 - 60 s and 30 ms are testnet defaults that S5 tunes;
 - on retirement at startup the node exits with a message: sit out until M3 or a testnet reset in M2, and `kestrel validator rotate-key` from M3;
 - Windows validators run under WSL2;
@@ -471,3 +471,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-08: scope cut. Coordinated restart moved to M4 (decision 0007), with its report and genesis formats, the `authority-restart-report` and `release-genesis` roles, adoption and tests T7 and T11. Device detection dropped from the flush test, which times syncs on the data directory itself.
 - 2026-12-08: Codex round 3 passed under the merge rule (no released conflicting vote). The safety property is stated as never releasing two conflicting votes, with a signing-boundary test (T16). The conflict stop is qualified to views above the replay floor. K5 returns to its caller, with an M2 sit-out message.
 - 2026-12-08: the signed subject's payload corrected to the 100-byte coding commitment (Codex round 1 on the wallet-trust spec). No rule changed.
+- 2026-12-09: `validator` and the rotation authorization's account hash grow to 32 bytes (owner's address decision, crypto spec and decision 0021); the authorization is 1,389 bytes and a signed rotation 9,245.
