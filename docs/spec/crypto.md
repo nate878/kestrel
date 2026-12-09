@@ -154,7 +154,7 @@ C4. **Vote kinds.** A vote's message M is exactly what Commonware's `Signer::sig
 - subject is the encoded `Proposal` for notarize and finalize, and the encoded `Round` for nullify (CW `scheme/mod.rs:98-116`).
 - Commonware's stock Ed25519 scheme signs the same bytes (CW `cryptography/src/ed25519/certificate/mod.rs:84`).
 - The same M is signed, verified and hashed into the vote ID (I1), always under ctx(`vote`, chain_id). So a signature or an ID for one kind never stands for another kind.
-- Proved by: unit test `vote_kind_separation` (one subject signed as each kind with Commonware's own `union_unique`: each signature verifies only as its own kind, and the three IDs differ).
+- Proved by: unit test `vote_kind_separation` (one subject signed as each kind, framed exactly as Commonware's `union_unique` and written out in the test, so the crate does not depend on Commonware: each signature verifies only as its own kind, and the three IDs differ).
 
 ### Composite
 
