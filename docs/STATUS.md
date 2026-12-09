@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** owner merges the rename pull request (branch `docs/rename-kestrel`). After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** Codex reviews the wallet-trust spec (`prompts/reviews/wallet-trust-spec-codex.md`), then the owner answers its open questions and merges it (branch `spec/wallet-trust`). After that, spikes S1–S5.
 
 ## Done
 
@@ -58,12 +58,16 @@
 - 2026-12-08: Codex round 3 (saved in the findings file) passed under the merge rule: no released conflicting vote. Applied its follow-ups: the safety property is "never releases two conflicting votes", with a signing-boundary test (T16); the conflict stop is limited to views above the replay floor; K5 returns to its caller and prints an M2 sit-out message; design restart references are marked M4; batch spreading is no longer called Patch 4.
 - 2026-12-08: owner merged PR #4 (signer spec).
 - 2026-12-08: rename (branch `docs/rename-kestrel`): "Kestrel 3" is now "Kestrel" across the repository, and the design moved to `docs/design/kestrel-testnet-plan.md`. Mentions of Kestrel 1 and 2 and of `kestrel-pos` are unchanged. The signer spec's opening line now says the signer "never releases two conflicting votes", matching its safety property. No rule or meaning changed.
+- 2026-12-08: owner merged PR #5 (rename) and PR #6, which names the earlier prototypes in the design as "the earlier Kestrel prototypes, `kestrel-pos` and its successor".
+- 2026-12-08: wallet-trust spec drafted (branch `spec/wallet-trust`): `docs/spec/wallet-trust.md`, decisions 0011–0015. It covers the trust anchors and their revocation, checkpoints and the 154 h trust window, terminal epoch headers and catch-up, the three promises and their CLI screens, state, receipt and saved proofs, retention, sizes at 7 and 20 validators, and S4 tests T1–T7. Owner decisions:
+  - a `history_root` header field, a Commonware MMR over earlier block digests (decision 0011);
+  - trust updates with the release key's pre-signed self-revocation (decision 0012);
+  - **staged build** (decision 0015): every format is fixed now, and validators write all header fields from M2. The M2 wallet verifies only finality certificates and balance and absence proofs, plus freshness. M3 adds epoch handoff, catch-up and checkpoints. Trust updates and revocation come in M4. Receipt proofs (recent and old), saved proofs, the history promise, retention and the 7-day restore come in M4–M5.
 
 ## Up next, in order
 
-1. Signer spec: owner check and merge of PR #4.
-2. Spec: how a wallet authenticates the next validator set and judges freshness (`docs/spec/wallet-trust.md`).
-3. Spikes S1–S5, as listed in the design's Build plan.
+1. Wallet-trust spec: Codex review, owner answers to its open questions, merge.
+2. Spikes S1–S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
 
@@ -82,6 +86,9 @@
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
 - When the Windows CI job changes, update the required status checks in the GitHub ruleset in the same pull request.
 
+- Signer spec "Signed subject" says the proposal payload is a 32-byte block digest. With coded block spreading it is Commonware's 100-byte coding commitment, which starts with the block digest (wallet-trust spec, Notes for other specs). Correct it in the consensus spec in S1.
+- Wallet build stages (decision 0015): M2 certificates, balance proofs and freshness only; M3 handoff, catch-up and checkpoints; M4 trust updates and revocation; M4–M5 receipt proofs, saved proofs, history, retention and the 7-day restore. Validators write `receipts_root`, `history_root` and `next_committee` from M2.
+
 ## Open questions for the owner
 
 - KSTL supply and the staking reward rate (needed by M3).
@@ -90,6 +97,13 @@
 - Whether accounts can require a payment reference.
 - Fee payer and multisig: M3 or later?
 - Funding for the independent review before the public testnet (M5).
+- Wallet trust (spec open questions 1–6):
+  - evidence for conflicting finalizations across views, which the trust window relies on;
+  - a native Windows wallet, given that QMDB's proof verifier needs `std`;
+  - the window margins and other constants;
+  - epoch length versus Commonware's `Epocher`;
+  - history completeness;
+  - account value size in balance proofs.
 
 ## Production line count
 
