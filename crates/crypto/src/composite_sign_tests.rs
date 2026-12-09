@@ -97,3 +97,42 @@ fn dalek_signatures_match_ed25519_consensus() {
         );
     }
 }
+
+/// An OS generator that always fails.
+struct FailingRng;
+
+impl getrandom::rand_core::TryRng for FailingRng {
+    type Error = getrandom::Error;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Err(getrandom::Error::UNEXPECTED)
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Err(getrandom::Error::UNEXPECTED)
+    }
+    fn try_fill_bytes(&mut self, _: &mut [u8]) -> Result<(), Self::Error> {
+        Err(getrandom::Error::UNEXPECTED)
+    }
+}
+
+impl getrandom::rand_core::TryCryptoRng for FailingRng {}
+
+/// M1: if the OS generator fails, hedged signing returns an error: no signature, no deterministic
+/// fallback and no panic.
+#[test]
+fn os_randomness_failure_is_an_error() {
+    for role in [
+        CompositeRole::Tx,
+        CompositeRole::PaymentRequest,
+        CompositeRole::Handshake,
+    ] {
+        let k = key_for(&[0x47; PRIVATE_KEY_LEN], role);
+        let c = ctx(role);
+        let r = k.sign_with(&c, b"pay", Some(&mut FailingRng));
+        assert_eq!(r.unwrap_err().kind(), "ML-DSA signing", "{role:?}");
+        // The same call with a working generator signs.
+        let sig = k
+            .sign_with(&c, b"pay", Some(&mut getrandom::SysRng))
+            .unwrap();
+        k.public_key().verify(&c, b"pay", &sig).unwrap();
+    }
+}
