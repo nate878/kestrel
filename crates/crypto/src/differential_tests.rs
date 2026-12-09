@@ -1,9 +1,11 @@
-//! Spike S2 differential tests (spec D1–D5, N5). Kestrel's production decode-and-verify paths are
+//! Spike S2 differential tests (spec D1–D6). Kestrel's production decode-and-verify paths are
 //! compared with libcrux and aws-lc-rs on honest signatures and their mutations. The input count per
-//! test comes from `KESTREL_DIFF_ITERS` (default 400); the pass-bar run uses a release build.
+//! test comes from `KESTREL_DIFF_ITERS` (default 400 when absent); the pass-bar run uses a release
+//! build. No difference is allowed: any disagreement, and any rejected honest signature, fails.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ed25519_dalek::Signer;
 use ml_dsa::MlDsa44;
 
 use crate::composite::*;
@@ -86,14 +88,12 @@ fn base(kind: Kind, rng: &mut Rng) -> Input {
         Kind::Composite => {
             let len = rng.below(80);
             let ctx = rng.bytes(len);
-            let k = CompositeSigningKey::from_bytes(&sk);
+            let k =
+                CompositeSigningKey::from_bytes(&sk, CompositePurpose::ValidatorConsensus).unwrap();
             let mp = m_prime(LABEL, &ctx, &msg);
-            let mut sig = k.mldsa_sign(&mp).unwrap().to_vec();
-            sig.extend_from_slice(
-                &ed25519_consensus::SigningKey::from(*k.ed_seed())
-                    .sign(&mp)
-                    .to_bytes(),
-            );
+            let mut sig = k.mldsa_sign(&mp, false).unwrap().to_vec();
+            let ed = ed25519_dalek::SigningKey::from_bytes(k.ed_seed());
+            sig.extend_from_slice(&ed.sign(&mp).to_bytes());
             Input {
                 pk: k.public_key().as_bytes().to_vec(),
                 ctx,
@@ -118,11 +118,9 @@ fn base(kind: Kind, rng: &mut Rng) -> Input {
             }
         }
         Kind::Ed25519 => {
-            let k = ed25519_consensus::SigningKey::from(<[u8; 32]>::try_from(&sk[..32]).unwrap());
+            let k = ed25519_dalek::SigningKey::from_bytes(&sk[..32].try_into().unwrap());
             let sig = k.sign(&msg).to_bytes().to_vec();
-            let pk = ed25519_consensus::VerificationKey::from(&k)
-                .as_bytes()
-                .to_vec();
+            let pk = k.verifying_key().as_bytes().to_vec();
             Input {
                 pk,
                 ctx: vec![],
@@ -251,17 +249,33 @@ impl Tally {
     }
 }
 
+/// D5: 400 when `KESTREL_DIFF_ITERS` is absent; any value that is not a positive integer fails.
 fn iters() -> u64 {
-    std::env::var("KESTREL_DIFF_ITERS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(400)
+    let v = match std::env::var("KESTREL_DIFF_ITERS") {
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => Some(String::new()),
+        Ok(v) => Some(v),
+    };
+    parse_iters(v.as_deref()).unwrap()
+}
+
+fn parse_iters(v: Option<&str>) -> Result<u64, String> {
+    match v {
+        None => Ok(400),
+        Some(s) => match s.parse::<u64>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!(
+                "KESTREL_DIFF_ITERS must be a positive integer, got {s:?}"
+            )),
+        },
+    }
 }
 
 /// Runs `total` mutated inputs (plus their unmutated bases) of one kind across all cores.
 fn run(kind: Kind, seed: u64) -> Tally {
     let tally = Tally::default();
     let total = iters();
+    eprintln!("{}: references {}", kind.name(), reference_versions());
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()) as u64;
     const PER_BASE: u64 = 50;
     std::thread::scope(|s| {
@@ -312,28 +326,63 @@ fn run(kind: Kind, seed: u64) -> Tally {
 }
 
 fn check(kind: Kind, i: &Input, op: usize, t: &Tally) {
-    let (ours, refs) = match kind {
+    let (ours, refs) = verdicts(kind, i);
+    t.inputs[op].fetch_add(1, Ordering::Relaxed);
+    let verdict = judge(op == OPS, ours, &refs);
+    assert!(
+        verdict.is_ok(),
+        "{} op {op}: {}\npk {}\nctx {}\nmsg {}\nsig {}",
+        kind.name(),
+        verdict.unwrap_err(),
+        hex(&i.pk),
+        hex(&i.ctx),
+        hex(&i.msg),
+        hex(&i.sig)
+    );
+    if ours && refs.iter().all(|&r| r) {
+        t.accepted[op].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// D5: every verdict must equal every reference's verdict, and an unmutated honest signature must
+/// be accepted by all of them (the positive control).
+fn judge(honest: bool, ours: bool, refs: &[bool]) -> Result<(), String> {
+    if refs.iter().any(|&r| r != ours) {
+        return Err(format!("disagreement: kestrel {ours}, references {refs:?}"));
+    }
+    if honest && !ours {
+        return Err(format!(
+            "honest signature rejected: kestrel {ours}, references {refs:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn verdicts(kind: Kind, i: &Input) -> (bool, Vec<bool>) {
+    match kind {
         Kind::Composite => {
             let mp = ref_m_prime(&i.ctx, &i.msg);
             let (ml, ed) = (i.sig.get(..MLDSA_SIG_LEN), i.sig.get(MLDSA_SIG_LEN..));
             let (pk_ml, pk_ed) = (i.pk.get(..MLDSA_PK_LEN), i.pk.get(MLDSA_PK_LEN..));
-            let ml_ok = match (pk_ml, ml) {
-                (Some(p), Some(s)) => libcrux_mldsa(p, LABEL, &mp, s),
-                _ => false,
+            // aws-lc-rs's ML-DSA takes no context, so the ML-DSA half uses each libcrux backend.
+            let ml = match (pk_ml, ml) {
+                (Some(p), Some(s)) => libcrux_mldsa_all(p, LABEL, &mp, s),
+                _ => vec![false],
             };
             let len_ok = i.sig.len() == SIGNATURE_LEN && i.pk.len() == PUBLIC_KEY_LEN;
             let (pe, se) = (pk_ed.unwrap_or(&[]), ed.unwrap_or(&[]));
-            let a = len_ok && ml_ok && libcrux_ed(pe, &mp, se);
-            let b = len_ok && ml_ok && awslc_ed(pe, &mp, se);
-            (kestrel_composite(i), vec![a, b])
+            let eds = [libcrux_ed(pe, &mp, se), awslc_ed(pe, &mp, se)];
+            let refs = ml
+                .iter()
+                .flat_map(|&m| eds.iter().map(move |&e| len_ok && m && e))
+                .collect();
+            (kestrel_composite(i), refs)
         }
-        Kind::MlDsa => (
-            kestrel_mldsa(i),
-            vec![
-                libcrux_mldsa(&i.pk, b"", &i.msg, &i.sig),
-                awslc_mldsa(&i.pk, &i.msg, &i.sig),
-            ],
-        ),
+        Kind::MlDsa => {
+            let mut refs = libcrux_mldsa_all(&i.pk, &i.ctx, &i.msg, &i.sig);
+            refs.push(awslc_mldsa(&i.pk, &i.msg, &i.sig));
+            (kestrel_mldsa(i), refs)
+        }
         Kind::Ed25519 => (
             kestrel_ed(i),
             vec![
@@ -341,19 +390,7 @@ fn check(kind: Kind, i: &Input, op: usize, t: &Tally) {
                 awslc_ed(&i.pk, &i.msg, &i.sig),
             ],
         ),
-    };
-    t.inputs[op].fetch_add(1, Ordering::Relaxed);
-    if ours && refs.iter().all(|&r| r) {
-        t.accepted[op].fetch_add(1, Ordering::Relaxed);
     }
-    assert!(
-        refs.iter().all(|&r| r == ours),
-        "disagreement (op {op}): kestrel {ours}, references {refs:?}\npk {}\nctx {}\nmsg {}\nsig {}",
-        hex(&i.pk),
-        hex(&i.ctx),
-        hex(&i.msg),
-        hex(&i.sig)
-    );
 }
 
 #[test]
@@ -372,4 +409,33 @@ fn d2_mldsa() {
 fn d3_ed25519() {
     let t = run(Kind::Ed25519, 0xD3);
     assert!(t.total() >= iters());
+}
+
+/// The harness itself (D5): honest bases pass every verifier, and a rejected honest signature or
+/// any disagreement fails the check, even when every verifier rejects.
+#[test]
+fn differential_positive_controls() {
+    let mut rng = Rng(0xC0);
+    for kind in [Kind::Composite, Kind::MlDsa, Kind::Ed25519] {
+        for _ in 0..3 {
+            let (ours, refs) = verdicts(kind, &base(kind, &mut rng));
+            assert!(ours && refs.iter().all(|&r| r), "{}: {refs:?}", kind.name());
+            judge(true, ours, &refs).unwrap();
+        }
+    }
+    // Negative controls: a unanimous rejection of an honest signature, and single dissents.
+    assert!(judge(true, false, &[false, false]).is_err());
+    assert!(judge(true, true, &[true, false]).is_err());
+    assert!(judge(false, false, &[false, true]).is_err());
+    assert!(judge(false, true, &[true, true]).is_ok());
+    assert!(judge(false, false, &[false, false]).is_ok());
+}
+
+#[test]
+fn iters_rejects_malformed_values() {
+    assert_eq!(parse_iters(None), Ok(400));
+    assert_eq!(parse_iters(Some("2000000")), Ok(2_000_000));
+    for bad in ["", "0", "-1", "1e6", "400 ", "lots", "18446744073709551616"] {
+        assert!(parse_iters(Some(bad)).is_err(), "{bad:?}");
+    }
 }
