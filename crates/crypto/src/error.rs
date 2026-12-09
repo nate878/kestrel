@@ -36,6 +36,8 @@ pub enum Error {
     Kdf,
     /// A suite value outside the registry, or the reserved `0x0002` (C3).
     Suite(u16),
+    /// A network byte that is not active: mainnet (`0x00`) or an unassigned value (K3).
+    Network(u8),
     /// The key's purpose does not allow this role (C3).
     KeyPurpose {
         purpose: &'static str,
@@ -62,6 +64,7 @@ impl Error {
             Self::Phrase(reason) => reason,
             Self::Kdf => "key derivation",
             Self::Suite(_) => "suite",
+            Self::Network(_) => "network",
             Self::KeyPurpose { .. } => "key purpose",
         }
     }
@@ -78,6 +81,7 @@ impl fmt::Display for Error {
                 write!(f, "{what}: expected {expected} bytes, got {actual}")
             }
             Self::Suite(id) => write!(f, "suite {id:#06x} is not in the registry"),
+            Self::Network(id) => write!(f, "network {id:#04x} is not active"),
             Self::KeyPurpose { purpose, role } => {
                 write!(f, "a {purpose} key may not sign role {role}")
             }

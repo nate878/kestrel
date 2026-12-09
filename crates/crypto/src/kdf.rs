@@ -10,25 +10,35 @@ use sha2::{Sha256, Sha512};
 use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::composite::{CompositeSigningKey, PRIVATE_KEY_LEN};
-use crate::slh::{KEY_SEED_LEN, SlhSigningKey};
+use crate::composite::{CompositePurpose, CompositeSigningKey, PRIVATE_KEY_LEN};
+use crate::slh::{KEY_SEED_LEN, SlhPurpose, SlhSigningKey};
 
 const WORDS: usize = 24;
+/// 24 words of at most 8 letters need 215 bytes; this leaves room for extra whitespace.
+const MAX_PHRASE_BYTES: usize = 512;
 const PBKDF2_ROUNDS: u32 = 2048;
 const HKDF_SALT: &[u8] = b"KESTREL-KDF";
 const INFO_TAG: &[u8; 11] = b"KESTREL-KEY";
 const KDF_VERSION: u8 = 0x01;
 
-/// The network a key belongs to. `0x00` is reserved for mainnet and is not built.
+/// The network a key belongs to. `0x00` is reserved for mainnet and is inactive (spec K3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
     Testnet,
 }
 
 impl Network {
-    fn byte(self) -> u8 {
+    pub fn id(self) -> u8 {
         match self {
             Self::Testnet => 0x01,
+        }
+    }
+
+    /// Accepts only active networks: mainnet (`0x00`) and unassigned values are rejected.
+    pub fn from_id(id: u8) -> Result<Self, Error> {
+        match id {
+            0x01 => Ok(Self::Testnet),
+            other => Err(Error::Network(other)),
         }
     }
 }
@@ -56,15 +66,25 @@ pub struct Phrase(Zeroizing<String>);
 
 impl Phrase {
     /// Accepts exactly 24 wordlist words separated by ASCII whitespace, with a valid checksum.
+    /// Input over 512 bytes is rejected before anything is allocated, and the words are counted
+    /// before any are copied (K1).
     pub fn parse(text: &str) -> Result<Self, Error> {
+        if text.len() > MAX_PHRASE_BYTES {
+            return Err(Error::Phrase("too long"));
+        }
         if !text.is_ascii() {
             return Err(Error::Phrase("non-ASCII"));
         }
-        let words: Vec<&str> = text.split_ascii_whitespace().collect();
-        if words.len() != WORDS {
+        if text.split_ascii_whitespace().count() != WORDS {
             return Err(Error::Phrase("word count"));
         }
-        let canonical = Zeroizing::new(words.join(" "));
+        let mut canonical = Zeroizing::new(String::with_capacity(text.len()));
+        for (i, w) in text.split_ascii_whitespace().enumerate() {
+            if i > 0 {
+                canonical.push(' ');
+            }
+            canonical.push_str(w);
+        }
         bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &canonical).map_err(
             |e| match e {
                 bip39::Error::UnknownWord(_) => Error::Phrase("unknown word"),
@@ -136,7 +156,7 @@ pub fn account_spending_key(
     index: u32,
 ) -> Result<CompositeSigningKey, Error> {
     let okm = expand::<PRIVATE_KEY_LEN>(seed, Purpose::AccountSpending, network, index)?;
-    Ok(CompositeSigningKey::from_bytes(&okm))
+    CompositeSigningKey::from_bytes(&okm, CompositePurpose::AccountSpending)
 }
 
 /// An account's SLH-DSA recovery key (purpose `0x02`, suite `0x0101`).
@@ -146,7 +166,7 @@ pub fn account_recovery_key(
     index: u32,
 ) -> Result<SlhSigningKey, Error> {
     let okm = expand::<KEY_SEED_LEN>(seed, Purpose::AccountRecovery, network, index)?;
-    Ok(SlhSigningKey::from_seed(&okm))
+    Ok(SlhSigningKey::from_seed(&okm, SlhPurpose::AccountRecovery))
 }
 
 /// A validator's SLH-DSA authority key (purpose `0x03`, suite `0x0101`), from its own phrase.
@@ -156,7 +176,10 @@ pub fn validator_authority_key(
     index: u32,
 ) -> Result<SlhSigningKey, Error> {
     let okm = expand::<KEY_SEED_LEN>(seed, Purpose::ValidatorAuthority, network, index)?;
-    Ok(SlhSigningKey::from_seed(&okm))
+    Ok(SlhSigningKey::from_seed(
+        &okm,
+        SlhPurpose::ValidatorAuthority,
+    ))
 }
 
 /// `"KESTREL-KEY" ‖ kdf_version ‖ network ‖ purpose ‖ suite u16 BE ‖ index u32 BE`.
@@ -165,7 +188,7 @@ pub(crate) fn info(network: Network, purpose: Purpose, index: u32) -> [u8; 20] {
     let mut i = [0u8; 20];
     i[..11].copy_from_slice(INFO_TAG);
     i[11] = KDF_VERSION;
-    i[12] = network.byte();
+    i[12] = network.id();
     i[13] = p;
     i[14..16].copy_from_slice(&suite.to_be_bytes());
     i[16..].copy_from_slice(&index.to_be_bytes());

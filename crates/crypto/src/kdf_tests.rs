@@ -162,3 +162,87 @@ fn kdf_vectors() {
 fn regenerate_vectors() {
     store("kdf.json", &kdf_json());
 }
+
+/// Spec K1: input over 512 bytes is rejected before it is split or copied, even with valid words.
+#[test]
+fn phrase_rejects_oversized_input() {
+    let padded = format!("{ABANDON_ART}{}", " ".repeat(513 - ABANDON_ART.len()));
+    assert_eq!(padded.len(), 513);
+    assert_eq!(
+        Phrase::parse(&padded).unwrap_err(),
+        Error::Phrase("too long")
+    );
+    let fits = format!("{ABANDON_ART}{}", " ".repeat(512 - ABANDON_ART.len()));
+    assert_eq!(Phrase::parse(&fits).unwrap().as_str(), ABANDON_ART);
+    let many = "abandon ".repeat(60);
+    assert_eq!(
+        Phrase::parse(&many).unwrap_err(),
+        Error::Phrase("word count")
+    );
+}
+
+/// Spec K3: only the testnet byte is active; mainnet (`0x00`) and unassigned values are rejected.
+#[test]
+fn inactive_network_rejected() {
+    assert_eq!(Network::from_id(0x01), Ok(Network::Testnet));
+    assert_eq!(Network::Testnet.id(), 0x01);
+    for id in [0x00, 0x02, 0x7f, 0xff] {
+        assert_eq!(Network::from_id(id), Err(Error::Network(id)), "{id:#04x}");
+    }
+}
+
+/// Spec K3: each info field sits at its offset, and changing any one alone changes the key.
+#[test]
+fn kdf_domain_separation() {
+    use crate::context::Suite;
+    let seed = Phrase::parse(ABANDON_ART).unwrap().seed();
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"KESTREL-KDF"), &*seed.0);
+    let okm = |info: &[u8]| {
+        let mut out = [0u8; 48];
+        hk.expand(info, &mut out).unwrap();
+        out
+    };
+    let base = info(Network::Testnet, Purpose::AccountRecovery, 0x0102_0304);
+    assert_eq!(&base[..11], b"KESTREL-KEY");
+    assert_eq!(base[11], 0x01, "kdf_version");
+    assert_eq!(base[12], Network::Testnet.id(), "network");
+    assert_eq!(base[13], 0x02, "purpose");
+    assert_eq!(base[14..16], Suite::SlhDsa.id().to_be_bytes(), "suite");
+    assert_eq!(base[16..20], [1, 2, 3, 4], "index, big-endian");
+    // Every single-field change (version, network, purpose, suite, index) gives another key.
+    let mut seen = vec![okm(&base)];
+    for (offset, value) in [
+        (11, 0x02),
+        (12, 0x00),
+        (13, 0x03),
+        (14, 0x00),
+        (15, 0x02),
+        (19, 0x05),
+    ] {
+        let mut changed = base;
+        changed[offset] = value;
+        let k = okm(&changed);
+        assert!(!seen.contains(&k), "offset {offset}");
+        seen.push(k);
+    }
+    // The three purposes, and neighbouring indices, give unrelated keys.
+    let spend = account_spending_key(&seed, Network::Testnet, 0).unwrap();
+    let rec = account_recovery_key(&seed, Network::Testnet, 0).unwrap();
+    let auth = validator_authority_key(&seed, Network::Testnet, 0).unwrap();
+    assert_ne!(rec.public_key(), auth.public_key());
+    assert_ne!(
+        spend.to_bytes()[..48],
+        *expand::<48>(&seed, Purpose::AccountRecovery, Network::Testnet, 0).unwrap()
+    );
+    for i in [1, 256, 1 << 24] {
+        let other = account_spending_key(&seed, Network::Testnet, i).unwrap();
+        assert_ne!(*other.to_bytes(), *spend.to_bytes(), "index {i}");
+    }
+    // Each derived key carries its purpose (spec C3).
+    assert_eq!(
+        spend.purpose(),
+        crate::composite::CompositePurpose::AccountSpending
+    );
+    assert_eq!(rec.purpose(), crate::slh::SlhPurpose::AccountRecovery);
+    assert_eq!(auth.purpose(), crate::slh::SlhPurpose::ValidatorAuthority);
+}

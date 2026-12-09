@@ -127,6 +127,43 @@ fn slh_key_wiped_on_drop() {
     assert_eq!(hits, 0, "SLH-DSA key material left in freed memory");
 }
 
+/// A valid phrase (24 × "zoo" fails its checksum; "vote" fixes it). Literals are never freed.
+const ZOO: &str = "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo vote";
+const ZOO_BAD: &str = "zoo  zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo";
+
+#[test]
+fn secret_cleanup_on_error() {
+    use kestrel_crypto::kdf::{Network, Phrase, account_spending_key};
+    // A failed parse copies the phrase into its canonical form before the checksum fails.
+    let hits = freed_blocks_holding(&[&ZOO_BAD.as_bytes()[5..21]], || {
+        assert!(Phrase::parse(ZOO_BAD).is_err());
+        assert!(Phrase::parse(&ZOO_BAD[1..]).is_err());
+    });
+    assert_eq!(hits, 0, "phrase left in freed memory after a failed parse");
+
+    // A full restore: phrase, seed and derived key are all dropped by the end.
+    let mut seed = [0u8; 64];
+    pbkdf2::pbkdf2_hmac::<Sha512>(ZOO.as_bytes(), b"mnemonic", 2048, &mut seed);
+    let phrase = Phrase::parse(ZOO).unwrap();
+    let sk = account_spending_key(&phrase.seed(), Network::Testnet, 0)
+        .unwrap()
+        .to_bytes();
+    drop(phrase);
+    let hits = freed_blocks_holding(&[&ZOO.as_bytes()[64..80], &seed, &sk[..]], || {
+        let phrase = Phrase::parse(ZOO).unwrap();
+        let s = phrase.seed();
+        let key = Box::new(account_spending_key(&s, Network::Testnet, 0).unwrap());
+        assert_eq!(*key.to_bytes(), *sk);
+        drop(key);
+        drop(s);
+        drop(phrase);
+    });
+    assert_eq!(
+        hits, 0,
+        "phrase, seed or key left in freed memory after a restore"
+    );
+}
+
 fn composite_key(sk: &[u8; 64]) -> composite::CompositeSigningKey {
     composite::CompositeSigningKey::from_bytes(sk, composite::CompositePurpose::AccountSpending)
         .unwrap()
