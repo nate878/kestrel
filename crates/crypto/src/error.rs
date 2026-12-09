@@ -30,6 +30,10 @@ pub enum Error {
     SlhRejected,
     /// FIPS 205 signing refused its input; unreachable with Kestrel's contexts.
     SlhSign,
+    /// The phrase is not 24 English BIP-39 words with a valid checksum (K1); names the reason.
+    Phrase(&'static str),
+    /// HKDF refused the output length; unreachable with Kestrel's key sizes.
+    Kdf,
 }
 
 impl Error {
@@ -48,6 +52,8 @@ impl Error {
             Self::MlDsaSign => "ML-DSA signing",
             Self::SlhRejected => "SLH-DSA rejected",
             Self::SlhSign => "SLH-DSA signing",
+            Self::Phrase(reason) => reason,
+            Self::Kdf => "key derivation",
         }
     }
 }
