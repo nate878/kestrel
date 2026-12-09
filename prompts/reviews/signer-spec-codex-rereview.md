@@ -1,39 +1,36 @@
-# Codex re-review: signer spec fixes (PR #4)
+# Codex re-review: signer spec, third pass (PR #4)
 
-You rejected PR #4 at `33ac5ba`. Your findings are in `prompts/reviews/signer-spec-codex-findings.md`. Review only the changes made in response.
+You rejected PR #4 twice:
+- at `33ac5ba`;
+- at `36ec2a5`.
+
+Both reviews are in `prompts/reviews/signer-spec-codex-findings.md`, the second under "Round 2". Review only the changes made in response to round 2.
 
 **Attach:**
 - `CLAUDE.md`;
 - `prompts/reviews/signer-spec-codex-findings.md`;
 - `docs/spec/signer.md`;
 - `docs/spec/consensus.md`;
-- decisions `0003`, `0004`, `0005`, `0007`, `0008` and `0009`;
-- the diff from `git diff 33ac5ba..HEAD`.
+- decisions `0005`, `0007` and `0010`;
+- the diff from `git diff 36ec2a5..HEAD`.
 
 Commonware is pinned at `2a4fd93`. Treat `CLAUDE.md`'s hard rules as fixed.
 
 **Owner decisions (do not reopen unless one breaks a hard rule):**
-- Your two blockers are settled this way:
-  - offline keys are standalone SLH-DSA, and the composite rule now covers consensus, transaction and network-identity signatures only (0009, hard-rule change approved);
-  - single-section journal damage is open finding F1, a time-boxed exception that must close before M5 (0004).
-- Windows validators run under WSL2 (0008).
-- Restart reports are signed by the authority key under `authority-restart-report`, so the consensus key signs votes only (0007).
-- There is no proof of possession and no own-key double-vote detection before M3. Both are reassessed before M5.
+- Decisions 0004, 0008 and 0009 stand, as in round 2. F1 is closed before M5.
+- **Your blocker.** Conflicting own votes found at replay are closed by Patch 4. It is a few lines in `Round::replay`, also drafted as upstream issue 3. It covers views above the replay floor; views at or below it are finalized and never signed again (0010).
+- **Joint rollback.** AR3 now covers any joint rollback of the signer record and journal, and a same-epoch journal-only rollback to a non-empty prefix. The "restored key is retired" rule is enforced by the wizard path, not by detection. No durable record outside the data directory.
+- **Reports.** Restart reports carry a 32-byte declaration ID.
 
-**Check each finding is closed:**
-1. **K0, K1, K3:** the handoff is durable before an epoch's engine starts. Same-epoch, non-empty journal rollback is the explicit gap AR3. Can any crash point retire a healthy key, or let a node re-enter an epoch it left?
-2. **K1 steps 2 and 4, K6, C6:** "no vote yet", atomic rebinding on adoption, the full chain ID in journal names, and old-chain refusal without retirement. Can a carried-over key sign before it is bound to the successor?
-3. **C2–C3:** reports authenticated by the authority-key signature; only frozen committee members counted, each once; certificates verified from the release-pinned checkpoint; at most 1 MiB and 8 handoff records, both checked before the expensive work.
-4. **C4–C5:** at most one rotation per validator, applied sequentially in `validator` order through R1/R2 by the owner and by every importer, with predecessor linkage checked.
-5. **A2:** a Linux-only flush test (also inside WSL2), with the write-cache property check removed. The owner deliberately does not resolve stacked block devices: the flush-latency test times syncs on the data folder itself.
-6. **J2, J3, J4, D4:**
-   - replay guarantees as stated: nullify retries are not journaled, and conflicting notarizes or finalizes are not checked on replay;
-   - the conflict table keyed by view slot and (kind, subject), with kind bytes from `types.rs:227-242`;
-   - canonical Ed25519 point decoding and canonical ML-DSA decoding.
-7. **K5:** interrupted retirement resumes on start and before `rotate-key`.
-8. **Tests:** T13–T15 and the T7 additions cover your missing-tests list, including the pass bar "no finalize before execution and durable storage". Does every rule name a test?
-9. **Citations:** spot-check the corrected ones.
-10. **Conflicting own votes on replay (question for you).** Commonware's replay only warns when the journal holds two different own notarizes for one view (`consensus/src/simplex/actors/voter/slot.rs:105-118`). It does not compare a replayed finalize with an earlier one (`round.rs:833-845`). The voter never writes such a pair (X1, X2), so J4 treats it as outside the journal's integrity model. Should Kestrel treat it as corruption and stop the node, which would mean a pre-engine check or an upstream change? Or is it harmless, because the restored round already refuses to sign again? Give a recommendation with evidence.
+**Check each round-2 finding is closed:**
+1. **Patch 4 (consensus spec, signer J4):** does it stop on two different own notarizes or own finalizes for one view, in either order, while still accepting an own vote plus a certificate for another proposal? Is the floor scope argument sound?
+2. **AR3, T2, T5:** are the gap and the test expectations now accurate for joint and journal-only rollback, in the same and earlier epochs, with and without handoff records?
+3. **C6:** predecessor eligibility (K1 for the old chain) before rebinding, the genesis persisted before the rebind, and idempotent recovery. Can any crash point erase a retirement trigger or retire a healthy key? Does K1 step 4's old-chain refusal now always find a durable genesis?
+4. **C1–C2:** the declaration ID, the highest certificate kept per validator regardless of arrival order, no rotation applied when a validator's reports disagree, and the caps checked before any signature work.
+5. **K5–K6:** retirement always leaves BINDING without KEY, including for a record that had no BINDING, and `rotate-key` resumes interrupted cleanup before any start.
+6. **A2:** USB detection scoped to guest-visible devices in WSL2. **0007:** the consensus key's roles (votes and the handshake) match D2 and the design.
+7. **Finalize pass bar:** an ordered in-process trace of `block_durable` and `finalize_sent` instead of timestamps.
+8. **Tests:** T2, T5, T7, T11 and T14, and the new tests named under J4, K5, K6, C1, C2 and C6. Does every rule name a test?
 
 ## Output
 

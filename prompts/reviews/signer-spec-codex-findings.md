@@ -28,3 +28,23 @@ The pin supports sync-before-publication for first votes, timeout recovery after
 - Reject duplicate reporters, oversized histories and conflicting restart rotations. Assert no finalize before execution and durable block storage.
 
 **Simplify.** Use one conflict table for D4 and consensus, and one rotation transition for transactions and restart import. Specify the omitted vote-kind byte from CW `types.rs:227–242`.
+
+---
+
+# Round 2: Codex re-review at `36ec2a5`
+
+Saved verbatim on 2026-12-08.
+
+**Verdict — reject.** At `36ec2a5`, K0/K3 handle ordinary same-chain power loss under A1, and C6 requires rebinding before successor signing. C2 authenticates reporters, counts frozen weight once and anchors certificates at the checkpoint. C4–C5 require ordered R1/R2 application by owner and importers. D4’s kind bytes, conflict table and canonical decoding match the cited sources. Decision 0009 resolves the signature blocker. F1 remains open until before M5. [Reviewed changes](https://github.com/nate878/kestrel/compare/33ac5ba..36ec2a5)
+
+| Severity | Rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Blocker | J4, question 10 | **Stop on conflicting own votes.** The restored flags prevent another same-kind vote, but the pair already contradicts X1/X2. F1 covers torn-page ambiguity only. | Replay keeps the first notarize proposal, records only a finalize flag, and skips artifacts at or below the configured floor. A conflicting certificate can also trigger the notarize warning. [Slot](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/slot.rs#L105) · [Round](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/round.rs#L806) · [Floor](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/consensus/src/simplex/actors/voter/actor.rs#L1129) | Compare **own vote artifacts** per retained section before floor filtering or voting. Test conflicting pairs in both orders and a benign vote/certificate mismatch. |
+| High | K1, AR3, T2/T5 | Earlier-epoch joint rollback escapes detection. | With handoff `e` intact, restored BINDING at `e−1` and journal `e` missing, K1 steps 5–6 both pass. Restoring the handoff too can re-enter `e−1`. | Correct the test expectations and document this additional gap unless an independent durable record detects it. |
+| High | K1, C6 | Adoption can erase a retirement trigger or falsely retire a healthy key. | C6 resets `voted` without checking the predecessor journal. K1 needs the successor genesis to recognize the replaced chain, but its persistence relative to BINDING is unspecified. | Check predecessor eligibility first. Persist the verified genesis before rebinding and specify idempotent recovery between writes. |
+| High | C2–C3 | An older signed report can displace a higher certificate. | Reports identify the chain but omit the restart declaration. Arrival order decides replacement. | Sign the declaration ID, retain the highest verified certificate, and enforce both input caps before cryptographic work. |
+| High | K5–K6 | Direct `rotate-key` can miss interrupted cleanup. | K6 says “for any existing key,” but the retirement marker has no KEY. Retiring KEY-without-BINDING also leaves no marker after the first sync. | Persist a marker in both cases. Resume cleanup from either entry point and test direct rotation before startup. |
+| Medium | A2, D2/0007 | Two claims exceed their mechanisms. | Guest sysfs cannot establish host USB ancestry. `signer.md:54,220` still permits consensus-key handshake signatures despite 0007’s “votes only.” | Scope USB detection to guest-visible devices. Align handshake key ownership with 0007. |
+| Medium | T7, T13–T15 | Every numbered rule references planned coverage. The finalize pass criterion lacks a reliable ordering check. | File timestamps cannot establish when a durability barrier returned. | Record successful block-sync completion and finalize emission in one ordered trace. |
+
+Test execution and physical Linux/WSL2 power-loss behavior are **unverified**.

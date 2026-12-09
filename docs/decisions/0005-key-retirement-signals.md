@@ -21,7 +21,7 @@ The design retires a consensus key on a damaged or missing journal, a journal ol
 - **The wizard never reuses a key.**
 - **Own key voting elsewhere** is detected only from on-chain evidence in M3.
 - **No machine-ID binding.**
-- **Retiring** removes the key from both `Metadata` copies. An interrupted retirement is completed on the next start: BINDING without KEY marks it.
+- **Retiring** removes the key from both `Metadata` copies. Retiring always leaves BINDING without KEY, which marks the retirement. An interrupted retirement is completed on the next start or by `rotate-key`.
 
 ## Alternatives considered
 
@@ -33,7 +33,7 @@ The design retires a consensus key on a damaged or missing journal, a journal ol
 
 One small value, written once per epoch, with nothing for operators to configure. Not detected (signer spec):
 - a copy of the key voting elsewhere before M3 (AR2);
-- a same-epoch rollback of the record and journal together (AR3);
+- a rollback of the record and journal together in any epoch, or of the journal alone to a non-empty prefix within the current epoch (AR3). The hard rule "a restored key is retired" is enforced by the wizard, which always makes a new key, not by detection. Detection would need a durable record outside the data directory, which was rejected as new machinery;
 - journal loss between the first vote and the BINDING write (AR4).
 
 Reassess duplicate-key detection before M5.

@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`, diff `33ac5ba..HEAD`), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** Codex re-review of the signer spec fixes (prompt in `prompts/reviews/signer-spec-codex-rereview.md`, diff `36ec2a5..HEAD`), then owner approval of PR #4. After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
@@ -43,6 +43,17 @@
   - importers re-apply rotations sequentially;
   - AR3 broadened to journal-only rollback;
   - tests T13–T15.
+- 2026-12-08: Codex re-review at `36ec2a5` rejected again; findings appended to `prompts/reviews/signer-spec-codex-findings.md`. Owner decisions:
+  - Patch 4 stops the node on conflicting own votes at replay (decision 0010, upstream issue draft 3);
+  - AR3 widened to any joint rollback of the signer record and journal: restores are safe only through the wizard;
+  - restart reports carry a declaration ID.
+  Fixes:
+  - adoption checks predecessor eligibility and persists the genesis before rebinding;
+  - retirement always leaves a marker that `rotate-key` also resumes;
+  - the highest certificate per reporter is kept;
+  - WSL2 USB scope;
+  - an ordered trace for the finalize pass bar;
+  - test corrections.
 
 ## Up next, in order
 
@@ -59,9 +70,9 @@
 
 - In the first pull request that adds tests, remove `--no-tests=warn` from the nextest step in `.github/workflows/ci.yml`.
 - Crypto spec: deterministic ML-DSA for votes, canonical-encoding rejection for both halves and public keys (`ed25519-consensus` alone accepts some non-canonical encodings), the signer spec's context layout, and suite `0x0001` (signer spec, Notes for other specs).
-- Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it.
+- Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
-- File the two Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage) once the owner approves.
+- File the three Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).
 - When the Windows CI job changes, update the required status checks in the GitHub ruleset in the same pull request.
