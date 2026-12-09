@@ -274,7 +274,7 @@ A2. The wizard's flush test refuses a data directory that fails any check below,
 | Check | Rule |
 | --- | --- |
 | Filesystem | ext4, xfs or btrfs (`statfs` magic). This excludes WSL2's `/mnt/c` (9p/drvfs) and network filesystems. |
-| Local device | Not network, FUSE, tmpfs or overlay. The device is resolved through every stacked layer (device-mapper, LVM, dm-crypt, md RAID, loop, btrfs multi-device) to its backing devices via `/sys/block/<dev>/slaves`, recursively. Every backing device must be local and not USB-attached (`/sys/block/<dev>` transport). |
+| Local device | Not network, FUSE, tmpfs or overlay; not USB-attached (`/sys/block/<dev>` transport) |
 | Flushes enabled | No `nobarrier` or `barrier=0` in `/proc/self/mountinfo` |
 | Flush latency | 64 × (append 4 KiB, `fdatasync`) in the data directory; p99 ≤ 30 ms |
 | Directory durability | Create, rename and directory `fsync` succeed |
@@ -554,6 +554,6 @@ Resolved by the owner on 2026-12-08:
   - old-chain refusal after adoption;
   - report quorum counted only from frozen committee members and anchored at the checkpoint, with handoff records capped at 8;
   - importers re-apply rotations sequentially;
-  - device stacks resolved in A2;
   - AR3 broadened;
   - tests T13–T15 and the finalize-before-storage pass bar added.
+- 2026-12-08: owner reverted stacked-device resolution in A2. It served only the removed write-cache check, and the flush-latency test times syncs on the data folder itself, which covers whatever lies beneath.

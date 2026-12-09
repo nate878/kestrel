@@ -25,7 +25,7 @@ Commonware is pinned at `2a4fd93`. Treat `CLAUDE.md`'s hard rules as fixed.
 2. **K1 steps 2 and 4, K6, C6:** "no vote yet", atomic rebinding on adoption, the full chain ID in journal names, and old-chain refusal without retirement. Can a carried-over key sign before it is bound to the successor?
 3. **C2–C3:** reports authenticated by the authority-key signature; only frozen committee members counted, each once; certificates verified from the release-pinned checkpoint; at most 1 MiB and 8 handoff records, both checked before the expensive work.
 4. **C4–C5:** at most one rotation per validator, applied sequentially in `validator` order through R1/R2 by the owner and by every importer, with predecessor linkage checked.
-5. **A2:** a Linux-only flush test (also inside WSL2) that resolves stacked block devices, with the write-cache property check removed.
+5. **A2:** a Linux-only flush test (also inside WSL2), with the write-cache property check removed. The owner deliberately does not resolve stacked block devices: the flush-latency test times syncs on the data folder itself.
 6. **J2, J3, J4, D4:**
    - replay guarantees as stated: nullify retries are not journaled, and conflicting notarizes or finalizes are not checked on replay;
    - the conflict table keyed by view slot and (kind, subject), with kind bytes from `types.rs:227-242`;
@@ -33,6 +33,7 @@ Commonware is pinned at `2a4fd93`. Treat `CLAUDE.md`'s hard rules as fixed.
 7. **K5:** interrupted retirement resumes on start and before `rotate-key`.
 8. **Tests:** T13–T15 and the T7 additions cover your missing-tests list, including the pass bar "no finalize before execution and durable storage". Does every rule name a test?
 9. **Citations:** spot-check the corrected ones.
+10. **Conflicting own votes on replay (question for you).** Commonware's replay only warns when the journal holds two different own notarizes for one view (`consensus/src/simplex/actors/voter/slot.rs:105-118`). It does not compare a replayed finalize with an earlier one (`round.rs:833-845`). The voter never writes such a pair (X1, X2), so J4 treats it as outside the journal's integrity model. Should Kestrel treat it as corruption and stop the node, which would mean a pre-engine check or an upstream change? Or is it harmless, because the restored round already refuses to sign again? Give a recommendation with evidence.
 
 ## Output
 

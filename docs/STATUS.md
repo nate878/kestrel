@@ -41,7 +41,6 @@
   - old-chain refusal after adoption;
   - report quorum from frozen committee members, anchored at the checkpoint;
   - importers re-apply rotations sequentially;
-  - device-stack resolution in the flush test;
   - AR3 broadened to journal-only rollback;
   - tests T13–T15.
 
