@@ -397,7 +397,7 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 
 ## Codebase
 
-A fresh public Rust workspace that writes only what no proven crate provides; the earlier `kestrel-pos` and `kestrel` repositories are reference material only and stay untouched.
+A fresh public Rust workspace that writes only what no proven crate provides; the earlier Kestrel prototypes, `kestrel-pos` and its successor, are reference material only and stay untouched.
 
 | Crate | Owns | Reuses |
 | --- | --- | --- |
