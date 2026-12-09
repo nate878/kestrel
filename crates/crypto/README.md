@@ -6,12 +6,17 @@ Owns the algorithm suite labels, the composite signature format, addresses, key 
 
 ## Public interface
 
-None yet.
+- `context`: `ChainId`, `CompositeRole` (`tx`, `vote`, `handshake`, `payment-request`), `SlhRole` (`authority-rotate`, `checkpoint`), `CompositeContext`, `SlhContext` (with `trust_update()`), `PROTOCOL_VERSION`. Contexts are built only from these roles.
+- `composite`: `CompositeSigningKey` (`from_bytes`, `to_bytes`, `public_key`, `sign`) and `CompositePublicKey` (`from_bytes`, `as_bytes`, `verify`); `PUBLIC_KEY_LEN` 1,344, `SIGNATURE_LEN` 2,484, `PRIVATE_KEY_LEN` 64.
+- `Error`: names the failed check; `Error::kind()` is the stable name used in the vectors.
+
+Published vectors are in `vectors/` (spec V1).
 
 ## Invariants
 
 - Every signature is the RFC 10073 MLDSA44-Ed25519-SHA512 composite. The context carries chain ID, protocol version and role, and both halves must verify.
 - One pinned verifier per scheme. No custom cryptography and no new math.
-- Weak and small-order Ed25519 keys are rejected at registration.
+- Verification decodes both halves and both public keys canonically. Small-order Ed25519 keys are rejected on every decode.
+- Signing is deterministic in both halves (decisions 0003 and 0021).
 - Transaction and vote IDs hash the canonical message, never signature bytes.
 - Secrets are zeroized on drop and never logged or formatted.
