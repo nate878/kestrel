@@ -258,10 +258,11 @@ No stack scrubbing is done.
   - `ed25519_key_material_wiped_on_drop`: the seed, the clamped scalar and the nonce prefix of a boxed composite key;
   - `composite_key_wiped_on_drop` and `slh_key_wiped_on_drop`;
   - `secret_cleanup_on_error`: failed phrase parses and derivations leave no phrase, seed or key bytes in freed memory;
-  - unit tests `debug_is_redacted`; the S2 `zeroize-audit` run (2026-12-09).
+  - unit tests `debug_is_redacted`;
+  - the S2 `zeroize-audit` runs (2026-12-09, x86_64, rustc 1.100.1 and nightly for MIR and IR), first on the original S2 code and again on the round-1 stack (`spike/s2-address`, `40f74b8`). The rerun found no missing source wipes. Every volatile wipe is still present at O2: `ml-dsa`'s signing and expanded keys, the `Zeroizing` seed and output buffers, key derivation and SLH-DSA signing. The other findings are the compiler copies listed under Limits (register spills and stack frames in signing, derivation and `ml-dsa` sampling) or tool false positives: MIR locals credited to the wrong function, and non-volatile `memset`s on non-secret buffers. `ed25519-dalek` keeps its key wipes in its own compiled code, so the heap test above covers them.
 
 Z2. Kestrel's own code never divides by secret values or indexes by them, and branches on a secret in only one place: phrase parsing (K1), which also looks up words in `bip39`'s wordlist with secret-dependent timing. That happens once, locally, at a restore, and is accepted. Secret-dependent arithmetic otherwise lives only in the pinned upstream crates.
-- Proved by: the S2 constant-time check (2026-12-09, x86_64, rustc 1.100.1). Kestrel's own functions contain no integer division at opt-level 3, `s` or `z`, and at opt-level 3 nothing compiled into the crate divides. At `s` and `z`, the divisions are in public-data arithmetic only: slice-chunk, SHAKE and SLH-DSA tree-index arithmetic on public lengths, and ML-DSA `use_hint` (verification).
+- Proved by: the S2 constant-time check (2026-12-09, x86_64, rustc 1.100.1), run first on the original S2 code and again on the round-1 stack (`spike/s2-address`, `40f74b8`). Kestrel's own functions contain no integer division at opt-level 3, `s` or `z`, and at opt-level 3 nothing compiled into the crate divides. At `s` and `z`, the divisions are in public-data arithmetic only: slice-chunk, SHAKE and SLH-DSA tree-index arithmetic on public lengths, ML-DSA `use_hint` (verification) and Bech32m address encoding. In the rerun, Kestrel's own branches depend only on public values (lengths, roles, key purposes, public keys, signatures and addresses), except in phrase parsing. `ed25519-dalek` signing is compiled in its own crate and is not covered by this check.
 
 ### Differential tests (spike S2)
 
