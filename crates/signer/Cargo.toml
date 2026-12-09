@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-signer"
-description = "Kestrel 3 validator signing rules and key rotation"
+description = "Kestrel validator signing rules and key rotation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

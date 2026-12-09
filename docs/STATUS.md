@@ -2,11 +2,11 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** owner checks and merges PR #4 (signer spec; Codex round 3 passed under the merge rule, no further round). After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
+**Next step:** owner merges the rename pull request (branch `docs/rename-kestrel`). After that, the wallet-trust spec (`prompts/03-spec-wallet-trust.md`).
 
 ## Done
 
-- 2026-12-08: design approved (`docs/design/kestrel-3-testnet-plan.md`) after reviews by Codex (twice), Gemini and ChatGPT (twice). The final verdict was GO for specs and spikes.
+- 2026-12-08: design approved (`docs/design/kestrel-testnet-plan.md`) after reviews by Codex (twice), Gemini and ChatGPT (twice). The final verdict was GO for specs and spikes.
 - 2026-12-08: repository setup (branch `setup/workspace`): the Cargo workspace with nine empty crates, Rust 1.100.1 and edition 2024, cargo-fuzz layout, cargo-deny, cargo-audit and cargo-vet, CI on Linux and Windows, a nightly placeholder, MIT OR Apache-2.0. Commonware v2026.11.0 (`2a4fd93`) recorded in `docs/spec/consensus.md`; crates get it when they first use it. A transport hard rule was added to `CLAUDE.md`.
 - 2026-12-08: guards and lints (branch `fix/guards-and-lints`): `guard_bash.py` checks each `git push` by its refspec destination, so "main" later on the line no longer blocks a push (smoke tests: `python3 -m unittest discover -s .claude/hooks`). Workspace Clippy lints deny `unwrap_used`, `expect_used` and `panic`; `clippy.toml` allows unwrap and expect in tests.
 - 2026-12-08: merge policy (`CLAUDE.md`, kestrel-dev skill): only pull requests limited to non-spec docs, READMEs, `prompts/` and the CLI's output style are auto-merged; everything else, and any mix, waits for the owner. Project plugins enabled in `.claude/settings.json`.
@@ -56,6 +56,8 @@
   - test corrections.
 - 2026-12-08: scope cut on the signer spec. Coordinated restart is deferred to M4 (decision 0007); until then a halted testnet is reset with a fresh genesis and fresh keys. Removed: restart reports and genesis, the declaration ID, the `authority-restart-report` role, adoption and rebinding, tests T7 and T11. Rotation (R1–R4) stays as spec and is built in M3; in M2 a retired validator sits out until M3 or a reset. The flush test no longer detects devices. `docs/spec/signer.md` went from 586 to 462 lines.
 - 2026-12-08: Codex round 3 (saved in the findings file) passed under the merge rule: no released conflicting vote. Applied its follow-ups: the safety property is "never releases two conflicting votes", with a signing-boundary test (T16); the conflict stop is limited to views above the replay floor; K5 returns to its caller and prints an M2 sit-out message; design restart references are marked M4; batch spreading is no longer called Patch 4.
+- 2026-12-08: owner merged PR #4 (signer spec).
+- 2026-12-08: rename (branch `docs/rename-kestrel`): "Kestrel 3" is now "Kestrel" across the repository, and the design moved to `docs/design/kestrel-testnet-plan.md`. Mentions of Kestrel 1 and 2 and of `kestrel-pos` are unchanged. The signer spec's opening line now says the signer "never releases two conflicting votes", matching its safety property. No rule or meaning changed.
 
 ## Up next, in order
 

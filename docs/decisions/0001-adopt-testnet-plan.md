@@ -1,15 +1,15 @@
-# 0001: Adopt the Kestrel 3 testnet plan
+# 0001: Adopt the Kestrel testnet plan
 
 Date: 2026-12-08
 Status: accepted
 
 ## Context
 
-Kestrel 1 and 2 grew sloppy and needed redesigns mid-build. Kestrel 3 is a fresh start: a post-quantum payments chain for a small community, built by one developer. The design in `docs/design/kestrel-3-testnet-plan.md` was reviewed by Codex twice, Gemini once and ChatGPT twice. The final verdict was GO for specs and spikes.
+Kestrel 1 and 2 grew sloppy and needed redesigns mid-build. Kestrel is a fresh start: a post-quantum payments chain for a small community, built by one developer. The design in `docs/design/kestrel-testnet-plan.md` was reviewed by Codex twice, Gemini once and ChatGPT twice. The final verdict was GO for specs and spikes.
 
 ## Decision
 
-Build Kestrel 3 as specified in the design document. The main choices:
+Build Kestrel as specified in the design document. The main choices:
 
 - **Consensus:** Commonware Simplex (v2026.11.0, `2a4fd93`) with three patches: stake weighting, post-quantum vote certificates assembled locally, and a post-quantum handshake. Batch spreading is a later milestone (M6).
 - **Signatures:** the RFC 10073 ML-DSA-44 + Ed25519 composite. Recovery keys use SLH-DSA-SHA2-128s. Validator links use X25519 + ML-KEM-768. Hashing is SHA-256. Every scheme carries a label, so it can be swapped by upgrade.

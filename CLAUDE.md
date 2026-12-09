@@ -1,6 +1,6 @@
-# Kestrel 3
+# Kestrel
 
-Kestrel 3 is a post-quantum proof-of-stake payments chain for a small community.
+Kestrel is a post-quantum proof-of-stake payments chain for a small community.
 
 - Validators run on home PCs.
 - The CLI wallet verifies everything itself.
@@ -8,7 +8,7 @@ Kestrel 3 is a post-quantum proof-of-stake payments chain for a small community.
 
 ## Where the truth lives
 
-- **Overview:** `docs/design/kestrel-3-testnet-plan.md`.
+- **Overview:** `docs/design/kestrel-testnet-plan.md`.
 - **Exact behaviour:** `docs/spec/<subsystem>.md`. If the code disagrees with a spec, one of them has a bug. Fix it before moving on.
 - **Why things are the way they are:** `docs/decisions/`, numbered records that are never rewritten. A later record supersedes an earlier one.
 

@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-protocol"
-description = "Kestrel 3 transaction, block, certificate and handoff formats"
+description = "Kestrel transaction, block, certificate and handoff formats"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

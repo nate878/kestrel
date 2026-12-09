@@ -1,1 +1,1 @@
-//! The deterministic simulation suite for Kestrel 3.
+//! The deterministic simulation suite for Kestrel.

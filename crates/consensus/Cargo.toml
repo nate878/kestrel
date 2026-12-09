@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-consensus"
-description = "Kestrel 3 patches to Commonware Simplex"
+description = "Kestrel patches to Commonware Simplex"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

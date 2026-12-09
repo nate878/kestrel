@@ -4,7 +4,7 @@ Copy everything under the line, fill in the brackets, and attach the files liste
 
 ---
 
-You are reviewing one change to Kestrel 3. Kestrel 3 is a small post-quantum proof-of-stake payments chain in Rust, built on Commonware Simplex (pinned at `2a4fd93`). The project rules are in the attached `CLAUDE.md`; treat its hard rules as fixed.
+You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-of-stake payments chain in Rust, built on Commonware Simplex (pinned at `2a4fd93`). The project rules are in the attached `CLAUDE.md`; treat its hard rules as fixed.
 
 **Mode:** [spec | diff]
 

@@ -1,6 +1,6 @@
 ---
 name: kestrel-dev
-description: The Kestrel 3 development workflow. Use when starting, continuing or finishing any Kestrel milestone task, spec, pull request, bug fix or review response.
+description: The Kestrel development workflow. Use when starting, continuing or finishing any Kestrel milestone task, spec, pull request, bug fix or review response.
 ---
 
 # Kestrel development workflow

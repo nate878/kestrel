@@ -5,7 +5,7 @@ Owner approval: pending
 
 ## Purpose
 
-The signer decides when a validator may sign a consensus vote and what it keeps so that it never signs two conflicting votes. Kestrel keeps the safety work in Commonware Simplex's own vote journal and adds only what Commonware lacks:
+The signer decides when a validator may sign a consensus vote and what it keeps so that it never releases two conflicting votes. Kestrel keeps the safety work in Commonware Simplex's own vote journal and adds only what Commonware lacks:
 - deterministic signatures, so a retry is byte-identical;
 - a small signer record that detects a missing or older journal;
 - permanent key retirement;

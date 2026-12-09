@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-sim"
-description = "Kestrel 3 deterministic simulation suite"
+description = "Kestrel deterministic simulation suite"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

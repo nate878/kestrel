@@ -1,6 +1,6 @@
 [package]
 name = "kestrel-crypto"
-description = "Kestrel 3 suite labels, composite signatures, addresses and key derivation"
+description = "Kestrel suite labels, composite signatures, addresses and key derivation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

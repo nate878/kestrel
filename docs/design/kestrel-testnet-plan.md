@@ -1,12 +1,12 @@
-# Kestrel 3 Design: Testnet Plan
+# Kestrel Design: Testnet Plan
 
 Dec 8, 2026 · @nate
 
-Kestrel 3 is a post-quantum payments chain for a small community: proven parts only, light enough for a home PC, a polished CLI, and a wallet that verifies everything itself. It runs as a public testnet for about a year while post-quantum cryptography matures, then a crypto checkpoint decides mainnet.
+Kestrel is a post-quantum payments chain for a small community: proven parts only, light enough for a home PC, a polished CLI, and a wallet that verifies everything itself. It runs as a public testnet for about a year while post-quantum cryptography matures, then a crypto checkpoint decides mainnet.
 
 ## At a glance
 
-Kestrel 3 trades raw throughput for three things no chain offers together: post-quantum signatures from block one, validators on ordinary home PCs, and a wallet that trusts no server. All figures below are design targets that spike S1 must confirm on real home links.
+Kestrel trades raw throughput for three things no chain offers together: post-quantum signatures from block one, validators on ordinary home PCs, and a wallet that trusts no server. All figures below are design targets that spike S1 must confirm on real home links.
 
 | Property | Testnet target |
 | --- | --- |
