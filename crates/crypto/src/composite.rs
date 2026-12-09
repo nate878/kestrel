@@ -1,19 +1,21 @@
 //! The RFC 10073 MLDSA44-Ed25519-SHA512 composite, suite `0x0001` (spec M1–M3, N1–N4).
 //!
-//! Signing is deterministic in both halves (decisions 0003 and 0021). Verification decodes every
-//! field canonically, then requires both halves to verify. The pinned verifiers are RustCrypto
+//! ML-DSA signing is deterministic for votes and hedged for every other role (decision 0021).
+//! Ed25519 signs with `ed25519-dalek`, which wipes its keys on drop (Z1). Verification decodes
+//! every field canonically, then requires both halves to verify. The pinned verifiers are RustCrypto
 //! `ml-dsa` for ML-DSA-44 and `ed25519-consensus` (ZIP-215) for Ed25519.
 
 use core::fmt;
 
-use curve25519_dalek_ng::edwards::CompressedEdwardsY;
+use curve25519_dalek_ng::edwards::{CompressedEdwardsY, EdwardsPoint};
 use curve25519_dalek_ng::scalar::Scalar;
+use ed25519_dalek::Signer;
 use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa44, Seed};
 use sha2::{Digest, Sha512};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::Error;
-use crate::context::CompositeContext;
+use crate::context::{CompositeContext, CompositeRole};
 
 /// RFC 10073 §2.2 Prefix.
 const PREFIX: &[u8; 32] = b"CompositeAlgorithmSignatures2025";
@@ -26,68 +28,134 @@ pub const PUBLIC_KEY_LEN: usize = MLDSA_PK_LEN + 32;
 pub const SIGNATURE_LEN: usize = MLDSA_SIG_LEN + 64;
 pub const PRIVATE_KEY_LEN: usize = 64;
 
-/// A composite private key: ξ ‖ Ed25519 seed (RFC 10073 §4). Zeroized on drop.
-pub struct CompositeSigningKey {
-    mldsa: ml_dsa::SigningKey<MlDsa44>,
-    ed: EdSigningKey,
+/// What a composite key is for (spec C3). It is fixed when the key is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompositePurpose {
+    /// Signs `tx` and `payment-request`.
+    AccountSpending,
+    /// Signs `vote` and `handshake`.
+    ValidatorConsensus,
 }
 
-/// `ed25519-consensus` zeroizes its key only on request; this wrapper does it on drop (Z1).
-struct EdSigningKey(ed25519_consensus::SigningKey);
+impl CompositePurpose {
+    pub const ALL: [Self; 2] = [Self::AccountSpending, Self::ValidatorConsensus];
 
-impl Drop for EdSigningKey {
-    fn drop(&mut self) {
-        self.0.zeroize();
+    pub fn allows(self, role: CompositeRole) -> bool {
+        use CompositeRole::*;
+        match self {
+            Self::AccountSpending => matches!(role, Tx | PaymentRequest),
+            Self::ValidatorConsensus => matches!(role, Vote | Handshake),
+        }
     }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::AccountSpending => "account spending",
+            Self::ValidatorConsensus => "validator consensus",
+        }
+    }
+}
+
+/// A composite private key: ξ ‖ Ed25519 seed (RFC 10073 §4), with its purpose. Both halves are
+/// zeroized on drop by their own crates (`ml-dsa` and `ed25519-dalek` with `zeroize`).
+pub struct CompositeSigningKey {
+    mldsa: ml_dsa::SigningKey<MlDsa44>,
+    ed: ed25519_dalek::SigningKey,
+    purpose: CompositePurpose,
+    public: CompositePublicKey,
 }
 
 impl CompositeSigningKey {
     /// RFC 10073 DeserializePrivateKey: ξ (32) ‖ Ed25519 seed (32).
-    pub fn from_bytes(sk: &[u8; PRIVATE_KEY_LEN]) -> Self {
+    pub fn from_bytes(
+        sk: &[u8; PRIVATE_KEY_LEN],
+        purpose: CompositePurpose,
+    ) -> Result<Self, Error> {
         let mut xi = Zeroizing::new(Seed::default());
         xi.copy_from_slice(&sk[..32]);
         let mut seed = Zeroizing::new([0u8; 32]);
         seed.copy_from_slice(&sk[32..]);
-        Self {
-            mldsa: ml_dsa::SigningKey::from_seed(&xi),
-            ed: EdSigningKey(ed25519_consensus::SigningKey::from(*seed)),
-        }
+        let mldsa = ml_dsa::SigningKey::<MlDsa44>::from_seed(&xi);
+        let ed = ed25519_dalek::SigningKey::from_bytes(&seed);
+        let mut public = [0u8; PUBLIC_KEY_LEN];
+        public[..MLDSA_PK_LEN].copy_from_slice(&mldsa.expanded_key().verifying_key().encode());
+        public[MLDSA_PK_LEN..].copy_from_slice(ed.verifying_key().as_bytes());
+        let public = CompositePublicKey::from_bytes(&public)?;
+        Ok(Self {
+            mldsa,
+            ed,
+            purpose,
+            public,
+        })
     }
 
     /// RFC 10073 SerializePrivateKey, for the signer record's KEY field.
     pub fn to_bytes(&self) -> Zeroizing<[u8; PRIVATE_KEY_LEN]> {
         let mut out = Zeroizing::new([0u8; PRIVATE_KEY_LEN]);
         out[..32].copy_from_slice(self.mldsa.as_seed());
-        out[32..].copy_from_slice(self.ed.0.as_bytes());
+        out[32..].copy_from_slice(self.ed.as_bytes());
         out
     }
 
-    pub fn public_key(&self) -> CompositePublicKey {
-        let mldsa = self.mldsa.expanded_key().verifying_key();
-        let ed = ed25519_consensus::VerificationKey::from(&self.ed.0);
-        let mut bytes = [0u8; PUBLIC_KEY_LEN];
-        bytes[..MLDSA_PK_LEN].copy_from_slice(&mldsa.encode());
-        bytes[MLDSA_PK_LEN..].copy_from_slice(ed.as_bytes());
-        CompositePublicKey { mldsa, ed, bytes }
+    pub fn purpose(&self) -> CompositePurpose {
+        self.purpose
     }
 
-    /// RFC 10073 §3.2 Sign, with deterministic ML-DSA (rnd = {0}^32).
+    pub fn public_key(&self) -> CompositePublicKey {
+        self.public.clone()
+    }
+
+    /// RFC 10073 §3.2 Sign (M1): deterministic ML-DSA for `vote`, hedged for every other role.
     pub fn sign(&self, ctx: &CompositeContext, msg: &[u8]) -> Result<[u8; SIGNATURE_LEN], Error> {
+        self.sign_with(ctx, msg, ctx.role() != CompositeRole::Vote)
+    }
+
+    /// Deterministic ML-DSA for every role, so published vectors stay reproducible (M2).
+    #[cfg(test)]
+    pub(crate) fn sign_deterministic(
+        &self,
+        ctx: &CompositeContext,
+        msg: &[u8],
+    ) -> Result<[u8; SIGNATURE_LEN], Error> {
+        self.sign_with(ctx, msg, false)
+    }
+
+    fn sign_with(
+        &self,
+        ctx: &CompositeContext,
+        msg: &[u8],
+        hedged: bool,
+    ) -> Result<[u8; SIGNATURE_LEN], Error> {
+        if !self.purpose.allows(ctx.role()) {
+            return Err(Error::KeyPurpose {
+                purpose: self.purpose.name(),
+                role: ctx.role().name(),
+            });
+        }
         let mp = m_prime(LABEL, ctx.as_bytes(), msg);
         let mut out = [0u8; SIGNATURE_LEN];
-        out[..MLDSA_SIG_LEN].copy_from_slice(&self.mldsa_sign(&mp)?);
-        out[MLDSA_SIG_LEN..].copy_from_slice(&self.ed.0.sign(&mp).to_bytes());
+        out[..MLDSA_SIG_LEN].copy_from_slice(&self.mldsa_sign(&mp, hedged)?);
+        out[MLDSA_SIG_LEN..].copy_from_slice(&self.ed.sign(&mp).to_bytes());
         Ok(out)
     }
 
-    pub(crate) fn mldsa_sign(&self, m_prime: &[u8]) -> Result<EncodedSignature<MlDsa44>, Error> {
-        let sig = self.mldsa.expanded_key().sign_deterministic(m_prime, LABEL);
+    pub(crate) fn mldsa_sign(
+        &self,
+        m_prime: &[u8],
+        hedged: bool,
+    ) -> Result<EncodedSignature<MlDsa44>, Error> {
+        let key = self.mldsa.expanded_key();
+        let sig = if hedged {
+            key.sign_randomized(m_prime, LABEL, &mut getrandom::SysRng)
+        } else {
+            key.sign_deterministic(m_prime, LABEL)
+        };
         sig.map(|s| s.encode()).map_err(|_| Error::MlDsaSign)
     }
 
     #[cfg(test)]
     pub(crate) fn ed_seed(&self) -> &[u8; 32] {
-        self.ed.0.as_bytes()
+        self.ed.as_bytes()
     }
 }
 
@@ -110,12 +178,7 @@ impl CompositePublicKey {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
         let bytes: [u8; PUBLIC_KEY_LEN] = exact(bytes, "composite public key")?;
         let mldsa = decode_mldsa_pk(&bytes[..MLDSA_PK_LEN])?;
-        let a = canonical_point(&bytes[MLDSA_PK_LEN..], "A")?;
-        if a.decompress().is_none_or(|p| p.is_small_order()) {
-            return Err(Error::SmallOrderKey);
-        }
-        let ed = ed25519_consensus::VerificationKey::try_from(a.to_bytes())
-            .map_err(|_| Error::NonCanonicalPoint("A"))?;
+        let ed = decode_ed25519_key(&bytes[MLDSA_PK_LEN..])?;
         Ok(Self { mldsa, ed, bytes })
     }
 
@@ -125,11 +188,17 @@ impl CompositePublicKey {
 
     /// RFC 10073 §3.3 Verify under a Kestrel context (M3).
     pub fn verify(&self, ctx: &CompositeContext, msg: &[u8], sig: &[u8]) -> Result<(), Error> {
-        self.verify_raw(ctx.as_bytes(), msg, sig)
+        self.verify_ctx(ctx.as_bytes(), msg, sig)
     }
 
-    /// Verify with any context of at most 255 bytes; only the RFC vectors need this.
+    /// Verify with any context of at most 255 bytes. Only the RFC vectors and the differential
+    /// tests need this, so it exists only in test builds (M3).
+    #[cfg(test)]
     pub(crate) fn verify_raw(&self, ctx: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        self.verify_ctx(ctx, msg, sig)
+    }
+
+    fn verify_ctx(&self, ctx: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
         if ctx.len() > 255 {
             return Err(Error::Length {
                 what: "context",
@@ -139,18 +208,13 @@ impl CompositePublicKey {
         }
         let sig: [u8; SIGNATURE_LEN] = exact(sig, "composite signature")?;
         let mldsa_sig = decode_mldsa_sig(&sig[..MLDSA_SIG_LEN])?;
-        canonical_point(&sig[MLDSA_SIG_LEN..MLDSA_SIG_LEN + 32], "R")?;
-        let s: [u8; 32] = exact(&sig[MLDSA_SIG_LEN + 32..], "Ed25519 S")?;
-        if Scalar::from_canonical_bytes(s).is_none() {
-            return Err(Error::ScalarNotReduced);
-        }
+        let ed_sig = decode_ed25519_sig(&sig[MLDSA_SIG_LEN..])?;
         let mp = m_prime(LABEL, ctx, msg);
         if !self.mldsa.verify_with_context(&mp, LABEL, &mldsa_sig) {
             return Err(Error::MlDsaRejected);
         }
-        let ed_sig: [u8; 64] = exact(&sig[MLDSA_SIG_LEN..], "Ed25519 signature")?;
         self.ed
-            .verify(&ed25519_consensus::Signature::from(ed_sig), &mp)
+            .verify(&ed_sig, &mp)
             .map_err(|_| Error::Ed25519Rejected)
     }
 }
@@ -212,12 +276,31 @@ pub(crate) fn decode_mldsa_sig(enc: &[u8]) -> Result<ml_dsa::Signature<MlDsa44>,
     Ok(sig)
 }
 
+/// N1: A must be canonical and not of small order; one decompression serves both checks.
+pub(crate) fn decode_ed25519_key(a: &[u8]) -> Result<ed25519_consensus::VerificationKey, Error> {
+    let (bytes, point) = canonical_point(a, "A")?;
+    if point.is_small_order() {
+        return Err(Error::SmallOrderKey);
+    }
+    ed25519_consensus::VerificationKey::try_from(bytes).map_err(|_| Error::NonCanonicalPoint("A"))
+}
+
+/// N2: R must be canonical and S < L. ZIP-215 verification follows in the caller.
+pub(crate) fn decode_ed25519_sig(sig: &[u8]) -> Result<ed25519_consensus::Signature, Error> {
+    let sig: [u8; 64] = exact(sig, "Ed25519 signature")?;
+    canonical_point(&sig[..32], "R")?;
+    let s: [u8; 32] = exact(&sig[32..], "Ed25519 S")?;
+    if Scalar::from_canonical_bytes(s).is_none() {
+        return Err(Error::ScalarNotReduced);
+    }
+    Ok(ed25519_consensus::Signature::from(sig))
+}
+
 /// N1, N2: the point must decompress, and re-compressing it must give back exactly the input.
-fn canonical_point(enc: &[u8], which: &'static str) -> Result<CompressedEdwardsY, Error> {
+fn canonical_point(enc: &[u8], which: &'static str) -> Result<([u8; 32], EdwardsPoint), Error> {
     let bytes: [u8; 32] = exact(enc, which)?;
-    let compressed = CompressedEdwardsY(bytes);
-    match compressed.decompress() {
-        Some(p) if p.compress().to_bytes() == bytes => Ok(compressed),
+    match CompressedEdwardsY(bytes).decompress() {
+        Some(p) if p.compress().to_bytes() == bytes => Ok((bytes, p)),
         _ => Err(Error::NonCanonicalPoint(which)),
     }
 }
@@ -232,4 +315,8 @@ fn exact<const N: usize>(b: &[u8], what: &'static str) -> Result<[u8; N], Error>
 
 #[cfg(test)]
 #[path = "composite_tests.rs"]
-mod tests;
+pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "composite_sign_tests.rs"]
+mod sign_tests;

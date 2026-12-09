@@ -1,7 +1,8 @@
 //! Tests for SLH-DSA-SHA2-128s (spec H1, H2) and context separation (C2).
 
 use super::*;
-use crate::composite::{CompositePublicKey, CompositeSigningKey};
+use crate::composite::CompositePublicKey;
+use crate::composite::tests::key_for;
 use crate::context::{ChainId, CompositeContext, CompositeRole, SlhContext, SlhRole};
 use crate::testutil::*;
 use serde_json::{Value, json};
@@ -13,7 +14,7 @@ fn acvp_keygen() {
         let mut seed = unhex(field(t, "skSeed"));
         seed.extend(unhex(field(t, "skPrf")));
         seed.extend(unhex(field(t, "pkSeed")));
-        let sk = SlhSigningKey::from_seed(&seed.try_into().unwrap());
+        let sk = SlhSigningKey::from_seed(&seed.try_into().unwrap(), SlhPurpose::Release);
         assert_eq!(
             hex(&sk.public_key().as_bytes()),
             field(t, "pk").to_lowercase()
@@ -64,6 +65,47 @@ fn composite_ctxs(role: CompositeRole) -> Vec<CompositeContext> {
         CompositeContext::new(role, &OTHER_CHAIN),
         CompositeContext::with_version(role, &CHAIN, 2),
     ]
+}
+
+/// The purpose whose key signs `ctx`'s role (spec C3).
+fn purpose_of(ctx: &SlhContext) -> SlhPurpose {
+    *SlhPurpose::ALL
+        .iter()
+        .find(|p| p.allows(ctx.role()))
+        .unwrap()
+}
+
+#[test]
+fn key_purpose_enforced() {
+    let contexts = [
+        SlhContext::new(SlhRole::AuthorityRotate, &CHAIN),
+        SlhContext::new(SlhRole::Checkpoint, &CHAIN),
+        SlhContext::trust_update(),
+    ];
+    for purpose in SlhPurpose::ALL {
+        let k = SlhSigningKey::from_seed(&[0x61; KEY_SEED_LEN], purpose);
+        for ctx in &contexts {
+            let allowed = purpose.allows(ctx.role());
+            // Refusals are checked before any slow signing.
+            if !allowed {
+                assert_eq!(k.sign(ctx, MSG).unwrap_err().kind(), "key purpose");
+            }
+            let n = SlhPurpose::ALL
+                .iter()
+                .filter(|p| p.allows(ctx.role()))
+                .count();
+            assert_eq!(n, 1, "{}", ctx.role());
+        }
+    }
+    // The role table: recovery signs nothing yet; every other purpose signs exactly one role.
+    assert!(
+        contexts
+            .iter()
+            .all(|c| !SlhPurpose::AccountRecovery.allows(c.role()))
+    );
+    assert!(SlhPurpose::ValidatorAuthority.allows("authority-rotate"));
+    assert!(SlhPurpose::Checkpoint.allows("checkpoint"));
+    assert!(SlhPurpose::Release.allows("trust-update"));
 }
 
 fn slh_ctx(role: Option<SlhRole>, chain: &ChainId, version: u16) -> SlhContext {
@@ -156,7 +198,7 @@ fn slh_mutations_rejected() {
 
 #[test]
 fn debug_is_redacted() {
-    let k = SlhSigningKey::from_seed(&[0xab; KEY_SEED_LEN]);
+    let k = SlhSigningKey::from_seed(&[0xab; KEY_SEED_LEN], SlhPurpose::Checkpoint);
     assert_eq!(format!("{k:?}"), "SlhSigningKey([redacted])");
 }
 
@@ -168,14 +210,14 @@ fn context_separation_json() -> Value {
         .enumerate()
         .map(|(i, r)| match r {
             Signed::Composite(role) => {
-                let k = CompositeSigningKey::from_bytes(&[i as u8 + 0x50; 64]);
+                let k = key_for(&[i as u8 + 0x50; 64], role);
                 let ctx = CompositeContext::new(role, &CHAIN);
-                let sig = k.sign(&ctx, MSG).unwrap();
+                let sig = k.sign_deterministic(&ctx, MSG).unwrap();
                 json!({"role": format!("{role:?}"), "pk": hex(k.public_key().as_bytes()), "ctx": hex(ctx.as_bytes()), "msg": hex(MSG), "sig": hex(&sig)})
             }
             Signed::Slh(role) => {
-                let k = SlhSigningKey::from_seed(&[i as u8 + 0x50; KEY_SEED_LEN]);
                 let ctx = slh_ctx(role, &CHAIN, 1);
+                let k = SlhSigningKey::from_seed(&[i as u8 + 0x50; KEY_SEED_LEN], purpose_of(&ctx));
                 let sig = k.sign(&ctx, MSG).unwrap();
                 let name = role.map_or("TrustUpdate".to_string(), |r| format!("{r:?}"));
                 json!({"role": name, "key_seed": hex(&[i as u8 + 0x50; KEY_SEED_LEN]), "pk": hex(&k.public_key().as_bytes()), "ctx": hex(ctx.as_bytes()), "msg": hex(MSG), "sig": hex(&sig)})

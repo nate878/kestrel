@@ -19,7 +19,7 @@ Kestrel trades raw throughput for three things no chain offers together: post-qu
 | User and vote signatures | ML-DSA-44 + Ed25519, both required (hybrid) |
 | Recovery keys | SLH-DSA-SHA2-128s, from the same phrase by default (optional separate phrase) |
 | Validator links | Commonware handshake extended with X25519 + ML-KEM-768 |
-| Addresses | `k1` + Bech32m of a type character and a 24-byte hash, 48 characters, all lowercase |
+| Addresses | `k1` + Bech32m of a type character and a 32-byte hash, 61 characters, all lowercase |
 | Wallet | Verifies finality certificates and state proofs itself; `--trust-node` opt-out |
 | Testnet length | About one year, resets allowed; mainnet only after a crypto checkpoint |
 
@@ -65,7 +65,7 @@ These are settled; the reviewer should challenge them only with evidence that on
 | Return of the MAC | Rejected | Its short-MAC protocol needs n ≥ 5f+1; its full-MAC 3f+1 variant at least doubles latency; neither gives public proof of authorization, and colluding validators holding the shared keys could forge payments |
 | Block spreading | Commonware's stock erasure-coded block spreading at launch; batch spreading as a planned upgrade | Far above friend-scale demand with no new code; batch spreading (proven by Aptos since 2023) arrives when traffic needs it |
 | Wallet | CLI only; verifies everything by default | The standout feature; `--trust-node` for people who opt out |
-| Addresses | `k1` Bech32m with a type character and a 24-byte hash, all lowercase | 48 characters; typo-proof checksum; about 2^81 quantum work even against a billion accounts at once |
+| Addresses | `k1` Bech32m with a type character and a 32-byte hash, all lowercase | 61 characters; typo-proof checksum; about 2^113 quantum work even against a billion accounts at once |
 | Names, social recovery, vault accounts | Rejected | Names feel like a scam vector; social recovery relies on trusted people; vaults dropped for simplicity |
 | Privacy | Deferred; operation types reserved | No production post-quantum privacy exists; classical schemes would break under quantum attack |
 | Public nodes | Separate from validators; the owner runs 1–2, anyone can add one | Keeps validator IPs private; the wallet verifies, so a node can only go offline, not lie |
@@ -160,7 +160,7 @@ Every key and signature carries an algorithm label, and the chain keeps a list o
 
 The CLI is the product: calm defaults, full power behind flags, and verification that runs silently and speaks only when something fails.
 
-**Addresses.** An address is `k1`, a type character (wallet now, contract later), then the Bech32m encoding of a 24-byte hash: the first 24 bytes of SHA-256 over a `KESTREL-ADDR` tag, the type, the suite label, the canonical ML-DSA-44 and Ed25519 public keys, and the fingerprint of the account's SLH-DSA recovery key. Because the recovery fingerprint is part of the address, every account is covered from the moment it exists, even one that only ever receives. That is 48 characters, all lowercase, with a 6-character checksum guaranteed to catch up to four wrong characters. The security target is explicit: finding keys for one chosen address costs about 2^96 quantum queries, and attacking all accounts at once costs about 2^96/√T for T accounts, about 2^81 even at a billion accounts. Contract addresses, when contracts arrive, use their own type and 32-byte hashes.
+**Addresses.** An address is `k1`, a type character (wallet now, contract later), then the Bech32m encoding of a 32-byte hash: SHA-256 over a `KESTREL-ADDR` tag, the type, the suite, the canonical ML-DSA-44 and Ed25519 public keys, and the fingerprint of the account's SLH-DSA recovery key (crypto spec, Addresses). Because the recovery fingerprint is part of the address, every account is covered from the moment it exists, even one that only ever receives. That is 61 characters, all lowercase, with a 6-character checksum guaranteed to catch up to four wrong characters. The security target is explicit: finding keys for one chosen address costs about 2^128 quantum queries, and attacking all accounts at once costs about 2^128/√T for T accounts, about 2^113 even at a billion accounts. Contract addresses, when contracts arrive, use their own type.
 
 ```
 k1qf7x 9ms2 lw4h 8c3r dy6v 0kt5 e2gz j9p4 nu8a 7xqw 3lcm 6d
@@ -378,7 +378,7 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 | A drive that lies about flushing | The setup wizard rejects drives that fail the flush test; a drive that silently loses flushed data is a documented residual risk |
 | Two implementations disagree on a signature (chain split) | One pinned verifier per scheme; differential and canonical-encoding tests; IDs never hash signature bytes |
 | A flaw in ML-DSA's math | Ed25519 half until 2030; recovery-key emergency path; scheme labels for a swap |
-| A quantum computer | Every authorization has a post-quantum half; addresses are 24-byte hashes; handshakes use ML-KEM-768 |
+| A quantum computer | Every authorization has a post-quantum half; addresses are 32-byte hashes; handshakes use ML-KEM-768 |
 | More than one-third of stake offline | The chain pauses without forking; the voting-power cap and diversity of hosts and ISPs make it unlikely |
 | DDoS on a home leader | IPs shared only among validators; leaders rotate every view; optional relay; a flooded leader costs one timeout |
 | A lying public node | The wallet verifies certificates and state proofs; a node can only withhold |
