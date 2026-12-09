@@ -26,6 +26,10 @@ pub enum Error {
     Ed25519Rejected,
     /// FIPS 204 signing refused its input; unreachable with Kestrel's fixed label.
     MlDsaSign,
+    /// The SLH-DSA signature does not verify (H2).
+    SlhRejected,
+    /// FIPS 205 signing refused its input; unreachable with Kestrel's contexts.
+    SlhSign,
 }
 
 impl Error {
@@ -42,6 +46,8 @@ impl Error {
             Self::MlDsaRejected => "ML-DSA rejected",
             Self::Ed25519Rejected => "Ed25519 rejected",
             Self::MlDsaSign => "ML-DSA signing",
+            Self::SlhRejected => "SLH-DSA rejected",
+            Self::SlhSign => "SLH-DSA signing",
         }
     }
 }

@@ -62,6 +62,11 @@ impl CompositeContext {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    #[cfg(test)]
+    pub(crate) fn with_version(role: CompositeRole, chain_id: &ChainId, version: u16) -> Self {
+        Self(build(version, role.name(), &chain_id.0))
+    }
 }
 
 /// The context for an SLH-DSA signature.
@@ -76,6 +81,16 @@ impl SlhContext {
     /// `trust-update` applies to the whole network, so its chain ID is 32 zero bytes.
     pub fn trust_update() -> Self {
         Self(build(PROTOCOL_VERSION, "trust-update", &[0; 32]))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_version(role: SlhRole, chain_id: &ChainId, version: u16) -> Self {
+        Self(build(version, role.name(), &chain_id.0))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trust_update_with_version(version: u16) -> Self {
+        Self(build(version, "trust-update", &[0; 32]))
     }
 
     pub fn as_bytes(&self) -> &[u8] {
