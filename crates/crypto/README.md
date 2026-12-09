@@ -10,6 +10,7 @@ Owns the algorithm suite labels, the composite signature format, addresses, key 
 - `composite`: `CompositeSigningKey` (`from_bytes`, `to_bytes`, `public_key`, `sign`) and `CompositePublicKey` (`from_bytes`, `as_bytes`, `verify`); `PUBLIC_KEY_LEN` 1,344, `SIGNATURE_LEN` 2,484, `PRIVATE_KEY_LEN` 64.
 - `id`: `message_id(ctx, msg)`, `SHA-256("KESTREL-ID" ‖ ctx ‖ M)`.
 - `slh`: `SlhSigningKey` (`from_seed`, `public_key`, `sign`) and `SlhPublicKey` (`from_bytes`, `as_bytes`, `verify`) for SLH-DSA-SHA2-128s; `PUBLIC_KEY_LEN` 32, `SIGNATURE_LEN` 7,856, `KEY_SEED_LEN` 48.
+- `kdf`: `Phrase` (`parse`, `from_entropy`, `as_str`, `seed`), `MasterSeed`, `Network::Testnet`, and one function per purpose: `account_spending_key`, `account_recovery_key`, `validator_authority_key`.
 - `Error`: names the failed check; `Error::kind()` is the stable name used in the vectors.
 
 Published vectors are in `vectors/` (spec V1).

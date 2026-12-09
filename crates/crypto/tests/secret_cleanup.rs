@@ -56,3 +56,11 @@ fn wipe_check_catches_unwiped_types() {
     // A plain copy of a seed is never wiped.
     assert!(!wipes!([u8; 32]));
 }
+
+#[test]
+fn kdf_secret_types_wipe_on_drop() {
+    // Phrase, its canonical copy and the PBKDF2 salt; MasterSeed and HKDF output are
+    // Zeroizing<[u8; N]>, checked above. Drops run on every exit, so error paths wipe too.
+    assert!(wipes!(zeroize::Zeroizing<String>));
+    assert!(wipes!(bip39::Mnemonic));
+}

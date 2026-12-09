@@ -30,8 +30,14 @@ pub enum Error {
     SlhRejected,
     /// FIPS 205 signing refused its input; unreachable with Kestrel's contexts.
     SlhSign,
+    /// The phrase is not 24 English BIP-39 words with a valid checksum (K1); names the reason.
+    Phrase(&'static str),
+    /// HKDF refused the output length; unreachable with Kestrel's key sizes.
+    Kdf,
     /// A suite value outside the registry, or the reserved `0x0002` (C3).
     Suite(u16),
+    /// A network byte that is not active: mainnet (`0x00`) or an unassigned value (K3).
+    Network(u8),
     /// The key's purpose does not allow this role (C3).
     KeyPurpose {
         purpose: &'static str,
@@ -55,7 +61,10 @@ impl Error {
             Self::MlDsaSign => "ML-DSA signing",
             Self::SlhRejected => "SLH-DSA rejected",
             Self::SlhSign => "SLH-DSA signing",
+            Self::Phrase(reason) => reason,
+            Self::Kdf => "key derivation",
             Self::Suite(_) => "suite",
+            Self::Network(_) => "network",
             Self::KeyPurpose { .. } => "key purpose",
         }
     }
@@ -72,6 +81,7 @@ impl fmt::Display for Error {
                 write!(f, "{what}: expected {expected} bytes, got {actual}")
             }
             Self::Suite(id) => write!(f, "suite {id:#06x} is not in the registry"),
+            Self::Network(id) => write!(f, "network {id:#04x} is not active"),
             Self::KeyPurpose { purpose, role } => {
                 write!(f, "a {purpose} key may not sign role {role}")
             }

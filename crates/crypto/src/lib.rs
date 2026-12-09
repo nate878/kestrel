@@ -4,6 +4,7 @@ pub mod composite;
 pub mod context;
 mod error;
 pub mod id;
+pub mod kdf;
 pub mod slh;
 
 pub use error::Error;

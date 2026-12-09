@@ -12,14 +12,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bip39 = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
 curve25519-dalek-ng = { version = "=4.1.1", default-features = false, features = ["std", "u64_backend"] }
 ed25519-consensus = { version = "=2.1.0", default-features = false, features = ["std"] }
 # Signing only; ed25519-consensus is the only Ed25519 verifier (spec M1, Z1).
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast", "zeroize"] }
 # The OS generator for hedged ML-DSA signing (spec M1).
 getrandom = { version = "0.4.4", default-features = false, features = ["sys_rng"] }
+hkdf = "0.13.0"
+hmac = { version = "0.13.0", features = ["zeroize"] }
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "rand_core", "zeroize"] }
-sha2 = { version = "0.11.3", default-features = false }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 zeroize = "1.9.2"
 
