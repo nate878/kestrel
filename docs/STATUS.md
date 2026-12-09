@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner merges PR #7 (wallet-trust spec, branch `spec/wallet-trust`; no further Codex round) and PR #8 (design merge policy). After that, spikes S1–S5.
+**Next step:** spike S2 (cryptography): the crypto spec (`docs/spec/crypto.md`, branch `spike/s2-crypto`) awaits Codex review and the owner; the S2 code is stacked on it.
 
 ## Done
 
@@ -92,11 +92,13 @@
   - revocation commits sync the Metadata twice (the signer spec's K5 pattern).
   Also, replacing the checkpoint key suspends its anchors, and H3 reads "Nonce advanced; payment unconfirmed". Regression test T12. Review closed by the owner: no round 3.
 - 2026-12-08: merge policy (branch `policy/design-owner-merge`): `docs/design/` joins the owner-merge list in `CLAUDE.md` and the kestrel-dev skill.
+- 2026-12-09: owner merged PR #7 (wallet-trust spec) and PR #8 (design merge policy).
+- 2026-12-09: crypto spec drafted for spike S2 (branch `spike/s2-crypto`): `docs/spec/crypto.md` and decision 0021 (deterministic signing for every role, the ID preimage, the ZIP-215 difference). Codex spec-mode prompt in `prompts/reviews/crypto-spec-codex.md`.
 
 ## Up next, in order
 
-1. Owner merges PR #7 (wallet-trust spec) and PR #8 (design merge policy).
-2. Spikes S1–S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
+1. Spike S2: Codex review of the crypto spec, then the stacked code pull requests.
+2. Spikes S1, S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
 
@@ -107,7 +109,6 @@
 ## Reminders
 
 - In the first pull request that adds tests, remove `--no-tests=warn` from the nextest step in `.github/workflows/ci.yml`.
-- Crypto spec: deterministic ML-DSA for votes, canonical-encoding rejection for both halves and public keys (`ed25519-consensus` alone accepts some non-canonical encodings), the signer spec's context layout, and suite `0x0001` (signer spec, Notes for other specs).
 - Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 24-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.

@@ -2,7 +2,7 @@
 
 Owns the algorithm suite labels, the composite signature format, addresses, key derivation and the differential tests against other implementations.
 
-**Spec:** `docs/spec/crypto.md` (not written yet).
+**Spec:** `docs/spec/crypto.md`.
 
 ## Public interface
 
