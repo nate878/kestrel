@@ -162,10 +162,10 @@ M1. **Sign.** `Sign(sk, ctx, M)` follows RFC 10073 §3.2 exactly:
 - M' = Prefix ‖ Label ‖ u8(len(ctx)) ‖ ctx ‖ SHA-512(M);
 - ML-DSA-44 key pair = `KeyGen_internal(ξ)`; σ1 = ML-DSA-44 `Sign(sk, M', ctx = Label)`:
   - for `vote`, the deterministic variant, rnd = {0}^32 (FIPS 204 §3.4), because Commonware requires deterministic vote signatures (CW `consensus/src/simplex/config.rs:158-160`; decision 0003);
-  - for every other role, the FIPS 204 default hedged variant, rnd = 32 fresh bytes from the operating system's generator. If the generator fails, signing fails (decision 0021);
+  - for every other role, the FIPS 204 default hedged variant, rnd = 32 fresh bytes from the operating system's generator. If the generator fails, signing returns an error: no signature, no deterministic fallback and no panic (decision 0021);
 - σ2 = Ed25519 `Sign(seed, M')` (RFC 8032, deterministic), computed by `ed25519-dalek`. `ed25519-dalek` only signs; `ed25519-consensus` is the only Ed25519 verifier;
 - signature = σ1 ‖ σ2.
-- Proved by: unit test `composite::m_prime_matches_rfc_sample` (the RFC's M' construction sample, with its label); vector `vectors/rfc10073-mldsa44-ed25519.json` (our public key from the RFC's private key equals the RFC's public key); unit test `dalek_signatures_match_ed25519_consensus` (byte-identical Ed25519 signatures from both crates over random keys and messages).
+- Proved by: unit test `composite::m_prime_matches_rfc_sample` (the RFC's M' construction sample, with its label); vector `vectors/rfc10073-mldsa44-ed25519.json` (our public key from the RFC's private key equals the RFC's public key); unit test `dalek_signatures_match_ed25519_consensus` (byte-identical Ed25519 signatures from both crates over random keys and messages); unit test `os_randomness_failure_is_an_error` (a failing generator gives an error for `tx`, `payment-request` and `handshake`).
 
 M2. **Reproducibility.** A `vote` signature is a pure function of key, context and message. A hedged signature is not: two signatures of one message differ, and both verify. Published vectors for every role are made with a test-only deterministic entry point, so they stay reproducible; verification does not depend on how σ1 was made.
 - Proved by: vector `vectors/composite-deterministic.json` (each entry is re-signed through the deterministic entry point and compared with the stored bytes); unit tests `vote_signing_is_deterministic` and `hedged_signatures_differ`.
@@ -234,7 +234,7 @@ A1. **Encode.** A wallet account's address is computed from its composite spendi
 - Proved by: vector `vectors/addresses.json` (keys → fingerprint → address, for the `kdf.json` account phrase at indices 0 and 1).
 
 A2. **Decode.** A string is an address only if it is exactly 61 characters, all lowercase, with HRP `k`, a valid Bech32m checksum (a Bech32 checksum is rejected), type 0 and zero padding bits. Decoding then re-encoding must give back exactly the input. Any other string is rejected, naming the check that failed.
-- Proved by: vector `vectors/addresses.json` (rejections: upper and mixed case, another HRP, a Bech32 checksum, one wrong character, the contract and unknown types, a short and a long hash, and non-zero padding); unit test `address_roundtrip`.
+- Proved by: vector `vectors/addresses.json` (rejections: upper and mixed case, another HRP, a Bech32 checksum, one wrong character, the contract and unknown types, a short and a long hash, and non-zero padding); unit test `address_roundtrip`; fuzz target `crypto_address_decode` (arbitrary strings: no panic, and any accepted string re-encodes to itself).
 
 A3. **Strength.** A second key set for a chosen address costs about 2^128 quantum queries (Grover on 256 bits), and about 2^128/√T against T accounts at once: 2^113 at a billion accounts. The address does not name the network: a testnet address is also a well-formed mainnet address. Signatures stay chain-bound (C2), and mainnet's address format is decided at the mainnet crypto checkpoint (decision 0001).
 - Proved by: construction.
@@ -254,19 +254,18 @@ Z1. **Zeroization guarantee.** These are wiped when dropped, on every path, incl
 - swap, hibernation and core dumps are outside the crate (wallet and node specs).
 
 No stack scrubbing is done.
-- Proved by: integration test `tests/secret_cleanup.rs`. A test allocator zero-fills every allocation and checks every freed block for the test's secret bytes:
-  - `ed25519_key_material_wiped_on_drop`: the seed, the clamped scalar and the nonce prefix of a boxed composite key;
-  - `composite_key_wiped_on_drop` and `slh_key_wiped_on_drop`;
-  - `secret_cleanup_on_error`: failed phrase parses and derivations leave no phrase, seed or key bytes in freed memory;
+- Proved by:
+  - **What is tested.** Integration test `tests/secret_cleanup.rs` checks, per type, that each container above implements `ZeroizeOnDrop`. The checks are: `ml-dsa`'s signing and expanded keys, `ed25519-dalek`'s signing key and `Zeroizing<[u8; N]>` (`composite_key_types_wipe_on_drop`); `slh-dsa`'s signing key (`slh_key_type_wipes_on_drop`); and `Zeroizing<String>` and `bip39`'s mnemonic (`kdf_secret_types_wipe_on_drop`). Its positive control, `wipe_check_catches_unwiped_types`, must catch `ed25519-consensus`'s signing key (the round-1 leak) and a plain `[u8; 32]`. The test reads no memory and passes under Miri.
+  - **What rests on upstream and on Rust.** No test inspects memory after a drop. Z1 relies on the upstream `ZeroizeOnDrop` implementations wiping fully: `ed25519-dalek`'s per-signature expanded key and the `hmac` and `sha2` states are covered only by their crates' `zeroize` features, not by this test. Error and unwinding paths rely on Rust running every drop on every exit. An earlier heap-scanning test was removed: it read padding bytes that had never been written, which Miri reports as undefined behaviour (Codex round 2).
   - unit tests `debug_is_redacted`;
-  - the S2 `zeroize-audit` runs (2026-12-09, x86_64, rustc 1.100.1 and nightly for MIR and IR), first on the original S2 code and again on the round-1 stack (`spike/s2-address`, `40f74b8`). The rerun found no missing source wipes. Every volatile wipe is still present at O2: `ml-dsa`'s signing and expanded keys, the `Zeroizing` seed and output buffers, key derivation and SLH-DSA signing. The other findings are the compiler copies listed under Limits (register spills and stack frames in signing, derivation and `ml-dsa` sampling) or tool false positives: MIR locals credited to the wrong function, and non-volatile `memset`s on non-secret buffers. `ed25519-dalek` keeps its key wipes in its own compiled code, so the heap test above covers them.
+  - the S2 `zeroize-audit` runs (2026-12-09, x86_64, rustc 1.100.1 and nightly for MIR and IR), first on the original S2 code and again on the round-1 stack (`spike/s2-address`, `40f74b8`). The rerun found no missing source wipes. Every volatile wipe is still present at O2: `ml-dsa`'s signing and expanded keys, the `Zeroizing` seed and output buffers, key derivation and SLH-DSA signing. The other findings are the compiler copies listed under Limits (register spills and stack frames in signing, derivation and `ml-dsa` sampling) or tool false positives: MIR locals credited to the wrong function, and non-volatile `memset`s on non-secret buffers. `ed25519-dalek` keeps its key wipes in its own compiled code, so the audit does not see them; its `ZeroizeOnDrop` is checked by the type test above.
 
 Z2. Kestrel's own code never divides by secret values or indexes by them, and branches on a secret in only one place: phrase parsing (K1), which also looks up words in `bip39`'s wordlist with secret-dependent timing. That happens once, locally, at a restore, and is accepted. Secret-dependent arithmetic otherwise lives only in the pinned upstream crates.
 - Proved by: the S2 constant-time check (2026-12-09, x86_64, rustc 1.100.1), run first on the original S2 code and again on the round-1 stack (`spike/s2-address`, `40f74b8`). Kestrel's own functions contain no integer division at opt-level 3, `s` or `z`, and at opt-level 3 nothing compiled into the crate divides. At `s` and `z`, the divisions are in public-data arithmetic only: slice-chunk, SHAKE and SLH-DSA tree-index arithmetic on public lengths, ML-DSA `use_hint` (verification) and Bech32m address encoding. In the rerun, Kestrel's own branches depend only on public values (lengths, roles, key purposes, public keys, signatures and addresses), except in phrase parsing. `ed25519-dalek` signing is compiled in its own crate and is not covered by this check.
 
 ### Differential tests (spike S2)
 
-D1. **Composite.** Kestrel's `Verify` is compared with two reference composites built in the test from the RFC 10073 steps: libcrux ML-DSA-44 (ctx = Label) with libcrux Ed25519, and libcrux ML-DSA-44 with aws-lc-rs Ed25519. Inputs are honest signatures under random keys, contexts and messages, and their mutations (D4).
+D1. **Composite.** Kestrel's `Verify` is compared with two reference composites built in the test from the RFC 10073 steps: libcrux ML-DSA-44 (ctx = Label) with libcrux Ed25519, and libcrux ML-DSA-44 with aws-lc-rs Ed25519. Inputs are honest signatures under random keys, contexts and messages, half with hedged and half with deterministic ML-DSA, and their mutations (D4). Hedged bases draw rnd from the test's seeded stream, so every input is reproducible.
 
 D2. **ML-DSA-44 alone.** Kestrel's ML-DSA decode-and-verify path is compared with libcrux and aws-lc-rs with an empty context. aws-lc-rs takes no context string, so this is the only place it checks ML-DSA.
 
@@ -325,14 +324,14 @@ WSL2 runs the Linux build.
 | --- | --- |
 | C1–C3 | `context::layout_matches_spec`, `context_separation`, `vectors/context-separation.json`, `reserved_suite_and_role_rejected`, `key_purpose_enforced` |
 | C4 | `vote_kind_separation` |
-| M1–M3 | `composite::m_prime_matches_rfc_sample`, `vectors/rfc10073-mldsa44-ed25519.json`, `vectors/composite-deterministic.json`, `dalek_signatures_match_ed25519_consensus`, `vote_signing_is_deterministic`, `hedged_signatures_differ`, D1 |
+| M1–M3 | `composite::m_prime_matches_rfc_sample`, `vectors/rfc10073-mldsa44-ed25519.json`, `vectors/composite-deterministic.json`, `dalek_signatures_match_ed25519_consensus`, `os_randomness_failure_is_an_error`, `vote_signing_is_deterministic`, `hedged_signatures_differ`, D1 |
 | N1–N4 | `vectors/noncanonical-reject.json`, `mldsa_pk_reencodes`, `vectors/acvp-mldsa44-sigver.json` |
 | N5 | `reference_acceptance_matrix` (`vectors/ed25519-torsion.json`), `noncanonical_rejected_by_references` |
 | I1 | `id::ignores_signature`, `binds_role_and_chain`, `vote_kind_separation`, `vectors/ids.json` |
 | H1, H2 | `vectors/acvp-slhdsa-sha2-128s.json`, `slh_mutations_rejected`, `slh_signing_is_deterministic`, `vectors/context-separation.json` |
 | K1–K3 | `phrase_rejects_*`, `vectors/bip39-trezor.json`, `seed_matches_bip39_crate`, `info_layout`, `kdf_domain_separation`, `inactive_network_rejected`, `spending_key_is_hkdf_output`, `vectors/kdf.json` |
-| A1–A3 | `vectors/addresses.json`, `address_roundtrip` |
-| Z1, Z2 | `tests/secret_cleanup.rs`, `debug_is_redacted`; `zeroize-audit` and `constant-time-analysis` runs |
+| A1–A3 | `vectors/addresses.json`, `address_roundtrip`, fuzz target `crypto_address_decode` |
+| Z1, Z2 | `tests/secret_cleanup.rs` (type checks and positive control), `debug_is_redacted`; `zeroize-audit` and `constant-time-analysis` runs |
 | D1–D6 | `src/differential_tests.rs`, `differential_positive_controls`, `iters_rejects_malformed_values`, fuzz target `crypto_composite_verify` |
 | V1, V2 | the vector tests; CI on Linux and Windows; nightly `crypto-release` |
 
