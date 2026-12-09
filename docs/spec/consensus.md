@@ -1,35 +1,335 @@
-# Consensus
+# Spec: consensus
 
-Commonware is pinned at release v2026.11.0, commit `2a4fd93` (published crates `commonware-*` 2026.11.0). No Kestrel patch is applied yet.
+Status: draft (spike S1, part 1)
+Owner approval: pending
 
-## Patches
+## Purpose
 
-None applied yet. Patches 1–3 (stake weighting, post-quantum votes, local certificates) are specified in S1. Commonware's journal recovery is used as pinned, and its single-section damage gap is open finding F1, which must close before M5 (decision 0004).
+Kestrel finalizes blocks with Commonware Simplex. A block is final once validators holding more than two-thirds of the epoch's frozen stake sign it, and no two different blocks are ever finalized at one height while less than one-third of that stake is Byzantine. This spec fixes the four Kestrel patches that make Simplex weigh stake, sign with post-quantum votes, build certificates locally, and stop on a corrupted own-vote journal. It says exactly what changes upstream and what stays as shipped, and why the parts left as shipped are still correct.
 
-### Patch 4: stop on conflicting own votes at replay
+## Scope
+
+**Covers:**
+- the Commonware pin and how the patched crate is carried (F1–F3);
+- the committee rules consensus needs, and the quorum (Patch 1, W1–W6);
+- the post-quantum vote and certificate scheme, including the weighted verification wallets rely on (Patch 2, V1–V11);
+- local certificate assembly and the stalled-view fetch (Patch 3, L1–L5);
+- stopping on conflicting own votes at replay (Patch 4, R1–R3);
+- how a block travels from proposal to finalization under weights (B1–B4);
+- the Quint model (M1–M4) and the deterministic simulation suite for S1 part 1 (T1–T16);
+- requirements carried from the signer spec, and upstream issue drafts.
+
+**Does not cover (owned elsewhere):**
+- how the committee is chosen, effective weights, the cap's rounding and ties, and slashing (staking spec, M3);
+- the committee record and finalization bytes as served to wallets (wallet-trust spec);
+- the composite signature, its context and canonical decoding (crypto spec);
+- the vote journal, signer record, key retirement and the D4 conflict table (signer spec);
+- block contents, execution and state (protocol and execution specs);
+- the validator transport handshake (S3);
+- batch spreading (milestone M6, its own spec);
+- S1 part 2, the runs on real home PCs (listed at the end, not started).
+
+## Definitions
+
+- **CW**: Commonware at release v2026.11.0, commit `2a4fd93`. `CW path:line` cites that tree.
+- **Committee**: an epoch's members, in strictly ascending order of public-key bytes (the order of CW's `ordered::Set`), each with an integer weight. n is the member count.
+- **W**: the sum of the committee's weights.
+- **Q**: the quorum weight, ⌊2W/3⌋ + 1.
+- **f**: the seat fault bound, ⌊(n − 1)/3⌋.
+- **Seat**: one committee member, counted as one regardless of weight.
+- **Byzantine weight B**: the total weight of members that deviate from the protocol. The safety and liveness assumption is 3B < W.
+- **Top-f weight**: the sum of the f largest weights.
+- **Subject**: CW's `Subject` for a vote: the encoded `Proposal` for notarize and finalize, the encoded `Round` for nullify (CW `consensus/src/simplex/scheme/mod.rs:98-116`).
+- **Local certificate**: a certificate a node assembles from votes it verified itself.
+
+## State and formats
+
+### Commonware pin and fork
+
+| Crate | Version | Carried as |
+| --- | --- | --- |
+| `commonware-consensus` | 2026.11.0 | patched copy in `vendor/commonware-consensus/`, used through `[patch.crates-io]` |
+| every other `commonware-*` crate | 2026.11.0 | crates.io, unmodified |
+
+`vendor/commonware-consensus/` is the published crate's source plus the patches in `vendor/commonware-consensus.patches/`, one file per patch, applied in numeric order:
+
+| File | Patch | Upstream files touched |
+| --- | --- | --- |
+| `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/` |
+| `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
+
+Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
+
+### Simplex namespace
+
+The Simplex namespace is the 15 ASCII bytes `KESTREL_SIMPLEX`. CW derives the three kind namespaces by appending `_NOTARIZE`, `_NULLIFY` or `_FINALIZE` (CW `simplex/scheme/mod.rs:142-175`). Chain separation does not rely on the namespace: the composite context binds the chain ID, protocol version and role `vote` into both halves (crypto spec C1, C4).
+
+### Committee
+
+Consensus takes the committee as the wallet-trust spec's committee record (members `suite ‖ public key [1,344] ‖ weight u64`, ascending keys). Consensus accepts a committee only under W1, which is stricter than the record's own checks (count 1–128, weights ≥ 1).
+
+### Keys and signatures
+
+| Type | Bytes | Encoding |
+| --- | --- | --- |
+| `ValidatorKey` (participant identity and vote key) | 1,344 | the composite public key (crypto spec) |
+| `VoteSignature` | 2,484 | the composite signature (crypto spec) |
+
+`ValidatorKey` orders by its bytes, so CW's `Set<ValidatorKey>` puts members in the committee record's order and a signer index is a position in that record.
+
+### Vote message
+
+A vote signs M = varint(len(kind_namespace)) ‖ kind_namespace ‖ subject under ctx(`vote`, chain_id) (crypto spec C4). On the wire a vote is CW's encoding: the subject, then the attestation `signer` (CW `Participant`, varint) ‖ `VoteSignature` (CW `simplex/types.rs`, `cryptography/src/certificate.rs:136-150`). A notarize or finalize vote is about 2.6 KB.
+
+### Certificate
+
+```
+certificate = bit_count  u64 BE         (= n)
+            ‖ bitmap     ⌈n/8⌉ bytes    bit i = byte ⌊i/8⌋, value 1 << (i mod 8); trailing bits zero
+            ‖ k          varint (u32)   = number of set bits
+            ‖ signatures k × 2,484      in ascending signer index
+```
+
+This is CW's `Signers` bitmap followed by a length-prefixed vector, the layout of CW's Ed25519 certificate with composite signatures (CW `cryptography/src/certificate.rs:812-842`, `utils/src/bitmap/mod.rs:928-966`, `cryptography/src/ed25519/certificate/mod.rs:356-395`). Decoding is bounded by the committee size: `bit_count` ≤ n and k ≤ n, checked before any allocation, and the decoder rejects non-zero trailing bits and k different from the number of set bits.
+
+| | n = 7 | n = 13 | n = 20 |
+| --- | --- | --- | --- |
+| Quorum certificate (2f + 1 signers) | 12,430 B (5) | 22,367 B (9) | 34,788 B (14) |
+| Largest (n signers) | 17,398 B | 32,303 B | 49,692 B |
+
+`max_certificate_size(n)` = 8 + ⌈n/8⌉ + 5 + 2,484 × n.
+
+## Rules
+
+### Fork (F)
+
+F1. **Exact source.** The vendored tree equals the published `commonware-consensus` 2026.11.0 crate with the listed patch files applied in order, byte for byte. No other upstream file differs.
+- Proved by: CI check `vendor-check` (download the published crate, verify its crates.io checksum, apply the patches, compare trees).
+
+F2. **Upstream behaviour kept.** With Kestrel's patches applied, CW's own `commonware-consensus` test suite passes, except tests that assert a routine certificate broadcast, which Patch 3 removes. Each excepted test is listed in the patch file's header with the reason.
+- Proved by: CI job `vendor-upstream-tests`.
+
+F3. **Patch list.** Every diff against CW is listed in this spec with its reason and tests. A new diff needs a spec update and owner approval first.
+
+### Patch 1: stake weighting (W)
+
+W1. **Committee shape.** Consensus accepts an epoch's committee only if all of these hold:
+- n = 3f + 1, with 4 ≤ n ≤ 127 (so n is 4, 7, 10, 13, …, 127);
+- keys are distinct and strictly ascending, every weight is at least 1, and W fits in a u64;
+- the **voting-power cap** holds: 3 × (top-f weight) < W.
+
+Building the scheme for a committee that fails W1 returns an error naming the failed check. A node that reads such a committee from finalized state stops: finalized state that breaks a consensus rule is corruption.
+- Proved by: unit tests `committee_rejects_n_not_3f1`, `committee_rejects_cap_violation` (3 × top-f = W and = W + 1), `committee_rejects_zero_weight`, `committee_rejects_duplicate_key`, `committee_rejects_weight_overflow`; vectors `vectors/committee-*.json`.
+
+W2. **Quorum.** Q = ⌊2W/3⌋ + 1, computed in u128. A set of distinct members reaches quorum when its summed weight is at least Q. Q > 2W/3, and W − Q < W/3.
+- Proved by: unit test `quorum_formula` (W = 1 … 10,000 against exact rational arithmetic, and W = u64::MAX); vectors `vectors/quorum.json`.
+
+W3. **Weight and seats agree under W1.** For every committee that passes W1 and every set S of members:
+- S reaches quorum if and only if |S| ≥ 2f + 1;
+- if S weighs less than W/3, then |S| ≤ f;
+- for every Byzantine set B with 3B < W and every quorum S, S holds at least f + 1 honest seats.
+
+The proof is in the security argument. Consequence: under W1, every count-based threshold CW ships (2f + 1 = n − f seats for a quorum, f + 1 for reconstruction) makes the same decision as the weight rule, so Patch 1 needs no change to CW's voter or batcher (W5).
+- Proved by: Quint lemmas `QuorumIffSeats`, `LightSetsAreSmall`, `HonestShards` (M1); unit test `seats_agree_with_weight` (exhaustive over every committee with n ∈ {4, 7} and weights 1–6, and 100,000 random committees with n ∈ {10, 13, 31, 127} that pass W1).
+
+W4. **Acceptance is weighed.** Every check that accepts a certificate, on validators and in wallets, sums signer weights against Q (V5). No acceptance check counts seats. This holds for every committee record a verifier is handed, including records that break W1, which a wallet's E3 check would still accept.
+- Proved by: V5's tests and vectors.
+
+W5. **Count-based sites left as shipped.** These CW sites count seats. Under W1 each makes the same decision as weights (W3), so each stays unchanged:
+
+| Site | What it counts | Why it is correct under W1 |
+| --- | --- | --- |
+| Batcher quorum for readiness and assembly (CW `actors/batcher/round.rs:93`; `verifier.rs:113-125`, `159`, `181`, `216-220`) | 2f + 1 distinct signers, pending and verified separately | 2f + 1 seats ⇔ weight ≥ Q, so a count quorum always assembles under V6 and the `expect` at `verifier.rs:219` never fires |
+| Skip gate (CW `actors/batcher/actor.rs:135-140`, `214-235`) | 2f + 1 recently active seats including itself | the same equivalence |
+| Coding threshold (CW `marshal/coding/types.rs:596-611`) | `minimum_shards` = f + 1 | every quorum holds f + 1 honest notarizers (B2) |
+| Leader rotation (CW `simplex/elector.rs:312-320`, `410`) | round-robin over seats | rotation may count seats |
+| Skip budget (CW `simplex/engine.rs:59-61`) | n terms | a resource limit |
+| Encoding bounds (CW `marshal/limits.rs`, `Signers` decoding) | n | resource limits |
+
+CW Simplex has no f + 1 honest-witness threshold: apart from the coding threshold above, the only fault-model calls on Simplex and marshal paths are the two batcher sites above and the stock schemes, which Kestrel does not use (CW `cryptography/src/ed25519/certificate/mod.rs:201`, `222`). Any later threshold that must contain an honest member uses weight W − Q + 1 (> B by W2).
+- Proved by: T2 (skewed weights at n = 7 and 13), T3 (f and f + 1 seats cut off), twins T1; review of the list above against `grep -rn 'quorum\|max_faults\|participants().len()'` at CW.
+
+W6. **Weights are frozen per epoch.** A scheme is built once per epoch from that epoch's committee and never changes. A vote or certificate for epoch e is checked only against epoch e's committee (CW `Provider::scoped`).
+- Proved by: T7 (epoch boundary with changed weights).
+
+### Patch 2: post-quantum votes (V)
+
+V1. **Scheme.** `kestrel_consensus::scheme::Scheme` implements CW's `certificate::Verifier` and `certificate::Scheme` (CW `cryptography/src/certificate.rs:246-494`) with `Subject` = CW's Simplex subject, `Faults` = `N3f1` (required by CW's Simplex bound, `simplex/scheme/mod.rs:118-140`, and used by no Kestrel acceptance path), `PublicKey` = `ValidatorKey`, `Signature` = `VoteSignature` and `Certificate` as in State and formats. It is attributable (`is_attributable` = true) and not batchable (`is_batchable` = false).
+- Proved by: `kestrel-consensus` scheme tests mirroring CW's per-scheme cases in `simplex/types.rs` (round trips, wrong namespace, wrong scheme, insufficient signers, conflicting-vote detection), and the simulation suite, which runs the voter and batcher with this scheme.
+
+V2. **Signing.** `sign(subject)` returns `None` when this node is not a member. Otherwise it signs C4's M with the node's `CompositeSigningKey` of purpose `ValidatorConsensus`, role `vote`, the chain ID, deterministically (crypto spec, decision 0003), and returns the attestation with this node's index. Signing the same subject twice gives identical bytes, as CW requires (CW `simplex/config.rs:158-160`).
+- Proved by: unit tests `sign_is_deterministic`, `sign_returns_none_for_non_member`; vectors `vectors/vote-*.json` (one per kind: subject, M, signature).
+
+V3. **Kinds stay apart.** A signature made for one kind never verifies as another kind, another chain, another epoch or another view.
+- Proved by: unit test `vote_kind_and_round_separation`; crypto vector `context-separation.json`.
+
+V4. **Attestation verification.** An attestation is valid only if its signer index is below n and its signature verifies, with both halves, under that member's key, C4's M for the subject and ctx(`vote`, chain_id), using the crypto spec's canonical decoding. Anything else is invalid, and CW's batcher blocks the sender as shipped.
+- Proved by: unit tests `attestation_rejects_index_out_of_range`, `attestation_rejects_noncanonical_signature` (the crypto spec's non-canonical vectors as vote signatures), `attestation_rejects_other_member_key`.
+
+V5. **Certificate verification (the weighted check).** `verify_certificate` accepts a certificate for a subject only if, in this order, cheapest first:
+1. `bit_count` = n;
+2. k equals the number of set bits, and k ≥ 1;
+3. the summed weight of the set bits is at least Q;
+4. every signature verifies under V4 for its signer.
+
+Steps 1–3 run before any signature is checked. `verify_certificates` checks each certificate on its own and returns the same verdict as calling `verify_certificate` on each. The scheme never infers acceptance from the signer count.
+- Proved by: unit tests `certificate_accepts_exact_quorum_weight`, `certificate_rejects_weight_q_minus_1`, `certificate_rejects_count_quorum_below_weight` (a committee that breaks W1's cap, with 2f + 1 light signers below Q), `certificate_accepts_weight_quorum_below_count` (2f heavy signers above Q, also breaking the cap), `certificate_rejects_bitmap_length_mismatch`, `certificate_rejects_count_mismatch`, `certificate_rejects_trailing_bits`, `certificate_rejects_one_bad_signature`, `certificate_rejects_other_subject`; vectors `vectors/finalization-reject-weight-*.json` and `finalization-accept-*.json`, which the wallet-trust spec's E2 uses.
+
+V6. **Assembly.** `assemble` builds a certificate from attestations without verifying them (CW's contract, `certificate.rs:473-487`): it rejects an unknown signer or a duplicate signer, sorts by signer index, and returns `InsufficientAttestations` unless the signers' weight is at least Q. `optimistic_assemble` is CW's `verify_then_assemble` (`certificate.rs:501-543`), as for CW's non-batchable Ed25519 scheme. A set of attestations that each pass V4 and reach Q always assembles into a certificate that passes V5.
+- Proved by: unit tests `assemble_requires_weight`, `assemble_rejects_duplicate_and_unknown`, `assembled_quorum_verifies` (property test over random W1 committees and signer sets).
+
+V7. **Bounded decoding.** The certificate codec config is n: decoding rejects `bit_count` > n or k > n before allocating, and `max_certificate_size(n)` is the formula above. A vote decodes only as one 2,484-byte signature.
+- Proved by: unit test `certificate_decode_bounds`; fuzz target `consensus_certificate_decode`.
+
+V8. **Identity key.** `ValidatorKey` is the participant identity CW's p2p and Simplex use (CW `simplex/config.rs:150-157`). Its CW `Verifier::verify(namespace, msg, sig)` returns false for every input until the S3 handshake spec defines the handshake transcript; no S1 path calls it (the simulated network does not authenticate, and votes are checked by V4).
+- Proved by: unit test `identity_verify_fails_closed`.
+
+V9. **No seed and no VRF.** Leader election is CW's `RoundRobin`. The scheme carries no randomness beacon.
+
+V10. **Equivocation is judged by message.** Conflicting votes are defined only by the signer spec's D4 table (adopted below). CW's batcher raises evidence by comparing proposals and only blocks the sender when one subject arrives with different bytes (CW `actors/batcher/round.rs:262-270`, `302-306`, `336-344`); under V2 an honest node never sends one subject twice with different bytes.
+- Proved by: signer spec T15; unit test `same_subject_other_bytes_is_not_evidence`.
+
+V11. **Vote IDs.** A vote's ID is crypto spec I1's `message_id(ctx(vote, chain_id), M)`; it never includes signature bytes.
+- Proved by: crypto spec test `vote_kind_separation`.
+
+### Patch 3: local certificates (L)
+
+L1. **No routine certificate broadcast.** The voter's broadcast phase no longer sends the notarization, nullification or finalization it built (CW `actors/voter/actor.rs:1013-1039`). It still journals them, reports them to the application and gives them to the resolver, exactly as shipped. Each node assembles its own certificates from votes it verified (Patch 2).
+- Proved by: unit test `no_routine_certificate_broadcast` (certificate-channel traffic in a healthy run is zero); T10 bandwidth comparison against unpatched CW.
+
+L2. **Nullify retry keeps its entry certificate.** On a nullify retry the voter still sends the best certificate for entering its current view (CW `actor.rs:999-1007`, `594-615`; `state.rs:576`), unchanged.
+- Proved by: CW test suite (F2); T4.
+
+L3. **Stalled-view fetch.** On every nullify retry for its current view v (the `retry` case of CW `actor.rs:599-615`), the voter also asks the resolver for view v. The resolver sends one request keyed by v, deduplicated and bounded like its other requests (CW `actors/resolver/mod.rs:1-80`). Peers answer with CW's `produce(v)` as shipped (CW `actors/resolver/state.rs:325-348`): a finalization at or above v, else the certified notarization of v, else a nullification covering v, else their floor if v is at or below it. Any valid answer either settles v or raises the floor, and the voter enters a later view. The request retires on the same events as CW's other requests.
+- **Why:** CW's resolver requests only views below the current one (`state.rs:376-395`), and CW relied on certificate broadcasts to pull a node out of its current view. Without them, a node can be stuck in view v while others have moved on: a Byzantine member sent its vote for v to only some nodes, or the node was offline, or it joined late. L3 replaces the push with a pull that costs nothing while the chain is healthy. This is the design's "validators exchange their certified tips whenever they join or reconnect", done by pulling (decision 0022).
+- Proved by: unit tests `stalled_view_requests_current_view`, `stalled_fetch_retires_on_floor_raise`; T4 (split by selective Byzantine delivery), T3 (reconnect), T5 (late join).
+
+L4. **Missing certificates are fetched.** Every certificate a node needs and lacks (a proposal's parent, a nullification gap, its current view under L3) is fetched through CW's resolver; no other path exists.
+- Proved by: T4, T3, T5.
+
+L5. **Boundary evidence.** Each epoch's last finalization is kept (wallet-trust spec RT3). Patch 3 does not change what is stored, only what is broadcast.
+- Proved by: T7.
+
+### Patch 4: stop on conflicting own votes at replay (R)
 
 - **Where:** `Round::replay` in `consensus/src/simplex/actors/voter/round.rs:806-845`.
 - **Why:** the voter never journals two own notarizes, or two own finalizes, with different proposals for one view. Such a pair is corruption, and the hard rule says corruption stops the node. As pinned, replay ignores a second notarize proposal with a warning (`slot.rs:105-118`) and does not compare finalizes (`round.rs:833-845`). Decision 0010.
-- **Change:**
-  - the round keeps the proposal of the first replayed own notarize and of the first replayed own finalize;
-  - a later replayed own notarize or finalize for that round with a different proposal panics, which stops the node (`catch_panics` false);
-  - the same proposal replayed twice is allowed;
-  - certificates are not compared with own votes, so a replayed certificate for another proposal is not a conflict.
-- **Scope:** the rounds replay restores. Artifacts at or below the replay floor are skipped before `replay` (`actor.rs:1129-1131`). Those views are finalized and never signed again.
-- **Tests:**
-  - `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics`, each pair in both orders;
-  - `replay_same_own_vote_twice_ok`;
-  - `replay_own_notarize_with_other_certificate_ok`.
+
+R1. The round keeps the proposal of the first replayed own notarize and of the first replayed own finalize. A later replayed own notarize or finalize for that round with a different proposal panics, which stops the node (`catch_panics` false). The same proposal replayed twice is allowed.
+
+R2. Certificates are not compared with own votes, so a replayed certificate for another proposal is not a conflict.
+
+R3. **Scope:** the rounds replay restores. Artifacts at or below the replay floor are skipped before `replay` (`actor.rs:1129-1131`). Those views are finalized and never signed again.
+
+- Proved by: `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics`, each pair in both orders; `replay_same_own_vote_twice_ok`; `replay_own_notarize_with_other_certificate_ok`; T13.
 - **Upstream:** issue draft 3 below. Kestrel drops the patch when upstream merges an equivalent check.
 
-## Requirements carried from the signer spec
+### Block path under weights (B)
 
-- **Deterministic votes.** Patch 2's vote scheme signs deterministically (FIPS 204 deterministic ML-DSA; Ed25519). A retry, which Commonware re-signs (`consensus/src/simplex/actors/voter/state.rs:545-566`), must produce identical bytes, as Commonware requires (`consensus/src/simplex/config.rs:158-160`). Decision 0003.
-- **Conflict table.** Equivocation is defined only by the signer spec's D4 table, which this spec adopts verbatim. The table is keyed by vote kind byte (`0` notarize, `1` nullify, `2` finalize; `consensus/src/simplex/types.rs:227-242`). It compares votes within one view slot (chain, epoch, view) by (kind, canonically decoded subject), requires canonical Ed25519 point decoding (decompress and re-compress) and canonical ML-DSA decoding, and never treats two encodings of one subject as evidence. Commonware's batcher already raises evidence by comparing proposals (`consensus/src/simplex/actors/batcher/round.rs:262-270`, `336-344`). For same-subject votes with different bytes it only blocks the sender (`round.rs:268-270`, `302-306`, `342-344`). The verifier rejects non-canonical encodings of both halves and of public keys; `ed25519-consensus` (ZIP-215) alone accepts some. Decision 0003.
-- **Stop on conflicting own votes at replay.** Patch 4 above; the signer spec's J4 relies on it.
-- **No proposer signature.** A leader commits only through its notarize vote. Commonware may send a different payload for the same round after a crash (`consensus/src/simplex/mod.rs:886-891`). Decision 0002.
+B1. **Notarize.** A member votes notarize only after CW's coded checks: the commitment's context matches, and its own assigned shard is valid, after which it relays that shard to all (CW `marshal/coding/marshaled.rs:18-30`). Kestrel keeps this as shipped.
+
+B2. **Reconstruction.** Every notarization's signers include at least f + 1 honest members (W3), each of which validated and relayed a distinct shard, and `minimum_shards` = f + 1 (CW `marshal/coding/types.rs:596-611`). So every notarized block can be rebuilt from honest shards while those members stay online. A notarization whose block cannot be rebuilt (all those holders crash before relaying, or a leader encoded an invalid block) leaves certification pending; the view times out and is nullified, as CW documents (`marshaled.rs:67-79`). That costs liveness for one view, never safety.
+
+B3. **Finalize.** A member votes finalize only after certification succeeds, and Kestrel's certification returns success only when the complete block has been reconstructed, executed, validated and written durably (root `CLAUDE.md`; the application side is the node spec's). So a finalization's signers include more than W/3 of honest weight (Q − B > W/3) holding the whole block on disk.
+- Proved by: T6 (kill -9 mid-block; after restart every finalized block is readable from more than one-third of honest weight); the sim application asserts that certify is called only after its block is stored.
+
+B4. **Retention and repair.** Missing blocks and certificates are fetched through CW's marshal resolver as shipped. Pruning keeps what the wallet-trust spec's RT3 lists.
+- Proved by: T7.
+
+### Quint model (M)
+
+The model is `crates/consensus/quint/weighted_simplex.qnt`; how to run it is in `crates/consensus/quint/README.md`.
+
+M1. **Committee lemmas.** For every instance, over every subset of members: two quorums share more than W/3 (`QuorumIntersection`); honest weight reaches Q when 3B < W (`HonestQuorum`); and, when W1 holds, W3's three statements (`QuorumIffSeats`, `LightSetsAreSmall`, `HonestShards`).
+
+M2. **Protocol.** Members vote notarize, nullify and finalize as Simplex does (one notarize per view, only for a valid proposal: a notarized parent and nullifications for every skipped view; no nullify after finalize; finalize only a locally notarized proposal of a view not nullified). Certificates exist only as sets of votes a node holds whose signers weigh at least Q: no certificate is ever broadcast (Patch 3). Byzantine members sign anything; Byzantine leaders propose anything; the network delivers any vote to any subset of honest nodes, in any order, or never.
+
+M3. **Safety.** Over everything ever signed: at most one notarized proposal per view (`UniqueNotarization`); no view both finalized and nullified (`NoFinalizeAndNullify`); every finalized proposal is notarized (`FinalizedIsNotarized`); every later notarized proposal descends through the finalized view (`NoSkipOfFinalized`). Together these give agreement on the finalized chain.
+
+M4. **Checks and controls.** Instances: n = 4 equal weights; n = 4 and n = 7 skewed under the cap with the heaviest members Byzantine; n = 5 with the cap broken (safety must hold, M1's cap lemmas do not apply); and a negative control with half the weight Byzantine, where the simulator must find a violation. Witness counts show the runs reach finalizations, finalizations over nullified views, honest votes split between two proposals and Byzantine equivocation. Results are recorded in the README.
+
+### Requirements carried from the signer spec
+
+- **Deterministic votes.** Patch 2 signs deterministically (FIPS 204 deterministic ML-DSA; Ed25519). A retry, which CW re-signs (`consensus/src/simplex/actors/voter/state.rs:545-566`), produces identical bytes, as CW requires (`config.rs:158-160`). Decision 0003. (V2)
+- **Conflict table.** Equivocation is defined only by the signer spec's D4 table, which this spec adopts verbatim. The table is keyed by vote kind byte (`0` notarize, `1` nullify, `2` finalize; `consensus/src/simplex/types.rs:227-242`). It compares votes within one view slot (chain, epoch, view) by (kind, canonically decoded subject), requires canonical Ed25519 point decoding and canonical ML-DSA decoding, and never treats two encodings of one subject as evidence. (V4, V10)
+- **Stop on conflicting own votes at replay.** Patch 4; the signer spec's J4 relies on it.
+- **No proposer signature.** A leader commits only through its notarize vote. CW may send a different payload for the same round after a crash (`consensus/src/simplex/mod.rs:886-891`). Decision 0002.
 - **One partition per chain and epoch.** The voter partition is `voter-<chain_id, 64 hex>-<epoch>` (`config.rs:208-212`). The runtime keeps `catch_panics` false, so a voter panic propagates and stops the node (`runtime/src/tokio/runtime.rs:183`, `runtime/src/utils/handle.rs:559-620`).
-- **Platforms.** Validators run on Linux, or on Windows under WSL2. Commonware's tokio storage does not build on Windows (decision 0008).
+- **Platforms.** Validators run on Linux, or on Windows under WSL2. CW's tokio storage does not build on Windows (decision 0008).
+
+## Failure handling
+
+| Event | Behaviour |
+| --- | --- |
+| Committee breaks W1 at scheme construction | Error naming the check; a committee from finalized state that breaks W1 stops the node |
+| Vote with a bad signature, an unknown signer or non-canonical bytes | Invalid (V4); CW's batcher blocks the sender |
+| Certificate below Q, malformed, or oversized | Rejected before any signature check (V5, V7); the sender is blocked as CW does for invalid certificates |
+| A count quorum of verified votes fails to assemble | Cannot happen under W1 (W3, V6); if it did, CW's `expect` at `verifier.rs:219` panics and the node stops, which is the corruption rule |
+| Two different own notarizes or finalizes for one view in the journal | Panic at replay; the node stops (Patch 4) |
+| Node stuck in a view while peers moved on | L3 fetch on each nullify retry |
+| Notarized block cannot be rebuilt | Certification stays pending, the view is nullified, the chain moves on (B2) |
+| Crash mid-block | CW's journal replay; votes are durable before release (signer spec) |
+| More than one-third of weight offline | The chain pauses without forking and resumes when enough return (T3) |
+| Flood on a leader's link | Votes are sent with priority (CW `actor.rs:388`); a flooded leader costs at most its own views (T9) |
+
+## Security argument
+
+**Assumptions.** 3B < W for each epoch's committee; the crypto spec's composite is unforgeable when both halves verify; each validator's journal keeps what it reports as synced (signer spec); eventual synchrony for liveness only.
+
+**Quorum intersection (W2, M1).** Two quorums S₁, S₂ satisfy w(S₁ ∩ S₂) ≥ 2Q − W > 4W/3 − W = W/3 > B, so they share an honest member. Honest weight is W − B > 2W/3, so W − B ≥ Q, and honest members alone can form every certificate. These hold for every committee, with or without the cap, and only weight-based acceptance (W4, V5) is used for them.
+
+**Seats agree with weight under W1 (W3).** Let n = 3f + 1 and 3 × top-f < W.
+- Any 2f seats split into two groups of at most f seats, each weighing at most top-f < W/3, so 2f seats weigh less than 2W/3 < Q. Hence a quorum has at least 2f + 1 seats.
+- Any 2f + 1 seats are the complement of f seats, which weigh less than W/3, so they weigh more than 2W/3 and reach Q. Hence 2f + 1 seats always form a quorum.
+- Any f + 1 seats are the complement of 2f seats, which weigh less than 2W/3, so they weigh more than W/3. Hence a set under W/3 has at most f seats, and a Byzantine set has at most f seats.
+- A quorum has at least 2f + 1 seats and at most f are Byzantine, so it holds at least f + 1 honest seats.
+
+So every seat-counted threshold CW ships decides exactly as the weight rule would, and CW's batcher, skip gate and coding threshold stay correct without a patch. The cap is the staking design's own rule ("the top f validators together must hold less than one-third", n ≥ 3f + 1); W1 adds that n = 3f + 1 exactly, which the design's launch sizes (4, 7, 10, 13) already meet. Without n = 3f + 1, a quorum could hold fewer than f + 1 honest seats (for example n = 8 with three light Byzantine seats), and B2's reconstruction bound would fail.
+
+**Safety (M3).** Simplex's safety argument applies with weights in place of counts: an honest member notarizes one proposal per view and never finalizes a view it nullified; by intersection, two notarizations of one view, or a finalization and a nullification of one view, would need an honest member to vote twice. A proposal that skips a view needs a nullification of that view, which cannot coexist with its finalization. Local assembly (Patch 3) changes only who holds a certificate, never which certificates can exist, because every certificate is checked by V5. The Quint model checks this with arbitrary delivery and Byzantine signers.
+
+**Liveness with local certificates (L3).** After synchrony, every honest vote reaches every honest node within Δ. If some honest node holds a certificate that lets it leave view v, a node stuck in v fetches it on its next nullify retry, so it leaves v within the leader timeout, one retry interval and one round trip. If no honest node holds one, all honest nodes are in v or below and fetch each other's floors the same way; once all are in v, their own votes form a notarization or a nullification locally (honest weight ≥ Q). This is CW's view-synchronization argument with certificate delivery bounded by the retry interval instead of Δ.
+
+**Finalized blocks are stored (B3).** A finalization's honest signers weigh more than Q − B > W/3, and each stored the whole block before signing.
+
+**Replay (Patch 4).** A journal with two different own votes of one kind for one view is corrupt; stopping keeps the node from acting on either.
+
+## Test plan
+
+Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation scenarios live in `sim/` and run on CW's deterministic runtime and simulated network (`commonware-p2p` `simulated`, CW `p2p/src/simulated/ingress.rs:173-305`), each reproducible from its seed. CW's twins harness comes from the `mocks` feature (CW `simplex/mocks/twins.rs`).
+
+**Checked in every scenario:** no two different blocks finalized at one height; no honest node releases two votes that conflict under D4; no honest node stops except where the scenario expects it; every certificate any node accepts passes V5 against the epoch's committee.
+
+**Link profile "home":** 7 or 13 validators split across North America and Europe; one-way latency 20–40 ms within a region and 45–60 ms across the Atlantic, jitter (standard deviation) 10 ms, 50 Mbps up and 300 Mbps down per validator. Fault scenarios add to it.
+
+| Test | Scenario | Pass | Rules |
+| --- | --- | --- | --- |
+| T1 Twins | CW's twins campaigns against the Kestrel scheme, n = 4 (f = 1) and n = 7 (f = 2), equal and skewed weights under the cap | No safety violation in any scenario; liveness resumes after the scripted prefix | W3, W5, V5, M3 |
+| T2 Skewed stakes | n = 7 weights [4, 4, 4, 4, 3, 3, 3] and n = 13 weights [13, 13, 13, 10 × 12] (both under the cap: 24 < 25 and 153 < 159); the heaviest f members offline, then the lightest f | Progress in both; finalizations carry signer sets of weight ≥ Q | W3, W5, V5 |
+| T3 One-third cut off | Partition the f heaviest members (just under one-third) for 60 s, reconnect; then partition f + 1 members (over one-third) for 60 s, reconnect | f: progress continues. f + 1: no finalization during the cut, no fork, progress resumes within 10 s of reconnecting | L3, L4, W2 |
+| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization; repeated over 100 views | Every honest node leaves every such view; with L3 disabled the same seed stalls (shows L3 is needed) | L1–L4 |
+| T5 Late join | One member starts 5 minutes after the rest | It catches up through L3 and marshal, and votes within 30 s of starting | L3, B4 |
+| T6 Kill -9 mid-block | Crash a random member at random points (including during journal and block-store syncs) every 10–60 s for 30 minutes, restarting it from its storage | No safety violation; each restart votes again within 10 s; every finalized block is held on disk by honest members over W/3 | B3, signer spec J1 |
+| T7 Epoch boundary | Three epochs with changed weights and one changed key; prune the old epoch's partitions after the boundary | Votes for epoch e check only against e's committee; the boundary finalization is kept; pruning loses nothing later needed | W6, L5, B4 |
+| T8 Loss and jitter | Home profile with 5% message drop and 100–200 ms jitter on every link | No safety violation; progress continues; report finality | L3, L4 |
+| T9 Flooded leader | Limit one member's links to 5 Mbps and flood its download with junk from a Byzantine member during its views | The chain continues; that leader's views cost at most one timeout each; votes keep flowing (priority) | L3 |
+| T10 Bandwidth | Healthy home profile, 7 and 13 validators, idle (empty block every 2 s) and loaded (blocks every 250 ms at 300 payments/s); same seeds with unpatched CW broadcasts | Report bytes sent per validator per second by channel; certificate-channel bytes are zero in healthy runs | L1 |
+| T11 Finality | Same runs as T10 | Report block finality p50, p95, p99 (proposal to local finalization at each validator) | design targets |
+| T12 Signer rollback | Restore one member's voter journal to a non-empty earlier snapshot in the same epoch and restart it without the wizard (signer spec AR3) | The chain stays safe with that member counted as Byzantine; any conflicting vote it sends is reported as D4 evidence by peers | signer spec AR3, D4 |
+| T13 Conflicting own-vote replay | Write two different own notarizes (then finalizes) for a view above the replay floor into a member's journal, both orders | That member stops at replay; the rest continue | R1–R3 |
+| T14 Weighted acceptance | Feed every member certificates of weight Q − 1, wrong bitmap length, extra signatures, and one bad signature | Every one rejected before voting on it | V5, V7 |
+| T15 Model | Quint lemmas and safety runs (M1–M4) | As recorded in the Quint README | M1–M4 |
+| T16 Upstream suite | CW's consensus tests on the vendored crate | Pass except the listed broadcast tests | F2 |
+
+Fuzz targets: `consensus_certificate_decode`, `consensus_vote_decode` (nightly).
+
+## Measurements (S1 part 1)
+
+Simulated numbers come from T10 and T11 and are recorded in the pull request and in `docs/STATUS.md`, never in git as logs. Estimates for scale: each validator sends two votes per block to n − 1 peers, about 2 × 2.6 KB × (n − 1): about 31 KB per block at 7 and 62 KB at 13, so about 1 and 2 Mbps of votes at four blocks a second, before block shards.
+
+## S1 part 2 (real home PCs, not started)
+
+Run later, on the owner's machines and people: 7 then 13 validators on Linux and on Windows under WSL2 across North America and Europe, with the same faults as T3, T6, T8 and T9, plus wallet restore and vote priority on a saturated home uplink. Its pass bars are the design's (p50 block finality ≤ 0.35 s, p99 ≤ 1 s, payment p50 ≤ 0.5 s, upload ≤ 25 Mbps at 300 payments/s). It needs its own runbook.
 
 ## Upstream issue drafts (Commonware)
 
@@ -101,3 +401,17 @@ At `v2026.11.0` (`2a4fd93`), the whole `qmdb` module sits in the `std`-gated sco
 We build a self-verifying CLI wallet for home users, including on Windows, and currently ask Windows users to run it under WSL2.
 
 Would you accept a change that moves the proof types and their `verify` functions, plus the operation encodings they hash, into a module available without `std`, leaving proof generation where it is? We are happy to help with the patch and the tests.
+
+## Open questions
+
+- **O-C1 (owner):** approve W1's n = 3f + 1 requirement, which lets Patch 1 leave CW's count-based sites unchanged (decision 0022). The alternative patches the batcher, skip gate and coding threshold, and still needs a committee-shape rule for reconstruction.
+- **O-C2 (owner):** approve L3, a new mechanism: a resolver request for the current view on each nullify retry, in place of the design's push of certified tips on join or reconnect (decision 0022).
+- **O-C3 (owner):** approve carrying the fork as a vendored crate with patch files (F1, decision 0022), which changes the root `Cargo.toml` and adds `vendor/`.
+- **O-C4 (S3):** the handshake transcript that `ValidatorKey`'s `Verifier` will check (V8).
+- **O-C5 (staking spec, M3):** effective weights must meet W1's cap and n = 3f + 1; if too few seats qualify, the previous committee stays (design, Staking).
+- **O-C6 (S1 tuning):** engine timeouts (leader, certification, retry, skip), the idle heartbeat and the stable-leader option, set from T8–T11. They are local settings, not consensus rules.
+
+## Changelog
+
+- 2026-12-08: pin recorded; Patch 4, the carried requirements and the upstream issue drafts added from the signer spec.
+- 2026-12-09: first full draft for spike S1 part 1: fork rules (F1–F3), Patch 1 by committee shape and weighted acceptance (W1–W6), Patch 2 (V1–V11), Patch 3 with the stalled-view fetch (L1–L5), Patch 4 as rules R1–R3, the block path (B1–B4), the Quint model (M1–M4), simulation tests T1–T16 and decision 0022.

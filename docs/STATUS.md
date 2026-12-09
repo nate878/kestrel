@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** spike S1. Spike S2 (cryptography) is done: Codex's re-check approved it with fixes, which are applied, and its six stacked pull requests (#9–#14) await the owner's merge.
+**Next step:** owner and Codex review of the consensus spec (spike S1 part 1, PR on branch `spike/s1-consensus-spec`). No S1 code until it is approved.
 
 ## Done
 
@@ -117,11 +117,17 @@
   - hedged signing takes its generator as a parameter; `os_randomness_failure_is_an_error` shows that a failing generator gives an error, with no fallback and no panic;
   - D1 signs half its composite bases with hedged ML-DSA, drawing randomness from the seeded stream. Release run: 2,041,188 composite inputs, 0 disagreements, and all 40,732 honest bases accepted by every verifier;
   - new fuzz target `crypto_address_decode` (60 s locally, about 22 million runs, no failure).
+- 2026-12-09: owner merged the S2 stack (#9–#14).
+- 2026-12-09: consensus spec drafted for spike S1 part 1 (branch `spike/s1-consensus-spec`): `docs/spec/consensus.md` rewritten, decision 0022 (proposed), Quint model `crates/consensus/quint/weighted_simplex.qnt`, Codex prompt `prompts/reviews/consensus-spec-codex.md`. Findings from the pinned code:
+  - Commonware's batcher assembles after 2f + 1 signers and `expect`s success, so a weighted scheme alone would panic on light quorums. Under n = 3f + 1 and the design's cap (3 × top-f weight < W), seat counts and weights always agree (spec W3, proved by hand and in Quint), so Patch 1 is a committee check plus weighted certificate verification and changes no Commonware file (owner question O-C1);
+  - without certificate broadcasts, a node stuck in its current view has no way out, because the resolver only fetches lower views. Patch 3 adds a fetch of the current view on each nullify retry (new mechanism, O-C2);
+  - the fork is a vendored `commonware-consensus` with one patch file per patch (O-C3).
 
 ## Up next, in order
 
-1. Spike S1, as listed in the design's Build plan. The owner merges the S2 stack (#9–#14).
-2. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
+1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators.
+2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
+3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings
 
@@ -133,7 +139,9 @@
 
 - The Windows CI job now builds aws-lc-rs and libcrux (crypto dev-dependencies) for the first time; if it fails there, limit the differential tests to Linux.
 - cargo-vet: the Mozilla, Google and Bytecode Alliance audit sets are imported, but they cover few of S2's crates: 19 are fully audited and 124 remain exempted at `spike/s2-address`.
-- Consensus spec (S1): equivocation judged by message, not encoding; check Commonware `config.rs:158-160` against it. Implement Patch 4 (stop on conflicting own votes at replay) with Patches 1–3.
+- Consensus spec (S1): equivocation judged by message, not encoding (V10). Implement Patch 4 with Patches 1–3.
+- If the owner approves W1 (n = 3f + 1), update `crates/consensus/CLAUDE.md` and the design's Patch 1 paragraph in the first S1 code pull request (both owner-merged): the count-based sites stay as shipped.
+- Wallet-trust E3 accepts committees of 1–128 members without the cap; consensus accepts only W1 committees. The wallet's weighted verifier (V5) stays correct either way.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
