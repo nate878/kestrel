@@ -115,6 +115,18 @@ fn composite_key_wiped_on_drop() {
     assert_eq!(hits, 0, "composite key material left in freed memory");
 }
 
+#[test]
+fn slh_key_wiped_on_drop() {
+    use kestrel_crypto::slh::{SlhPurpose, SlhSigningKey};
+    let seed: [u8; 48] = *b"slh-dsa sk.seed!slh-dsa sk.prf!!slh-dsa pk.seed!";
+    // SK.seed and SK.prf are secret; PK.seed is public.
+    let hits = freed_blocks_holding(&[&seed[..16], &seed[16..32]], || {
+        let key = Box::new(SlhSigningKey::from_seed(&seed, SlhPurpose::Checkpoint));
+        drop(key);
+    });
+    assert_eq!(hits, 0, "SLH-DSA key material left in freed memory");
+}
+
 fn composite_key(sk: &[u8; 64]) -> composite::CompositeSigningKey {
     composite::CompositeSigningKey::from_bytes(sk, composite::CompositePurpose::AccountSpending)
         .unwrap()
