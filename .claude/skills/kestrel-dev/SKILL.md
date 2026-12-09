@@ -64,8 +64,8 @@ If the task changes consensus, signing, a wire format, a storage format or econo
    - verify each finding against the code and spec;
    - fix it with a test, or answer it in the pull request with evidence.
 6. Use `superpowers:finishing-a-development-branch`. Merges are merge commits: no squash, no force-push.
-   - Auto-merge only a pull request that touches nothing but `docs/` (except `docs/spec/` and `docs/decisions/`), README files, `prompts/` and the CLI's output style: after opening it, run `gh pr merge <n> --auto --merge`.
-   - Everything else waits for Codex review and the owner's merge, explicitly including `.claude/` (hooks, settings, skills), every `CLAUDE.md`, `.github/workflows/`, `deny.toml`, `supply-chain/`, `Cargo.toml`, `Cargo.lock`, `docs/spec/` and `docs/decisions/`.
+   - Auto-merge only a pull request that touches nothing but `docs/` (except `docs/design/`, `docs/spec/` and `docs/decisions/`), README files, `prompts/` and the CLI's output style: after opening it, run `gh pr merge <n> --auto --merge`.
+   - Everything else waits for Codex review and the owner's merge, explicitly including `.claude/` (hooks, settings, skills), every `CLAUDE.md`, `.github/workflows/`, `deny.toml`, `supply-chain/`, `Cargo.toml`, `Cargo.lock`, `docs/design/`, `docs/spec/` and `docs/decisions/`.
    - A pull request that mixes both waits for the owner.
 7. Update `docs/STATUS.md`: what is done, the next step, open issues, and the production line count at a milestone end.
 
