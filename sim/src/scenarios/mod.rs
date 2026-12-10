@@ -10,6 +10,7 @@ mod t03_cut;
 mod t04_selective;
 mod t05_late_join;
 mod t06_kill;
+mod t09_flooded;
 mod t10_t11_measure;
 mod t12_rollback;
 mod t13_replay;
