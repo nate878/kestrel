@@ -4,7 +4,9 @@
 //! every block's parent, for the M3 chain check (`finality.rs`), and the raw evidence reports.
 //!
 //! A node's own votes are observed at three places, so no path out of the voter is missed:
-//! - its vote channel, as each vote is sent (`watch`);
+//! - its vote sender, as the voter sends each vote (`watch`). CW's `publish_vote` enqueues the
+//!   vote to its batcher and then calls this send, with no await between, so a vote is judged
+//!   at the instant it is enqueued: before any rate limit, mailbox overflow or block sync;
 //! - CW's batcher reporting each vote it accepts, own votes included, which is the voter's
 //!   handoff to the batcher and so to locally assembled certificates (`observe`);
 //! - CW's replay reporting each own vote it restores from the journal (`observe`).
@@ -18,17 +20,15 @@ use commonware_consensus::Viewable as _;
 use commonware_consensus::simplex::types::{Activity, Vote};
 use commonware_consensus::types::{Epoch, Round, View};
 use commonware_cryptography::sha256::Digest as Sha256Digest;
-use commonware_p2p::Recipients;
-use commonware_p2p::simulated::SplitOrigin;
 use commonware_runtime::IoBuf;
 use commonware_utils::channel::mpsc;
 use commonware_utils::sync::Mutex;
-use kestrel_consensus::key::ValidatorKey;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::finality::Finalized;
-use crate::network::{Channel, Sender};
+use crate::network::{Channel, Receiver, Sender};
 use crate::node::Relay;
+use crate::observer::Watched;
 
 pub type D = Sha256Digest;
 
@@ -79,28 +79,21 @@ struct Inner {
 pub struct Ledger(Arc<Mutex<Inner>>);
 
 impl Ledger {
-    /// Wraps `node`'s vote channel so every vote it sends is judged at release (unless
+    /// Wraps `node`'s vote sender so every vote is judged as the voter sends it (unless
     /// `judged` is false: the harness self-tests). Messages pass through unchanged.
     pub fn watch(
         &self,
         node: usize,
         (sender, receiver): Channel,
         judged: bool,
-    ) -> (
-        impl commonware_p2p::Sender<PublicKey = ValidatorKey>,
-        crate::network::Receiver,
-    ) {
-        let ledger = self.clone();
-        let (primary, _secondary) = Sender::split_with(
-            sender,
-            move |_: SplitOrigin, recipients: &Recipients<ValidatorKey>, message: &IoBuf| {
-                if judged {
-                    ledger.release(node, message.clone());
-                }
-                Some(recipients.clone())
-            },
-        );
-        (primary, receiver)
+    ) -> (Watched<Sender>, Receiver) {
+        let watched = Watched {
+            inner: sender,
+            ledger: self.clone(),
+            node,
+            judged,
+        };
+        (watched, receiver)
     }
 
     /// Reads every block the relay carries, to learn its parent (mock contents are

@@ -14,7 +14,7 @@
 //!
 //! PR CI runs a few sampled cases per configuration; the nightly job runs the full campaign.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use commonware_codec::{Decode as _, DecodeExt as _};
@@ -219,7 +219,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
             assert!(!node.stopped(), "an honest engine stopped");
         }
         let honest = |i: usize| i < n && !case.compromised.contains(&i);
-        let roots = BTreeSet::from([application::genesis::<Sha256>(EPOCH)]);
+        let roots = BTreeMap::from([(application::genesis::<Sha256>(EPOCH), View::zero())]);
         check_run(honest_reporters.iter(), &ledger, honest, &roots);
         let twin_keys: Vec<_> = case.compromised.iter().map(|&i| keys[i].clone()).collect();
         for reporter in &honest_reporters {

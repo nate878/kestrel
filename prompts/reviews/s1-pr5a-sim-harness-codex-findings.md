@@ -31,3 +31,30 @@ The O2 override keeps debug assertions and overflow checks. The cleanup tests ch
 **Anything to simplify**
 
 - Generate V10 mutations by name from the actual vote. The separate probe can change which cases run.
+
+---
+
+## Round 2
+
+Reviewer: Codex, diff mode, ran the tests (serially and in parallel). Prompt: `prompts/reviews/s1-pr5a-sim-harness-codex-rereview.md`. Saved verbatim below.
+
+**Reject.** On PR #20 at `647a8ec` against `main` at `eaaa181`, the requested `cargo test -p kestrel-sim --locked` failed three T13 tests. The new process-wide panic hook mixed panics from concurrent tests. The checkout is clean.
+
+### Round 1 findings
+
+1. **M3 — closed for the reported gap.** The tap retains every honest finalization report, and the parent-digest walk rejects both the cross-view fork and unknown ancestry. The configured floor has a separate edge case below. [finality.rs](/workspace/kestrel/sim/src/finality.rs:20)
+2. **D4 and B3 — partially closed.** Both new observation tests pass. The batcher tap runs when it accepts a vote, after the voter enqueues it. If the network send is suppressed, a block sync between enqueue and acceptance can hide an early finalize handoff. Mailbox overflow can also prune or coalesce votes before they reach the tap. Check B3 at enqueue. [ledger.rs](/workspace/kestrel/sim/src/ledger.rs:243) · [batcher ingress](/workspace/kestrel/vendor/commonware-consensus/src/simplex/actors/batcher/ingress.rs:133)
+3. **Kill — closed.** Commonware’s supervision cancels the node’s application, engine, and block writes. The join and additional deterministic tick drain cancellation before restart. The stale-write regression passes, and the README accurately describes storage durability. [harness.rs](/workspace/kestrel/sim/src/harness.rs:141)
+4. **T13 and unexpected stops — partially closed.** Expected-live checks are in place. The exact Patch 4 panic and floor cases pass serially. Parallel panic attribution fails on both revisions. [t13_replay.rs](/workspace/kestrel/sim/src/scenarios/t13_replay.rs:112)
+5. **V10 and T1 — partially closed.** All four inputs pass the validity and zero-raw-evidence assertions, and T1 checks invalid activity. The `"invalid signature"` warning also comes from batch verification, so the text alone cannot identify the comparison branch. Assert the warning’s source site. [V10 assertion](/workspace/kestrel/sim/src/scenarios/v10_equivocation.rs:161) · [batch verifier](/workspace/kestrel/vendor/commonware-consensus/src/simplex/actors/batcher/actor.rs:361)
+
+### New findings
+
+| Severity | Location | Issue | Smallest fix |
+|---|---|---|---|
+| Medium | [capture.rs:19](/workspace/kestrel/sim/src/capture.rs:19) | T13 captures panics from unrelated test threads. | Install one hook with a scoped thread-local panic buffer. |
+| Low | [finality.rs:49](/workspace/kestrel/sim/src/finality.rs:49) | The configured floor digest can be reported at another view and still pass. | Bind each root digest to its configured view. |
+
+**Verification.** On Rust 1.100.1, `eec765a` failed exactly as stated: the fork and unknown ancestry slipped through, both vote observations were missed, and a write survived kill. All five regressions passed at `c5cfb8c`, which passed **27 tests serially** and failed the same **three T13 tests in parallel** as the PR head. The full **160-case twins campaign passed** in 176 seconds. The vendor check confirmed Commonware `2a4fd93` plus both patches.
+
+The hedged fixture leaves existing signing paths intact. Default release rejects it. Release with debug assertions accepts it, and feature unification can expose it in a joint debug build once the node shares the dependency. The current node has no such dependency.

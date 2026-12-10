@@ -63,47 +63,53 @@ fn run(
     floor_view: Option<u64>,
     seed: u64,
 ) -> Outcome {
-    let panics = capture::panics();
-    runner_catching(seed, Duration::from_secs(300)).start(|context| async move {
-        let validators = Validators::equal(7);
-        let planted = own_votes(&validators, kind, view, tags);
-        let floor = floor_view.map(|f| {
-            let proposal = forge::proposal(EPOCH, f, f - 1, b"floor");
-            forge::finalization(&validators, 0..7, &proposal)
-        });
-        forge::plant(&context, &validators, X, EPOCH, &planted).await;
+    let (mut outcome, panics) = capture::panics_during(|| {
+        runner_catching(seed, Duration::from_secs(300)).start(|context| async move {
+            let validators = Validators::equal(7);
+            let planted = own_votes(&validators, kind, view, tags);
+            let floor = floor_view.map(|f| {
+                let proposal = forge::proposal(EPOCH, f, f - 1, b"floor");
+                forge::finalization(&validators, 0..7, &proposal)
+            });
+            forge::plant(&context, &validators, X, EPOCH, &planted).await;
 
-        let mut sim = Sim::new(context.child("sim"), validators, Home::healthy(seed)).await;
-        sim.floor = floor;
-        sim.start_all().await;
-        sim.finalized(&OTHERS, View::new(25)).await;
+            let mut sim = Sim::new(context.child("sim"), validators, Home::healthy(seed)).await;
+            sim.floor = floor;
+            sim.start_all().await;
+            sim.finalized(&OTHERS, View::new(25)).await;
 
-        // X is checked here; `check` then requires every other node to be running.
-        let mut node = sim.nodes[X].take().expect("X started");
-        let x_reporter = node.reporter.clone();
-        let x_stopped = node.stopped();
-        let x_key = sim.validators.keys[X].clone();
-        let planted = View::new(view);
-        let x_reported_planted = x_reporter
-            .notarizes
-            .lock()
-            .get(&planted)
-            .is_some_and(|by_payload| by_payload.values().any(|signers| signers.contains(&x_key)))
-            || x_reporter
-                .finalizes
-                .lock()
-                .get(&planted)
-                .is_some_and(|by_payload| {
-                    by_payload.values().any(|signers| signers.contains(&x_key))
-                });
-        sim.check(&[X]);
-        Outcome {
-            x_stopped,
-            panics: panics.lock().clone(),
-            x_voted: sim.ledger.views_voted(X),
-            x_reported_planted,
-        }
-    })
+            // X is checked here; `check` then requires every other node to be running.
+            let mut node = sim.nodes[X].take().expect("X started");
+            let x_reporter = node.reporter.clone();
+            let x_stopped = node.stopped();
+            let x_key = sim.validators.keys[X].clone();
+            let planted = View::new(view);
+            let x_reported_planted =
+                x_reporter
+                    .notarizes
+                    .lock()
+                    .get(&planted)
+                    .is_some_and(|by_payload| {
+                        by_payload.values().any(|signers| signers.contains(&x_key))
+                    })
+                    || x_reporter
+                        .finalizes
+                        .lock()
+                        .get(&planted)
+                        .is_some_and(|by_payload| {
+                            by_payload.values().any(|signers| signers.contains(&x_key))
+                        });
+            sim.check(&[X]);
+            Outcome {
+                x_stopped,
+                panics: Vec::new(),
+                x_voted: sim.ledger.views_voted(X),
+                x_reported_planted,
+            }
+        })
+    });
+    outcome.panics = panics;
+    outcome
 }
 
 const AB: &[&[u8]] = &[b"A", b"B"];

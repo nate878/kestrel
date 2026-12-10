@@ -2,7 +2,7 @@
 //! blocks lie on one chain. Each block's parent is known from its mock contents
 //! `(round, parent digest, nonce)`, which every proposal broadcasts through the relay.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use commonware_consensus::types::View;
 
@@ -12,12 +12,12 @@ use crate::ledger::D;
 pub type Finalized = (usize, View, D);
 
 /// Returns why `finalized` is not one chain, or `None` if it is. `parents` maps each known
-/// block to (its view, its parent); `roots` are the blocks every node starts from (genesis, or
-/// the configured floor).
+/// block to (its view, its parent); `roots` maps the blocks every node starts from (genesis at
+/// view 0, or the configured floor) to their views. A root reported at another view fails.
 pub fn chain_violation(
     finalized: &[Finalized],
     parents: &BTreeMap<D, (View, D)>,
-    roots: &BTreeSet<D>,
+    roots: &BTreeMap<D, View>,
 ) -> Option<String> {
     // One block per view, across every node and every report.
     let mut by_view: BTreeMap<View, D> = BTreeMap::new();
@@ -33,7 +33,7 @@ pub fn chain_violation(
     let (&top_view, &top) = by_view.last_key_value()?;
     let mut ancestry: BTreeMap<D, Option<View>> = BTreeMap::new();
     let mut cursor = top;
-    while !roots.contains(&cursor) {
+    while !roots.contains_key(&cursor) {
         let Some(&(view, parent)) = parents.get(&cursor) else {
             return Some(format!(
                 "the ancestry of the block finalized at view {top_view} reaches an unknown block"
@@ -46,7 +46,7 @@ pub fn chain_violation(
         }
         cursor = parent;
     }
-    ancestry.insert(cursor, None);
+    ancestry.insert(cursor, roots.get(&cursor).copied());
 
     // Every finalized block is on it, at the view its contents name.
     for (view, block) in by_view {
@@ -78,7 +78,7 @@ mod tests {
     }
 
     /// genesis ← a1 ← a2 ← a3, and a fork genesis ← b1 ← b3 ← b4 that shares no finalized block.
-    fn tree() -> (BTreeMap<D, (View, D)>, BTreeSet<D>) {
+    fn tree() -> (BTreeMap<D, (View, D)>, BTreeMap<D, View>) {
         let g = block(b"genesis");
         let parents = BTreeMap::from([
             (block(b"a1"), (View::new(1), g)),
@@ -88,7 +88,7 @@ mod tests {
             (block(b"b3"), (View::new(3), block(b"b1"))),
             (block(b"b4"), (View::new(4), block(b"b3"))),
         ]);
-        (parents, BTreeSet::from([g]))
+        (parents, BTreeMap::from([(g, View::zero())]))
     }
 
     #[test]
@@ -130,5 +130,18 @@ mod tests {
         let (parents, roots) = tree();
         let finalized = [(0, View::new(5), block(b"unknown"))];
         assert!(chain_violation(&finalized, &parents, &roots).is_some());
+    }
+
+    /// A configured floor at view 5 holds only at view 5: the same block reported as finalized
+    /// at view 6 fails.
+    #[test]
+    fn floor_root_at_another_view_fails() {
+        let floor = block(b"floor");
+        let parents = BTreeMap::from([(block(b"c6"), (View::new(6), floor))]);
+        let roots = BTreeMap::from([(floor, View::new(5))]);
+        let at_floor = [(0, View::new(5), floor), (1, View::new(6), block(b"c6"))];
+        assert_eq!(chain_violation(&at_floor, &parents, &roots), None);
+        let elsewhere = [(0, View::new(7), floor)];
+        assert!(chain_violation(&elsewhere, &parents, &roots).is_some());
     }
 }

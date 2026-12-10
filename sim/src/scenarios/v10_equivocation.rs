@@ -96,6 +96,26 @@ fn other(
     changed
 }
 
+/// The vendored batcher's same-subject comparison for notarizes (`batcher/round.rs`): same
+/// proposal, other bytes, block as "invalid signature". The batch verifier logs the same text
+/// from another site (`batcher/actor.rs`), so V10 checks the file and line, read here from the
+/// vendored source (which vendor-check pins to the published crate plus the patches).
+fn comparison_site() -> (&'static str, u32) {
+    const FILE: &str = "commonware-consensus/src/simplex/actors/batcher/round.rs";
+    let source =
+        include_str!("../../../vendor/commonware-consensus/src/simplex/actors/batcher/round.rs");
+    let lines: Vec<&str> = source.lines().collect();
+    let branch = lines
+        .iter()
+        .position(|l| l.trim() == "} else if previous != &notarize {")
+        .expect("the notarize comparison branch");
+    assert!(
+        lines[branch + 1].contains(r#"block!(self.blocker, sender, "invalid signature")"#),
+        "the comparison branch blocks as \"invalid signature\""
+    );
+    (FILE, u32::try_from(branch + 2).expect("line"))
+}
+
 #[test]
 fn v10_same_subject_other_bytes_is_not_evidence() {
     for (case, name) in CASES.into_iter().enumerate() {
@@ -159,17 +179,26 @@ fn v10_same_subject_other_bytes_is_not_evidence() {
                 // the sender as "invalid signature" and reports nothing. Every honest member
                 // must have taken that branch, and only that one.
                 let m_key = format!("{:?}", sim.validators.keys[M]);
-                let reasons: Vec<String> = logged
+                let sites: Vec<(String, String, u32)> = logged
                     .lock()
                     .iter()
                     .filter(|b| b.peer == m_key)
-                    .map(|b| b.reason.clone())
+                    .map(|b| (b.reason.clone(), b.file.clone(), b.line))
                     .collect();
+                let (file, line) = comparison_site();
                 assert_eq!(
-                    reasons,
-                    vec!["invalid signature".to_owned(); 6],
-                    "{name}: the comparison outcome"
+                    sites.len(),
+                    6,
+                    "{name}: one block of M per member: {sites:?}"
                 );
+                for (reason, logged_file, logged_line) in &sites {
+                    assert!(
+                        reason == "invalid signature"
+                            && logged_file.ends_with(file)
+                            && *logged_line == line,
+                        "{name}: a block of M came from another check: {sites:?}"
+                    );
+                }
                 let blocked = sim.oracle.blocked().await.expect("blocked");
                 for &i in &honest {
                     assert!(

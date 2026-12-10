@@ -15,11 +15,11 @@ The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a de
 - `committee.rs`: deterministic composite keys, admitted committees and each member's `Scheme`.
 - `network.rs`: the simulated network, its three channels and the "home" link profile (NA/EU regions, 20–40 ms within and 45–60 ms across, 10 ms jitter, 50 Mbps up and 300 Mbps down).
 - `node.rs`: one validator. Everything it runs (engine, application, block writes) is a descendant of one task, so a kill stops all of it. Certification succeeds only after the block is written and synced to the node's block store (B3's application side).
-- `observer.rs`: the reporter each engine reports to, CW's mock reporter behind a tap that shows the ledger every activity first.
-- `ledger.rs`: judges each own vote of each node as it is released: D4 conflicts by signer and view slot, and finalize votes released before their block was synced (B3). Own votes are observed at three places: the vote channel as each vote is sent; CW's batcher reporting each vote it accepts, own votes included (the voter's handoff to the batcher, and so to locally assembled certificates); and replay's reports of restored own votes. It also records every finalization report, every block's parent (from the mock contents the relay carries) and every raw evidence report.
-- `finality.rs`: M3 over every finalization report: all finalized blocks lie on the highest one's ancestry, followed by parent digest down to genesis or the configured floor.
+- `observer.rs`: the ledger's two taps on each node: its reporter (CW's mock reporter, shown every activity first) and its vote sender (each vote judged as the voter sends it, before the network's rate limit).
+- `ledger.rs`: judges each own vote of each node as it is released: D4 conflicts by signer and view slot, and finalize votes released before their block was synced (B3). Own votes are observed at three places: the vote sender, which CW's voter calls right after enqueuing the vote to its batcher with no await between, so the vote is judged at enqueue, before any rate limit, mailbox overflow or block sync; CW's batcher reporting each vote it accepts, own votes included; and replay's reports of restored own votes. It also records every finalization report, every block's parent (from the mock contents the relay carries) and every raw evidence report.
+- `finality.rs`: M3 over every finalization report: all finalized blocks lie on the highest one's ancestry, followed by parent digest down to genesis or the configured floor; a root reported at a view other than its own fails.
 - `harness.rs`: `Sim` (network, nodes, kill and restart, journal snapshot and restore) and `check_run`, the checks every scenario ends with: every node still held is running; no invalid vote or certificate reported (CW's `assert_no_invalid`, V4 and V5); M3; no honest D4 conflict; no early finalize.
-- `capture.rs`: panics (file and message) and the peer blocks CW logs with their reasons.
+- `capture.rs`: panics (file and message), recorded per thread under one process-wide hook, and the peer blocks CW logs with their reasons and source sites.
 - `forge.rs`: proposals, votes and certificates signed as any member, and artifacts planted in a member's voter journal.
 - `scenarios/`: one file per spec test.
 
@@ -33,8 +33,8 @@ The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a de
 | T12 | `t12_rollback.rs` | a journal restored from a copy double-votes; peers report D4 evidence |
 | T13 | `t13_replay.rs` | conflicting own votes stop the member at replay; at and below the replay floor they are skipped and never reported |
 | T14 | `t14_acceptance.rs` | five forged certificates are rejected by every member |
-| V10 | `v10_equivocation.rs` | one subject with changed signature bytes (three invalid re-encodings, and a second valid hedged signature) gives no evidence report through CW's batcher, and every member blocks at the same-subject comparison |
-| harness | `harness_selftest.rs`, unit tests in `ledger.rs` and `finality.rs` | each check trips: a cross-view fork, unknown ancestry, each D4 row, B3, own votes seen at the batcher and at replay with the channel unwatched, and a kill during a block write |
+| V10 | `v10_equivocation.rs` | one subject with changed signature bytes (three invalid re-encodings, and a second valid hedged signature) gives no evidence report through CW's batcher, and every member blocks at the same-subject comparison (checked by its source line) |
+| harness | `harness_selftest.rs`, unit tests in `ledger.rs` and `finality.rs` | each check trips: a cross-view fork, unknown ancestry, each D4 row, B3, own votes seen at the batcher and at replay with the sender unwatched, a vote judged though the rate limit refuses it, a floor reported at another view, and a kill during a block write |
 
 ## Invariants
 
@@ -51,6 +51,5 @@ CW's deterministic storage keeps only synced bytes durable: each open copies the
 
 ## Limits
 
-- An own vote CW's batcher drops because it is below the batcher's retained views is not reported, and so is judged only if it is also sent. Such a vote cannot enter a local certificate.
 - Blocks are digests, not coded blocks: marshal's coded dissemination and reconstruction (B1, B2) are not simulated. B3 is checked at each finalize release against the node's synced block store.
 - The mock application is used for the safety tests only. The measurements (T10, T11) use Commonware's real coded block spreading with realistically sized dummy payloads (owner decision).

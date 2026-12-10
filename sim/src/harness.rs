@@ -1,7 +1,7 @@
 //! One simulated run: the network, the committee, the nodes, and the checks every scenario
 //! ends with (consensus spec "Checked in every scenario").
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -220,10 +220,15 @@ impl Sim {
             .unwrap_or(View::zero())
     }
 
-    /// The blocks every node starts from: genesis, or the configured floor.
-    pub fn roots(&self) -> BTreeSet<D> {
-        let mut roots = BTreeSet::from([application::genesis::<Sha256>(EPOCH)]);
-        roots.extend(self.floor.as_ref().map(|f| f.proposal.payload));
+    /// The blocks every node starts from, with their views: genesis at view 0, and the
+    /// configured floor at its view.
+    pub fn roots(&self) -> BTreeMap<D, View> {
+        let mut roots = BTreeMap::from([(application::genesis::<Sha256>(EPOCH), View::zero())]);
+        roots.extend(
+            self.floor
+                .as_ref()
+                .map(|f| (f.proposal.payload, f.proposal.round.view())),
+        );
         roots
     }
 
@@ -253,7 +258,7 @@ pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
     reporters: impl IntoIterator<Item = &'a Reporter<L>>,
     ledger: &Ledger,
     honest: impl Fn(usize) -> bool,
-    roots: &BTreeSet<D>,
+    roots: &BTreeMap<D, View>,
 ) {
     // Every vote and certificate an honest node's engine reported passes the scheme's checks
     // (V4, V5): CW's mock reporter re-verifies each one.
