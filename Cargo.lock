@@ -2594,7 +2594,15 @@ version = "0.1.0"
 name = "kestrel-consensus"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "commonware-codec",
  "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-parallel",
+ "commonware-utils",
+ "kestrel-crypto",
+ "rand_core 0.10.1",
+ "serde_json",
 ]
 
 [[package]]
