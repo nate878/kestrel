@@ -2653,6 +2653,7 @@ name = "kestrel-sim"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "commonware-actor",
  "commonware-codec",
  "commonware-consensus",
  "commonware-cryptography",
@@ -2666,6 +2667,7 @@ dependencies = [
  "kestrel-consensus",
  "kestrel-crypto",
  "rand 0.10.5",
+ "tracing",
 ]
 
 [[package]]

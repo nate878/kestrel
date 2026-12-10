@@ -1,21 +1,23 @@
 //! One simulated run: the network, the committee, the nodes, and the checks every scenario
 //! ends with (consensus spec "Checked in every scenario").
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use commonware_consensus::Monitor as _;
 use commonware_consensus::simplex::elector;
-use commonware_consensus::simplex::mocks::relay;
+use commonware_consensus::simplex::mocks::{application, relay};
 use commonware_consensus::simplex::types::Finalization;
 use commonware_consensus::types::{Epoch, View};
+use commonware_cryptography::Sha256;
 use commonware_p2p::simulated::Oracle;
-use commonware_runtime::{Blob as _, Storage as _, WriteOptions, deterministic};
+use commonware_runtime::{Blob as _, Clock as _, Storage as _, WriteOptions, deterministic};
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::committee::Validators;
+use crate::finality::chain_violation;
 use crate::ledger::{D, Ledger};
 use crate::network::{self, Home};
 use crate::node::{self, Node, Relay, Reporter, Timeouts};
@@ -81,14 +83,17 @@ impl Sim {
         let oracle = network::start(&context, &validators.keys, outsiders).await;
         profile.apply(&oracle, &validators.keys).await;
         let n = validators.n();
+        let ledger = Ledger::default();
+        let relay: Relay = Arc::new(relay::Relay::new());
+        ledger.observe_relay(&relay);
         Self {
             context,
             oracle,
             validators,
             profile,
             timeouts: Timeouts::HOME,
-            ledger: Ledger::default(),
-            relay: Arc::new(relay::Relay::new()),
+            ledger,
+            relay,
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             floor: None,
@@ -133,10 +138,14 @@ impl Sim {
         self.nodes[i] = Some(node);
     }
 
-    /// Kills member `i` as kill -9 would.
+    /// Kills member `i` as kill -9 would, and waits until nothing of it runs. Aborting the
+    /// node's task aborts every task under it; each aborted task ends at its next poll, which
+    /// the deterministic runtime makes before it advances the clock. So once the node's task has
+    /// ended and one tick has passed, no task of the old node holds a handle or can write.
     pub async fn kill(&mut self, i: usize) {
         if let Some(node) = self.nodes[i].take() {
-            node.kill();
+            let _ = node.kill().await;
+            self.context.sleep(Duration::from_millis(1)).await;
         }
     }
 
@@ -211,54 +220,59 @@ impl Sim {
             .unwrap_or(View::zero())
     }
 
+    /// The blocks every node starts from: genesis, or the configured floor.
+    pub fn roots(&self) -> BTreeSet<D> {
+        let mut roots = BTreeSet::from([application::genesis::<Sha256>(EPOCH)]);
+        roots.extend(self.floor.as_ref().map(|f| f.proposal.payload));
+        roots
+    }
+
     /// The checks every scenario ends with. `byzantine` members are exempt from the per-node
-    /// checks; their votes still count toward what honest nodes saw.
-    pub fn check(&self, byzantine: &[usize]) {
-        let reporters = self.reporters.iter().flatten();
-        check_run(reporters, &self.ledger, |i| !byzantine.contains(&i));
+    /// checks. Every node the scenario still holds must be running: one that stopped by itself
+    /// fails the run (a scenario that expects a stop takes the node out first, as T13 does).
+    pub fn check(&mut self, byzantine: &[usize]) {
+        for (i, node) in self.nodes.iter_mut().enumerate() {
+            if let Some(node) = node {
+                assert!(!node.stopped(), "node {i} stopped during the run");
+            }
+        }
+        let honest = |i: usize| !byzantine.contains(&i);
+        let reporters = self
+            .reporters
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| honest(*i))
+            .flat_map(|(_, r)| r);
+        check_run(reporters, &self.ledger, honest, &self.roots());
     }
 }
 
 /// The checks every scenario ends with (consensus spec "Checked in every scenario"), over the
-/// reporters of the nodes whose views count and the run's ledger. Nodes for which `honest` is
-/// false are exempt from the ledger's per-node checks.
+/// reporters of the honest nodes and the run's ledger; `honest` says which node IDs count.
 pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
     reporters: impl IntoIterator<Item = &'a Reporter<L>>,
     ledger: &Ledger,
     honest: impl Fn(usize) -> bool,
+    roots: &BTreeSet<D>,
 ) {
-    // No two different blocks finalized at one view, and the finalized chain never skips a
-    // finalized view (consensus spec M3, checked on every node's finalizations). Every
-    // certificate a node accepted passes V5 against the committee.
-    let mut finalized: BTreeMap<View, (D, View)> = BTreeMap::new();
+    // Every vote and certificate an honest node's engine reported passes the scheme's checks
+    // (V4, V5): CW's mock reporter re-verifies each one.
     for reporter in reporters {
-        assert_eq!(
-            *reporter.invalid_certificates.lock(),
-            0,
-            "a node accepted a certificate V5 rejects"
-        );
-        for (view, (finalization, _)) in reporter.finalizations.lock().iter() {
-            let entry = (finalization.proposal.payload, finalization.proposal.parent);
-            let prior = finalized.insert(*view, entry);
-            assert!(
-                prior.is_none_or(|p| p == entry),
-                "two blocks finalized at view {view}"
-            );
-        }
+        reporter.assert_no_invalid();
     }
-    let views: Vec<_> = finalized.iter().collect();
-    for pair in views.windows(2) {
-        let (low, _) = pair[0];
-        let (high, (_, parent)) = pair[1];
-        assert!(
-            parent >= low,
-            "finalized view {high} skips finalized view {low}"
-        );
-    }
+
+    // M3: every block an honest node finalized, at every report, lies on one chain.
+    let finalized: Vec<_> = ledger
+        .finalized()
+        .into_iter()
+        .filter(|(node, _, _)| honest(*node))
+        .collect();
     assert!(
         !finalized.is_empty(),
         "nothing finalized: the run is vacuous"
     );
+    let violation = chain_violation(&finalized, &ledger.parents(), roots);
+    assert!(violation.is_none(), "M3: {violation:?}");
 
     // No honest node released two votes that conflict under D4.
     let conflicts: Vec<_> = ledger

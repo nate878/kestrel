@@ -8,15 +8,18 @@ Owns the single deterministic simulation suite (consensus spec "Test plan", T1�
 
 Every node is Commonware's real Simplex engine from `vendor/commonware-consensus` (voter, batcher and resolver, with Patches 3 and 4) over Kestrel's `Scheme` (Patches 1 and 2). The application and reporter are Commonware's mocks: payloads are digests carried by an in-memory relay, not coded blocks (see Limits). The leader configuration is O-C6's (`engine_config_is_pinned`).
 
-The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a dev-dependency, so the suite adds no crate and no feature (Commonware's `mocks`) to a node build.
+The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a dev-dependency, so the suite adds no crate and no feature to a node build. It enables two test-only features: Commonware's `mocks`, and `kestrel-consensus`'s `test-hedged-vote` (V10's second valid signature), which a release build refuses to compile.
 
 ## Layout
 
 - `committee.rs`: deterministic composite keys, admitted committees and each member's `Scheme`.
 - `network.rs`: the simulated network, its three channels and the "home" link profile (NA/EU regions, 20–40 ms within and 45–60 ms across, 10 ms jitter, 50 Mbps up and 300 Mbps down).
-- `node.rs`: one validator. Certification succeeds only after the block is written and synced to the node's block store (B3's application side).
-- `ledger.rs`: watches every honest node's vote channel and judges each vote as it is released: D4 conflicts by signer and view slot, and finalize votes released before their block was synced (B3).
-- `harness.rs`: `Sim` (network, nodes, kill and restart, journal snapshot and restore) and `check_run`, the checks every scenario ends with: one finalized block per view and no skipped finalized view, every accepted certificate passes V5, no honest D4 conflict, no early finalize.
+- `node.rs`: one validator. Everything it runs (engine, application, block writes) is a descendant of one task, so a kill stops all of it. Certification succeeds only after the block is written and synced to the node's block store (B3's application side).
+- `observer.rs`: the reporter each engine reports to, CW's mock reporter behind a tap that shows the ledger every activity first.
+- `ledger.rs`: judges each own vote of each node as it is released: D4 conflicts by signer and view slot, and finalize votes released before their block was synced (B3). Own votes are observed at three places: the vote channel as each vote is sent; CW's batcher reporting each vote it accepts, own votes included (the voter's handoff to the batcher, and so to locally assembled certificates); and replay's reports of restored own votes. It also records every finalization report, every block's parent (from the mock contents the relay carries) and every raw evidence report.
+- `finality.rs`: M3 over every finalization report: all finalized blocks lie on the highest one's ancestry, followed by parent digest down to genesis or the configured floor.
+- `harness.rs`: `Sim` (network, nodes, kill and restart, journal snapshot and restore) and `check_run`, the checks every scenario ends with: every node still held is running; no invalid vote or certificate reported (CW's `assert_no_invalid`, V4 and V5); M3; no honest D4 conflict; no early finalize.
+- `capture.rs`: panics (file and message) and the peer blocks CW logs with their reasons.
 - `forge.rs`: proposals, votes and certificates signed as any member, and artifacts planted in a member's voter journal.
 - `scenarios/`: one file per spec test.
 
@@ -30,15 +33,24 @@ The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a de
 | T12 | `t12_rollback.rs` | a journal restored from a copy double-votes; peers report D4 evidence |
 | T13 | `t13_replay.rs` | conflicting own votes stop the member at replay; at and below the replay floor they are skipped and never reported |
 | T14 | `t14_acceptance.rs` | five forged certificates are rejected by every member |
-| V10 | `v10_equivocation.rs` | one subject with changed signature bytes gives no evidence through CW's batcher and reporter |
+| V10 | `v10_equivocation.rs` | one subject with changed signature bytes (three invalid re-encodings, and a second valid hedged signature) gives no evidence report through CW's batcher, and every member blocks at the same-subject comparison |
+| harness | `harness_selftest.rs`, unit tests in `ledger.rs` and `finality.rs` | each check trips: a cross-view fork, unknown ancestry, each D4 row, B3, own votes seen at the batcher and at replay with the channel unwatched, and a kill during a block write |
 
 ## Invariants
 
 - Every run is reproducible from its seed.
-- A panic in any node fails the run, as `catch_panics = false` stops a node; only T13 catches one member's replay panic to watch the rest continue.
+- A panic in any node fails the run, as `catch_panics = false` stops a node; only T13 catches one member's replay panic to watch the rest continue, and asserts it is Patch 4's.
+- A node the scenario still runs at the end must not have stopped.
+
+## Kill and storage
+
+`Sim::kill` aborts the node's task, which aborts every task under it, then waits until that task has ended and one more tick has passed: the deterministic runtime polls every aborted task before it advances the clock, so no task of the old node is left to write or vote. Restoring a journal or restarting the node comes after that.
+
+CW's deterministic storage keeps only synced bytes durable: each open copies the blob's synced contents, writes stay in that handle until it syncs, and a blob has one open at a time. So a kill here loses every unsynced write, as a power cut does. A real kill -9 is milder: the OS keeps the process's unsynced writes in its page cache. The rules checked here hold under the stricter model; a scenario that needs unsynced writes to survive would need another model. `Sim::snapshot_journal` copies the synced contents, which is what a copy of the data directory holds once the node has synced.
 - Long runs happen in the nightly workflow, not by hand.
 
 ## Limits
 
+- An own vote CW's batcher drops because it is below the batcher's retained views is not reported, and so is judged only if it is also sent. Such a vote cannot enter a local certificate.
 - Blocks are digests, not coded blocks: marshal's coded dissemination and reconstruction (B1, B2) are not simulated. B3 is checked at each finalize release against the node's synced block store.
-- A second *valid* signature over one subject (hedged ML-DSA) is not tested in V10: `kestrel-crypto` signs votes deterministically and exposes no hedged vote signer.
+- The mock application is used for the safety tests only. The measurements (T10, T11) use Commonware's real coded block spreading with realistically sized dummy payloads (owner decision).

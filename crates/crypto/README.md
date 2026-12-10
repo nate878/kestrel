@@ -13,6 +13,7 @@ Owns the algorithm suite labels, the composite signature format, addresses, key 
 - `slh`: `SlhPurpose` (`AccountRecovery`, `ValidatorAuthority`, `Checkpoint`, `Release`), `SlhSigningKey` (`from_seed(seed, purpose)`, `purpose`, `public_key`, `sign`, which rejects a role outside the purpose) and `SlhPublicKey` (`from_bytes`, `as_bytes`, `verify`) for SLH-DSA-SHA2-128s; `PUBLIC_KEY_LEN` 32, `SIGNATURE_LEN` 7,856, `KEY_SEED_LEN` 48.
 - `kdf`: `Phrase` (`parse`, `from_entropy`, `as_str`, `seed`), `MasterSeed`, `Network` (`Testnet`; `from_id` rejects mainnet `0x00` and unassigned bytes), and one function per purpose: `account_spending_key`, `account_recovery_key`, `validator_authority_key`.
 - `Error`: names the failed check; `Error::kind()` is the stable name used in the vectors.
+- Test fixture, feature `test-hedged-vote` only: `CompositeSigningKey::sign_hedged_for_test(ctx, msg, rng)`, hedged ML-DSA for any role the key allows, `vote` included (spec M2). Enabled only by `kestrel-sim`; a release build with it fails to compile.
 
 Published vectors are in `vectors/` (spec V1). The differential tests against libcrux (portable and AVX2 ML-DSA backends) and aws-lc-rs are `src/differential_tests.rs` (spec D1–D6); every honest base must pass every verifier, and the nightly workflow runs the full pass bar. `tests/secret_cleanup.rs` checks that dropped keys, phrases and seeds leave no bytes in freed heap memory (spec Z1).
 

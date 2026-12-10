@@ -26,7 +26,12 @@ fn ledger_sees_votes_handed_to_the_batcher() {
             sim.start(i).await;
         }
         sim.finalized(&[0, 1, 2, 3], View::new(5)).await;
-        let voted = sim.ledger.views_voted(0);
+        assert_eq!(
+            sim.ledger.released_by(0),
+            0,
+            "node 0's channel is not watched"
+        );
+        let voted = sim.ledger.views_judged(0);
         for view in 1..=5 {
             assert!(
                 voted.contains(&View::new(view)),
@@ -84,6 +89,7 @@ fn restart_during_certification_leaves_no_stale_writes_or_votes() {
         let synced = sim.ledger.synced_blocks(X);
         sim.kill(X).await;
         let released = sim.ledger.released_by(X);
+        let judged = sim.ledger.judged_by(X);
 
         context.sleep(Duration::from_secs(2)).await;
         assert_eq!(
@@ -106,7 +112,12 @@ fn restart_during_certification_leaves_no_stale_writes_or_votes() {
         assert_eq!(
             sim.ledger.released_by(X),
             released,
-            "a vote left after the kill"
+            "a vote was sent after the kill"
+        );
+        assert_eq!(
+            sim.ledger.judged_by(X),
+            judged,
+            "a vote was made after the kill"
         );
 
         sim.start(X).await;

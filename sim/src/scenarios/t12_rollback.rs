@@ -91,6 +91,7 @@ fn t12_restored_journal_double_votes() {
         let round = Round::new(EPOCH, View::new(v));
         let mut propose = async |sim: &Sim, nonce: u64| {
             let (digest, contents) = block(round, parent, nonce);
+            sim.ledger.record_block(digest, &contents);
             sim.relay.broadcast(
                 &sim.validators.keys[l],
                 Recipients::One(x_key.clone()),
@@ -110,6 +111,16 @@ fn t12_restored_journal_double_votes() {
         sim.kill(X).await;
         sim.restore_journal(X, &snapshot).await;
         sim.start(X).await;
+        // The restarted X registers with the relay and replays inside its own task: propose
+        // only once replay has restored v - 1's notarization, so X is back in v.
+        while !sim
+            .reporter(X)
+            .notarizations
+            .lock()
+            .contains_key(&View::new(v - 1))
+        {
+            sim.context.sleep(Duration::from_millis(1)).await;
+        }
         propose(&sim, 2).await;
         let conflicting = sim.ledger.conflicts().into_iter().any(|c| {
             c.signer == X as u32 && c.view == View::new(v) && c.rule == "notarize, notarize"

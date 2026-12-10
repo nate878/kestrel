@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use commonware_consensus::simplex::types::Artifact;
 use commonware_consensus::types::View;
-use commonware_macros::select;
 use commonware_runtime::{Clock as _, Runner as _, Supervisor as _};
 
+use crate::capture::{self, Panic};
 use crate::committee::Validators;
 use crate::forge;
 use crate::harness::{EPOCH, Sim, runner_catching};
@@ -46,6 +46,8 @@ fn own_votes(
 struct Outcome {
     /// X's engine ended within the run.
     x_stopped: bool,
+    /// Every panic in the run.
+    panics: Vec<Panic>,
     /// Views in which X released a vote.
     x_voted: Vec<View>,
     /// X's reporter recorded its own vote at the planted view.
@@ -61,6 +63,7 @@ fn run(
     floor_view: Option<u64>,
     seed: u64,
 ) -> Outcome {
+    let panics = capture::panics();
     runner_catching(seed, Duration::from_secs(300)).start(|context| async move {
         let validators = Validators::equal(7);
         let planted = own_votes(&validators, kind, view, tags);
@@ -75,14 +78,10 @@ fn run(
         sim.start_all().await;
         sim.finalized(&OTHERS, View::new(25)).await;
 
-        let node = sim.nodes[X].take().expect("X started");
+        // X is checked here; `check` then requires every other node to be running.
+        let mut node = sim.nodes[X].take().expect("X started");
         let x_reporter = node.reporter.clone();
-        // The engine ends as soon as any of its actors ends (CW `engine.rs`), so a finished
-        // engine handle means X stopped; with the controls, the cause is the replay panic.
-        let x_stopped = select! {
-            _ = node.engine => true,
-            _ = context.sleep(Duration::from_millis(1)) => false,
-        };
+        let x_stopped = node.stopped();
         let x_key = sim.validators.keys[X].clone();
         let planted = View::new(view);
         let x_reported_planted = x_reporter
@@ -100,6 +99,7 @@ fn run(
         sim.check(&[X]);
         Outcome {
             x_stopped,
+            panics: panics.lock().clone(),
             x_voted: sim.ledger.views_voted(X),
             x_reported_planted,
         }
@@ -109,10 +109,31 @@ fn run(
 const AB: &[&[u8]] = &[b"A", b"B"];
 const BA: &[&[u8]] = &[b"B", b"A"];
 
-fn assert_stops(outcome: &Outcome) {
+/// The voter's replay check raised the run's only panic, with Patch 4's message for `kind`
+/// (`simplex/actors/voter/round.rs`): X stopped for that reason and no other.
+fn assert_stops(outcome: &Outcome, kind: Kind) {
     assert!(
         outcome.x_stopped,
         "X kept running on a journal with conflicting own votes"
+    );
+    let message = match kind {
+        Kind::Notarize => "replayed notarize conflicts with local notarize",
+        Kind::Finalize => "replayed finalize conflicts with local finalize",
+    };
+    let [
+        Panic {
+            file,
+            message: raised,
+        },
+    ] = outcome.panics.as_slice()
+    else {
+        unreachable!("expected exactly one panic: {:?}", outcome.panics);
+    };
+    assert!(
+        file.ends_with("commonware-consensus/src/simplex/actors/voter/round.rs")
+            && raised == message,
+        "X stopped for another reason: {:?}",
+        outcome.panics
     );
     assert!(
         outcome.x_voted.is_empty(),
@@ -130,14 +151,14 @@ fn assert_stops(outcome: &Outcome) {
 #[test]
 fn t13_conflicting_notarizes_stop_member() {
     for (tags, seed) in [(AB, 131), (BA, 132)] {
-        assert_stops(&run(Kind::Notarize, 3, tags, None, seed));
+        assert_stops(&run(Kind::Notarize, 3, tags, None, seed), Kind::Notarize);
     }
 }
 
 #[test]
 fn t13_conflicting_finalizes_stop_member() {
     for (tags, seed) in [(AB, 133), (BA, 134)] {
-        assert_stops(&run(Kind::Finalize, 3, tags, None, seed));
+        assert_stops(&run(Kind::Finalize, 3, tags, None, seed), Kind::Finalize);
     }
 }
 
@@ -170,12 +191,8 @@ fn t13_same_own_vote_twice_runs() {
             while sim.ledger.views_voted(X).is_empty() {
                 context.sleep(Duration::from_millis(100)).await;
             }
-            let node = sim.nodes[X].take().expect("X started");
-            let stopped = select! {
-                _ = node.engine => true,
-                _ = context.sleep(Duration::from_millis(1)) => false,
-            };
-            assert!(!stopped, "X stopped on a journal without a conflict");
+            let mut node = sim.nodes[X].take().expect("X started");
+            assert!(!node.stopped(), "X stopped on a journal without a conflict");
         });
     }
 }
@@ -188,8 +205,9 @@ fn t13_conflicts_at_and_below_floor_are_skipped() {
         for (view, seed) in [(5, 137), (4, 138)] {
             let outcome = run(kind, view, AB, Some(5), seed);
             assert!(
-                !outcome.x_stopped,
-                "X stopped on a pair at view {view}, at or below the floor"
+                !outcome.x_stopped && outcome.panics.is_empty(),
+                "X stopped on a pair at view {view}, at or below the floor: {:?}",
+                outcome.panics
             );
             assert!(
                 outcome.x_voted.iter().any(|v| *v > View::new(5)),

@@ -19,7 +19,7 @@ pub fn chain_violation(
     parents: &BTreeMap<D, (View, D)>,
     roots: &BTreeSet<D>,
 ) -> Option<String> {
-    let _ = roots;
+    // One block per view, across every node and every report.
     let mut by_view: BTreeMap<View, D> = BTreeMap::new();
     for &(node, view, block) in finalized {
         if let Some(prior) = by_view.insert(view, block)
@@ -28,16 +28,41 @@ pub fn chain_violation(
             return Some(format!("node {node}: two blocks finalized at view {view}"));
         }
     }
-    let views: Vec<_> = by_view.iter().collect();
-    for pair in views.windows(2) {
-        let (low, _) = pair[0];
-        let (high, block) = pair[1];
-        let parent_view = parents
-            .get(block)
-            .and_then(|(_, parent)| parents.get(parent))
-            .map_or(View::zero(), |(view, _)| *view);
-        if parent_view < *low {
-            return Some(format!("finalized view {high} skips finalized view {low}"));
+
+    // The highest finalized block's ancestry, followed by parent digest down to a root.
+    let (&top_view, &top) = by_view.last_key_value()?;
+    let mut ancestry: BTreeMap<D, Option<View>> = BTreeMap::new();
+    let mut cursor = top;
+    while !roots.contains(&cursor) {
+        let Some(&(view, parent)) = parents.get(&cursor) else {
+            return Some(format!(
+                "the ancestry of the block finalized at view {top_view} reaches an unknown block"
+            ));
+        };
+        // Parents are hashes over contents that name their parent, so the walk cannot cycle;
+        // the bound only guards a harness bug.
+        if ancestry.insert(cursor, Some(view)).is_some() || ancestry.len() > parents.len() {
+            return Some(format!("the ancestry of view {top_view} cycles"));
+        }
+        cursor = parent;
+    }
+    ancestry.insert(cursor, None);
+
+    // Every finalized block is on it, at the view its contents name.
+    for (view, block) in by_view {
+        match ancestry.get(&block) {
+            None => {
+                return Some(format!(
+                    "the block finalized at view {view} is not an ancestor of the block \
+                     finalized at view {top_view}"
+                ));
+            }
+            Some(Some(named)) if *named != view => {
+                return Some(format!(
+                    "the block finalized at view {view} names view {named}"
+                ));
+            }
+            Some(_) => {}
         }
     }
     None

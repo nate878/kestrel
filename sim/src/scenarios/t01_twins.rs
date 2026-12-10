@@ -14,15 +14,17 @@
 //!
 //! PR CI runs a few sampled cases per configuration; the nightly job runs the full campaign.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use commonware_codec::{Decode as _, DecodeExt as _};
 use commonware_consensus::Monitor as _;
 use commonware_consensus::Viewable as _;
 use commonware_consensus::simplex::elector::Elector as _;
-use commonware_consensus::simplex::mocks::{relay, twins};
+use commonware_consensus::simplex::mocks::{application, relay, twins};
 use commonware_consensus::simplex::types::{Certificate, Vote};
 use commonware_consensus::types::View;
+use commonware_cryptography::Sha256;
 use commonware_cryptography::certificate::Verifier as _;
 use commonware_p2p::Recipients;
 use commonware_p2p::simulated::SplitOrigin;
@@ -78,6 +80,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         Home::healthy(seed).apply(&oracle, &validators.keys).await;
         let relay: node::Relay = Arc::new(relay::Relay::new());
         let ledger = Ledger::default();
+        ledger.observe_relay(&relay);
         let spec = |index: usize, node: usize| node::Spec {
             validators: &validators,
             index,
@@ -92,7 +95,8 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         };
 
         let mut honest_reporters: Vec<Reporter<TwinsElector>> = Vec::new();
-        let mut engines = Vec::new();
+        let mut honest_nodes = Vec::new();
+        let mut twin_nodes = Vec::new();
         for index in 0..n {
             let channels = network::register(&oracle, &keys[index]).await;
             if !case.compromised.contains(&index) {
@@ -106,7 +110,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
                     channels.resolver,
                 );
                 honest_reporters.push(node.reporter.clone());
-                engines.push(node);
+                honest_nodes.push(node);
                 continue;
             }
 
@@ -188,7 +192,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
                     certificate,
                     inert_channel(keys.as_ref()),
                 );
-                engines.push(node);
+                twin_nodes.push(node);
             }
         }
 
@@ -208,9 +212,15 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         }
         join_all(waits).await;
 
-        // Safety, D4 and B3 over the honest members; evidence and blocks only against twins.
-        let honest = |i: usize| !case.compromised.contains(&i);
-        check_run(honest_reporters.iter(), &ledger, honest);
+        // Every honest engine is still running. Safety, D4, B3 and no invalid activity (CW's
+        // `assert_no_invalid`) over the honest members, whose node IDs are their member
+        // indices (twin halves are 100 and up); evidence and blocks only against twins.
+        for node in &mut honest_nodes {
+            assert!(!node.stopped(), "an honest engine stopped");
+        }
+        let honest = |i: usize| i < n && !case.compromised.contains(&i);
+        let roots = BTreeSet::from([application::genesis::<Sha256>(EPOCH)]);
+        check_run(honest_reporters.iter(), &ledger, honest, &roots);
         let twin_keys: Vec<_> = case.compromised.iter().map(|&i| keys[i].clone()).collect();
         for reporter in &honest_reporters {
             for faulter in reporter.faults.lock().keys() {

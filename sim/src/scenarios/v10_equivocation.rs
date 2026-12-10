@@ -1,24 +1,28 @@
 //! V10 through Commonware's batcher and reporter: equivocation is judged by message. A member
 //! that sends its notarize for one subject, then the same subject with changed signature bytes,
 //! gives no equivocation evidence. The changed bytes are the encoding malleations a lax decoder
-//! would accept (Ed25519 S + L, a non-zero ML-DSA hint padding byte) and a flipped bit.
+//! would accept (Ed25519 S + L, a non-zero ML-DSA hint padding byte), a flipped bit, and a
+//! second valid signature (hedged ML-DSA, from `kestrel-consensus`'s test-only fixture).
 //!
 //! A member whose batcher still holds the first vote blocks the sender, as shipped (CW
 //! `batcher/round.rs:262-270`); one that has already compacted the view's votes (the view is
 //! certified) drops the second silently (`batcher/votes.rs`). Either way there is no evidence.
 //! Here both votes are sent 1 ms apart, before any member certifies the view, so every member
-//! must block: that shows the changed bytes reached the comparison.
+//! must block, and CW's log of each block must name that comparison.
 
 use std::time::Duration;
 
 use commonware_codec::Encode as _;
-use commonware_consensus::simplex::types::Vote;
+use commonware_consensus::simplex::types::{Notarize, Subject, Vote};
 use commonware_consensus::types::View;
 use commonware_p2p::{Recipients, Sender as _};
+use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Runner as _};
-use kestrel_consensus::key::VoteSignature;
 use kestrel_consensus::scheme::Scheme;
 
+use rand::{SeedableRng as _, rngs::StdRng};
+
+use crate::capture::Blocks;
 use crate::committee::Validators;
 use crate::forge;
 use crate::harness::{EPOCH, Sim, runner};
@@ -37,87 +41,147 @@ const L: [u8; 32] = [
 const MLDSA_SIG: usize = 2420;
 const OMEGA: usize = 80;
 
-fn malleations(sig: &VoteSignature) -> Vec<(&'static str, VoteSignature)> {
-    let mut out = Vec::new();
-    let mut s_plus_l = sig.clone();
-    let mut carry = 0u16;
-    for (b, l) in s_plus_l.0[MLDSA_SIG + 32..].iter_mut().zip(L) {
-        let v = u16::from(*b) + u16::from(l) + carry;
-        *b = v as u8;
-        carry = v >> 8;
+/// Every case, by name. The first three are encodings a lax decoder would accept as the
+/// same signature; the last is a second valid signature, from hedged ML-DSA.
+const CASES: [&str; 4] = [
+    "Ed25519 S + L",
+    "ML-DSA hint padding",
+    "flipped bit",
+    "hedged ML-DSA (valid)",
+];
+
+/// `genuine` with the signature the case `name` gives, made from `genuine` itself.
+fn other(
+    name: &str,
+    validators: &Validators,
+    genuine: &Notarize<Scheme, D>,
+) -> Notarize<Scheme, D> {
+    let sig = genuine
+        .attestation
+        .signature
+        .get()
+        .expect("signature")
+        .clone();
+    let mut changed = genuine.clone();
+    let mut bytes = sig.clone();
+    match name {
+        "Ed25519 S + L" => {
+            let mut carry = 0u16;
+            for (b, l) in bytes.0[MLDSA_SIG + 32..].iter_mut().zip(L) {
+                let v = u16::from(*b) + u16::from(l) + carry;
+                *b = v as u8;
+                carry = v >> 8;
+            }
+        }
+        "ML-DSA hint padding" => {
+            let used = usize::from(sig.0[MLDSA_SIG - 1]);
+            assert!(used < OMEGA, "the genuine signature leaves no hint padding");
+            bytes.0[MLDSA_SIG - (OMEGA + 4) + used] = 1;
+        }
+        "flipped bit" => bytes.0[7] ^= 1,
+        "hedged ML-DSA (valid)" => {
+            let subject = Subject::Notarize {
+                proposal: &genuine.proposal,
+            };
+            let mut rng = StdRng::seed_from_u64(0x0a10);
+            changed.attestation = validators
+                .scheme(M)
+                .sign_hedged_for_test(subject, &mut rng)
+                .expect("member signs");
+            return changed;
+        }
+        _ => unreachable!("unknown case {name}"),
     }
-    out.push(("Ed25519 S + L", s_plus_l));
-    let used = usize::from(sig.0[MLDSA_SIG - 1]);
-    if used < OMEGA {
-        let mut padded = sig.clone();
-        padded.0[MLDSA_SIG - (OMEGA + 4) + used] = 1;
-        out.push(("ML-DSA hint padding", padded));
-    }
-    let mut flipped = sig.clone();
-    flipped.0[7] ^= 1;
-    out.push(("flipped bit", flipped));
-    out
+    changed.attestation.signature = bytes.into();
+    changed
 }
 
 #[test]
 fn v10_same_subject_other_bytes_is_not_evidence() {
-    let validators = Validators::equal(7);
-    let probe = forge::notarize(&validators, M, &forge::proposal(EPOCH, 1, 0, b"probe"));
-    let kinds = malleations(probe.attestation.signature.get().expect("signature")).len();
-    for case in 0..kinds {
-        runner(100 + case as u64, Duration::from_secs(300)).start(|context| async move {
-            let mut sim = Sim::new(context, Validators::equal(7), Home::healthy(100)).await;
-            let honest: Vec<usize> = (0..7).filter(|&i| i != M).collect();
-            let mut channels = network::register(&sim.oracle, &sim.validators.keys[M]).await;
-            for &i in &honest {
-                sim.start(i).await;
-            }
-            sim.finalized(&honest, View::new(5)).await;
+    for (case, name) in CASES.into_iter().enumerate() {
+        let blocks = Blocks::default();
+        let logged = blocks.0.clone();
+        tracing::subscriber::with_default(blocks, || {
+            runner(100 + case as u64, Duration::from_secs(300)).start(|context| async move {
+                let mut sim = Sim::new(context, Validators::equal(7), Home::healthy(100)).await;
+                let honest: Vec<usize> = (0..7).filter(|&i| i != M).collect();
+                let mut channels = network::register(&sim.oracle, &sim.validators.keys[M]).await;
+                for &i in &honest {
+                    sim.start(i).await;
+                }
+                sim.finalized(&honest, View::new(5)).await;
 
-            // A view no member has certified yet but every member admits: with rotating terms
-            // a vote is admitted up to the current view + 1 (CW `simplex/mod.rs:753`).
-            let view = honest
-                .iter()
-                .map(|&i| sim.last_finalized(i).get())
-                .min()
-                .expect("members")
-                + 2;
-            let proposal = forge::proposal(EPOCH, view, view - 1, b"M's subject");
-            let genuine = forge::notarize(&sim.validators, M, &proposal);
-            let (name, other) =
-                malleations(genuine.attestation.signature.get().expect("signature"))
-                    .swap_remove(case);
-            let mut changed = genuine.clone();
-            changed.attestation.signature = other.into();
-            for vote in [genuine, changed] {
-                let bytes = Vote::<Scheme, D>::Notarize(vote).encode().to_vec();
-                let sent = channels.vote.0.send(Recipients::All, bytes, true);
+                // A view no member has certified yet but every member admits: with rotating
+                // terms a vote is admitted up to the current view + 1 (CW `simplex/mod.rs:753`).
+                let view = honest
+                    .iter()
+                    .map(|&i| sim.last_finalized(i).get())
+                    .min()
+                    .expect("members")
+                    + 2;
+                let proposal = forge::proposal(EPOCH, view, view - 1, b"M's subject");
+                let genuine = forge::notarize(&sim.validators, M, &proposal);
+                let changed = other(name, &sim.validators, &genuine);
+                assert_ne!(changed, genuine, "{name}: the bytes differ");
+                let valid = changed.verify(
+                    &mut StdRng::seed_from_u64(1),
+                    &sim.validators.scheme(0),
+                    &Sequential,
+                );
+                assert_eq!(valid, name == "hedged ML-DSA (valid)", "{name}: validity");
+                for vote in [genuine, changed] {
+                    let bytes = Vote::<Scheme, D>::Notarize(vote).encode().to_vec();
+                    let sent = channels.vote.0.send(Recipients::All, bytes, true);
+                    assert_eq!(
+                        sent.len(),
+                        6,
+                        "{name}: the vote reaches every honest member"
+                    );
+                    sim.context.sleep(Duration::from_millis(1)).await;
+                }
+                sim.finalized(&honest, View::new(view + 10)).await;
+
+                // No evidence: none reported, valid or not (the mock reporter keeps only valid
+                // evidence in `faults`, so count the raw reports), and none kept.
                 assert_eq!(
-                    sent.len(),
-                    6,
-                    "{name}: the vote reaches every honest member"
+                    sim.ledger.raw_evidence(),
+                    vec![],
+                    "{name}: evidence was reported"
                 );
-                sim.context.sleep(Duration::from_millis(1)).await;
-            }
-            sim.finalized(&honest, View::new(view + 10)).await;
-
-            let blocked = sim.oracle.blocked().await.expect("blocked");
-            let m_key = sim.validators.keys[M].clone();
-            for &i in &honest {
-                assert!(
-                    sim.reporter(i).faults.lock().is_empty(),
-                    "{name}: member {i} raised equivocation evidence"
+                for &i in &honest {
+                    assert!(
+                        sim.reporter(i).faults.lock().is_empty(),
+                        "{name}: member {i} kept equivocation evidence"
+                    );
+                }
+                // Both votes reach every member before the view is certified, so each compares
+                // them (CW `batcher/round.rs:262-270`): same proposal, other bytes, which blocks
+                // the sender as "invalid signature" and reports nothing. Every honest member
+                // must have taken that branch, and only that one.
+                let m_key = format!("{:?}", sim.validators.keys[M]);
+                let reasons: Vec<String> = logged
+                    .lock()
+                    .iter()
+                    .filter(|b| b.peer == m_key)
+                    .map(|b| b.reason.clone())
+                    .collect();
+                assert_eq!(
+                    reasons,
+                    vec!["invalid signature".to_owned(); 6],
+                    "{name}: the comparison outcome"
                 );
-            }
-            // Sent 1 ms apart, both votes reach every member before the view is certified, so
-            // every member compares the bytes and blocks.
-            for &i in &honest {
-                assert!(
-                    blocked.contains(&(sim.validators.keys[i].clone(), m_key.clone())),
-                    "{name}: member {i} did not compare the changed bytes"
-                );
-            }
-            sim.check(&[M]);
+                let blocked = sim.oracle.blocked().await.expect("blocked");
+                for &i in &honest {
+                    assert!(
+                        blocked.contains(&(
+                            sim.validators.keys[i].clone(),
+                            sim.validators.keys[M].clone()
+                        )),
+                        "{name}: member {i} did not block M"
+                    );
+                }
+                sim.check(&[M]);
+            });
         });
     }
 }

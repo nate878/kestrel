@@ -8,6 +8,7 @@
 //! are dev-dependencies, so nothing here reaches a node build.
 #![cfg(test)]
 
+mod capture;
 mod committee;
 mod finality;
 mod forge;
@@ -15,4 +16,5 @@ mod harness;
 mod ledger;
 mod network;
 mod node;
+mod observer;
 mod scenarios;

@@ -201,6 +201,28 @@ impl Scheme {
     }
 }
 
+/// Test fixture only (feature `test-hedged-vote`; consensus spec V10).
+#[cfg(feature = "test-hedged-vote")]
+impl Scheme {
+    /// As `sign`, but with hedged ML-DSA drawn from `rng`: a second valid signature over one
+    /// vote subject, with other bytes. Release builds refuse the feature (kestrel-crypto).
+    pub fn sign_hedged_for_test<D: Digest, R: rand_core::TryCryptoRng + ?Sized>(
+        &self,
+        subject: Subject<'_, D>,
+        rng: &mut R,
+    ) -> Option<Attestation<Self>> {
+        let (index, key) = self.signer.as_ref()?;
+        let msg = self.verifier.vote_message(&subject);
+        let sig = key
+            .sign_hedged_for_test(&self.verifier.0.ctx, &msg, rng)
+            .ok()?;
+        Some(Attestation {
+            signer: *index,
+            signature: VoteSignature(sig).into(),
+        })
+    }
+}
+
 impl certificate::Verifier for Scheme {
     type Subject<'a, D: Digest> = Subject<'a, D>;
     type Faults = N3f1;

@@ -23,11 +23,13 @@ use commonware_runtime::{
 use commonware_utils::channel::fallible::OneshotExt as _;
 use commonware_utils::channel::oneshot;
 use commonware_utils::{NZDuration, NZU16, NZUsize};
+use futures::FutureExt as _;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::committee::Validators;
 use crate::ledger::{D, Ledger};
+use crate::observer::Observed;
 
 pub type Elector = RoundRobin<Sha256>;
 pub type Reporter<L = Elector> = reporter::Reporter<deterministic::Context, Scheme, L, D>;
@@ -81,19 +83,30 @@ pub struct Spec<'a, L> {
     pub certify_delay: Duration,
 }
 
-/// A running node.
+/// A running node. Everything it runs (engine, application, block writes) is a descendant of
+/// one task, so aborting that task stops all of it (CW runtime: "all tasks are supervised").
 pub struct Node<L: elector::Config<Scheme> = Elector> {
     pub reporter: Reporter<L>,
-    pub engine: Handle<()>,
-    pub application: Handle<()>,
+    task: Handle<()>,
+    ended: bool,
 }
 
 impl<L: elector::Config<Scheme>> Node<L> {
-    /// Stops the node at once, as kill -9 would: tasks end, and storage keeps every write it
-    /// accepted (synced or not), as the OS page cache does for a killed process.
-    pub fn kill(self) {
-        self.engine.abort();
-        self.application.abort();
+    /// Aborts the node and every task under it, as kill -9 ends a process. Returns the node's
+    /// task handle; await it, then let the runtime run once more, before reopening its storage
+    /// (`Sim::kill`).
+    pub fn kill(self) -> Handle<()> {
+        self.task.abort();
+        self.task
+    }
+
+    /// Whether the node has stopped by itself: its engine ends as soon as any of its actors
+    /// ends (CW `engine.rs`), and the node with it.
+    pub fn stopped(&mut self) -> bool {
+        if !self.ended {
+            self.ended = (&mut self.task).now_or_never().is_some();
+        }
+        self.ended
     }
 }
 
@@ -134,78 +147,90 @@ pub fn start<L: elector::Config<Scheme>>(
     } = spec;
     let key = validators.keys[index].clone();
     let scheme = validators.scheme(index);
+    let participants = validators.keys.clone().try_into().expect("committee keys");
     let context = context.child("validator").with_attribute("node", node);
     let reporter = Reporter::<L>::new(
         context.child("reporter"),
         reporter::Config {
-            participants: validators.keys.clone().try_into().expect("committee keys"),
+            participants,
             scheme: scheme.clone(),
             elector: elector.clone(),
         },
     );
-    let (actor, mailbox) = application::Application::new(
-        context.child("application"),
-        application::Config::<Sha256, _> {
-            relay,
-            me: key.clone(),
-            propose_latency: (10.0, 5.0),
-            verify_latency: (10.0, 5.0),
-            certify_latency: (10.0, 5.0),
-            should_certify: application::Certifier::Controlled(store_then_certify(
-                &context,
-                node,
-                ledger,
-                certify_delay,
-            )),
-        },
-    );
-    let application = actor.start();
-    let engine = Engine::new(
-        context.child("engine"),
-        config::Config {
-            scheme,
-            elector,
-            blocker: oracle.control(key),
-            automaton: mailbox.clone(),
-            relay: mailbox,
-            reporter: reporter.clone(),
-            strategy: Sequential,
-            partition: partition(node, epoch),
-            mailbox_size: NZUsize!(1024),
-            epoch,
-            floor: floor.map_or_else(
-                || config::Floor::Genesis(application::genesis::<Sha256>(epoch)),
-                config::Floor::Finalized,
-            ),
-            leader_timeout: timeouts.leader,
-            certification_timeout: timeouts.certification,
-            timeout_retry: timeouts.retry,
-            fetch_timeout: NZDuration!(timeouts.fetch),
-            fetch_retry_delay: timeouts.fetch_retry,
-            view_retention: ViewDelta::new(10),
-            skip: timeouts
-                .skip
-                .map_or(SkipPolicy::Disabled, |timeout| SkipPolicy::Enabled {
-                    timeout,
-                    budget: SkipBudget::Participants,
-                }),
-            replay_buffer: NZUsize!(1024 * 1024),
-            write_buffer: NZUsize!(1024 * 1024),
-            page_cache: CacheRef::new(NZU16!(1024), NZUsize!(10)),
-            forward: ForwardPolicy::Disabled,
-            track_historical_votes: false,
-        },
-    );
-    let engine = engine.start(vote, certificate, resolver);
+    let observed = Observed {
+        inner: reporter.clone(),
+        ledger: ledger.clone(),
+        node,
+        me: u32::try_from(index).expect("member index"),
+    };
+    let blocker = oracle.control(key.clone());
+    let task = context.child("node").spawn(move |context| async move {
+        let (actor, mailbox) = application::Application::new(
+            context.child("application"),
+            application::Config::<Sha256, _> {
+                relay,
+                me: key,
+                propose_latency: (10.0, 5.0),
+                verify_latency: (10.0, 5.0),
+                certify_latency: (10.0, 5.0),
+                should_certify: application::Certifier::Controlled(store_then_certify(
+                    &context,
+                    node,
+                    ledger,
+                    certify_delay,
+                )),
+            },
+        );
+        let _application = actor.start();
+        let engine = Engine::new(
+            context.child("engine"),
+            config::Config {
+                scheme,
+                elector,
+                blocker,
+                automaton: mailbox.clone(),
+                relay: mailbox,
+                reporter: observed,
+                strategy: Sequential,
+                partition: partition(node, epoch),
+                mailbox_size: NZUsize!(1024),
+                epoch,
+                floor: floor.map_or_else(
+                    || config::Floor::Genesis(application::genesis::<Sha256>(epoch)),
+                    config::Floor::Finalized,
+                ),
+                leader_timeout: timeouts.leader,
+                certification_timeout: timeouts.certification,
+                timeout_retry: timeouts.retry,
+                fetch_timeout: NZDuration!(timeouts.fetch),
+                fetch_retry_delay: timeouts.fetch_retry,
+                view_retention: ViewDelta::new(10),
+                skip: timeouts
+                    .skip
+                    .map_or(SkipPolicy::Disabled, |timeout| SkipPolicy::Enabled {
+                        timeout,
+                        budget: SkipBudget::Participants,
+                    }),
+                replay_buffer: NZUsize!(1024 * 1024),
+                write_buffer: NZUsize!(1024 * 1024),
+                page_cache: CacheRef::new(NZU16!(1024), NZUsize!(10)),
+                forward: ForwardPolicy::Disabled,
+                track_historical_votes: false,
+            },
+        );
+        // When the engine ends, so does this task, and the runtime aborts the application.
+        let _ = engine.start(vote, certificate, resolver).await;
+    });
     Node {
         reporter,
-        engine,
-        application,
+        task,
+        ended: false,
     }
 }
 
 /// B3's application side: certification succeeds only after the block is written and synced
-/// to this node's block store, and the ledger learns of it only then.
+/// to this node's block store, and the ledger learns of it only then. `context` is the node
+/// task's, so a kill aborts a write in progress.
 fn store_then_certify(
     context: &deterministic::Context,
     node: usize,
