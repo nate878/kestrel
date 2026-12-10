@@ -46,6 +46,14 @@ pub enum MailboxMessage<S: Scheme, D: Digest> {
         /// When set, the resolver queries only this peer.
         target: Option<S::PublicKey>,
     },
+    /// The voter retried a nullify in its current view (Kestrel Patch 3,
+    /// consensus spec L3).
+    Stalled {
+        /// The span carried with this message.
+        span: Span,
+        /// The voter's current view.
+        view: View,
+    },
     /// The voter finished replaying its journal, so every recovered
     /// certificate precedes this message and background repair may begin.
     Replayed {
@@ -61,7 +69,7 @@ impl<S: Scheme, D: Digest> MailboxMessage<S, D> {
         match self {
             Self::Updated { certificate, .. } => certificate.view(),
             Self::Certified { notarization, .. } => notarization.view(),
-            Self::Resolve { view, .. } => *view,
+            Self::Resolve { view, .. } | Self::Stalled { view, .. } => *view,
             Self::Replayed { .. } => View::zero(),
         }
     }
@@ -72,6 +80,7 @@ impl<S: Scheme, D: Digest> MailboxMessage<S, D> {
             Self::Updated { span, .. }
             | Self::Certified { span, .. }
             | Self::Resolve { span, .. }
+            | Self::Stalled { span, .. }
             | Self::Replayed { span } => span,
         }
     }
@@ -82,6 +91,7 @@ impl<S: Scheme, D: Digest> MailboxMessage<S, D> {
             Self::Updated { .. } => "updated",
             Self::Certified { .. } => "certified",
             Self::Resolve { .. } => "resolve",
+            Self::Stalled { .. } => "stalled",
             Self::Replayed { .. } => "replayed",
         }
     }
@@ -278,6 +288,16 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
     pub fn replayed(&mut self) {
         let _ = self.sender.enqueue(MailboxMessage::Replayed {
             span: info_span!("simplex.resolver.mailbox.replayed"),
+        });
+    }
+
+    /// Reports that the voter retried a nullify in `view`, its current view,
+    /// so the resolver asks peers for it (Kestrel Patch 3, consensus spec L3).
+    #[allow(dead_code)] // red stub: the voter calls this in the next commit
+    pub(crate) fn stalled(&mut self, view: View) {
+        let _ = self.sender.enqueue(MailboxMessage::Stalled {
+            span: info_span!("simplex.resolver.mailbox.stalled", view = view.traced()),
+            view,
         });
     }
 
@@ -916,5 +936,44 @@ mod tests {
                     if n.view() == View::new(5)
             ));
         }
+    }
+
+    // Kestrel Patch 3 (consensus spec L3): stalled messages coalesce.
+
+    fn stalled_msg(view: u64) -> MailboxMessage<TestScheme, Sha256Digest> {
+        MailboxMessage::Stalled {
+            span: Span::none(),
+            view: View::new(view),
+        }
+    }
+
+    fn stalled_views(messages: &VecDeque<MailboxMessage<TestScheme, Sha256Digest>>) -> Vec<u64> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                MailboxMessage::Stalled { view, .. } => Some(view.get()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stalled_messages_coalesce_in_overflow() {
+        let mut overflow = Pending::default();
+        MailboxMessage::handle(&mut overflow, stalled_msg(5));
+        MailboxMessage::handle(&mut overflow, certificate_msg(nullification(View::new(3))));
+        MailboxMessage::handle(&mut overflow, stalled_msg(5));
+        MailboxMessage::handle(&mut overflow, stalled_msg(7));
+        // Views only rise; a lower one is dropped rather than queued.
+        MailboxMessage::handle(&mut overflow, stalled_msg(6));
+        let messages = drain(overflow);
+        assert_eq!(stalled_views(&messages), vec![7]);
+        assert_eq!(messages.len(), 2);
+
+        // A queued finalization at or above the view drops it, as for any message.
+        let mut overflow = Pending::default();
+        MailboxMessage::handle(&mut overflow, certificate_msg(finalization(View::new(9))));
+        MailboxMessage::handle(&mut overflow, stalled_msg(8));
+        assert!(stalled_views(&drain(overflow)).is_empty());
     }
 }

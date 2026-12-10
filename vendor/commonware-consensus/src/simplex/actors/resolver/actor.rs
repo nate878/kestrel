@@ -174,6 +174,9 @@ impl<
                     } => {
                         self.resolve(&mut resolver, proposal, view, kind, target);
                     }
+                    MailboxMessage::Stalled { view, .. } => {
+                        self.stalled(&mut resolver, view);
+                    }
                     MailboxMessage::Replayed { .. } => {
                         self.replayed(&mut resolver);
                     }
@@ -332,6 +335,9 @@ impl<
             None => resolver.fetch(fetch),
         };
     }
+
+    /// Kestrel Patch 3 (consensus spec L3): red stub, implemented in the next commit.
+    fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, _resolver: &mut R, _view: View) {}
 
     /// Validates an incoming message, returning the parsed message if valid.
     ///
@@ -622,6 +628,16 @@ mod tests {
         /// Keys of each untargeted [Resolver::fetch] call, in call order.
         fn singles(&self) -> Vec<u64> {
             self.singles.lock().clone()
+        }
+
+        /// Keys of the open stalled-view asks (Kestrel Patch 3, spec L3).
+        fn stalled(&self) -> Vec<u64> {
+            self.outstanding
+                .lock()
+                .iter()
+                .filter(|(_, ask)| ask.until == Until::Stalled)
+                .map(|(key, _)| u64::from(key))
+                .collect()
         }
     }
 
@@ -2835,6 +2851,136 @@ mod tests {
             );
 
             assert!(validated.is_none());
+        });
+    }
+
+    // Kestrel Patch 3 (consensus spec L3): the stalled-view fetch.
+
+    /// A stalled view is fetched once, untargeted, however often the voter
+    /// repeats the message for it.
+    #[test_async]
+    async fn stalled_view_requests_current_view() {
+        let runtime = deterministic::Runner::default();
+        runtime.start(|mut context| async move {
+            let Fixture { verifier, .. } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let mut actor = build_actor(context, verifier, TERM_LENGTH);
+            let mut resolver = RecordingResolver::default();
+
+            actor.stalled(&mut resolver, View::new(7));
+            assert_eq!(resolver.singles(), vec![7]);
+            assert!(resolver.targeted().is_empty());
+            assert_eq!(resolver.subscriptions(7), vec![Ask::stalled()]);
+
+            actor.stalled(&mut resolver, View::new(7));
+            actor.stalled(&mut resolver, View::new(7));
+            assert_eq!(resolver.singles(), vec![7]);
+            assert_eq!(resolver.stalled(), vec![7]);
+        });
+    }
+
+    /// A stalled ask for a higher view replaces the open one; other asks stay.
+    #[test_async]
+    async fn stalled_ask_replaced_by_higher_view() {
+        let runtime = deterministic::Runner::default();
+        runtime.start(|mut context| async move {
+            let Fixture { verifier, .. } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let mut actor = build_actor(context, verifier, TERM_LENGTH);
+            let mut resolver = RecordingResolver::default();
+
+            actor.resolve(&mut resolver, View::new(8), View::new(5), Kind::Notarization, None);
+            actor.stalled(&mut resolver, View::new(7));
+            actor.stalled(&mut resolver, View::new(9));
+            assert_eq!(resolver.stalled(), vec![9]);
+            assert_eq!(resolver.singles(), vec![5, 7, 9]);
+            assert_eq!(
+                resolver.subscriptions(5),
+                vec![Ask::ancestry(Kind::Notarization)]
+            );
+
+            // Views only rise, so a lower one never opens a second ask.
+            actor.stalled(&mut resolver, View::new(8));
+            assert_eq!(resolver.stalled(), vec![9]);
+            assert_eq!(resolver.singles(), vec![5, 7, 9]);
+        });
+    }
+
+    /// A covering nullification settles the stalled ask, and a stalled view
+    /// already settled is not fetched.
+    #[test_async]
+    async fn stalled_ask_settles_on_nullification() {
+        let runtime = deterministic::Runner::default();
+        runtime.start(|mut context| async move {
+            let Fixture {
+                schemes, verifier, ..
+            } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let mut actor = build_actor(context, verifier.clone(), TERM_LENGTH);
+            let mut resolver = RecordingResolver::default();
+
+            // The nullification of view 6 covers its term, 6 ..= 10.
+            actor.stalled(&mut resolver, View::new(8));
+            assert_eq!(resolver.stalled(), vec![8]);
+            let nullification = build_nullification(&schemes, &verifier, EPOCH, View::new(6));
+            actor.updated(&mut resolver, &Certificate::Nullification(nullification));
+            assert!(resolver.stalled().is_empty());
+
+            // View 9 is covered too: nothing to fetch.
+            actor.stalled(&mut resolver, View::new(9));
+            assert!(resolver.stalled().is_empty());
+            assert!(!resolver.singles().contains(&9));
+        });
+    }
+
+    /// A finalization at or above the stalled view retires the ask; a floor
+    /// raise does not.
+    #[test_async]
+    async fn stalled_ask_retires_on_finalization() {
+        let runtime = deterministic::Runner::default();
+        runtime.start(|mut context| async move {
+            let Fixture {
+                schemes, verifier, ..
+            } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let mut actor = build_actor(context, verifier.clone(), TERM_LENGTH);
+            let mut resolver = RecordingResolver::default();
+
+            actor.stalled(&mut resolver, View::new(7));
+            // A certified notarization at 9 raises the floor past 7.
+            let notarization = build_notarization(&schemes, &verifier, EPOCH, View::new(9));
+            actor.updated(&mut resolver, &Certificate::Notarization(notarization.clone()));
+            actor.certified(&mut resolver, notarization, true);
+            assert_eq!(resolver.stalled(), vec![7]);
+
+            let finalization = build_finalization(&schemes, &verifier, EPOCH, View::new(7));
+            actor.updated(&mut resolver, &Certificate::Finalization(finalization));
+            assert!(resolver.stalled().is_empty());
+        });
+    }
+
+    /// 10,000 consecutive stalls, each left on a certified notarization, with
+    /// nothing settled or finalized: at most one stalled ask is ever open, and
+    /// the resolver's open fetches do not grow.
+    #[test_async]
+    async fn stalled_asks_bounded_without_finalization() {
+        let runtime = deterministic::Runner::default();
+        runtime.start(|mut context| async move {
+            let Fixture {
+                schemes, verifier, ..
+            } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let mut actor = build_actor(context, verifier.clone(), TERM_LENGTH);
+            let mut resolver = RecordingResolver::default();
+
+            let mut first = None;
+            for view in 1..=10_000u64 {
+                actor.stalled(&mut resolver, View::new(view));
+                let notarization =
+                    build_notarization(&schemes, &verifier, EPOCH, View::new(view));
+                actor.updated(&mut resolver, &Certificate::Notarization(notarization.clone()));
+                actor.certified(&mut resolver, notarization, true);
+
+                assert_eq!(resolver.stalled(), vec![view]);
+                let open = resolver.outstanding().len();
+                let first = *first.get_or_insert(open);
+                assert!(open <= first, "open fetches grew to {open} at view {view}");
+            }
         });
     }
 }
