@@ -125,7 +125,16 @@ jobs:
           grep -q 'Invariant violated' run.txt
 
   long-simulation:
-    # Placeholder: runs the long kestrel-sim scenarios once the simulation suite exists.
+    # Consensus spec "Test plan": the long kestrel-sim scenarios. They are #[ignore]d, so PR CI
+    # runs only their short variants (T1: the full twins campaign, about 75 s).
     runs-on: ubuntu-latest
     steps:
-      - run: echo "No long simulations yet."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: cargo nextest run -p kestrel-sim --run-ignored only --locked

@@ -893,6 +893,7 @@ dependencies = [
  "pin-project",
  "rand 0.10.5",
  "rand_core 0.10.1",
+ "rand_distr",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -2650,6 +2651,22 @@ version = "0.1.0"
 [[package]]
 name = "kestrel-sim"
 version = "0.1.0"
+dependencies = [
+ "bytes",
+ "commonware-codec",
+ "commonware-consensus",
+ "commonware-cryptography",
+ "commonware-macros",
+ "commonware-p2p",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+ "futures",
+ "kestrel-consensus",
+ "kestrel-crypto",
+ "rand 0.10.5",
+]
 
 [[package]]
 name = "kestrel-wallet"

@@ -27,7 +27,7 @@ jobs:
           # Commonware's runtime storage does not build on Windows (decision 0008): Windows
           # validators run under WSL2, so crates on Commonware's runtime are Linux-only here.
           - os: windows-latest
-            exclude: --exclude kestrel-consensus
+            exclude: --exclude kestrel-consensus --exclude kestrel-sim
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
