@@ -916,7 +916,7 @@ cfg_if::cfg_if! {
 #[cfg(any(test, feature = "mocks"))]
 pub mod mocks;
 
-#[cfg(feature = "kestrel-test-l3")]
+#[cfg(all(feature = "mocks", debug_assertions))]
 pub mod kestrel_test;
 
 /// Convenience alias for [`N3f1::quorum`].

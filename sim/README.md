@@ -8,7 +8,7 @@ Owns the single deterministic simulation suite (consensus spec "Test plan", T1â€
 
 Every node is Commonware's real Simplex engine from `vendor/commonware-consensus` (voter, batcher and resolver, with Patches 3, 4 and 5) over Kestrel's `Scheme` (Patches 1 and 2). The application and reporter are Commonware's mocks: payloads are digests carried by an in-memory relay, not coded blocks (see Limits). The leader configuration is O-C6's (`engine_config_is_pinned`).
 
-The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a dev-dependency, so the suite adds no crate and no feature to a node build. It enables three test-only features: Commonware's `mocks`; `kestrel-consensus`'s `test-hedged-vote` (V10's second valid signature); and the vendored crate's `kestrel-test-l3` (Patch 5: the L3-off switch and the L3 logs). A release build refuses the last two.
+The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a dev-dependency, so the suite adds no crate and no feature to a node build. It enables two test-only features: Commonware's `mocks`, which in debug builds also brings Patch 5's L3-off switch and L3 logs; and `kestrel-consensus`'s `test-hedged-vote` (V10's second valid signature), which a release build refuses to compile.
 
 ## Layout
 

@@ -1,15 +1,12 @@
 //! Kestrel Patch 5: test-only hooks for L3 (consensus spec "L3 recovery checks"): a switch
 //! that turns L3 off, a log of the views each voter reported stalled, and a log of the
-//! certificates Patch 3 counts as delivered for a stalled ask. They exist only with the
-//! `kestrel-test-l3` feature, which Kestrel's simulation enables as a dev-dependency, and a
-//! build without debug assertions refuses the feature.
+//! certificates Patch 3 counts as delivered for a stalled ask. They exist only in debug builds
+//! with Commonware's `mocks` feature, which Kestrel's simulation enables as a dev-dependency
+//! and no node build may carry; a release build never has them.
 //!
 //! All three are per thread: the deterministic runtime runs every task of a run on the thread
 //! that starts it, so tests in parallel threads do not see each other's. The logs grow until a
 //! test takes them.
-
-#[cfg(not(debug_assertions))]
-compile_error!("kestrel-test-l3 is a test-only feature and must not reach a release build");
 
 use std::cell::{Cell, RefCell};
 

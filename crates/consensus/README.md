@@ -1,6 +1,6 @@
 # kestrel-consensus
 
-Owns Kestrel's patches to Commonware Simplex: stake weighting, the post-quantum vote scheme, local certificates and the replay corruption check (Patch 4: the node stops on two conflicting own votes in its journal). Patch 5 is test-only: behind the vendored crate's feature `kestrel-test-l3`, which only `kestrel-sim` enables and a release build refuses, it gives the simulation an L3-off switch and logs of stalled views and counted recoveries.
+Owns Kestrel's patches to Commonware Simplex: stake weighting, the post-quantum vote scheme, local certificates and the replay corruption check (Patch 4: the node stops on two conflicting own votes in its journal). Patch 5 is test-only: compiled only in debug builds with Commonware's `mocks` feature, which only `kestrel-sim` enables, it gives the simulation an L3-off switch and logs of stalled views and counted recoveries.
 
 **Spec:** `docs/spec/consensus.md`.
 

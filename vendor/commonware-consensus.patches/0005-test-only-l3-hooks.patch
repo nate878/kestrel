@@ -1,32 +1,20 @@
 Kestrel Patch 5: test-only L3 hooks for the simulation.
-Spec: docs/spec/consensus.md, "L3 recovery checks" and Patch 5; T3-T6, T17.
+Spec: docs/spec/consensus.md, "L3 recovery checks" and Patch 5 (H1-H3); T3-T6, T17.
 
-Adds the feature `kestrel-test-l3` (off by default) and the module simplex::kestrel_test. With
-the feature on, Patch 3's resolver logs every stalled-view report it receives and every
+Adds the module simplex::kestrel_test, compiled only with Commonware's `mocks` feature and debug
+assertions. There, Patch 3's resolver logs every stalled-view report it receives and every
 certificate it counts in kestrel_l3_recovered_total (signer index, stalled view, certificate
-bytes), and ignores stalled-view reports while a test runs inside kestrel_test::with_l3_off,
-so no stalled-view ask is made: L3 is off. The logs and the switch are per thread.
+bytes), and ignores stalled-view reports while a test runs inside kestrel_test::with_l3_off, so
+no stalled-view ask is made: L3 is off. The logs and the switch are per thread.
 
-The feature cannot reach a node build: the module raises compile_error! without
-debug_assertions, and only kestrel-sim enables it, as a dev-dependency. Without the feature the
-crate compiles exactly as Patches 3 and 4 leave it.
+No new feature: the hooks ride on `mocks`, which only kestrel-sim enables (as a dev-dependency)
+and no node build may carry, and a release build never compiles them. Outside with_l3_off the
+resolver behaves exactly as Patches 3 and 4 leave it.
 
 No upstream test is adapted or excepted.
 
-diff --git a/Cargo.toml b/Cargo.toml
-index 5fcb2c7..0739d18 100644
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -49,6 +49,7 @@ fuzz = [
-     "dep:arbitrary",
-     "mocks",
- ]
-+kestrel-test-l3 = []
- mocks = [
-     "commonware-cryptography/mocks",
-     "commonware-p2p/mocks",
 diff --git a/src/simplex/actors/resolver/actor.rs b/src/simplex/actors/resolver/actor.rs
-index 7376863..5eaa4ab 100644
+index 7376863..6d4838e 100644
 --- a/src/simplex/actors/resolver/actor.rs
 +++ b/src/simplex/actors/resolver/actor.rs
 @@ -397,6 +397,14 @@ impl<
@@ -34,7 +22,7 @@ index 7376863..5eaa4ab 100644
      /// pending retirement held back.
      fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
 +        // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
-+        #[cfg(feature = "kestrel-test-l3")]
++        #[cfg(all(feature = "mocks", debug_assertions))]
 +        if crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
 +            signer: self.scheme.me().map(|m| m.index().get()),
 +            view: view.get(),
@@ -49,7 +37,7 @@ index 7376863..5eaa4ab 100644
      fn count_recovery(&mut self, certificate: &Certificate<S, D>) {
          self.stalled_recovered = true;
 +        // Kestrel Patch 5: the simulation's log of what this counts.
-+        #[cfg(feature = "kestrel-test-l3")]
++        #[cfg(all(feature = "mocks", debug_assertions))]
 +        crate::simplex::kestrel_test::record_recovery(crate::simplex::kestrel_test::Recovery {
 +            signer: self.scheme.me().map(|m| m.index().get()),
 +            stalled: self.stalled.map_or(0, |view| view.get()),
@@ -60,22 +48,19 @@ index 7376863..5eaa4ab 100644
              Certificate::Nullification(_) => "nullification",
 diff --git a/src/simplex/kestrel_test.rs b/src/simplex/kestrel_test.rs
 new file mode 100644
-index 0000000..acd6aaa
+index 0000000..ca59a0e
 --- /dev/null
 +++ b/src/simplex/kestrel_test.rs
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,76 @@
 +//! Kestrel Patch 5: test-only hooks for L3 (consensus spec "L3 recovery checks"): a switch
 +//! that turns L3 off, a log of the views each voter reported stalled, and a log of the
-+//! certificates Patch 3 counts as delivered for a stalled ask. They exist only with the
-+//! `kestrel-test-l3` feature, which Kestrel's simulation enables as a dev-dependency, and a
-+//! build without debug assertions refuses the feature.
++//! certificates Patch 3 counts as delivered for a stalled ask. They exist only in debug builds
++//! with Commonware's `mocks` feature, which Kestrel's simulation enables as a dev-dependency
++//! and no node build may carry; a release build never has them.
 +//!
 +//! All three are per thread: the deterministic runtime runs every task of a run on the thread
 +//! that starts it, so tests in parallel threads do not see each other's. The logs grow until a
 +//! test takes them.
-+
-+#[cfg(not(debug_assertions))]
-+compile_error!("kestrel-test-l3 is a test-only feature and must not reach a release build");
 +
 +use std::cell::{Cell, RefCell};
 +
@@ -144,14 +129,14 @@ index 0000000..acd6aaa
 +    RECOVERIES.with(|log| std::mem::take(&mut *log.borrow_mut()))
 +}
 diff --git a/src/simplex/mod.rs b/src/simplex/mod.rs
-index cd40629..f12c670 100644
+index cd40629..5657542 100644
 --- a/src/simplex/mod.rs
 +++ b/src/simplex/mod.rs
 @@ -916,6 +916,9 @@ cfg_if::cfg_if! {
  #[cfg(any(test, feature = "mocks"))]
  pub mod mocks;
  
-+#[cfg(feature = "kestrel-test-l3")]
++#[cfg(all(feature = "mocks", debug_assertions))]
 +pub mod kestrel_test;
 +
  /// Convenience alias for [`N3f1::quorum`].

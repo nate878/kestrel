@@ -398,7 +398,7 @@ impl<
     /// pending retirement held back.
     fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
         // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
-        #[cfg(feature = "kestrel-test-l3")]
+        #[cfg(all(feature = "mocks", debug_assertions))]
         if crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
             signer: self.scheme.me().map(|m| m.index().get()),
             view: view.get(),
@@ -496,7 +496,7 @@ impl<
     fn count_recovery(&mut self, certificate: &Certificate<S, D>) {
         self.stalled_recovered = true;
         // Kestrel Patch 5: the simulation's log of what this counts.
-        #[cfg(feature = "kestrel-test-l3")]
+        #[cfg(all(feature = "mocks", debug_assertions))]
         crate::simplex::kestrel_test::record_recovery(crate::simplex::kestrel_test::Recovery {
             signer: self.scheme.me().map(|m| m.index().get()),
             stalled: self.stalled.map_or(0, |view| view.get()),

@@ -58,7 +58,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | --- | --- | --- |
 | `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/ingress.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/mod.rs` |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
-| `0005-test-only-l3-hooks.patch` | Patch 5 | `Cargo.toml`, `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`; new `simplex/kestrel_test.rs` |
+| `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`; new `simplex/kestrel_test.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 
@@ -305,11 +305,11 @@ R3. **Scope:** the rounds replay restores. Artifacts at or below the replay floo
 
 ### Patch 5: test-only L3 hooks (H)
 
-- **Where:** a new module `simplex/kestrel_test.rs`, and two calls in Patch 3's resolver (`stalled`, `count_recovery`), behind the crate feature `kestrel-test-l3`.
+- **Where:** a new module `simplex/kestrel_test.rs`, and two calls in Patch 3's resolver (`stalled`, `count_recovery`), compiled only under `cfg(all(feature = "mocks", debug_assertions))`.
 - **Why:** the L3 recovery checks need a run with L3 off on the same seed, and must tie each reply counted for a stalled ask to the certificate the voter left its view by. Neither is visible from outside the resolver.
 
-H1. **Test-only.** The feature `kestrel-test-l3` is off by default; without it the crate is exactly Patches 3 and 4. Only `kestrel-sim` enables it, as a dev-dependency. The module raises `compile_error!` in any build without debug assertions, so no release build can contain it. It is never a runtime option.
-- Evidence (test): `cargo check --release -p kestrel-sim --tests` fails with that error; STATUS carries M1's CI check that node builds, release and joint debug, contain no test-only switch.
+H1. **Test-only.** The hooks compile only in a debug build with Commonware's `mocks` feature, which `kestrel-sim` enables as a dev-dependency and no node build may carry. A release build never contains them. There is no new feature: a new one would be undeclared in Commonware's own workspace, where F2's upstream suite runs. Outside `with_l3_off` the resolver behaves exactly as Patches 3 and 4 leave it, so the hooks change no upstream behaviour. They are never a runtime option.
+- Evidence (test): the upstream suite (F2) passes with them; STATUS carries M1's CI check that node builds, release and joint debug, contain no Commonware mocks and so none of these hooks.
 
 H2. **Logs.** With the feature, the resolver logs each stalled-view report it receives (signer index, view) before acting on it, and each certificate it counts in `kestrel_l3_recovered_total` (signer index, stalled view, the certificate's bytes). The logs are per thread: the deterministic runtime runs a whole run on one thread. They grow until a test takes them.
 - Evidence (test): T3–T6 and T17 read them.
