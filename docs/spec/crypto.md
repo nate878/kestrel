@@ -169,6 +169,7 @@ M1. **Sign.** `Sign(sk, ctx, M)` follows RFC 10073 §3.2 exactly:
 
 M2. **Reproducibility.** A `vote` signature is a pure function of key, context and message. A hedged signature is not: two signatures of one message differ, and both verify. Published vectors for every role are made with a test-only deterministic entry point, so they stay reproducible; verification does not depend on how σ1 was made.
 - Proved by: vector `vectors/composite-deterministic.json` (each entry is re-signed through the deterministic entry point and compared with the stored bytes); unit tests `vote_signing_is_deterministic` and `hedged_signatures_differ`.
+- Test fixture: the cargo feature `test-hedged-vote` adds `CompositeSigningKey::sign_hedged_for_test`, hedged signing under any role the key allows, `vote` included, with a caller-supplied generator. It exists so the simulation can send two valid signatures over one vote subject (consensus spec V10). Only `kestrel-sim`'s dev-dependency enables it, through `kestrel-consensus`'s feature of the same name, and a build without debug assertions (a release build) that enables it fails to compile. It changes no signing path that exists without it.
 
 M3. **Verify.** `Verify(pk, ctx, M, sig)` accepts only if all of these hold, in order:
 1. the public key decodes canonically (N1, N3);
@@ -359,3 +360,4 @@ None open. Resolved by the owner on 2026-12-09:
   - H2 restated;
   - addresses specified (A1–A3), with 32-byte hashes;
   - cross-platform vectors (V2).
+- 2026-12-10: M2 names the test-only `test-hedged-vote` feature (S1 PR 5a, consensus spec V10; owner-requested after Codex's review of #20).

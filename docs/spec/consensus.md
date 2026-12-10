@@ -220,7 +220,7 @@ V8. **Identity key.** `ValidatorKey` is the participant identity CW's p2p and Si
 V9. **No seed and no VRF.** Leader election is CW's `RoundRobin` with rotating terms, pinned in O-C6. The scheme carries no randomness beacon.
 
 V10. **Equivocation is judged by message.** Conflicting votes are defined only by the signer spec's D4 table (adopted below). CW's batcher raises evidence by comparing proposals and only blocks the sender when one subject arrives with different bytes (CW `actors/batcher/round.rs:262-270`, `302-306`, `336-344`); under V2 an honest node never sends one subject twice with different bytes.
-- Evidence (test): signer spec T15; unit test `same_subject_other_bytes_is_not_evidence`; simulation `v10_same_subject_other_bytes_is_not_evidence` (through CW's batcher and reporter: no evidence, and the sender is blocked).
+- Evidence (test): signer spec T15; unit test `same_subject_other_bytes_is_not_evidence`; simulation `v10_same_subject_other_bytes_is_not_evidence` (through CW's batcher and reporter, for three invalid re-encodings and a second valid hedged signature: no evidence reported, valid or not, and every member blocks the sender at the same-subject comparison).
 
 V11. **Vote IDs.** A vote's ID is crypto spec I1's `message_id(ctx(vote, chain_id), M)`; it never includes signature bytes.
 - Evidence (test): crypto spec test `vote_kind_separation`.
@@ -411,7 +411,7 @@ M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with 
 
 Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation scenarios live in `sim/` and run on CW's deterministic runtime and simulated network (`commonware-p2p` `simulated`, CW `p2p/src/simulated/ingress.rs:173-305`), each reproducible from its seed. CW's twins harness comes from the `mocks` feature (CW `simplex/mocks/twins.rs`).
 
-**Checked in every scenario:** no two different blocks finalized at one height; no honest node releases two votes that conflict under D4; no honest node stops except where the scenario expects it; every certificate any node accepts passes V5 against the epoch's committee; no finalize vote is released before its block is synced (B3).
+**Checked in every scenario:** every block any honest node finalizes, at every report, lies on one chain, followed by parent digest from the highest down to genesis or the configured floor (M3; so no two different blocks are finalized at one height); no honest node releases two votes that conflict under D4, judged at every place an own vote leaves the voter (its vote channel, the handoff to its batcher, and replay's reports); no honest node stops except where the scenario expects it; every vote and certificate any honest node's engine reports passes V4 and V5 against the epoch's committee; no finalize vote is released before its block is synced (B3).
 
 **L3 recovery checks (T3–T6).** Each of T3–T6 has a deterministic variant, on a fixed seed, in which only L3 can restore the lagging node:
 - the simulated network drops every certificate-channel message to that node, so L2's entry certificates cannot reach it;
@@ -565,3 +565,4 @@ Would you accept a change that moves the proof types and their `verify` function
 - 2026-12-09: Codex round 1 on S1 PR 3 (`prompts/reviews/s1-pr3-patch3-codex-findings.md`): L3 keeps at most one stalled-ask retirement pending in CW's resolver mailbox and opens the replacement fetch only after it applies; the counter counts a reply only while its stalled ask is unsettled; the two upstream tests that waited for routine broadcasts are adapted, not excepted. New tests `stalled_recovery_counts_only_unsettled_asks` and `stalled_retirements_coalesce_under_backpressure`.
 - 2026-12-10: Codex review of S1 PR 4 (`prompts/reviews/s1-pr4-patch4-codex-findings.md`): the failure-handling row and the replay security argument are limited to views above the configured replay floor and say the stop comes before live voting, after any earlier replay reports.
 - 2026-12-10: S1 PR 5a (simulation harness and safety tests): T13 gains the cases exactly at and below the replay floor (Codex, PR #19); V10's evidence names the simulation through CW's batcher and reporter (Codex, PR #17).
+- 2026-12-10: Codex review of S1 PR 5a (`prompts/reviews/s1-pr5a-sim-harness-codex-findings.md`): "Checked in every scenario" names the M3 chain check over every finalization report, the three places own votes are judged, and V4 on reported votes; V10's simulation evidence adds a second valid signature.
