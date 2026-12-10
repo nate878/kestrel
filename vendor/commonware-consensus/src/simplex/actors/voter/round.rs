@@ -131,6 +131,13 @@ pub struct Round<S: Scheme, D: Digest> {
     // recording a local proposal, or recovered from a replayed local vote. A
     // certificate may replace either.
     verifying: Option<(Proposal<D>, D)>,
+
+    // Kestrel Patch 4 (R1): the proposals of the first replayed own notarize
+    // and own finalize. The voter never journals two own votes of one kind
+    // for different proposals, so a second one means the journal is corrupt.
+    // Certificates are not compared (R2).
+    replayed_notarize: Option<Proposal<D>>,
+    replayed_finalize: Option<Proposal<D>>,
 }
 
 impl<S: Scheme, D: Digest> Round<S, D> {
@@ -159,6 +166,8 @@ impl<S: Scheme, D: Digest> Round<S, D> {
             certify: CertifyState::Ready,
             last_ancestry_request: None,
             verifying: None,
+            replayed_notarize: None,
+            replayed_finalize: None,
         }
     }
 
@@ -810,6 +819,13 @@ impl<S: Scheme, D: Digest> Round<S, D> {
                     self.is_signer(notarize.signer()),
                     "replaying notarize from another signer"
                 );
+                let first = self
+                    .replayed_notarize
+                    .get_or_insert_with(|| notarize.proposal.clone());
+                assert!(
+                    first == &notarize.proposal,
+                    "replayed notarize conflicts with local notarize"
+                );
 
                 // Our journaled notarize is a durable local verification of its
                 // proposal, which a replayed certificate may already hold.
@@ -834,6 +850,13 @@ impl<S: Scheme, D: Digest> Round<S, D> {
                 assert!(
                     self.is_signer(finalize.signer()),
                     "replaying finalize from another signer"
+                );
+                let first = self
+                    .replayed_finalize
+                    .get_or_insert_with(|| finalize.proposal.clone());
+                assert!(
+                    first == &finalize.proposal,
+                    "replayed finalize conflicts with local finalize"
                 );
 
                 // Votes are journaled only after construction, which refuses

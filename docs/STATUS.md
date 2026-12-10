@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PRs 1 and 2 are merged. PR 3 (Patch 3, branch `spike/s1-patch3`) is up for Codex review and the owner; Patch 4 starts after it.
+**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PRs 1 to 3 are merged. PR 4 (Patch 4, branch `spike/s1-patch4`) is up for Codex review and the owner; the simulation suite (PR 5) starts after it.
 
 ## Done
 
@@ -171,6 +171,10 @@
     - the two upstream tests that waited for routine broadcasts are adapted, not excepted: one keeps the reporter and resolver deduplication checks, the other the nullification as the retry's entry certificate;
     - L3's duplicate paragraphs are merged; voter comments no longer call reporting a broadcast.
     - Not unit-tested: the run-loop branch that opens a deferred fetch as soon as the retirement applies. The backpressure test opens it through the voter's repeated `Stalled`, the fallback path.
+- 2026-12-10: S1 PR 4 (branch `spike/s1-patch4`): Patch 4, `vendor/commonware-consensus.patches/0004-replay-conflicting-own-votes.patch`, test-first (the red commit holds the tests).
+  - R1: `Round::replay` keeps the proposal of the first replayed own notarize and own finalize, and panics on a later own vote of the same kind for another proposal. R2: certificates are not compared. R3: unchanged upstream code skips artifacts at or below the replay floor.
+  - Tests `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics` (each in both orders), `replay_same_own_vote_twice_ok` and `replay_own_notarize_with_other_certificate_ok`, in `voter/round.rs`, run under F2. No upstream test is adapted or excepted.
+  - R3 has no unit test: T13 (PR 5) covers a conflicting pair above the floor. Nothing yet tests that a pair at or below the floor does not stop the node.
 
 ## Up next, in order
 
