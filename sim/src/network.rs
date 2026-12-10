@@ -1,0 +1,137 @@
+//! The simulated network: Commonware's `p2p::simulated`, with the spec's "home" link profile
+//! (consensus spec "Test plan").
+
+use std::time::Duration;
+
+use commonware_consensus::simplex::max_payload_size;
+use commonware_cryptography::sha256::Digest as Sha256Digest;
+use commonware_p2p::max_message_size;
+use commonware_p2p::simulated::{self, Link, Network, Oracle};
+use commonware_runtime::{Quota, Supervisor as _, deterministic};
+use commonware_utils::{NZU32, NZUsize, Probability};
+use kestrel_consensus::key::ValidatorKey;
+use kestrel_consensus::scheme::Scheme;
+use rand::{RngExt as _, SeedableRng, rngs::StdRng};
+
+/// Simplex's three channels.
+pub const VOTE: u64 = 0;
+pub const CERTIFICATE: u64 = 1;
+pub const RESOLVER: u64 = 2;
+
+/// Per-peer message quota on each channel; far above what Simplex sends.
+pub const QUOTA: Quota = Quota::per_second(NZU32!(1_024));
+
+pub type Sender = simulated::Sender<ValidatorKey, deterministic::Context>;
+pub type Receiver = simulated::Receiver<ValidatorKey>;
+pub type Channel = (Sender, Receiver);
+
+/// One node's three registered channels.
+pub struct Channels {
+    pub vote: Channel,
+    pub certificate: Channel,
+    pub resolver: Channel,
+}
+
+/// Starts the network for the committee `peers` plus `outsiders` (non-members, such as T14's
+/// injectors), sized for a committee of `peers.len()` under Kestrel's scheme.
+pub async fn start(
+    context: &deterministic::Context,
+    peers: &[ValidatorKey],
+    outsiders: &[ValidatorKey],
+) -> Oracle<ValidatorKey, deterministic::Context> {
+    let n = u32::try_from(peers.len()).expect("small committee");
+    let (network, oracle) = Network::new_with_split_peers(
+        context.child("network"),
+        simulated::Config {
+            max_size: max_message_size([max_payload_size::<Scheme, Sha256Digest>(n)]),
+            max_peers_per_set: NZUsize!(peers.len() + outsiders.len()),
+            disconnect_on_block: true,
+            tracked_peer_sets: NZUsize!(1),
+        },
+        peers.iter().cloned(),
+        outsiders.iter().cloned(),
+    )
+    .await;
+    network.start();
+    oracle
+}
+
+/// Registers `key`'s three channels.
+pub async fn register(
+    oracle: &Oracle<ValidatorKey, deterministic::Context>,
+    key: &ValidatorKey,
+) -> Channels {
+    let control = oracle.control(key.clone());
+    let channel = async |id| control.register(id, QUOTA).await.expect("register");
+    Channels {
+        vote: channel(VOTE).await,
+        certificate: channel(CERTIFICATE).await,
+        resolver: channel(RESOLVER).await,
+    }
+}
+
+/// The spec's link profile "home": members alternate between North America (even index) and
+/// Europe (odd); one-way latency 20–40 ms within a region and 45–60 ms across, fixed per
+/// directed link from `seed`; jitter (standard deviation) 10 ms; 50 Mbps up and 300 Mbps down.
+pub struct Home {
+    pub seed: u64,
+    /// Extra jitter added to every link (T8).
+    pub extra_jitter: Duration,
+    /// Messages delivered per thousand sent.
+    pub delivered_per_mille: u64,
+}
+
+impl Home {
+    pub const UP_BYTES_PER_SEC: usize = 50_000_000 / 8;
+    pub const DOWN_BYTES_PER_SEC: usize = 300_000_000 / 8;
+
+    pub fn healthy(seed: u64) -> Self {
+        Self {
+            seed,
+            extra_jitter: Duration::ZERO,
+            delivered_per_mille: 1000,
+        }
+    }
+
+    /// The link from member `from` to member `to`.
+    pub fn link(&self, from: usize, to: usize) -> Link {
+        let mut rng = StdRng::seed_from_u64(self.seed ^ ((from as u64) << 32 | to as u64));
+        let same_region = from % 2 == to % 2;
+        let ms = if same_region {
+            rng.random_range(20..=40)
+        } else {
+            rng.random_range(45..=60)
+        };
+        Link {
+            latency: Duration::from_millis(ms),
+            jitter: Duration::from_millis(10) + self.extra_jitter,
+            success_rate: Probability::new(self.delivered_per_mille, 1000).expect("per mille"),
+        }
+    }
+
+    /// Links every ordered pair of `keys` and caps each member's bandwidth.
+    pub async fn apply(
+        &self,
+        oracle: &Oracle<ValidatorKey, deterministic::Context>,
+        keys: &[ValidatorKey],
+    ) {
+        for (i, a) in keys.iter().enumerate() {
+            oracle
+                .limit_bandwidth(
+                    a.clone(),
+                    Some(Self::UP_BYTES_PER_SEC),
+                    Some(Self::DOWN_BYTES_PER_SEC),
+                )
+                .await
+                .expect("bandwidth");
+            for (j, b) in keys.iter().enumerate() {
+                if i != j {
+                    oracle
+                        .add_link(a.clone(), b.clone(), self.link(i, j))
+                        .await
+                        .expect("link");
+                }
+            }
+        }
+    }
+}

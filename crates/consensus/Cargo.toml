@@ -24,6 +24,11 @@ kestrel-crypto = { path = "../crypto" }
 # The RNG trait in Commonware's certificate API.
 rand_core = { version = "0.10.1", default-features = false }
 
+[features]
+# Test fixture only: `Scheme::sign_hedged_for_test` (consensus spec V10). Enabled only by
+# `kestrel-sim`'s dev-dependency; a release build with it fails to compile (kestrel-crypto).
+test-hedged-vote = ["kestrel-crypto/test-hedged-vote"]
+
 [dev-dependencies]
 # Rebuilding the crypto spec's non-canonical fixtures over votes (tests/noncanonical.rs); the
 # same pinned versions as kestrel-crypto.

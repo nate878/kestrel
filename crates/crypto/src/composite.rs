@@ -122,6 +122,20 @@ impl CompositeSigningKey {
         self.sign_with(ctx, msg, None::<&mut getrandom::SysRng>)
     }
 
+    /// Test fixture only (feature `test-hedged-vote`): `sign` with hedged ML-DSA under any role
+    /// the key allows, `vote` included, drawing from `rng`. The simulation uses it to send two
+    /// valid signatures over one vote subject (consensus spec V10). Release builds refuse the
+    /// feature (lib.rs).
+    #[cfg(feature = "test-hedged-vote")]
+    pub fn sign_hedged_for_test<R: TryCryptoRng + ?Sized>(
+        &self,
+        ctx: &CompositeContext,
+        msg: &[u8],
+        rng: &mut R,
+    ) -> Result<[u8; SIGNATURE_LEN], Error> {
+        self.sign_with(ctx, msg, Some(rng))
+    }
+
     /// Hedged ML-DSA draws its randomness from `rng`; `None` signs deterministically. A failed
     /// draw is an error, never a fallback (M1).
     pub(crate) fn sign_with<R: TryCryptoRng + ?Sized>(

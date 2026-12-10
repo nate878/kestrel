@@ -29,6 +29,12 @@ sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 zeroize = "1.9.2"
 
+[features]
+# Test fixture only: hedged ML-DSA for `vote` signatures, so the simulation can send two valid
+# signatures over one vote subject (consensus spec V10). Enabled only by `kestrel-sim`'s
+# dev-dependency on `kestrel-consensus`; a release build with it fails to compile (lib.rs).
+test-hedged-vote = []
+
 [dev-dependencies]
 aws-lc-rs = "=1.19.0"
 libcrux-ed25519 = "=0.0.11"

@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PRs 1 to 3 are merged. PR 4 (Patch 4, branch `spike/s1-patch4`) is up for Codex review and the owner; the simulation suite (PR 5) starts after it.
+**Next step:** S1 part 1 code. PRs 1 to 4 are merged. The simulation suite (PR 5) is split in three: 5a (harness and safety tests, branch `spike/s1-sim-harness`, #20) has both Codex rounds applied and is up for the owner; 5b (T3–T6 and T17 with the L3 recovery checks and the test-only L3-off switch) and 5c (T7–T11, finality and upload at 7 and 13 validators) follow.
 
 ## Done
 
@@ -180,10 +180,37 @@
     - the crate README's ownership summary names Patch 4;
     - the R2 test also replays both own votes first and both certificates first;
     - follow-ups for PR 5 (T13 at and below the floor) and M1 (`catch_panics`) are recorded below.
+- 2026-12-10: S1 PR 5a (branch `spike/s1-sim-harness`): the simulation harness in `kestrel-sim` and the safety scenarios T1, T2, T12, T13, T14 and V10.
+  - Every node is CW's real engine from `vendor/` (voter, batcher, resolver, Patches 3 and 4) over Kestrel's `Scheme`, with CW's mock application and reporter, on the deterministic runtime and the simulated network with the spec's "home" link profile. The crate is `#![cfg(test)]` with dev-dependencies only, so CW's `mocks` feature never reaches a node build.
+  - Checked at the end of every scenario: one finalized block per view and no skipped finalized view; every accepted certificate passes V5; no honest node releases two votes that conflict under D4 (judged on its vote channel as each vote leaves); no finalize released before its block is synced (B3, against the node's block store). Unit tests show the D4 and B3 judgments trip.
+  - T1: CW's twins cases at n = 4 and 7, equal and skewed weights; 4 sampled cases each in PR CI, and the full campaign (160 cases, about 75 s) in the nightly `long-simulation` job. Honest members get a real resolver channel (CW's twins tests predate Patch 3 and use an inert one).
+  - T2: the f heaviest, then the f lightest, offline at n = 7 and 13; every finalization weighs at least Q.
+  - T12: a journal restored from a copy double-votes; the run requires X's conflicting notarize and peers' `ConflictingNotarize` naming X. The skip policy is disabled in this scenario (a silent leader would be skipped at once).
+  - T13: both orders of conflicting own notarizes and finalizes stop the member at replay before it votes; the rest finalize. The pair exactly at and below a configured replay floor is skipped: startup completes, the member votes above the floor, and nothing is replay-reported. Controls: the same vote twice runs; above the floor the first vote is replay-reported, so the "not reported" check can fail.
+  - T14: five forged finalizations (weight Q − 1, bitmap n − 1 and n + 1, an extra signature, one bad signature) from non-members; every member blocks each sender and acts on none.
+  - V10: one subject with changed signature bytes (Ed25519 S + L, ML-DSA hint padding, a flipped bit) gives no evidence through CW's batcher and reporter; every member blocks the sender.
+  - `engine_config_is_pinned` asserts the harness's O-C6 leader configuration.
+  - Root `Cargo.toml`: dependencies and `kestrel-crypto` build at opt-level 2 in dev and test profiles (debug assertions and overflow checks stay on). Unoptimized, n = 7 for 50 views took 30 s; now 2.7 s.
+  - CI: the Windows job also excludes `kestrel-sim` (it builds on Commonware's runtime); the job's name is unchanged, so the ruleset's required checks are too.
+- 2026-12-10: Codex rejected S1 PR 5a (`prompts/reviews/s1-pr5a-sim-harness-codex-findings.md`; harness assurance gaps). Applied, red first (self-tests committed failing, then fixed):
+  - M3: every finalization report of every honest node is recorded, and every finalized block must lie on the highest one's ancestry, followed by parent digest (read from the mock blocks the relay carries) down to genesis or the floor. Self-tests: a cross-view fork and an unknown ancestry fail it.
+  - D4 and B3 are judged at every place an own vote leaves the voter: the vote channel, the batcher (CW's batcher reports each vote it accepts, own included) and replay's reports, through a tap on the reporter. Self-tests: votes seen with the channel unwatched; a replayed conflicting notarize; same subject with other bytes is no conflict.
+  - Kill: everything a node runs (engine, application, block writes) is under one task, and `Sim::kill` waits for teardown. Self-test: a kill during a slow block write leaves no block written and no vote made or sent, and the member restarts. T12 now proposes only after the restarted member has replayed. The README states the storage model: each open sees only synced bytes, so a kill loses unsynced writes, as a power cut does.
+  - T13 asserts the exact Patch 4 panic (file and message) and no panic at or below the floor; every scenario's check fails if a node it still runs has stopped.
+  - V10 asserts no raw evidence report and that every member took CW's same-subject comparison branch ("invalid signature", from CW's logged block reasons); mutations are made by name from the actual vote; a second valid signature (hedged ML-DSA) is added through the test-only `test-hedged-vote` feature of `kestrel-crypto` and `kestrel-consensus`, which a release build refuses.
+  - Every scenario, T1 included, asserts CW's `assert_no_invalid` on honest reporters.
+  - Owner decisions: the build profile stays; the mock application is for the safety tests only; PR 5c measures with Commonware's real coded block spreading and realistically sized dummy payloads at 300 payments/s.
+- 2026-12-10: Codex round 2 on S1 PR 5a (reject, narrow; saved as Round 2 in the findings file). Applied; no further Codex round (owner verifies):
+  - panic capture: one process-wide hook recording into a buffer scoped to the current thread, so parallel `cargo test` threads do not mix; `cargo test -p kestrel-sim` passed five times in a row, and nextest passes;
+  - B3 and D4 at enqueue: the vote channel tap moved from the network's split forwarder into the sender (`observer.rs` `Watched`), which CW's voter calls right after enqueuing the vote to its batcher with no await between; a vote the rate limit refuses is still judged (`votes_are_judged_even_when_rate_limited`);
+  - V10 asserts each block's source site, the notarize same-subject comparison line read from the vendored `batcher/round.rs`, not only its text;
+  - the M3 walk binds each root to its configured view (`floor_root_at_another_view_fails`).
 
 ## Up next, in order
 
-1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also adds the test-only "L3 disabled" switch for T3–T6 (`cfg(test)` or a sim-only feature, never a runtime option; beware Cargo feature unification reaching a node build). For T3–T6 it correlates the reply to the stalled ask with the certificate the voter actually used to leave the view, keeping the counter as the first-reply measurement (Codex, PR #18). T13 gains cases with the conflicting pair exactly at and below the configured replay floor: startup completes and those votes produce no replay reports (Codex, PR #19). It also carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
+1. Spike S1 part 1, simulation suite:
+   - **PR 5b:** T3–T6 and T17, each with the L3-only recovery variants (by finalization and by nullification). It adds the test-only "L3 disabled" switch (never a runtime option, and impossible to enable in a node build despite Cargo feature unification), and correlates the reply to the stalled ask with the certificate the voter actually used to leave the view, keeping the counter as the first-reply measurement (Codex, PR #18). T6 needs B2's shard-holder runs, which the mock application cannot give (see PR 5a's limits).
+   - **PR 5c:** T7–T11: epochs, loss and jitter, the flooded leader, and finality p50/p95/p99 and upload per validator at 7 and 13 validators, healthy and with 5% loss and 100–200 ms jitter, at 300 payments/s, labelled as simulation results with the machine recorded. Measurements use Commonware's real coded block spreading with realistically sized dummy payloads, not the mock application (owner).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
@@ -203,6 +230,7 @@
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
 - M1 (node crate): test that the runtime keeps `catch_panics = false` and that the process exits on a voter panic, so Patch 4's replay stop really stops the node (Codex, PR #19).
+- M1 (CI): a check that a release build of the node binary contains no Commonware mocks and no test-only switch (`test-hedged-vote`, the L3-off switch), for example by building it alone with `--release` and inspecting its resolved features and symbols. Extend it to joint debug builds: once the node depends on Commonware and `kestrel-consensus`, a workspace build with `kestrel-sim` unifies `mocks` and `test-hedged-vote` into the node's dependencies, and a release profile with debug assertions accepts `test-hedged-vote` (owner, after Codex on PR #20).
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).

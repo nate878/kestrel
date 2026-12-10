@@ -10,6 +10,9 @@ pub mod slh;
 
 pub use error::Error;
 
+#[cfg(all(feature = "test-hedged-vote", not(debug_assertions)))]
+compile_error!("the test-hedged-vote feature is a test fixture and must not reach a release build");
+
 #[cfg(test)]
 mod testutil;
 
