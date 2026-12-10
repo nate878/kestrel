@@ -220,6 +220,7 @@
   - H5 crash points: T6 kills at each point in turn (before and after a block write, after its sync, before and after a journal sync). It checks finality while the victim is down and marks a block write only once it starts. The synced-block sets are snapshotted once.
   - T3 states its 2 s grace period and compares finalization reports node by node. T4 requires both recipients' notarization and finalization of every view B leads, over views 5–104.
   - Commonware's suite on the vendored source (F2) passed by hand: 1340 tests, the three new Patch 5 tests included.
+  - The nightly lengths passed again by hand: T5 at 5 minutes; T6 at 30 (41 kills, every crash point hit, 11 after a block write started and before its sync); T17 at 30 (at most one open stalled ask; exits credited to both notarization and nullification replies).
 
 ## Up next, in order
 
