@@ -92,6 +92,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
             ledger: ledger.clone(),
             floor: None,
             certify_delay: Duration::ZERO,
+            refuse: node::Refusal::default(),
         };
 
         let mut honest_reporters: Vec<Reporter<TwinsElector>> = Vec::new();

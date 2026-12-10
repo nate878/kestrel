@@ -49,6 +49,7 @@ fuzz = [
     "dep:arbitrary",
     "mocks",
 ]
+kestrel-test-l3 = []
 mocks = [
     "commonware-cryptography/mocks",
     "commonware-p2p/mocks",

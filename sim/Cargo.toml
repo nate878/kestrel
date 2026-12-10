@@ -17,7 +17,7 @@ workspace = true
 [dev-dependencies]
 commonware-actor = "=2026.11.0"
 commonware-codec = "=2026.11.0"
-commonware-consensus = { version = "=2026.11.0", features = ["mocks"] }
+commonware-consensus = { version = "=2026.11.0", features = ["mocks", "kestrel-test-l3"] }
 commonware-cryptography = "=2026.11.0"
 commonware-macros = "=2026.11.0"
 commonware-p2p = "=2026.11.0"

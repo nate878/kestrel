@@ -397,6 +397,14 @@ impl<
     /// last one is a repeat. A repeat still admits a replacement fetch that a
     /// pending retirement held back.
     fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
+        // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
+        #[cfg(feature = "kestrel-test-l3")]
+        {
+            let _off = crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
+                signer: self.scheme.me().map(|m| m.index().get()),
+                view: view.get(),
+            });
+        }
         if self.stalled.is_none_or(|last| view > last) {
             self.stalled = Some(view);
             self.stalled_recovered = false;
@@ -487,6 +495,13 @@ impl<
     /// Counts a certificate delivered for the open stalled ask, once per ask.
     fn count_recovery(&mut self, certificate: &Certificate<S, D>) {
         self.stalled_recovered = true;
+        // Kestrel Patch 5: the simulation's log of what this counts.
+        #[cfg(feature = "kestrel-test-l3")]
+        crate::simplex::kestrel_test::record_recovery(crate::simplex::kestrel_test::Recovery {
+            signer: self.scheme.me().map(|m| m.index().get()),
+            stalled: self.stalled.map_or(0, |view| view.get()),
+            certificate: commonware_codec::Encode::encode(certificate).to_vec(),
+        });
         let kind = match certificate {
             Certificate::Notarization(_) => "notarization",
             Certificate::Nullification(_) => "nullification",
