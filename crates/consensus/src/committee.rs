@@ -137,7 +137,7 @@ impl AdmittedCommittee {
     pub fn admit(members: Vec<Member>) -> Result<Self, CommitteeError> {
         let committee = Committee::new(members)?;
         let weights: Vec<u64> = committee.members.iter().map(|m| m.weight).collect();
-        check_shape(&weights)?;
+        check_shape(&weights, committee.total)?;
         Ok(Self(committee))
     }
 
@@ -151,9 +151,9 @@ impl AdmittedCommittee {
     }
 }
 
-/// W1's size and cap checks over the weights of an E3-valid record. Every sum and product is
-/// in u128.
-pub(crate) fn check_shape(weights: &[u64]) -> Result<(), CommitteeError> {
+/// W1's size and cap checks over the weights of an E3-valid record, whose total E3 has already
+/// summed and bounded. Every sum and product is in u128.
+pub(crate) fn check_shape(weights: &[u64], total: u64) -> Result<(), CommitteeError> {
     let n = weights.len();
     if !(MIN_ADMITTED..=MAX_ADMITTED).contains(&n) {
         return Err(CommitteeError::AdmissionSize { n });
@@ -165,12 +165,8 @@ pub(crate) fn check_shape(weights: &[u64]) -> Result<(), CommitteeError> {
     let mut sorted = weights.to_vec();
     sorted.sort_unstable_by(|a, b| b.cmp(a));
     let top_f: u128 = sorted.iter().take(f).map(|&w| u128::from(w)).sum();
-    let total: u128 = weights.iter().map(|&w| u128::from(w)).sum();
-    if 3 * top_f >= total {
-        return Err(CommitteeError::Cap {
-            top_f,
-            total: u64::try_from(total).map_err(|_| CommitteeError::WeightOverflow)?,
-        });
+    if 3 * top_f >= u128::from(total) {
+        return Err(CommitteeError::Cap { top_f, total });
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ use commonware_consensus::simplex::types::{
     ConflictingNotarize, Finalization, Finalize, Notarize, Nullify, Vote,
 };
 use commonware_cryptography::Verifier as _;
-use commonware_cryptography::certificate::{Membership, Scheme as _, Verifier as _};
+use commonware_cryptography::certificate::{Membership, Scheme as _};
 use commonware_parallel::Sequential;
 use commonware_utils::iter::NonEmpty;
 use kestrel_crypto::id::message_id;
@@ -138,67 +138,68 @@ fn malleate(sig: &VoteSignature) -> Vec<(&'static str, VoteSignature)> {
 }
 
 #[test]
-fn attestation_rejects_noncanonical_signature() {
-    let s = scheme(&[1, 1, 1, 1], 0);
-    let p = proposal(1, 1, 0);
-    let genuine = sign_as(0, &CHAIN, &notarize(&p));
-    let cases = malleate(&genuine);
-    assert_eq!(cases.len(), 2, "both malleations apply to this signature");
-    for (name, sig) in cases {
-        let a = attestation(0, sig);
-        assert!(
-            !s.verify_attestation(&mut rng(), notarize(&p), &a, &Sequential),
-            "{name}"
-        );
-    }
-    // The crypto spec's non-canonical vectors as vote signatures, under their own key where the
-    // key decodes (a key that does not decode cannot be a member at all).
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../crypto/vectors/noncanonical-reject.json"
-    );
-    let v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let mut checked = 0;
-    for case in v["cases"].as_array().unwrap() {
-        let unhex = |k: &str| super::vectors::unhex(case[k].as_str().unwrap());
-        let Ok(key) = ValidatorKey::from_bytes(&unhex("pk")) else {
-            continue;
-        };
-        let sig = VoteSignature(unhex("sig").try_into().unwrap());
-        let record = Committee::new(vec![Member { key, weight: 1 }]).unwrap();
-        let verifier = CommitteeVerifier::new(&CHAIN, &record);
-        let cert = Certificate {
-            signers: Signers::new(1, [Participant::new(0)]).unwrap(),
-            signatures: vec![sig],
-        };
-        assert!(!verifier.verify_certificate(&mut rng(), notarize(&p), &cert, &Sequential));
-        checked += 1;
-    }
-    assert!(checked >= 9, "R, S and ML-DSA cases");
-}
-
-#[test]
 fn same_subject_other_bytes_is_not_evidence() {
-    // An honest node's retry is the same bytes (V2). Another encoding of the same vote has the
-    // same message, so the same vote ID (I1), and never verifies, so it can never stand as a
-    // second, conflicting vote (D4 judges messages).
+    // An honest node's retry is the same bytes (V2). Another encoding of the same vote never
+    // verifies, so it can never stand as a second, conflicting vote (D4 judges messages). Its ID
+    // is the subject's (`vote_id_ignores_signature_bytes`). The same check through CW's batcher
+    // and reporter needs the engine, so it runs in PR 5's simulation suite.
     let s = scheme(&[1, 1, 1, 1], 0);
     let p = proposal(1, 1, 0);
     let a = s.sign(notarize(&p)).unwrap();
     assert_eq!(a, s.sign(notarize(&p)).unwrap());
     let genuine = a.signature.get().unwrap().clone();
-    let ctx = CompositeContext::new(CompositeRole::Vote, &CHAIN);
-    let id = message_id(&ctx, &vote_message(&notarize(&p)));
     for (name, other) in malleate(&genuine) {
         assert_ne!(other, genuine);
-        assert_eq!(id, message_id(&ctx, &vote_message(&notarize(&p))), "{name}");
         let b = attestation(0, other);
         assert!(
             !s.verify_attestation(&mut rng(), notarize(&p), &b, &Sequential),
             "{name}"
         );
     }
+}
+
+/// The subject a decoded vote is about.
+fn subject_of(v: &Vote<Scheme, D>) -> Subject<'_, D> {
+    match v {
+        Vote::Notarize(n) => notarize(&n.proposal),
+        Vote::Nullify(n) => Subject::Nullify { round: n.round },
+        Vote::Finalize(f) => finalize(&f.proposal),
+    }
+}
+
+#[test]
+fn vote_id_ignores_signature_bytes() {
+    // V11: the production vote ID is I1's message_id over C4's M under ctx(vote, chain_id).
+    let s = scheme(&[1, 1, 1, 1], 3);
+    let p = proposal(5, 8, 0x77);
+    let votes: [Vote<Scheme, D>; 3] = [
+        Vote::Notarize(Notarize::sign(&s, p.clone()).unwrap()),
+        Vote::Nullify(Nullify::sign::<D>(&s, round(5, 8)).unwrap()),
+        Vote::Finalize(Finalize::sign(&s, p.clone()).unwrap()),
+    ];
+    let ctx = CompositeContext::new(CompositeRole::Vote, &CHAIN);
+    let mut ids = Vec::new();
+    for vote in votes {
+        let bytes = vote.encode().to_vec();
+        // The signature is the last 2,484 bytes; change one of them.
+        let mut changed = bytes.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        let a = Vote::<Scheme, D>::decode(bytes).unwrap();
+        let b = Vote::<Scheme, D>::decode(changed).unwrap();
+        assert_ne!(a.encode(), b.encode());
+        let id = s.verifier().vote_id(&subject_of(&a));
+        assert_eq!(id, s.verifier().vote_id(&subject_of(&b)));
+        // Independently framed M (tests/mod.rs) gives the same ID and the same message.
+        assert_eq!(
+            s.verifier().vote_message(&subject_of(&a)),
+            vote_message(&subject_of(&a))
+        );
+        assert_eq!(id, message_id(&ctx, &vote_message(&subject_of(&a))));
+        ids.push(id);
+    }
+    // One ID per kind.
+    assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
 }
 
 #[test]

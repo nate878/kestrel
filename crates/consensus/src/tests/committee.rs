@@ -22,14 +22,14 @@ fn committee_rejects_n_not_3f1() {
         );
     }
     assert_eq!(
-        check_shape(&[1; 130]).unwrap_err(),
+        check_shape(&[1; 130], 130).unwrap_err(),
         CommitteeError::AdmissionSize { n: 130 }
     );
     assert_eq!(
-        check_shape(&[1; 128]).unwrap_err(),
+        check_shape(&[1; 128], 128).unwrap_err(),
         CommitteeError::AdmissionSize { n: 128 }
     );
-    check_shape(&[1; 127]).unwrap();
+    check_shape(&[1; 127], 127).unwrap();
     for n in [4, 7, 10, 13] {
         admit(&vec![1; n]).unwrap();
     }
@@ -223,7 +223,7 @@ fn seats_agree_with_weight() {
         let mut admitted = 0;
         for code in 0..6u64.pow(n) {
             let weights: Vec<u64> = (0..n).map(|i| code / 6u64.pow(i) % 6 + 1).collect();
-            if check_shape(&weights).is_ok() {
+            if check_shape(&weights, weights.iter().sum()).is_ok() {
                 assert_seats_agree(&weights);
                 assert_subsets_agree(&weights);
                 admitted += 1;
@@ -262,7 +262,7 @@ fn seats_agree_with_weight() {
                     (0..n as u64).map(|i| if i < k { h } else { a }).collect()
                 }
             };
-            if check_shape(&weights).is_ok() {
+            if check_shape(&weights, weights.iter().sum()).is_ok() {
                 assert_seats_agree(&weights);
                 found += 1;
             }

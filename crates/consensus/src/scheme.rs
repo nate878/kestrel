@@ -17,14 +17,28 @@ use commonware_utils::ordered::{Quorum as _, Set};
 use commonware_utils::{Faults as _, N3f1, Participant, union_unique};
 use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
 use kestrel_crypto::context::{ChainId, CompositeContext, CompositeRole};
+use kestrel_crypto::id::message_id;
 use rand_core::CryptoRng;
 
 use crate::certificate::{Certificate, max_certificate_size};
-use crate::committee::{AdmittedCommittee, Committee};
+use crate::committee::{AdmittedCommittee, Committee, MAX_RECORD_MEMBERS};
 use crate::key::{ValidatorKey, VoteSignature};
 
 /// The Simplex namespace (spec "Simplex namespace").
 pub const NAMESPACE: &[u8] = b"KESTREL_SIMPLEX";
+
+#[cfg(test)]
+thread_local! {
+    static SIGNATURE_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Runs `f` and returns its result with the number of signatures this thread checked meanwhile.
+#[cfg(test)]
+pub(crate) fn signature_checks_during<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = SIGNATURE_CHECKS.with(core::cell::Cell::get);
+    let out = f();
+    (out, SIGNATURE_CHECKS.with(core::cell::Cell::get) - before)
+}
 
 /// The weighted verifier shared by validators and wallets (V1). Cheap to clone.
 #[derive(Clone, Debug)]
@@ -58,8 +72,16 @@ impl CommitteeVerifier {
         union_unique(subject.namespace(&self.0.namespace), &subject.message())
     }
 
+    /// V11: the vote's ID, crypto spec I1's `message_id(ctx(vote, chain_id), M)`. It depends on
+    /// the subject only, never on signature bytes.
+    pub fn vote_id<D: Digest>(&self, subject: &Subject<'_, D>) -> [u8; 32] {
+        message_id(&self.0.ctx, &self.vote_message(subject))
+    }
+
     /// V4 for one decoded signature: the signer is a member and both halves verify.
     fn verify_vote(&self, signer: Participant, msg: &[u8], sig: &VoteSignature) -> bool {
+        #[cfg(test)]
+        SIGNATURE_CHECKS.with(|c| c.set(c.get() + 1));
         let Some(key) = self.0.participants.key(signer) else {
             return false;
         };
@@ -95,9 +117,12 @@ impl certificate::Verifier for CommitteeVerifier {
         _strategy: &impl Strategy,
     ) -> bool {
         let signers = &certificate.signers;
-        if signers.len() != self.n()
-            || signers.count() == 0
-            || signers.count() != certificate.signatures.len()
+        if signers.len() != self.n() {
+            return false;
+        }
+        let k = signers.count();
+        if k == 0
+            || k != certificate.signatures.len()
             || self.weight(signers.iter()) < self.0.quorum
         {
             return false;
@@ -121,8 +146,10 @@ impl certificate::Verifier for CommitteeVerifier {
         self.n()
     }
 
+    /// For trusted local storage. No committee record holds more than 128 members (E3), so
+    /// this is the decoder's own ceiling.
     fn certificate_codec_config_unbounded() -> usize {
-        u32::MAX as usize
+        MAX_RECORD_MEMBERS
     }
 }
 

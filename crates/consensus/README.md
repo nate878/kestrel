@@ -12,8 +12,8 @@ Patches 1 and 2 (spec W, V) are new code here and change no upstream file.
 
 - `committee`: `Member` (key and weight), `Committee` (a record passing wallet-trust E3), `AdmittedCommittee::admit` (W1: n = 3f + 1, 4 ≤ n ≤ 127, 3 × top-f < W), `quorum` (W2: ⌊2W/3⌋ + 1 in u128) and `CommitteeError`, whose `kind()` names the failed check.
 - `key`: `ValidatorKey` (the 1,344-byte composite public key as Commonware's `PublicKey`; canonical decoding; its `Verifier::verify` always fails until S3, V8) and `VoteSignature` (2,484 bytes).
-- `certificate`: `Certificate` (signer bitmap ‖ k ‖ k signatures) with decoding bounded by n, and `max_certificate_size` (V7).
-- `scheme`: `CommitteeVerifier` (Commonware `certificate::Verifier`, built from any `Committee`; the weighted check V5 that validators and wallets share) and `Scheme` (`certificate::Scheme`, built from an `AdmittedCommittee` and a `ValidatorConsensus` key; deterministic signing V2, attestation checks V4, assembly V6). `NAMESPACE` is `KESTREL_SIMPLEX`.
+- `certificate`: `Certificate` (signer bitmap ‖ k ‖ k signatures) and `max_certificate_size` (V7). Decoding reads `bit_count`, the bitmap and k into fixed-size scratch and checks bit_count ≤ n, trailing bits, k ≤ n, k = popcount ≥ 1 and that all k signatures are present before it allocates anything. n is at most 128 (E3), including the codec's "unbounded" config for trusted storage.
+- `scheme`: `CommitteeVerifier` (Commonware `certificate::Verifier`, built from any `Committee`; the weighted check V5 that validators and wallets share) and `Scheme` (`certificate::Scheme`, built from an `AdmittedCommittee` and a `ValidatorConsensus` key; deterministic signing V2, attestation checks V4, assembly V6). `CommitteeVerifier::vote_id(subject)` is the vote ID (V11): I1's `message_id` over C4's M under ctx(vote, chain_id), independent of signature bytes. `NAMESPACE` is `KESTREL_SIMPLEX`.
 
 Published vectors are in `vectors/` (W1, W2, V2, V5). They are checked on every test run and regenerated only with a spec change (`cargo test -p kestrel-consensus -- --ignored regenerate_vectors`).
 

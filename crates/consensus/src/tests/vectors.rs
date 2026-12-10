@@ -154,8 +154,7 @@ fn vote_json(kind: &str) -> Value {
             Vote::Finalize(Finalize::sign(&s, p.clone()).unwrap()),
         ),
     };
-    let m = vote_message(&subject);
-    let ctx = CompositeContext::new(CompositeRole::Vote, &CHAIN);
+    let m = s.verifier().vote_message(&subject);
     json!({
         "source": "Kestrel consensus spec V2, crypto spec C4 and I1: deterministic vote signing",
         "chain_id": hex(&CHAIN.0),
@@ -166,7 +165,7 @@ fn vote_json(kind: &str) -> Value {
         "subject": hex(&bytes),
         "message": hex(&m),
         "signature": hex(&sign_as(0, &CHAIN, &subject).0),
-        "vote_id": hex(&message_id(&ctx, &m)),
+        "vote_id": hex(&s.verifier().vote_id(&subject)),
         "vote": hex(&vote.encode()),
     })
 }

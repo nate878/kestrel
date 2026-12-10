@@ -1,5 +1,6 @@
 //! Certificate verification, assembly and decoding (V1, V5–V7, W4).
 
+use bytes::Bytes;
 use commonware_codec::{Decode, Encode, Error as CodecError};
 use commonware_cryptography::certificate::{AssemblyError, Scheme as _, Verifier as _};
 use commonware_parallel::Sequential;
@@ -351,4 +352,69 @@ fn certificate_decode_bounds() {
             largest + 4
         );
     }
+}
+
+/// Decodes `input` (already in a `Bytes`, so the input itself costs nothing) and returns the
+/// result with the bytes allocated while decoding.
+fn decode_allocating(input: &Bytes, n: usize) -> (Result<Certificate, CodecError>, usize) {
+    allocated_during(|| Certificate::decode_cfg(input.clone(), &n))
+}
+
+/// bit_count (u64 BE) ‖ bitmap ‖ k (one-byte varint) ‖ `sigs` signatures' worth of bytes.
+fn raw(bit_count: u64, bitmap: &[u8], k: u8, sigs: usize) -> Bytes {
+    let mut v = bit_count.to_be_bytes().to_vec();
+    v.extend_from_slice(bitmap);
+    v.push(k);
+    v.extend(std::iter::repeat_n(0u8, sigs * 2484));
+    Bytes::from(v)
+}
+
+#[test]
+fn certificate_counts_checked_before_allocating() {
+    // Control: a consistent certificate decodes and allocates its signatures.
+    let ok = raw(4, &[0b0111], 3, 3);
+    let (res, bytes) = decode_allocating(&ok, 4);
+    assert!(res.is_ok());
+    assert!(bytes >= 3 * 2484);
+    for (name, input) in [
+        // bit_count > n.
+        ("bit_count above n", raw(5, &[0b0111], 3, 3)),
+        // k > n.
+        ("k above n", raw(4, &[0b1111], 5, 5)),
+        // k within n but not the bitmap's popcount, with every signature's bytes present.
+        ("k above popcount", raw(4, &[0b0001], 4, 4)),
+        ("k below popcount", raw(4, &[0b1111], 1, 4)),
+        // k matches, but the input holds fewer signatures than k.
+        ("truncated signatures", raw(4, &[0b0111], 3, 1)),
+        // Trailing bits past n.
+        ("trailing bits", raw(4, &[0b1_0111], 4, 4)),
+        // No signers.
+        ("k = 0", raw(4, &[0], 0, 0)),
+    ] {
+        let (res, bytes) = decode_allocating(&input, 4);
+        assert!(res.is_err(), "{name}");
+        assert!(
+            bytes < 2484,
+            "{name}: allocated {bytes} bytes before refusing"
+        );
+    }
+}
+
+#[test]
+fn sub_quorum_weight_checks_no_signature() {
+    // W = 7, Q = 5, every signature valid.
+    let w = [2, 2, 2, 1];
+    let p = proposal(1, 1, 0);
+    let v = verifier(&w);
+    let checks = |c: &Certificate| crate::scheme::signature_checks_during(|| accepts(&v, &p, c));
+    assert_eq!(checks(&certificate(4, &[0, 1, 3], &subject(&p))), (true, 3));
+    // Below Q: refused with no signature checked.
+    assert_eq!(checks(&certificate(4, &[0, 1], &subject(&p))), (false, 0));
+    // Bitmap length and count mismatches, too.
+    let mut c = certificate(4, &[0, 1, 2], &subject(&p));
+    c.signers = Signers::new(5, (0..3).map(Participant::new)).unwrap();
+    assert_eq!(checks(&c), (false, 0));
+    let mut c = certificate(4, &[0, 1, 2], &subject(&p));
+    c.signatures.pop();
+    assert_eq!(checks(&c), (false, 0));
 }

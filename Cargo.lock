@@ -2600,9 +2600,12 @@ dependencies = [
  "commonware-cryptography",
  "commonware-parallel",
  "commonware-utils",
+ "curve25519-dalek-ng",
+ "ed25519-consensus",
  "kestrel-crypto",
  "rand_core 0.10.1",
  "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
