@@ -399,11 +399,11 @@ impl<
     fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
         // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
         #[cfg(feature = "kestrel-test-l3")]
-        {
-            let _off = crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
-                signer: self.scheme.me().map(|m| m.index().get()),
-                view: view.get(),
-            });
+        if crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
+            signer: self.scheme.me().map(|m| m.index().get()),
+            view: view.get(),
+        }) {
+            return;
         }
         if self.stalled.is_none_or(|last| view > last) {
             self.stalled = Some(view);

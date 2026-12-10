@@ -26,7 +26,7 @@ index 5fcb2c7..0739d18 100644
      "commonware-cryptography/mocks",
      "commonware-p2p/mocks",
 diff --git a/src/simplex/actors/resolver/actor.rs b/src/simplex/actors/resolver/actor.rs
-index 7376863..83fba73 100644
+index 7376863..5eaa4ab 100644
 --- a/src/simplex/actors/resolver/actor.rs
 +++ b/src/simplex/actors/resolver/actor.rs
 @@ -397,6 +397,14 @@ impl<
@@ -35,11 +35,11 @@ index 7376863..83fba73 100644
      fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
 +        // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
 +        #[cfg(feature = "kestrel-test-l3")]
-+        {
-+            let _off = crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
-+                signer: self.scheme.me().map(|m| m.index().get()),
-+                view: view.get(),
-+            });
++        if crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
++            signer: self.scheme.me().map(|m| m.index().get()),
++            view: view.get(),
++        }) {
++            return;
 +        }
          if self.stalled.is_none_or(|last| view > last) {
              self.stalled = Some(view);
