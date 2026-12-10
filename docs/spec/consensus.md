@@ -129,7 +129,17 @@ W3. **Weight and seats agree under W1.** For every committee that passes W1 and 
 - if S weighs less than W/3, then |S| ≤ f;
 - for every Byzantine set B with 3B < W and every quorum S, S holds at least f + 1 honest seats.
 
-The proof is in the security argument. Consequence: under W1, every count-based threshold CW ships (2f + 1 = n − f seats for a quorum, f + 1 for reconstruction) makes the same decision as the weight rule, so Patch 1 needs no change to CW's voter or batcher (W5).
+**Proof.** Write w(S) for the summed weight of S and T for the top-f weight (the sum of the f largest weights). Any set of at most f seats weighs at most T, because weights are positive. W1 gives 3T < W, so T < W/3. Weights are integers, so for any integer x: x < 2W/3 implies x < Q, and x > 2W/3 implies x ≥ ⌊2W/3⌋ + 1 = Q (W2).
+1. *At most 2f seats never reach quorum.* Split them into two groups of at most f seats. Each group weighs at most T < W/3, so together they weigh less than 2W/3, hence less than Q. So every quorum has at least 2f + 1 seats.
+2. *2f + 1 seats always reach quorum.* Their complement has n − (2f + 1) = f seats (this is where n = 3f + 1 is used), weighing at most T < W/3. So the 2f + 1 seats weigh more than W − W/3 = 2W/3, hence at least Q. With step 1, and because a superset of a quorum is a quorum (weights are positive): w(S) ≥ Q ⇔ |S| ≥ 2f + 1.
+3. *f + 1 or more seats weigh more than W/3.* Their complement has at most 2f seats, which weigh less than 2W/3 by step 1. So any set weighing less than W/3 has at most f seats; in particular a Byzantine set B with 3B < W has at most f seats.
+4. *Every quorum holds f + 1 honest seats.* A quorum has at least 2f + 1 seats (step 1), and at most f are Byzantine (step 3).
+
+Both conditions are needed:
+- Without the cap, counts and weights disagree. For example, n = 4 (f = 1) with weights 2, 1, 1, 1: W = 5, Q = 4, and the three light seats are 2f + 1 = 3 seats weighing 3 < Q. CW's batcher would then try to assemble a certificate that V6 refuses, and its `expect` (CW `actors/batcher/verifier.rs:219`) would panic.
+- Without n = 3f + 1, step 2's complement is larger than f. For example, n = 8 (f = 2) with three light Byzantine seats: a quorum can hold fewer than f + 1 honest seats, and B2's reconstruction bound fails.
+
+Consequence: under W1, every count-based threshold CW ships (2f + 1 = n − f seats for a quorum, f + 1 for reconstruction) makes the same decision as the weight rule, so Patch 1 needs no change to CW's voter or batcher (W5).
 - Proved by: Quint lemmas `QuorumIffSeats`, `LightSetsAreSmall`, `HonestShards` (M1); unit test `seats_agree_with_weight` (exhaustive over every committee with n ∈ {4, 7} and weights 1–6, and 100,000 random committees with n ∈ {10, 13, 31, 127} that pass W1).
 
 W4. **Acceptance is weighed.** Every check that accepts a certificate, on validators and in wallets, sums signer weights against Q (V5). No acceptance check counts seats. This holds for every committee record a verifier is handed, including records that break W1, which a wallet's E3 check would still accept.
@@ -200,9 +210,24 @@ L1. **No routine certificate broadcast.** The voter's broadcast phase no longer 
 L2. **Nullify retry keeps its entry certificate.** On a nullify retry the voter still sends the best certificate for entering its current view (CW `actor.rs:999-1007`, `594-615`; `state.rs:576`), unchanged.
 - Proved by: CW test suite (F2); T4.
 
-L3. **Stalled-view fetch.** On every nullify retry for its current view v (the `retry` case of CW `actor.rs:599-615`), the voter also asks the resolver for view v. The resolver sends one request keyed by v, deduplicated and bounded like its other requests (CW `actors/resolver/mod.rs:1-80`). Peers answer with CW's `produce(v)` as shipped (CW `actors/resolver/state.rs:325-348`): a finalization at or above v, else the certified notarization of v, else a nullification covering v, else their floor if v is at or below it. Any valid answer either settles v or raises the floor, and the voter enters a later view. The request retires on the same events as CW's other requests.
-- **Why:** CW's resolver requests only views below the current one (`state.rs:376-395`), and CW relied on certificate broadcasts to pull a node out of its current view. Without them, a node can be stuck in view v while others have moved on: a Byzantine member sent its vote for v to only some nodes, or the node was offline, or it joined late. L3 replaces the push with a pull that costs nothing while the chain is healthy. This is the design's "validators exchange their certified tips whenever they join or reconnect", done by pulling (decision 0022).
-- Proved by: unit tests `stalled_view_requests_current_view`, `stalled_fetch_retires_on_floor_raise`; T4 (split by selective Byzantine delivery), T3 (reconnect), T5 (late join).
+L3. **Stalled-view fetch.** When the voter's `timeout` takes its retry branch for its current view v (CW `actors/voter/actor.rs:593-617`), the voter also calls the resolver's existing ancestry request: `resolver.resolve(v + 1, v, Kind::Nullification, None)` (CW `actors/resolver/ingress.rs:286`). That one call is the whole of L3. The resolver actor, its state, its wire key and the responder are unchanged. Everything below is CW as shipped:
+- **The request.** It is keyed by v and sent untargeted, to any peer (`resolver/actor.rs:303-341`). The resolver engine deduplicates by key, as CW's background rescans already rely on, so further retries in v add no request.
+- **The answer.** Peers reply with `produce(v)` (`resolver/state.rs:325-348`): a finalization at or above v, else the certified notarization of v, else a nullification covering v, else their certified floor if v is at or below it.
+- **Delivery.** The reply is verified (`validate`, `resolver/actor.rs:343`, with V5) and handed to the voter as a recovered certificate (`resolver/actor.rs:469`). The voter admits a certificate from any retained view, including views ahead of its own, and enters the next view (`voter/actor.rs:899-929`). A floor above v also raises the resolver's highest seen view, so CW's background scan then fetches any nullifications still missing below it (`resolver/state.rs:376-395`).
+- **Retirement.** A covering nullification of v settles the ask, and any finalization at or above v retires it (`Ask::ancestry`, `Until::Finalization`; CW `actors/mod.rs:16-79`, `resolver/state.rs:285-303`). If the node instead left v on a notarization, the ask stays open: it is retried at CW's `fetch_retry_delay` until the next finalization, at one certificate from one peer per retry. At most one ask is open for each view the node timed out in, and each one closes at the first finalization at or above its view.
+- **What the shipped resolver lacks.** CW's resolver serves the right certificate for any view, but nothing in CW ever asks it for the node's current view or a later one:
+  1. The background scan requests only views below the highest view the resolver has seen in a certificate (`resolver/state.rs:382`, `anchor < self.current_view`). That view rises only with certificates the node already holds.
+  2. Ancestry requests are made only for a proposal or certification candidate the node holds (`voter/actor.rs:470-481`, `1246-1250`), and always for a view below it. A node stalled in v holds nothing above v: votes and proposals beyond the admission window are dropped (`simplex/mod.rs:753-766`, `voter/actor.rs:887-897`), and forwarding (`ForwardPolicy`) sends blocks, never certificates.
+  3. In stock CW, the way out is the certificate broadcast (`voter/actor.rs:1013-1039`), which L1 removes. The entry certificate on the nullify retry (L2) helps only when the nodes holding the certificate are stalled and retrying too. It does not help when the nodes ahead hold a quorum and keep finalizing, because they never time out.
+
+  Case 3 is the ordinary one: a validator restarting after a crash, reconnecting after a partition, or joining late finds the others ahead and finalizing without it. Without L3, it never re-enters.
+- Proved by:
+  - unit tests:
+    - `stalled_view_requests_current_view`: a nullify retry in v issues exactly one ancestry request for v, and a second retry adds none;
+    - `stalled_fetch_settles_on_nullification`;
+    - `stalled_fetch_retires_on_finalization`;
+  - simulations T6 (kill -9 and restart while the others finalize), T3 (reconnect) and T5 (late join). Each also runs with L3 disabled and must then fail to re-enter;
+  - T4 (split by selective Byzantine delivery).
 
 L4. **Missing certificates are fetched.** Every certificate a node needs and lacks (a proposal's parent, a nullification gap, its current view under L3) is fetched through CW's resolver; no other path exists.
 - Proved by: T4, T3, T5.
@@ -290,13 +315,7 @@ M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with 
 
 **Quorum intersection (W2, M1).** Two quorums S₁, S₂ satisfy w(S₁ ∩ S₂) ≥ 2Q − W > 4W/3 − W = W/3 > B, so they share an honest member. Honest weight is W − B > 2W/3, so W − B ≥ Q, and honest members alone can form every certificate. These hold for every committee, with or without the cap, and only weight-based acceptance (W4, V5) is used for them.
 
-**Seats agree with weight under W1 (W3).** Let n = 3f + 1 and 3 × top-f < W.
-- Any 2f seats split into two groups of at most f seats, each weighing at most top-f < W/3, so 2f seats weigh less than 2W/3 < Q. Hence a quorum has at least 2f + 1 seats.
-- Any 2f + 1 seats are the complement of f seats, which weigh less than W/3, so they weigh more than 2W/3 and reach Q. Hence 2f + 1 seats always form a quorum.
-- Any f + 1 seats are the complement of 2f seats, which weigh less than 2W/3, so they weigh more than W/3. Hence a set under W/3 has at most f seats, and a Byzantine set has at most f seats.
-- A quorum has at least 2f + 1 seats and at most f are Byzantine, so it holds at least f + 1 honest seats.
-
-So every seat-counted threshold CW ships decides exactly as the weight rule would, and CW's batcher, skip gate and coding threshold stay correct without a patch. The cap is the staking design's own rule ("the top f validators together must hold less than one-third", n ≥ 3f + 1); W1 adds that n = 3f + 1 exactly, which the design's launch sizes (4, 7, 10, 13) already meet. Without n = 3f + 1, a quorum could hold fewer than f + 1 honest seats (for example n = 8 with three light Byzantine seats), and B2's reconstruction bound would fail.
+**Seats agree with weight under W1 (W3).** Proved in rule W3. So every seat-counted threshold CW ships decides exactly as the weight rule would, and CW's batcher, skip gate and coding threshold stay correct without a patch. The cap is the staking design's own rule ("the top f validators together must hold less than one-third", n ≥ 3f + 1); W1 adds that n = 3f + 1 exactly, which the design's launch sizes (4, 7, 10, 13) already meet.
 
 **Safety (M3).** Simplex's safety argument applies with weights in place of counts: an honest member notarizes one proposal per view and never finalizes a view it nullified; by intersection, two notarizations of one view, or a finalization and a nullification of one view, would need an honest member to vote twice. A proposal that skips a view needs a nullification of that view, which cannot coexist with its finalization. Local assembly (Patch 3) changes only who holds a certificate, never which certificates can exist, because every certificate is checked by V5. The Quint model checks this with arbitrary delivery and Byzantine signers.
 
@@ -319,9 +338,9 @@ Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation 
 | T1 Twins | CW's twins campaigns against the Kestrel scheme, n = 4 (f = 1) and n = 7 (f = 2), equal and skewed weights under the cap | No safety violation in any scenario; liveness resumes after the scripted prefix | W3, W5, V5, M3 |
 | T2 Skewed stakes | n = 7 weights [4, 4, 4, 4, 3, 3, 3] and n = 13 weights [13, 13, 13, 10 × 12] (both under the cap: 24 < 25 and 153 < 159); the heaviest f members offline, then the lightest f | Progress in both; finalizations carry signer sets of weight ≥ Q | W3, W5, V5 |
 | T3 One-third cut off | Partition the f heaviest members (just under one-third) for 60 s, reconnect; then partition f + 1 members (over one-third) for 60 s, reconnect | f: progress continues. f + 1: no finalization during the cut, no fork, progress resumes within 10 s of reconnecting | L3, L4, W2 |
-| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization; repeated over 100 views | Every honest node leaves every such view; with L3 disabled the same seed stalls (shows L3 is needed) | L1–L4 |
+| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization, and then votes with them so they keep finalizing without the rest; repeated over 100 views | Every honest node leaves every such view and votes again; with L3 disabled, the nodes left behind on the same seed never re-enter | L1–L4 |
 | T5 Late join | One member starts 5 minutes after the rest | It catches up through L3 and marshal, and votes within 30 s of starting | L3, B4 |
-| T6 Kill -9 mid-block | Crash a random member at random points (including during journal and block-store syncs) every 10–60 s for 30 minutes, restarting it from its storage | No safety violation; each restart votes again within 10 s; every finalized block is held on disk by honest members over W/3 | B3, signer spec J1 |
+| T6 Kill -9 mid-block | Crash a random member at random points (including during journal and block-store syncs) every 10–60 s for 30 minutes, restarting it from its storage | No safety violation; each restart votes again within 10 s, while the others keep finalizing without it; every finalized block is held on disk by honest members over W/3. With L3 disabled, a restarted member never votes again | B3, L3, signer spec J1 |
 | T7 Epoch boundary | Three epochs with changed weights and one changed key; prune the old epoch's partitions after the boundary | Votes for epoch e check only against e's committee; the boundary finalization is kept; pruning loses nothing later needed | W6, L5, B4 |
 | T8 Loss and jitter | Home profile with 5% message drop and 100–200 ms jitter on every link | No safety violation; progress continues; report finality | L3, L4 |
 | T9 Flooded leader | Limit one member's links to 5 Mbps and flood its download with junk from a Byzantine member during its views | The chain continues; that leader's views cost at most one timeout each; votes keep flowing (priority) | L3 |
@@ -416,9 +435,9 @@ Would you accept a change that moves the proof types and their `verify` function
 
 ## Open questions
 
-- **O-C1 (owner):** approve W1's n = 3f + 1 requirement, which lets Patch 1 leave CW's count-based sites unchanged (decision 0022). The alternative patches the batcher, skip gate and coding threshold, and still needs a committee-shape rule for reconstruction.
-- **O-C2 (owner):** approve L3, a new mechanism: a resolver request for the current view on each nullify retry, in place of the design's push of certified tips on join or reconnect (decision 0022).
-- **O-C3 (owner):** approve carrying the fork as a vendored crate with patch files (F1, decision 0022), which changes the root `Cargo.toml` and adds `vendor/`.
+- **O-C1 (decided 2026-12-09):** approved by the owner. Committees are n = 3f + 1, with the f heaviest holding less than one-third of the stake, and CW's batcher stays unpatched (W1, W3 with its proof, decision 0022).
+- **O-C2 (decided 2026-12-09):** the owner asked whether CW's resolver already lets a stalled node fetch what it needs once Patch 3 is in place, with L3 to be dropped if so and kept minimal if not. It does not: CW never requests the current view (L3, "What the shipped resolver lacks"). L3 is kept as one voter call to the existing ancestry request, with no resolver change.
+- **O-C3 (decided 2026-12-09):** approved by the owner. The fork is a vendored `commonware-consensus`, with one patch file per patch (F1, decision 0022). It changes the root `Cargo.toml` and adds `vendor/`.
 - **O-C4 (S3):** the handshake transcript that `ValidatorKey`'s `Verifier` will check (V8).
 - **O-C5 (staking spec, M3):** effective weights must meet W1's cap and n = 3f + 1; if too few seats qualify, the previous committee stays (design, Staking).
 - **O-C6 (S1 tuning):** engine timeouts (leader, certification, retry, skip), the idle heartbeat and the stable-leader option, set from T8–T11. They are local settings, not consensus rules.
@@ -428,3 +447,4 @@ Would you accept a change that moves the proof types and their `verify` function
 - 2026-12-08: pin recorded; Patch 4, the carried requirements and the upstream issue drafts added from the signer spec.
 - 2026-12-09: first full draft for spike S1 part 1: fork rules (F1–F3), Patch 1 by committee shape and weighted acceptance (W1–W6), Patch 2 (V1–V11), Patch 3 with the stalled-view fetch (L1–L5), Patch 4 as rules R1–R3, the block path (B1–B4), the Quint model (M1–M4), simulation tests T1–T16 and decision 0022.
 - 2026-12-09: Quint runs set at 5,000 samples with a 10-minute cap per instance, recorded in M5; the 100,000-sample runs move to the nightly CI job. The model's random-run steering was improved (`byzFollow`, `catchUp`; in `n4_skewed` and `n7_skewed` the Byzantine leader now leads view 2) so that every witness is reached; the two shortcuts do not change the reachable states. The model now also loads in Apalache.
+- 2026-12-09: owner decisions O-C1 to O-C3. W3 now states its proof and why each condition is needed. L3 is reduced to one voter call to CW's existing ancestry request: no resolver change, retirement exact, and the resolver's gap stated with code references. The security argument points to W3.

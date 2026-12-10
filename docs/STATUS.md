@@ -123,6 +123,12 @@
   - without certificate broadcasts, a node stuck in its current view has no way out, because the resolver only fetches lower views. Patch 3 adds a fetch of the current view on each nullify retry (new mechanism, O-C2);
   - the fork is a vendored `commonware-consensus` with one patch file per patch (O-C3).
 - 2026-12-09: Quint runs reset to 5,000 samples per instance with a 10-minute cap (spec M5). All instances pass in 3–6 minutes with every witness reached, and the negative control fails as required. To reach the witnesses, the model's steering was improved; it now loads in Apalache too, but bounded `quint verify` stops at depth 4 within the cap, too shallow for a finalization. The 100,000-sample runs moved to a new nightly CI job, `quint-model`.
+- 2026-12-09: owner decisions on the consensus spec:
+  - O-C1 approved: n = 3f + 1 under the cap, with the batcher unpatched. W3 now carries the proof.
+  - O-C3 approved: a vendored `commonware-consensus` with one patch file per patch.
+  - O-C2: checked against the pinned code. CW's resolver serves the right certificate but never requests the current view, so L3 stays, cut down to one voter call to the existing ancestry request with no resolver change.
+
+  Decision 0022 is accepted. `crates/consensus/CLAUDE.md` and the design's Patch 1 and Patch 3 paragraphs are updated.
 
 ## Up next, in order
 
@@ -141,7 +147,6 @@
 - The Windows CI job now builds aws-lc-rs and libcrux (crypto dev-dependencies) for the first time; if it fails there, limit the differential tests to Linux.
 - cargo-vet: the Mozilla, Google and Bytecode Alliance audit sets are imported, but they cover few of S2's crates: 19 are fully audited and 124 remain exempted at `spike/s2-address`.
 - Consensus spec (S1): equivocation judged by message, not encoding (V10). Implement Patch 4 with Patches 1–3.
-- If the owner approves W1 (n = 3f + 1), update `crates/consensus/CLAUDE.md` and the design's Patch 1 paragraph in the first S1 code pull request (both owner-merged): the count-based sites stay as shipped.
 - Wallet-trust E3 accepts committees of 1–128 members without the cap; consensus accepts only W1 committees. The wallet's weighted verifier (V5) stays correct either way.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
