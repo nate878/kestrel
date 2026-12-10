@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code. PRs 1 to 4 are merged. The simulation suite (PR 5) is split in three: 5a (harness and safety tests, #20) is approved by the owner; 5b (T3–T6 and T17 with the L3 recovery checks and Patch 5's test-only L3 switch, branch `spike/s1-sim-recovery`, #21, stacked on #20) is up for Codex and the owner; 5c (T7–T11, finality and upload at 7 and 13 validators) follows.
+**Next step:** S1 part 1 code. PRs 1 to 4 are merged. The simulation suite (PR 5) is split in three: 5a (harness and safety tests, #20) is merged; 5b (T3–T6 and T17 with the L3 recovery checks and Patch 5's test-only hooks, branch `spike/s1-sim-recovery`, #21) has Codex's fixes applied and waits for the owner; 5c (T7–T11, finality and upload at 7 and 13 validators) follows.
 
 ## Done
 
@@ -212,6 +212,15 @@
   - The nightly lengths passed once by hand: T5 at 5 minutes, T6 at 30 (41 kills, 10 during a block write), T17 at 30 (at most one open fetch).
   - Deviations, in the spec: T5's B4 and T6's B2 wait for PR 5c (no marshal or coded blocks); T17 reads stalled asks through CW's resolver fetch gauges (at most one fetch of any kind open at every sample), not by counting them inside the patch.
 
+- 2026-12-10: Codex review of S1 PR 5b (approve with fixes; `prompts/reviews/s1-pr5b-sim-l3-codex-findings.md`). Owner decisions: Patch 5 approved, with its hook logs capped; no further Codex round (owner verifies). Applied:
+  - Patch 5 is now "test-only simulation hooks" (spec H1–H5). It is compiled into Commonware's own tests and debug builds with `mocks`, and every hook is inert outside `kestrel_test::capture`. Each log has a fixed maximum (65,536 events, 4,096 entries); drops are counted, and the checks fail on any.
+  - H2's ordered trace: each voter start, stalled report, counted reply (with a reply id that tags the voter message carrying it) and view transition (with the reply the voter was applying when it moved). The L3 check credits an exit to a reply only through that tag, in the same incarnation. The reader's tests cover the same bytes arriving after the voter left, a restart, and an exit with no later vote (`l3_tests.rs`).
+  - The L3-off check reads view transitions, from 30 s after the first stall. With the switch disabled, all six L3-off halves fail on transitions (T3 12 and 12, T4 14, T5 1, T6 11 and 12).
+  - H4 counts open stalled-ask subscribers through delivery verdicts and retirement. `kestrel_open_stalled_asks_follow_verdict_and_retirement` samples one while its reply awaits the verdict. T17 uses the count and requires a fresh stall, and its exit, every cut.
+  - H5 crash points: T6 kills at each point in turn (before and after a block write, after its sync, before and after a journal sync). It checks finality while the victim is down and marks a block write only once it starts. The synced-block sets are snapshotted once.
+  - T3 states its 2 s grace period and compares finalization reports node by node. T4 requires both recipients' notarization and finalization of every view B leads, over views 5–104.
+  - Commonware's suite on the vendored source (F2) passed by hand: 1340 tests, the three new Patch 5 tests included.
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
@@ -235,7 +244,7 @@
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
 - M1 (node crate): test that the runtime keeps `catch_panics = false` and that the process exits on a voter panic, so Patch 4's replay stop really stops the node (Codex, PR #19).
-- M1 (CI): a check that a release build of the node binary contains no Commonware mocks and no test-only switch (`test-hedged-vote`; Patch 5's hooks come with `mocks`), for example by building it alone with `--release` and inspecting its resolved features and symbols. Extend it to joint debug builds: once the node depends on Commonware and `kestrel-consensus`, a workspace build with `kestrel-sim` unifies `mocks` and `test-hedged-vote` into the node's dependencies, and a release profile with debug assertions accepts `test-hedged-vote` (owner, after Codex on PR #20). `mocks` unified into a node's debug build would also bring Patch 5's hooks, whose stall and recovery logs grow without bound.
+- M1 (CI): a check that a release build of the node binary contains no Commonware mocks and no test-only switch (`test-hedged-vote`; Patch 5's hooks come with `mocks`), for example by building it alone with `--release` and inspecting its resolved features and symbols. Extend it to joint debug builds: once the node depends on Commonware and `kestrel-consensus`, a workspace build with `kestrel-sim` unifies `mocks` and `test-hedged-vote` into the node's dependencies, and a release profile with debug assertions accepts `test-hedged-vote` (owner, after Codex on PR #20). `mocks` unified into a node's debug build would also bring Patch 5's hooks; they are inert outside `kestrel_test::capture` and their logs are capped (spec H1), but the check must still keep them out.
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).

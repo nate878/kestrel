@@ -8,7 +8,7 @@ This crate holds every Kestrel patch to Commonware Simplex. Spec: `docs/spec/con
 2. **Post-quantum vote scheme.** An attributable `certificate::Scheme` built on the composite signature from `kestrel-crypto`.
 3. **Local certificates.** Routine certificate broadcasts are suppressed. The nullify retry keeps its entry certificate, and also sends the resolver a `Stalled` request for the current view (spec L3), so a node left behind can re-enter. At most one stalled ask is open per node.
 4. **Replay stop.** Replay stops on two different own votes of one kind for one view (spec R1–R3).
-5. **Test-only L3 hooks.** The simulation's L3-off switch and L3 logs, compiled only with `mocks` and debug assertions; they change nothing outside `with_l3_off` (spec H1–H3).
+5. **Test-only simulation hooks.** The simulation's L3-off switch, ordered trace, open stalled-ask count and crash points, compiled only into Commonware's tests and debug builds with `mocks`; inert outside `kestrel_test::capture`, and every log capped (spec H1–H5).
 
 The fork is vendored at `vendor/commonware-consensus/`, with one patch file per patch (spec F1–F3).
 
