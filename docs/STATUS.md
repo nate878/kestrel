@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PR 1 (vendored `commonware-consensus`, branch `spike/s1-vendor`) and PR 2 (Patch 2, branch `spike/s1-patch2`, stacked on PR 1) are up for review; Patch 3 starts after the owner's review.
+**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PRs 1 and 2 are merged. PR 3 (Patch 3, branch `spike/s1-patch3`) is up for Codex review and the owner; Patch 4 starts after it.
 
 ## Done
 
@@ -154,10 +154,27 @@
     - each non-canonical crypto fixture is rebuilt over a vote with its own key, with the honest signature as the control (V4);
     - a below-quorum certificate costs no signature check;
     - popcount once; W1's cap check reuses E3's total.
+- 2026-12-09: S1 PR 3 (branch `spike/s1-patch3`): Patch 3, `vendor/commonware-consensus.patches/0003-local-certificates.patch`, test-first (the red commit holds the tests against stubs).
+  - L1: the voter journals, reports and hands certificates to the resolver but no longer broadcasts them. L2: the nullify retry still broadcasts its entry certificate.
+  - L3: on a nullify retry the voter sends `Stalled { view }`; the resolver keeps at most one `Until::Stalled` ask, replaced by a higher view, settled by a covering nullification, retired by finalization, kept across floor raises; the overflow queue keeps only the highest `Stalled`.
+  - The spec's L1–L3 unit tests live in the vendored actors and run under F2. F2: 1,333 passed, 310 skipped (upstream profile), none excepted; three upstream tests are adapted (listed in the patch header).
+  - Owner decisions on #18, written into L3 and the T3–T6 checks:
+    - a `Stalled` at or below the last accepted view is ignored, and each epoch's new resolver starts afresh (test `stalled_view_restarts_with_new_epoch`);
+    - Patch 3 carries `kestrel_l3_recovered_total{kind}`, the first certificate delivered for each stalled ask (test `stalled_recovery_counted_once_per_ask`);
+    - the L3-off switch is test-only;
+    - a stalled ask answered by a notarization stays open (no change).
+  - The patched files are formatted with rustfmt run directly on them: `cargo fmt -p commonware-consensus --check` in Commonware's workspace reported nothing and missed long lines.
+  - Codex round 1 (approve with fixes, `prompts/reviews/s1-pr3-patch3-codex-findings.md`), applied with red tests first; the owner asked for no further round:
+    - at most one stalled-ask retirement is pending in the resolver engine's mailbox: it reads a shared bound when applied, and the replacement fetch opens only after it has applied (test `stalled_retirements_coalesce_under_backpressure`, on the real engine mailbox);
+    - the counter counts a reply only while its stalled ask is unsettled, also on mixed keys (test `stalled_recovery_counts_only_unsettled_asks`, which covers the finalization label too);
+    - the L1 test checks the exact certificates given to the resolver, the reporter's events and the journal replay after a restart;
+    - the two upstream tests that waited for routine broadcasts are adapted, not excepted: one keeps the reporter and resolver deduplication checks, the other the nullification as the retry's entry certificate;
+    - L3's duplicate paragraphs are merged; voter comments no longer call reporting a broadcast.
+    - Not unit-tested: the run-loop branch that opens a deferred fetch as soon as the retirement applies. The backpressure test opens it through the voter's repeated `Stalled`, the fallback path.
 
 ## Up next, in order
 
-1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
+1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also adds the test-only "L3 disabled" switch for T3–T6 (`cfg(test)` or a sim-only feature, never a runtime option; beware Cargo feature unification reaching a node build). For T3–T6 it correlates the reply to the stalled ask with the certificate the voter actually used to leave the view, keeping the counter as the first-reply measurement (Codex, PR #18). It also carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 

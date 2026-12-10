@@ -36,6 +36,15 @@ impl Ask {
             until: Until::Finalization,
         }
     }
+
+    /// Returns the ask for the view a stalled voter is retrying in (Kestrel
+    /// Patch 3, consensus spec L3).
+    pub const fn stalled() -> Self {
+        Self {
+            kind: Kind::Nullification,
+            until: Until::Stalled,
+        }
+    }
 }
 
 /// The certificate that settles a request.
@@ -79,4 +88,12 @@ pub(crate) enum Until {
     /// the local floor, as when a peer holds a nullification for a view this
     /// node certified a notarization for. Only finalization retires the ask.
     Finalization,
+    /// A later stalled view, or the view is finalized.
+    ///
+    /// Kestrel Patch 3 (consensus spec L3): used for the view a voter is
+    /// stalled in. With routine certificate broadcast removed, nothing else
+    /// asks for the current view of a node that has fallen behind. At most one
+    /// such ask is open; a stall in a higher view replaces it. A covering
+    /// nullification settles it, and a floor raise does not retire it.
+    Stalled,
 }

@@ -237,14 +237,18 @@ L3. **Stalled-view fetch, at most one per node.** When the voter's `timeout` tak
 1. retires every stalled ask with a key below v;
 2. then fetches key v with a stalled ask, unless v is already settled (`resolver/state.rs:285-303`) or a stalled ask for v is open.
 
-The voter's current view only rises, so stalled views only rise too. The retire predicate "stalled and key < v" is therefore monotonic, as CW's `retire` requires (`resolver/actor.rs:265-275`). A new stalled ask replaces the old one. In the mailbox's overflow queue, a `Stalled` message replaces any queued `Stalled` message with a lower view (`resolver/ingress.rs:129-137`), so the queue also holds at most one.
+The voter's current view only rises within an epoch, so stalled views only rise too, and the resolver ignores a `Stalled` at or below the last view it accepted. Each epoch builds a new engine, and so a new resolver, and its views restart; the new resolver accepts its first stall at any view. The retire predicate "stalled and key below the bound" is therefore monotonic, as CW's `retire` requires (`resolver/actor.rs:265-275`). A new stalled ask replaces the old one.
+
+Both queues stay bounded under backpressure:
+- **Retirements.** At most one stalled-ask retirement is pending in CW's resolver mailbox, whose overflow keeps every retain predicate (CW `resolver/src/ingress.rs:202-209`). The predicate reads a shared bound, the last accepted stalled view, when the resolver applies it, so a later stall raises the bound instead of queueing another retirement. The fetch for the new view opens only once that retirement has been applied, which the resolver signals by dropping the predicate. A deferred fetch opens when the signal arrives, or at the voter's next repeated `Stalled`.
+- **Messages.** In the voter-to-resolver mailbox's overflow queue, a `Stalled` message replaces any queued `Stalled` message with a lower view (`resolver/ingress.rs:129-137`), so that queue also holds at most one.
 
 A stalled ask also retires exactly as CW's ancestry asks do:
 - a covering nullification of v settles it (`Effect::Settled`);
 - a finalization at or above v retires it (`Effect::Finalized`);
 - a floor raise does not retire it.
 
-These are the patch's only resolver changes: the message, the `Until` variant, the handler and the overflow rule. Everything else is CW as shipped:
+These are the patch's only resolver changes: the message, the `Until` variant, the handler, the overflow rule and one counter. The counter, `kestrel_l3_recovered_total{kind}` (kind: `notarization`, `nullification` or `finalization`), counts the first valid certificate delivered for each stalled ask while that ask is still unsettled. This is judged before the reply is applied, whatever other asks share the key. Repeated answers, and answers that arrive after the ask settled, are not counted. It tells operators how often a node recovered through L3, and T3–T6 assert on it. The exported name carries the runtime's context prefix. Everything else is CW as shipped:
 - **The request.** It is keyed by v and sent untargeted, to any peer, like CW's other untargeted fetches (`resolver/actor.rs:303-341`).
 - **The answer.** Peers reply with `produce(v)` (`resolver/state.rs:325-348`): a finalization at or above v, else the certified notarization of v, else a nullification covering v, else their certified floor if v is at or below it.
 - **Delivery.** The reply is verified (`validate`, `resolver/actor.rs:343`, with V5) and handed to the voter as a recovered certificate (`resolver/actor.rs:469`). The voter admits a certificate from any retained view, including views ahead of its own (`voter/actor.rs:899-929`). A finalization or nullification moves it on at once; a notarization moves it on once certified (CW `simplex/mod.rs:83-89`). A floor above v also raises the resolver's highest seen view, so CW's background scan then fetches any nullifications still missing below it (`resolver/state.rs:376-395`).
@@ -271,6 +275,10 @@ These are the patch's only resolver changes: the message, the `Until` variant, t
       - `stalled_ask_retires_on_finalization`;
       - `stalled_messages_coalesce_in_overflow`;
       - `stalled_asks_bounded_without_finalization`: 10,000 consecutive stalls, each left on a notarization, none settled and nothing finalized; after every step at most one stalled ask is open and the resolver's open fetches do not grow;
+      - `stalled_view_restarts_with_new_epoch`: after a stall at view 50, a new epoch's resolver accepts its first stall at view 1;
+      - `stalled_recovery_counted_once_per_ask`: the counter counts the first certificate delivered for each stalled ask, by kind, and nothing delivered for other asks;
+      - `stalled_recovery_counts_only_unsettled_asks`: a reply after the stalled ask settled is not counted, nor one on a mixed key whose stalled ask is settled; one on a mixed key whose stalled ask is open is; a finalization is labelled `finalization`;
+      - `stalled_retirements_coalesce_under_backpressure`: 1,000 rising stalls into the real resolver engine's mailbox while the engine is stopped queue at most one stalled-ask retirement; once it drains, the engine tracks one fetch;
     - simulations: T3–T6's L3 recovery checks, and T17 (the bound over a long period without finalization).
 
 L4. **Missing certificates are fetched.** Every certificate a node needs and lacks (a proposal's parent, a nullification gap, its current view under L3) is fetched through CW's resolver; no other path exists.
@@ -412,7 +420,7 @@ Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation 
 The variant asserts three things:
 1. the node leaves its stalled view and votes again;
 2. the certificate that moved it was delivered for its stalled ask (counter `kestrel_l3_recovered_total{kind}`, set by the patch's resolver handler);
-3. on the same seed with L3 disabled, it never leaves that view.
+3. on the same seed with L3 disabled, it never leaves that view. The switch that disables L3 is test-only, `cfg(test)` or a simulation-only feature, and never a runtime option.
 
 Recovery is covered both ways:
 - *by finalization*: the others keep finalizing, so peers answer with a finalization at or above v;
@@ -553,3 +561,5 @@ Would you accept a change that moves the proof types and their `verify` function
   - new tests: the cap near u64::MAX, B3 at each finalize release, T11's pass bars, a non-vacuous T12, and T3–T6's L3 recovery checks;
   - the nightly negative control asserts a real violation;
   - every rule's evidence is labelled proof, model check or test.
+- 2026-12-09: owner decisions on S1 PR 3 (#18): L3 ignores a `Stalled` at or below the last accepted view, and a new epoch's resolver starts afresh; Patch 3 carries the counter `kestrel_l3_recovered_total{kind}`; the L3-off switch for T3–T6 is test-only. New tests `stalled_view_restarts_with_new_epoch` and `stalled_recovery_counted_once_per_ask`.
+- 2026-12-09: Codex round 1 on S1 PR 3 (`prompts/reviews/s1-pr3-patch3-codex-findings.md`): L3 keeps at most one stalled-ask retirement pending in CW's resolver mailbox and opens the replacement fetch only after it applies; the counter counts a reply only while its stalled ask is unsettled; the two upstream tests that waited for routine broadcasts are adapted, not excepted. New tests `stalled_recovery_counts_only_unsettled_asks` and `stalled_retirements_coalesce_under_backpressure`.

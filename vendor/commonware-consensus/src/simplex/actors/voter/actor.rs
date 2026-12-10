@@ -53,8 +53,9 @@ use std::{
 use tracing::{Instrument as _, Span, debug, info, info_span, trace, warn};
 
 /// Messages built and recorded during an event loop iteration, staged for
-/// broadcast after the journal sync barrier (see [Actor::construct] and
-/// [Actor::notify]).
+/// [Actor::notify] after the journal sync barrier (see [Actor::construct]).
+/// Votes are broadcast; certificates are reported, not broadcast (Kestrel
+/// Patch 3, L1).
 #[allow(clippy::type_complexity)]
 struct Staged<S: Scheme<D>, D: Digest> {
     nullify: Option<(Nullify<S>, Option<Certificate<S, D>>)>,
@@ -590,8 +591,12 @@ impl<
     /// the vote for broadcast by [Self::notify], along with the best entry
     /// certificate for the current view (on retry) to help others enter it
     /// (see [State::get_best_certificate]).
+    ///
+    /// Kestrel Patch 3 (consensus spec L3): a retry also reports the view as
+    /// stalled to the resolver, which asks peers for it.
     async fn timeout(
         mut self,
+        resolver: &mut resolver::Mailbox<S, D>,
         reason: TimeoutReason,
     ) -> (Self, Option<(Nullify<S>, Option<Certificate<S, D>>)>) {
         // Construct a nullify vote for the current view
@@ -607,6 +612,10 @@ impl<
                 .await;
             return (self, Some((nullify, None)));
         }
+
+        // Kestrel Patch 3 (L3): without routine certificate broadcast, ask peers
+        // for the view this node is stuck in.
+        resolver.stalled(view);
 
         // Include entry to help others enter the view (if on retry).
         //
@@ -693,7 +702,7 @@ impl<
         (self, Some(notarize))
     }
 
-    /// Returns the notarization certificate to broadcast, at most once per view.
+    /// Returns the notarization certificate to report, at most once per view.
     fn prepare_notarization(&mut self, view: View) -> Option<Notarization<S, D>> {
         let notarization = self.state.broadcast_notarization(view)?;
 
@@ -722,7 +731,7 @@ impl<
         (self, Some(finalize))
     }
 
-    /// Returns the finalization certificate to broadcast, at most once per view.
+    /// Returns the finalization certificate to report, at most once per view.
     fn prepare_finalization(&mut self, view: View) -> Option<Finalization<S, D>> {
         let finalization = self.state.broadcast_finalization(view)?;
 
@@ -938,7 +947,7 @@ impl<
     }
 
     /// Builds and records any votes that became available for `view`, and takes
-    /// any certificates for `view` not yet broadcast.
+    /// any certificates for `view` not yet reported.
     ///
     /// Returned artifacts must be synced through [Self::sync_journal] before
     /// [Self::notify] publishes them.
@@ -1010,20 +1019,15 @@ impl<
             debug!(proposal=?notarize.proposal, "broadcasting notarize");
             self.publish_vote(batcher, vote_sender, Vote::Notarize(notarize));
         }
+        // Kestrel Patch 3 (consensus spec L1): certificates are journaled,
+        // reported and given to the resolver, never broadcast routinely. Peers
+        // assemble their own, or fetch them (L3).
         if let Some(notarization) = staged.notarization {
-            debug!(proposal=?notarization.proposal, "broadcasting notarization");
-            self.broadcast_certificate(
-                certificate_sender,
-                Certificate::Notarization(notarization.clone()),
-            );
+            debug!(proposal=?notarization.proposal, "reporting notarization");
             self.reporter.report(Activity::Notarization(notarization));
         }
         if let Some(nullification) = staged.nullification {
-            debug!(round=?nullification.round(), "broadcasting nullification");
-            self.broadcast_certificate(
-                certificate_sender,
-                Certificate::Nullification(nullification.clone()),
-            );
+            debug!(round=?nullification.round(), "reporting nullification");
             self.reporter.report(Activity::Nullification(nullification));
         }
         if let Some(finalize) = staged.finalize {
@@ -1031,11 +1035,7 @@ impl<
             self.publish_vote(batcher, vote_sender, Vote::Finalize(finalize));
         }
         if let Some(finalization) = staged.finalization {
-            debug!(proposal=?finalization.proposal, "broadcasting finalization");
-            self.broadcast_certificate(
-                certificate_sender,
-                Certificate::Finalization(finalization.clone()),
-            );
+            debug!(proposal=?finalization.proposal, "reporting finalization");
             self.reporter.report(Activity::Finalization(finalization));
         }
     }
@@ -1318,7 +1318,7 @@ impl<
                     view = current_view.traced(),
                     reason = reason.as_str()
                 );
-                (self, nullify) = self.timeout(reason).instrument(span).await;
+                (self, nullify) = self.timeout(&mut resolver, reason).instrument(span).await;
                 view = self.state.current_view();
             },
             (request, span, proposed) = propose_wait => {
@@ -1451,7 +1451,8 @@ impl<
                     // durable by the end of the iteration that appended it.
                     self = self.sync_journal().await;
 
-                    // Broadcast everything we built (and report it to the application).
+                    // Broadcast the votes we built and report the certificates
+                    // to the application (Kestrel Patch 3, L1).
                     self.notify(
                         &mut batcher,
                         &mut resolver,
@@ -1465,8 +1466,8 @@ impl<
                 .await;
 
                 // Close the root span of any view the chain has now decided.
-                // This runs after notify so the finalization broadcast and the
-                // report into the application still nest under the view span.
+                // This runs after notify so the finalization report into the
+                // application still nests under the view span.
                 self.state.close_decided_spans();
 
                 // Update the batcher if we have moved to a new view
