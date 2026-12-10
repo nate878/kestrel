@@ -8,10 +8,20 @@ Built on `commonware-consensus` 2026.11.0, carried in `vendor/commonware-consens
 
 ## Public interface
 
-None yet.
+Patches 1 and 2 (spec W, V) are new code here and change no upstream file.
+
+- `committee`: `Member` (key and weight), `Committee` (a record passing wallet-trust E3), `AdmittedCommittee::admit` (W1: n = 3f + 1, 4 ≤ n ≤ 127, 3 × top-f < W), `quorum` (W2: ⌊2W/3⌋ + 1 in u128) and `CommitteeError`, whose `kind()` names the failed check.
+- `key`: `ValidatorKey` (the 1,344-byte composite public key as Commonware's `PublicKey`; canonical decoding; its `Verifier::verify` always fails until S3, V8) and `VoteSignature` (2,484 bytes).
+- `certificate`: `Certificate` (signer bitmap ‖ k ‖ k signatures) and `max_certificate_size` (V7). Decoding reads `bit_count`, the bitmap and k into fixed-size scratch and checks bit_count ≤ n, trailing bits, k ≤ n, k = popcount ≥ 1 and that all k signatures are present before it allocates anything. n is at most 128 (E3), including the codec's "unbounded" config for trusted storage.
+- `scheme`: `CommitteeVerifier` (Commonware `certificate::Verifier`, built from any `Committee`; the weighted check V5 that validators and wallets share) and `Scheme` (`certificate::Scheme`, built from an `AdmittedCommittee` and a `ValidatorConsensus` key; deterministic signing V2, attestation checks V4, assembly V6). `CommitteeVerifier::vote_id(subject)` is the vote ID (V11): I1's `message_id` over C4's M under ctx(vote, chain_id), independent of signature bytes. `NAMESPACE` is `KESTREL_SIMPLEX`.
+
+Published vectors are in `vectors/` (W1, W2, V2, V5). They are checked on every test run and regenerated only with a spec change (`cargo test -p kestrel-consensus -- --ignored regenerate_vectors`).
 
 ## Invariants
 
 - The quorum is more than two-thirds of the epoch's frozen stake, with n ≥ 3f+1. No protocol that needs n ≥ 5f+1.
 - Only a complete block that has been executed, validated and stored durably is finalized.
 - Every diff against upstream Commonware is listed in the spec with its reason and tests.
+- Certificate acceptance sums signer weights against Q; it never counts seats (W4). `CommitteeVerifier` is the only verification path; `Scheme` delegates to it (V1).
+- A `Scheme` exists only for an admitted committee, so under it seat counts and weights decide alike (W3).
+- A vote signs C4's M under ctx(`vote`, chain_id), deterministically; a non-member never signs (V2).

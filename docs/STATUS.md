@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PR 1 (vendored `commonware-consensus`, branch `spike/s1-vendor`) is up for review; Patch 2 follows on top of it.
+**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PR 1 (vendored `commonware-consensus`, branch `spike/s1-vendor`) and PR 2 (Patch 2, branch `spike/s1-patch2`, stacked on PR 1) are up for review; Patch 3 starts after the owner's review.
 
 ## Done
 
@@ -144,10 +144,20 @@
   - `scripts/vendor-upstream-tests.sh` (F2) runs Commonware's suite on the vendored source inside its git workspace: 1,321 passed, 310 skipped by upstream's default profile, about 2 minutes.
   - The Windows CI job now excludes `kestrel-consensus` (decision 0008).
   - Supply chain: cargo-deny ignores `paste` (RUSTSEC-2024-0436, unmaintained); 308 cargo-vet exemptions were added by `regenerate exemptions`.
+- 2026-12-09: S1 PR 2 (branch `spike/s1-patch2`): Patches 1 and 2 in `kestrel-consensus`, test-first (the red commit holds the tests against stubs).
+  - `AdmittedCommittee` (W1), Q in u128 (W2), `CommitteeVerifier` (the weighted V5 check that wallets share) and `Scheme` (V2, V4, V6) on the composite signature; no upstream file changes.
+  - 37 tests (2.2 s), all of the spec's W and V test names. Vectors in `crates/consensus/vectors/`. Fuzz targets `consensus_certificate_decode` and `consensus_vote_decode` ran 120 s each with no findings.
+  - Flagged for the owner, with no spec change: `assemble` reports seat numbers in CW's `InsufficientAttestations`; `sign` also returns `None` if signing fails; committees are passed as decoded members until the protocol crate has the record codec.
+  - Codex round 1 (approve with fixes, `prompts/reviews/s1-pr2-patch2-codex-findings.md`), applied with red tests first:
+    - the certificate decoder checks all counts in fixed-size scratch before allocating (V7);
+    - `CommitteeVerifier::vote_id` is the production vote ID, used in the vectors (V11);
+    - each non-canonical crypto fixture is rebuilt over a vote with its own key, with the honest signature as the control (V4);
+    - a below-quorum certificate costs no signature check;
+    - popcount once; W1's cap check reuses E3's total.
 
 ## Up next, in order
 
-1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators.
+1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 

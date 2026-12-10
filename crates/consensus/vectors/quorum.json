@@ -1,0 +1,77 @@
+{
+  "entries": [
+    {
+      "quorum": "1",
+      "total": "1"
+    },
+    {
+      "quorum": "2",
+      "total": "2"
+    },
+    {
+      "quorum": "3",
+      "total": "3"
+    },
+    {
+      "quorum": "3",
+      "total": "4"
+    },
+    {
+      "quorum": "4",
+      "total": "5"
+    },
+    {
+      "quorum": "5",
+      "total": "6"
+    },
+    {
+      "quorum": "5",
+      "total": "7"
+    },
+    {
+      "quorum": "6",
+      "total": "8"
+    },
+    {
+      "quorum": "7",
+      "total": "9"
+    },
+    {
+      "quorum": "7",
+      "total": "10"
+    },
+    {
+      "quorum": "8",
+      "total": "11"
+    },
+    {
+      "quorum": "67",
+      "total": "99"
+    },
+    {
+      "quorum": "67",
+      "total": "100"
+    },
+    {
+      "quorum": "68",
+      "total": "101"
+    },
+    {
+      "quorum": "2863311531",
+      "total": "4294967296"
+    },
+    {
+      "quorum": "6004799503160662",
+      "total": "9007199254740992"
+    },
+    {
+      "quorum": "12297829382473034410",
+      "total": "18446744073709551614"
+    },
+    {
+      "quorum": "12297829382473034411",
+      "total": "18446744073709551615"
+    }
+  ],
+  "source": "Kestrel consensus spec W2: Q = floor(2W/3) + 1"
+}
