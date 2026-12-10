@@ -4,9 +4,9 @@ This crate holds every Kestrel patch to Commonware Simplex. Spec: `docs/spec/con
 
 ## The patches (nothing else may change upstream behaviour)
 
-1. **Stake weighting.** The quorum is Q = ⌊2W/3⌋ + 1 over the epoch's frozen integer weights, and every certificate acceptance weighs signers against it. Committees must be n = 3f + 1, with the f heaviest holding under one-third of W (spec W1). Under that shape seat counts and weights decide alike (W3, with proof), so Commonware's count-based batcher, skip gate and coding threshold stay unpatched (W5). Never accept a committee that breaks W1.
+1. **Stake weighting.** The quorum is Q = ⌊2W/3⌋ + 1 over the epoch's frozen integer weights, and every certificate acceptance weighs signers against it. Committees must be n = 3f + 1, with the f heaviest holding under one-third of W (spec W1). Admission is only for building the consensus `Scheme`. The `CommitteeVerifier` that validators and wallets share needs no admission (V1). Under that shape seat counts and weights decide alike (W3, with proof), so Commonware's count-based batcher, skip gate and coding threshold stay unpatched (W5). Never accept a committee that breaks W1.
 2. **Post-quantum vote scheme.** An attributable `certificate::Scheme` built on the composite signature from `kestrel-crypto`.
-3. **Local certificates.** Routine certificate broadcasts are suppressed. The nullify retry keeps its entry certificate, and also calls the resolver's existing ancestry request for the current view (spec L3), so a node left behind can re-enter.
+3. **Local certificates.** Routine certificate broadcasts are suppressed. The nullify retry keeps its entry certificate, and also sends the resolver a `Stalled` request for the current view (spec L3), so a node left behind can re-enter. At most one stalled ask is open per node.
 4. **Replay stop.** Replay stops on two different own votes of one kind for one view (spec R1–R3).
 
 The fork is vendored at `vendor/commonware-consensus/`, with one patch file per patch (spec F1–F3).

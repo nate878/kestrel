@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** owner and Codex review of the consensus spec (spike S1 part 1, PR on branch `spike/s1-consensus-spec`). No S1 code until it is approved.
+**Next step:** the owner merges the consensus spec (PR #15, branch `spike/s1-consensus-spec`); Codex round 1 fixes are applied and no further Codex round is planned. Then S1 part 1 code, test-first.
 
 ## Done
 
@@ -129,6 +129,15 @@
   - O-C2: checked against the pinned code. CW's resolver serves the right certificate but never requests the current view, so L3 stays, cut down to one voter call to the existing ancestry request with no resolver change.
 
   Decision 0022 is accepted. `crates/consensus/CLAUDE.md` and the design's Patch 1 and Patch 3 paragraphs are updated.
+- 2026-12-09: Codex round 1 on the consensus spec returned approve with fixes (`prompts/reviews/consensus-spec-codex-findings.md`). All fixes are applied:
+  - L3 is bounded to one stalled-view ask per node, which needs a small resolver change; T17 tests the bound;
+  - L3 recovery is eventual under stated assumptions, and its latency is measured;
+  - the Quint model is scoped (M2a);
+  - committee admission is separate from the shared verifier;
+  - W5 and B2 separate equivalence from reconstruction;
+  - the leader configuration is pinned (O-C6);
+  - the nightly negative control asserts a real violation;
+  - new tests are added, and every rule's evidence is labelled.
 
 ## Up next, in order
 

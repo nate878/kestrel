@@ -55,7 +55,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 
 | File | Patch | Upstream files touched |
 | --- | --- | --- |
-| `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/` |
+| `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/ingress.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/mod.rs` |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
@@ -101,28 +101,42 @@ This is CW's `Signers` bitmap followed by a length-prefixed vector, the layout o
 
 ## Rules
 
+Each rule ends with an **Evidence** line that labels every item as one of:
+- *proof*: an argument written in this spec;
+- *model check*: the Quint model (M), exhaustive over each instance's member subsets for M1's lemmas, randomized simulation for M3's safety;
+- *test*: an implementation test, meaning a unit test, vector, fuzz target, simulation scenario or CI check.
+
+A *code review* item is a reading of pinned CW code, not a test.
+
 ### Fork (F)
 
 F1. **Exact source.** The vendored tree equals the published `commonware-consensus` 2026.11.0 crate with the listed patch files applied in order, byte for byte. No other upstream file differs.
-- Proved by: CI check `vendor-check` (download the published crate, verify its crates.io checksum, apply the patches, compare trees).
+- Evidence (test): CI check `vendor-check` (download the published crate, verify its crates.io checksum, apply the patches, compare trees).
 
 F2. **Upstream behaviour kept.** With Kestrel's patches applied, CW's own `commonware-consensus` test suite passes, except tests that assert a routine certificate broadcast, which Patch 3 removes. Each excepted test is listed in the patch file's header with the reason.
-- Proved by: CI job `vendor-upstream-tests`.
+- Evidence (test): CI job `vendor-upstream-tests`.
 
 F3. **Patch list.** Every diff against CW is listed in this spec with its reason and tests. A new diff needs a spec update and owner approval first.
 
 ### Patch 1: stake weighting (W)
 
-W1. **Committee shape.** Consensus accepts an epoch's committee only if all of these hold:
+W1. **Committee admission (consensus only).** `AdmittedCommittee::admit(record)` admits an epoch's committee for consensus only if all of these hold:
 - n = 3f + 1, with 4 ≤ n ≤ 127 (so n is 4, 7, 10, 13, …, 127);
 - keys are distinct and strictly ascending, every weight is at least 1, and W fits in a u64;
-- the **voting-power cap** holds: 3 × (top-f weight) < W.
+- the **voting-power cap** holds: 3 × (top-f weight) < W. W, the top-f weight and 3 × top-f are computed in u128, so no sum or product can overflow.
 
-Building the scheme for a committee that fails W1 returns an error naming the failed check. A node that reads such a committee from finalized state stops: finalized state that breaks a consensus rule is corruption.
-- Proved by: unit tests `committee_rejects_n_not_3f1`, `committee_rejects_cap_violation` (3 × top-f = W and = W + 1), `committee_rejects_zero_weight`, `committee_rejects_duplicate_key`, `committee_rejects_weight_overflow`; vectors `vectors/committee-*.json`.
+Admission is separate from certificate verification. Admission is required only to build the consensus `Scheme` (V1), which takes an `AdmittedCommittee`. The weighted `CommitteeVerifier` (V1) is built from any record that passes the wallet-trust spec's E3, without admission. Admitting a committee that fails W1 returns an error naming the failed check. A node that reads such a committee from finalized state stops: finalized state that breaks a consensus rule is corruption.
+- Evidence (test):
+  - unit tests:
+    - `committee_rejects_n_not_3f1`;
+    - `committee_rejects_cap_violation` (3 × top-f = W and = W + 1);
+    - `committee_rejects_zero_weight`, `committee_rejects_duplicate_key`, `committee_rejects_weight_overflow`;
+    - `committee_cap_near_u64_max`: W = u64::MAX and u64::MAX − 1, with top-f weights on both sides of W/3, checked against exact arithmetic; it would fail if any sum or product were computed in u64;
+    - `scheme_requires_admitted_committee`;
+  - vectors `vectors/committee-*.json`.
 
 W2. **Quorum.** Q = ⌊2W/3⌋ + 1, computed in u128. A set of distinct members reaches quorum when its summed weight is at least Q. Q > 2W/3, and W − Q < W/3.
-- Proved by: unit test `quorum_formula` (W = 1 … 10,000 against exact rational arithmetic, and W = u64::MAX); vectors `vectors/quorum.json`.
+- Evidence (test): unit test `quorum_formula` (W = 1 … 10,000 against exact rational arithmetic, and W = u64::MAX); vectors `vectors/quorum.json`.
 
 W3. **Weight and seats agree under W1.** For every committee that passes W1 and every set S of members:
 - S reaches quorum if and only if |S| ≥ 2f + 1;
@@ -140,41 +154,50 @@ Both conditions are needed:
 - Without n = 3f + 1, step 2's complement is larger than f. For example, n = 8 (f = 2) with three light Byzantine seats: a quorum can hold fewer than f + 1 honest seats, and B2's reconstruction bound fails.
 
 Consequence: under W1, every count-based threshold CW ships (2f + 1 = n − f seats for a quorum, f + 1 for reconstruction) makes the same decision as the weight rule, so Patch 1 needs no change to CW's voter or batcher (W5).
-- Proved by: Quint lemmas `QuorumIffSeats`, `LightSetsAreSmall`, `HonestShards` (M1); unit test `seats_agree_with_weight` (exhaustive over every committee with n ∈ {4, 7} and weights 1–6, and 100,000 random committees with n ∈ {10, 13, 31, 127} that pass W1).
+- Evidence:
+  - proof (above);
+  - model check, exhaustive per instance: Quint lemmas `QuorumIffSeats`, `LightSetsAreSmall`, `HonestShards` (M1);
+  - test: unit test `seats_agree_with_weight` (exhaustive over every committee with n ∈ {4, 7} and weights 1–6, and 100,000 random committees with n ∈ {10, 13, 31, 127} that pass W1).
 
-W4. **Acceptance is weighed.** Every check that accepts a certificate, on validators and in wallets, sums signer weights against Q (V5). No acceptance check counts seats. This holds for every committee record a verifier is handed, including records that break W1, which a wallet's E3 check would still accept.
-- Proved by: V5's tests and vectors.
+W4. **Acceptance is weighed.** Every check that accepts a certificate, on validators and in wallets, sums signer weights against Q (V5). No acceptance check counts seats. This holds for every committee record a verifier is handed, including records that break W1, which a wallet's E3 check would still accept: validators and wallets run the same `CommitteeVerifier` (V1).
+- Evidence (test): V5's tests and vectors; `wallet_verifier_accepts_e3_committee_breaking_w1`.
 
-W5. **Count-based sites left as shipped.** These CW sites count seats. Under W1 each makes the same decision as weights (W3), so each stays unchanged:
+W5. **Count-based sites left as shipped.** These CW sites count seats, and each stays unchanged. Two different properties justify them:
+- *Quorum equivalence* (W3 steps 1–2): a seat-count quorum decision is exactly the weight decision. This covers the batcher and the skip gate.
+- *Reconstruction sufficiency* (W3 step 4): every notarization's signers include f + 1 honest members holding distinct valid shards, so `minimum_shards` = f + 1 makes reconstruction *possible*. It does not make it *guaranteed*: that needs those holders to stay up and their shards to arrive (B2). The coding threshold is not a quorum decision, and the equivalence says nothing about it.
 
 | Site | What it counts | Why it is correct under W1 |
 | --- | --- | --- |
-| Batcher quorum for readiness and assembly (CW `actors/batcher/round.rs:93`; `verifier.rs:113-125`, `159`, `181`, `216-220`) | 2f + 1 distinct signers, pending and verified separately | 2f + 1 seats ⇔ weight ≥ Q, so a count quorum always assembles under V6 and the `expect` at `verifier.rs:219` never fires |
-| Skip gate (CW `actors/batcher/actor.rs:135-140`, `214-235`) | 2f + 1 recently active seats including itself | the same equivalence |
-| Coding threshold (CW `marshal/coding/types.rs:596-611`) | `minimum_shards` = f + 1 | every quorum holds f + 1 honest notarizers (B2) |
+| Batcher quorum for readiness and assembly (CW `actors/batcher/round.rs:93`; `verifier.rs:113-125`, `159`, `181`, `216-220`) | 2f + 1 distinct signers, pending and verified separately | quorum equivalence: 2f + 1 seats ⇔ weight ≥ Q, so a count quorum always assembles under V6 and the `expect` at `verifier.rs:219` never fires |
+| Skip gate (CW `actors/batcher/actor.rs:135-140`, `214-235`) | 2f + 1 recently active seats including itself | quorum equivalence |
+| Coding threshold (CW `marshal/coding/types.rs:596-611`) | `minimum_shards` = f + 1 | reconstruction sufficiency, not equivalence: f + 1 honest shard holders exist in every notarization (W3 step 4); B2 says when reconstruction is guaranteed |
 | Leader rotation (CW `simplex/elector.rs:312-320`, `410`) | round-robin over seats | rotation may count seats |
 | Skip budget (CW `simplex/engine.rs:59-61`) | n terms | a resource limit |
 | Encoding bounds (CW `marshal/limits.rs`, `Signers` decoding) | n | resource limits |
 
 CW Simplex has no f + 1 honest-witness threshold: apart from the coding threshold above, the only fault-model calls on Simplex and marshal paths are the two batcher sites above and the stock schemes, which Kestrel does not use (CW `cryptography/src/ed25519/certificate/mod.rs:201`, `222`). Any later threshold that must contain an honest member uses weight W − Q + 1 (> B by W2).
-- Proved by: T2 (skewed weights at n = 7 and 13), T3 (f and f + 1 seats cut off), twins T1; review of the list above against `grep -rn 'quorum\|max_faults\|participants().len()'` at CW.
+- Evidence: proof (W3); test: T2 (skewed weights at n = 7 and 13), T3 (f and f + 1 seats cut off), twins T1; code review: the list above, checked against `grep -rn 'quorum\|max_faults\|participants().len()'` at CW.
 
 W6. **Weights are frozen per epoch.** A scheme is built once per epoch from that epoch's committee and never changes. A vote or certificate for epoch e is checked only against epoch e's committee (CW `Provider::scoped`).
-- Proved by: T7 (epoch boundary with changed weights).
+- Evidence (test): T7 (epoch boundary with changed weights).
 
 ### Patch 2: post-quantum votes (V)
 
-V1. **Scheme.** `kestrel_consensus::scheme::Scheme` implements CW's `certificate::Verifier` and `certificate::Scheme` (CW `cryptography/src/certificate.rs:246-494`) with `Subject` = CW's Simplex subject, `Faults` = `N3f1` (required by CW's Simplex bound, `simplex/scheme/mod.rs:118-140`, and used by no Kestrel acceptance path), `PublicKey` = `ValidatorKey`, `Signature` = `VoteSignature` and `Certificate` as in State and formats. It is attributable (`is_attributable` = true) and not batchable (`is_batchable` = false).
-- Proved by: `kestrel-consensus` scheme tests mirroring CW's per-scheme cases in `simplex/types.rs` (round trips, wrong namespace, wrong scheme, insufficient signers, conflicting-vote detection), and the simulation suite, which runs the voter and batcher with this scheme.
+V1. **One verifier, one scheme.** There are two types, with a single verification path:
+- `kestrel_consensus::scheme::CommitteeVerifier` implements CW's `certificate::Verifier` (CW `cryptography/src/certificate.rs:246-385`). It holds the committee's keys and weights and Q, and does all of V4–V7's checking. It is built from any committee record that passes the wallet-trust spec's E3 (1–128 members, distinct ascending keys, weights ≥ 1, W fits a u64), with no W1 admission check. Wallets verify with it directly (wallet-trust E2, through CW's `Finalization::verify`, which takes a `Verifier`; CW `simplex/types.rs:1551-1568`).
+- `kestrel_consensus::scheme::Scheme` implements `certificate::Scheme` (`certificate.rs:386-494`). It is a `CommitteeVerifier` plus this node's signing key, and is built only from an `AdmittedCommittee` (W1). Its `Verifier` methods delegate to its `CommitteeVerifier`, so validators and wallets run the same weighted code.
+
+Both use `Subject` = CW's Simplex subject, `Faults` = `N3f1` (required by CW's Simplex bound, `simplex/scheme/mod.rs:118-140`, and used by no Kestrel acceptance path), `PublicKey` = `ValidatorKey`, `Signature` = `VoteSignature` and `Certificate` as in State and formats. It is attributable (`is_attributable` = true) and not batchable (`is_batchable` = false).
+- Evidence (test): `wallet_verifier_accepts_e3_committee_breaking_w1` (a verifier built for an uncapped committee and for n ≠ 3f + 1 weighs signers correctly on V5's vectors); `scheme_and_verifier_agree` (property test: for random committees and certificates, `Scheme` and `CommitteeVerifier` return the same verdict); `kestrel-consensus` scheme tests mirroring CW's per-scheme cases in `simplex/types.rs` (round trips, wrong namespace, wrong scheme, insufficient signers, conflicting-vote detection), and the simulation suite, which runs the voter and batcher with this scheme.
 
 V2. **Signing.** `sign(subject)` returns `None` when this node is not a member. Otherwise it signs C4's M with the node's `CompositeSigningKey` of purpose `ValidatorConsensus`, role `vote`, the chain ID, deterministically (crypto spec, decision 0003), and returns the attestation with this node's index. Signing the same subject twice gives identical bytes, as CW requires (CW `simplex/config.rs:158-160`).
-- Proved by: unit tests `sign_is_deterministic`, `sign_returns_none_for_non_member`; vectors `vectors/vote-*.json` (one per kind: subject, M, signature).
+- Evidence (test): unit tests `sign_is_deterministic`, `sign_returns_none_for_non_member`; vectors `vectors/vote-*.json` (one per kind: subject, M, signature).
 
 V3. **Kinds stay apart.** A signature made for one kind never verifies as another kind, another chain, another epoch or another view.
-- Proved by: unit test `vote_kind_and_round_separation`; crypto vector `context-separation.json`.
+- Evidence (test): unit test `vote_kind_and_round_separation`; crypto vector `context-separation.json`.
 
 V4. **Attestation verification.** An attestation is valid only if its signer index is below n and its signature verifies, with both halves, under that member's key, C4's M for the subject and ctx(`vote`, chain_id), using the crypto spec's canonical decoding. Anything else is invalid, and CW's batcher blocks the sender as shipped.
-- Proved by: unit tests `attestation_rejects_index_out_of_range`, `attestation_rejects_noncanonical_signature` (the crypto spec's non-canonical vectors as vote signatures), `attestation_rejects_other_member_key`.
+- Evidence (test): unit tests `attestation_rejects_index_out_of_range`, `attestation_rejects_noncanonical_signature` (the crypto spec's non-canonical vectors as vote signatures), `attestation_rejects_other_member_key`.
 
 V5. **Certificate verification (the weighted check).** `verify_certificate` accepts a certificate for a subject only if, in this order, cheapest first:
 1. `bit_count` = n;
@@ -183,57 +206,78 @@ V5. **Certificate verification (the weighted check).** `verify_certificate` acce
 4. every signature verifies under V4 for its signer.
 
 Steps 1–3 run before any signature is checked. `verify_certificates` checks each certificate on its own and returns the same verdict as calling `verify_certificate` on each. The scheme never infers acceptance from the signer count.
-- Proved by: unit tests `certificate_accepts_exact_quorum_weight`, `certificate_rejects_weight_q_minus_1`, `certificate_rejects_count_quorum_below_weight` (a committee that breaks W1's cap, with 2f + 1 light signers below Q), `certificate_accepts_weight_quorum_below_count` (2f heavy signers above Q, also breaking the cap), `certificate_rejects_bitmap_length_mismatch`, `certificate_rejects_count_mismatch`, `certificate_rejects_trailing_bits`, `certificate_rejects_one_bad_signature`, `certificate_rejects_other_subject`; vectors `vectors/finalization-reject-weight-*.json` and `finalization-accept-*.json`, which the wallet-trust spec's E2 uses.
+- Evidence (test): unit tests `certificate_accepts_exact_quorum_weight`, `certificate_rejects_weight_q_minus_1`, `certificate_rejects_count_quorum_below_weight` (a committee that breaks W1's cap, with 2f + 1 light signers below Q), `certificate_accepts_weight_quorum_below_count` (2f heavy signers above Q, also breaking the cap), `certificate_rejects_bitmap_length_mismatch`, `certificate_rejects_count_mismatch`, `certificate_rejects_trailing_bits`, `certificate_rejects_one_bad_signature`, `certificate_rejects_other_subject`; vectors `vectors/finalization-reject-weight-*.json` and `finalization-accept-*.json`, which the wallet-trust spec's E2 uses.
 
 V6. **Assembly.** `assemble` builds a certificate from attestations without verifying them (CW's contract, `certificate.rs:473-487`): it rejects an unknown signer or a duplicate signer, sorts by signer index, and returns `InsufficientAttestations` unless the signers' weight is at least Q. `optimistic_assemble` is CW's `verify_then_assemble` (`certificate.rs:501-543`), as for CW's non-batchable Ed25519 scheme. A set of attestations that each pass V4 and reach Q always assembles into a certificate that passes V5.
-- Proved by: unit tests `assemble_requires_weight`, `assemble_rejects_duplicate_and_unknown`, `assembled_quorum_verifies` (property test over random W1 committees and signer sets).
+- Evidence (test): unit tests `assemble_requires_weight`, `assemble_rejects_duplicate_and_unknown`, `assembled_quorum_verifies` (property test over random W1 committees and signer sets).
 
 V7. **Bounded decoding.** The certificate codec config is n: decoding rejects `bit_count` > n or k > n before allocating, and `max_certificate_size(n)` is the formula above. A vote decodes only as one 2,484-byte signature.
-- Proved by: unit test `certificate_decode_bounds`; fuzz target `consensus_certificate_decode`.
+- Evidence (test): unit test `certificate_decode_bounds`; fuzz target `consensus_certificate_decode`.
 
 V8. **Identity key.** `ValidatorKey` is the participant identity CW's p2p and Simplex use (CW `simplex/config.rs:150-157`). Its CW `Verifier::verify(namespace, msg, sig)` returns false for every input until the S3 handshake spec defines the handshake transcript; no S1 path calls it (the simulated network does not authenticate, and votes are checked by V4).
-- Proved by: unit test `identity_verify_fails_closed`.
+- Evidence (test): unit test `identity_verify_fails_closed`.
 
-V9. **No seed and no VRF.** Leader election is CW's `RoundRobin`. The scheme carries no randomness beacon.
+V9. **No seed and no VRF.** Leader election is CW's `RoundRobin` with rotating terms, pinned in O-C6. The scheme carries no randomness beacon.
 
 V10. **Equivocation is judged by message.** Conflicting votes are defined only by the signer spec's D4 table (adopted below). CW's batcher raises evidence by comparing proposals and only blocks the sender when one subject arrives with different bytes (CW `actors/batcher/round.rs:262-270`, `302-306`, `336-344`); under V2 an honest node never sends one subject twice with different bytes.
-- Proved by: signer spec T15; unit test `same_subject_other_bytes_is_not_evidence`.
+- Evidence (test): signer spec T15; unit test `same_subject_other_bytes_is_not_evidence`.
 
 V11. **Vote IDs.** A vote's ID is crypto spec I1's `message_id(ctx(vote, chain_id), M)`; it never includes signature bytes.
-- Proved by: crypto spec test `vote_kind_separation`.
+- Evidence (test): crypto spec test `vote_kind_separation`.
 
 ### Patch 3: local certificates (L)
 
 L1. **No routine certificate broadcast.** The voter's broadcast phase no longer sends the notarization, nullification or finalization it built (CW `actors/voter/actor.rs:1013-1039`). It still journals them, reports them to the application and gives them to the resolver, exactly as shipped. Each node assembles its own certificates from votes it verified (Patch 2).
-- Proved by: unit test `no_routine_certificate_broadcast` (certificate-channel traffic in a healthy run is zero); T10 bandwidth comparison against unpatched CW.
+- Evidence (test): unit test `no_routine_certificate_broadcast` (certificate-channel traffic in a healthy run is zero); T10 bandwidth comparison against unpatched CW.
 
 L2. **Nullify retry keeps its entry certificate.** On a nullify retry the voter still sends the best certificate for entering its current view (CW `actor.rs:999-1007`, `594-615`; `state.rs:576`), unchanged.
-- Proved by: CW test suite (F2); T4.
+- Evidence (test): CW test suite (F2); T4.
 
-L3. **Stalled-view fetch.** When the voter's `timeout` takes its retry branch for its current view v (CW `actors/voter/actor.rs:593-617`), the voter also calls the resolver's existing ancestry request: `resolver.resolve(v + 1, v, Kind::Nullification, None)` (CW `actors/resolver/ingress.rs:286`). That one call is the whole of L3. The resolver actor, its state, its wire key and the responder are unchanged. Everything below is CW as shipped:
-- **The request.** It is keyed by v and sent untargeted, to any peer (`resolver/actor.rs:303-341`). The resolver engine deduplicates by key, as CW's background rescans already rely on, so further retries in v add no request.
+L3. **Stalled-view fetch, at most one per node.** When the voter's `timeout` takes its retry branch for its current view v (CW `actors/voter/actor.rs:593-617`), the voter sends its resolver a new mailbox message, `Stalled { view: v }`. The resolver keeps **at most one** stalled-view ask open per node, over all views. The ask is `Ask { kind: Nullification, until: Until::Stalled }`, using a new `Until` variant (CW `actors/mod.rs:16-79`). On `Stalled { view: v }` the resolver:
+1. retires every stalled ask with a key below v;
+2. then fetches key v with a stalled ask, unless v is already settled (`resolver/state.rs:285-303`) or a stalled ask for v is open.
+
+The voter's current view only rises, so stalled views only rise too. The retire predicate "stalled and key < v" is therefore monotonic, as CW's `retire` requires (`resolver/actor.rs:265-275`). A new stalled ask replaces the old one. In the mailbox's overflow queue, a `Stalled` message replaces any queued `Stalled` message with a lower view (`resolver/ingress.rs:129-137`), so the queue also holds at most one.
+
+A stalled ask also retires exactly as CW's ancestry asks do:
+- a covering nullification of v settles it (`Effect::Settled`);
+- a finalization at or above v retires it (`Effect::Finalized`);
+- a floor raise does not retire it.
+
+These are the patch's only resolver changes: the message, the `Until` variant, the handler and the overflow rule. Everything else is CW as shipped:
+- **The request.** It is keyed by v and sent untargeted, to any peer, like CW's other untargeted fetches (`resolver/actor.rs:303-341`).
 - **The answer.** Peers reply with `produce(v)` (`resolver/state.rs:325-348`): a finalization at or above v, else the certified notarization of v, else a nullification covering v, else their certified floor if v is at or below it.
-- **Delivery.** The reply is verified (`validate`, `resolver/actor.rs:343`, with V5) and handed to the voter as a recovered certificate (`resolver/actor.rs:469`). The voter admits a certificate from any retained view, including views ahead of its own, and enters the next view (`voter/actor.rs:899-929`). A floor above v also raises the resolver's highest seen view, so CW's background scan then fetches any nullifications still missing below it (`resolver/state.rs:376-395`).
-- **Retirement.** A covering nullification of v settles the ask, and any finalization at or above v retires it (`Ask::ancestry`, `Until::Finalization`; CW `actors/mod.rs:16-79`, `resolver/state.rs:285-303`). If the node instead left v on a notarization, the ask stays open: it is retried at CW's `fetch_retry_delay` until the next finalization, at one certificate from one peer per retry. At most one ask is open for each view the node timed out in, and each one closes at the first finalization at or above its view.
-- **What the shipped resolver lacks.** CW's resolver serves the right certificate for any view, but nothing in CW ever asks it for the node's current view or a later one:
+- **Delivery.** The reply is verified (`validate`, `resolver/actor.rs:343`, with V5) and handed to the voter as a recovered certificate (`resolver/actor.rs:469`). The voter admits a certificate from any retained view, including views ahead of its own (`voter/actor.rs:899-929`). A finalization or nullification moves it on at once; a notarization moves it on once certified (CW `simplex/mod.rs:83-89`). A floor above v also raises the resolver's highest seen view, so CW's background scan then fetches any nullifications still missing below it (`resolver/state.rs:376-395`).
+- **Cost.** If the node leaves v on a notarization, the stalled ask stays open. It is retried at CW's `fetch_retry_delay`, at one certificate from one peer per retry, until the next finalization or a later stall replaces it. With the bound, that is at most one such request per node at any time, even across a long period without finalization.
+- **What the shipped resolver lacks.** CW's resolver serves the right certificate for any view, but nothing in CW asks it for the current view of a node that is sufficiently behind:
   1. The background scan requests only views below the highest view the resolver has seen in a certificate (`resolver/state.rs:382`, `anchor < self.current_view`). That view rises only with certificates the node already holds.
-  2. Ancestry requests are made only for a proposal or certification candidate the node holds (`voter/actor.rs:470-481`, `1246-1250`), and always for a view below it. A node stalled in v holds nothing above v: votes and proposals beyond the admission window are dropped (`simplex/mod.rs:753-766`, `voter/actor.rs:887-897`), and forwarding (`ForwardPolicy`) sends blocks, never certificates.
+  2. Ancestry requests are made only for a proposal or certification candidate the node holds (`voter/actor.rs:470-481`, `1246-1250`), and always for a view below it. A node only a little behind still receives live votes: with the pinned rotating terms (O-C6) it buffers votes up to v + 3 (CW `types.rs:424-435`, `simplex/mod.rs:753-766`) and can assemble those views' certificates itself. A node *sufficiently behind*, meaning its peers are past v + 3, drops their votes and proposals (`voter/actor.rs:887-897`) and holds nothing above v. Forwarding (`ForwardPolicy`) sends blocks, never certificates.
   3. In stock CW, the way out is the certificate broadcast (`voter/actor.rs:1013-1039`), which L1 removes. The entry certificate on the nullify retry (L2) helps only when the nodes holding the certificate are stalled and retrying too. It does not help when the nodes ahead hold a quorum and keep finalizing, because they never time out.
 
-  Case 3 is the ordinary one: a validator restarting after a crash, reconnecting after a partition, or joining late finds the others ahead and finalizing without it. Without L3, it never re-enters.
-- Proved by:
-  - unit tests:
-    - `stalled_view_requests_current_view`: a nullify retry in v issues exactly one ancestry request for v, and a second retry adds none;
-    - `stalled_fetch_settles_on_nullification`;
-    - `stalled_fetch_retires_on_finalization`;
-  - simulations T6 (kill -9 and restart while the others finalize), T3 (reconnect) and T5 (late join). Each also runs with L3 disabled and must then fail to re-enter;
-  - T4 (split by selective Byzantine delivery).
+  Case 3 is the ordinary one: a validator restarting after a crash, reconnecting after a partition, or joining late finds the others well ahead and finalizing without it.
+- **Recovery (proof, under assumptions; no time bound is claimed).** Assume:
+  - **A1:** after some point every honest-to-honest resolver request and response is delivered, and CW's resolver engine keeps retrying an open ask, across peers, until it retires;
+  - **A2:** honest members hold every certificate they assembled, and serve it through `produce` until a finalization at or above it is held;
+  - **A3:** certification is deterministic and eventually completes at every honest node for a certifiable notarization (CW `simplex/mod.rs:117-120`).
+
+  Take a node stalled in v while some honest member holds a finalization or nullification of a view at or above v, or a certified notarization of one. It keeps timing out in v, so it holds a stalled ask for v (or for a later view it has already reached). By A1 and A2, an honest peer eventually answers with one of those certificates; it passes V5, and the node leaves v (for a notarization, after certifying it, by A3). If no honest member holds such a certificate, all honest members are at or below v. Each one's own retry then either reaches a peer's floor the same way, or all of them reach v, where honest weight ≥ Q forms a notarization or nullification locally. Recovery latency is measured, not bounded: T11 reports it.
+- Evidence:
+  - proof (recovery, above);
+  - test:
+    - unit tests:
+      - `stalled_view_requests_current_view`: a nullify retry in v sends one `Stalled`, and the resolver fetches key v once;
+      - `stalled_ask_replaced_by_higher_view`;
+      - `stalled_ask_settles_on_nullification`;
+      - `stalled_ask_retires_on_finalization`;
+      - `stalled_messages_coalesce_in_overflow`;
+      - `stalled_asks_bounded_without_finalization`: 10,000 consecutive stalls, each left on a notarization, none settled and nothing finalized; after every step at most one stalled ask is open and the resolver's open fetches do not grow;
+    - simulations: T3–T6's L3 recovery checks, and T17 (the bound over a long period without finalization).
 
 L4. **Missing certificates are fetched.** Every certificate a node needs and lacks (a proposal's parent, a nullification gap, its current view under L3) is fetched through CW's resolver; no other path exists.
-- Proved by: T4, T3, T5.
+- Evidence (test): T3–T6, T17.
 
 L5. **Boundary evidence.** Each epoch's last finalization is kept (wallet-trust spec RT3). Patch 3 does not change what is stored, only what is broadcast.
-- Proved by: T7.
+- Evidence (test): T7.
 
 ### Patch 4: stop on conflicting own votes at replay (R)
 
@@ -246,20 +290,29 @@ R2. Certificates are not compared with own votes, so a replayed certificate for 
 
 R3. **Scope:** the rounds replay restores. Artifacts at or below the replay floor are skipped before `replay` (`actor.rs:1129-1131`). Those views are finalized and never signed again.
 
-- Proved by: `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics`, each pair in both orders; `replay_same_own_vote_twice_ok`; `replay_own_notarize_with_other_certificate_ok`; T13.
+- Evidence (test): `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics`, each pair in both orders; `replay_same_own_vote_twice_ok`; `replay_own_notarize_with_other_certificate_ok`; T13.
 - **Upstream:** issue draft 3 below. Kestrel drops the patch when upstream merges an equivalent check.
 
 ### Block path under weights (B)
 
 B1. **Notarize.** A member votes notarize only after CW's coded checks: the commitment's context matches, and its own assigned shard is valid, after which it relays that shard to all (CW `marshal/coding/marshaled.rs:18-30`). Kestrel keeps this as shipped.
 
-B2. **Reconstruction.** Every notarization's signers include at least f + 1 honest members (W3), each of which validated and relayed a distinct shard, and `minimum_shards` = f + 1 (CW `marshal/coding/types.rs:596-611`). So every notarized block can be rebuilt from honest shards while those members stay online. A notarization whose block cannot be rebuilt (all those holders crash before relaying, or a leader encoded an invalid block) leaves certification pending; the view times out and is nullified, as CW documents (`marshaled.rs:67-79`). That costs liveness for one view, never safety.
+B2. **Reconstruction: when possible, when guaranteed.**
+- *Possible.* Every notarization's signers include at least f + 1 honest members (W3 step 4). Each validated its own assigned shard before voting (B1), and shard indices are distinct, so f + 1 = `minimum_shards` (CW `marshal/coding/types.rs:596-611`) distinct valid shards exist among honest members.
+- *Guaranteed* only while at least f + 1 of those honest holders stay up and their relayed shards reach the rebuilding node.
+
+Otherwise (holders crash before relaying, or a leader encoded an invalid block) certification stays pending, and the view times out and is nullified, as CW documents (`marshaled.rs:67-79`). That costs liveness for one view, never safety, and such a block is never finalized (B3).
+- Evidence: proof (W3 step 4); test: T6 includes runs where the honest shard holders of a notarized block are killed before relaying, which must end with that view nullified and the block not finalized.
 
 B3. **Finalize.** A member votes finalize only after certification succeeds, and Kestrel's certification returns success only when the complete block has been reconstructed, executed, validated and written durably (root `CLAUDE.md`; the application side is the node spec's). So a finalization's signers include more than W/3 of honest weight (Q − B > W/3) holding the whole block on disk.
-- Proved by: T6 (kill -9 mid-block; after restart every finalized block is readable from more than one-third of honest weight); the sim application asserts that certify is called only after its block is stored.
+- Evidence:
+  - proof: a finalization's honest signers weigh more than Q − B > W/3;
+  - test:
+    - `finalize_release_requires_synced_block`, checked in every simulation scenario: at the instant CW releases each finalize vote to the network (CW `voter/actor.rs:1029-1032`, after the journal sync), the sim harness checks that the block is in the simulated storage's *synced* contents, not only written. Any finalize released earlier fails the run;
+    - T6: after each restart, every finalized block is readable from members holding more than one-third of honest weight.
 
 B4. **Retention and repair.** Missing blocks and certificates are fetched through CW's marshal resolver as shipped. Pruning keeps what the wallet-trust spec's RT3 lists.
-- Proved by: T7.
+- Evidence (test): T7.
 
 ### Quint model (M)
 
@@ -269,11 +322,32 @@ M1. **Committee lemmas.** For every instance, over every subset of members: two 
 
 M2. **Protocol.** Members vote notarize, nullify and finalize as Simplex does (one notarize per view, only for a valid proposal: a notarized parent and nullifications for every skipped view; no nullify after finalize; finalize only a locally notarized proposal of a view not nullified). Certificates exist only as sets of votes a node holds whose signers weigh at least Q: no certificate is ever broadcast (Patch 3). Byzantine members sign anything; Byzantine leaders propose anything; the network delivers any vote to any subset of honest nodes, in any order, or never.
 
+M2a. **Scope.** The model is deliberately small and is not enlarged. It assumes the configuration O-C6 pins: rotating terms (term length 1, so a nullification covers exactly one view), no optimistic views and no pipelined handoff. It also makes two simplifications:
+- *Notarization stands in for certification.* A node may finalize, and build on, any notarization it holds.
+- *The same-term finalize gate and parent-readiness gates are omitted.*
+
+Removing a restriction on honest nodes only adds behaviours, so the safety checks cover a superset of those behaviours. The pinned transitions the model leaves out, and what covers each instead:
+
+| Omitted pinned transition | CW code | Covered by (test) |
+| --- | --- | --- |
+| Certification: async `certify`, failure treated as a timeout, refusal to build on an uncertified notarization | `simplex/mod.rs:51-56`, `91-120`; `voter/state.rs:1349`; `voter/actor.rs:646`, `1246-1270` | T16 (upstream suite), T6, B2's T6 runs, T1 twins |
+| Parent readiness: verify waits for a certified (or finalized) parent and covering nullifications | `voter/state.rs:1173-1251` | T16, T4, T1 |
+| Finalize withheld after observing the leader equivocate | `simplex/mod.rs:52-55` | T16, T1 |
+| Same-term finalize gate, stall timeout, optimistic validation, pipelined handoff (stable leaders) | `simplex/mod.rs:191-337`; `elector.rs:77-100` | Not reachable: pinned off by O-C6, which `engine_config_is_pinned` (unit test) asserts |
+| Fast-forward on a certificate from a future view (joining) | `simplex/mod.rs:83-89`; `voter/actor.rs:899-929` | T3–T6 L3 recovery checks, T5, T1 |
+| Certificate transfer (L2 entry certificates, resolver fetches); in the model a node holds a certificate only by holding its votes | `voter/actor.rs:999-1006`; `resolver/` | T3–T6, T17 |
+| Timeouts, skip policy, leader `nullify` as timeout (the model lets honest nodes nullify at any time, a superset) | `simplex/mod.rs:33-35`, `70-77`; `config.rs:44-56` | T8, T9, T16 |
+| Epochs and reconfiguration | `Provider::scoped` | T7 |
+| Journaling, crash and replay | `voter/actor.rs:1100-1190` | T6, T13, signer spec tests |
+| Coded block dissemination | `marshal/coding/` | B2, B3 tests, T6 |
+
 M3. **Safety.** Over everything ever signed: at most one notarized proposal per view (`UniqueNotarization`); no view both finalized and nullified (`NoFinalizeAndNullify`); every finalized proposal is notarized (`FinalizedIsNotarized`); every later notarized proposal descends through the finalized view (`NoSkipOfFinalized`). Together these give agreement on the finalized chain.
+
+M3 holds for the model's configurations only. It is a *randomized model check*, not a proof: it samples runs (M5) and cannot rule out an unsampled counterexample.
 
 M4. **Checks and controls.** Instances: n = 4 equal weights; n = 4 and n = 7 skewed under the cap with the heaviest members Byzantine; n = 5 with the cap broken (safety must hold, M1's cap lemmas do not apply); and a negative control with half the weight Byzantine, where the simulator must find a violation. Witness counts show the runs reach finalizations, finalizations over nullified views, honest votes split between two proposals and Byzantine equivocation.
 
-M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with a 10-minute cap each. Every instance must finish no violation (the negative control must find one), and every witness must be observed at least once. The nightly CI job (`quint-model`) repeats them at 100,000 samples, with seed 0x5151 + the run number, and enforces the same conditions. Recorded 2026-12-09 (Quint 0.35.0, Rust backend, one core per run):
+M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with a 10-minute cap each. Every instance must finish no violation (the negative control must find one), and every witness must be observed at least once. The nightly CI job (`quint-model`) repeats them at 100,000 samples, with seed 0x5151 + the run number, and enforces the same conditions. Its negative control passes only when Quint reports an actual `Safety` violation (`[violation]` and `Invariant violated` in its output); any other non-zero exit fails it. Recorded 2026-12-09 (Quint 0.35.0, Rust backend, one core per run):
 
 | Instance | Samples | Seed | Max steps | Wall time | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -298,12 +372,12 @@ M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with 
 
 | Event | Behaviour |
 | --- | --- |
-| Committee breaks W1 at scheme construction | Error naming the check; a committee from finalized state that breaks W1 stops the node |
+| Committee breaks W1 at admission | Error naming the check; a committee from finalized state that breaks W1 stops the node. Verification of a record passing E3 is unaffected (V1) |
 | Vote with a bad signature, an unknown signer or non-canonical bytes | Invalid (V4); CW's batcher blocks the sender |
 | Certificate below Q, malformed, or oversized | Rejected before any signature check (V5, V7); the sender is blocked as CW does for invalid certificates |
 | A count quorum of verified votes fails to assemble | Cannot happen under W1 (W3, V6); if it did, CW's `expect` at `verifier.rs:219` panics and the node stops, which is the corruption rule |
 | Two different own notarizes or finalizes for one view in the journal | Panic at replay; the node stops (Patch 4) |
-| Node stuck in a view while peers moved on | L3 fetch on each nullify retry |
+| Node sufficiently behind while peers moved on | L3: one stalled-view ask per node, replaced on each later stall |
 | Notarized block cannot be rebuilt | Certification stays pending, the view is nullified, the chain moves on (B2) |
 | Crash mid-block | CW's journal replay; votes are durable before release (signer spec) |
 | More than one-third of weight offline | The chain pauses without forking and resumes when enough return (T3) |
@@ -313,23 +387,36 @@ M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with 
 
 **Assumptions.** 3B < W for each epoch's committee; the crypto spec's composite is unforgeable when both halves verify; each validator's journal keeps what it reports as synced (signer spec); eventual synchrony for liveness only.
 
-**Quorum intersection (W2, M1).** Two quorums S₁, S₂ satisfy w(S₁ ∩ S₂) ≥ 2Q − W > 4W/3 − W = W/3 > B, so they share an honest member. Honest weight is W − B > 2W/3, so W − B ≥ Q, and honest members alone can form every certificate. These hold for every committee, with or without the cap, and only weight-based acceptance (W4, V5) is used for them.
+**Quorum intersection (W2, M1). Proof; also model check, exhaustive per instance.** Two quorums S₁, S₂ satisfy w(S₁ ∩ S₂) ≥ 2Q − W > 4W/3 − W = W/3 > B, so they share an honest member. Honest weight is W − B > 2W/3, so W − B ≥ Q, and honest members alone can form every certificate. These hold for every committee, with or without the cap, and only weight-based acceptance (W4, V5) is used for them.
 
-**Seats agree with weight under W1 (W3).** Proved in rule W3. So every seat-counted threshold CW ships decides exactly as the weight rule would, and CW's batcher, skip gate and coding threshold stay correct without a patch. The cap is the staking design's own rule ("the top f validators together must hold less than one-third", n ≥ 3f + 1); W1 adds that n = 3f + 1 exactly, which the design's launch sizes (4, 7, 10, 13) already meet.
+**Seats agree with weight under W1 (W3). Proof, in rule W3.** So every seat-counted threshold CW ships decides exactly as the weight rule would, and CW's batcher, skip gate and coding threshold stay correct without a patch. The cap is the staking design's own rule ("the top f validators together must hold less than one-third", n ≥ 3f + 1); W1 adds that n = 3f + 1 exactly, which the design's launch sizes (4, 7, 10, 13) already meet.
 
-**Safety (M3).** Simplex's safety argument applies with weights in place of counts: an honest member notarizes one proposal per view and never finalizes a view it nullified; by intersection, two notarizations of one view, or a finalization and a nullification of one view, would need an honest member to vote twice. A proposal that skips a view needs a nullification of that view, which cannot coexist with its finalization. Local assembly (Patch 3) changes only who holds a certificate, never which certificates can exist, because every certificate is checked by V5. The Quint model checks this with arbitrary delivery and Byzantine signers.
+**Safety (M3). Proof sketch, plus a randomized model check of the model's configurations (M2a, M5).** Simplex's safety argument applies with weights in place of counts: an honest member notarizes one proposal per view and never finalizes a view it nullified; by intersection, two notarizations of one view, or a finalization and a nullification of one view, would need an honest member to vote twice. A proposal that skips a view needs a nullification of that view, which cannot coexist with its finalization. Local assembly (Patch 3) changes only who holds a certificate, never which certificates can exist, because every certificate is checked by V5. The Quint model samples this with arbitrary delivery and Byzantine signers. It covers only M2a's scope, and the transitions M2a lists are covered by tests instead.
 
-**Liveness with local certificates (L3).** After synchrony, every honest vote reaches every honest node within Δ. If some honest node holds a certificate that lets it leave view v, a node stuck in v fetches it on its next nullify retry, so it leaves v within the leader timeout, one retry interval and one round trip. If no honest node holds one, all honest nodes are in v or below and fetch each other's floors the same way; once all are in v, their own votes form a notarization or a nullification locally (honest weight ≥ Q). This is CW's view-synchronization argument with certificate delivery bounded by the retry interval instead of Δ.
+**Liveness with local certificates (L3). Proof of eventual recovery under L3's assumptions A1–A3; no time bound.** L3's recovery argument applies. Without broadcasts, recovery depends on the resolver and on certification, so this spec claims eventual recovery only. Recovery latency is a measurement (T11), not a proven bound.
 
-**Finalized blocks are stored (B3).** A finalization's honest signers weigh more than Q − B > W/3, and each stored the whole block before signing.
+**Finalized blocks are stored (B3). Proof; test at the instant of each finalize release.** A finalization's honest signers weigh more than Q − B > W/3, and each stored the whole block durably before releasing its finalize vote.
 
-**Replay (Patch 4).** A journal with two different own votes of one kind for one view is corrupt; stopping keeps the node from acting on either.
+**Replay (Patch 4). Proof; tests R1–R3, T13.** A journal with two different own votes of one kind for one view is corrupt; stopping keeps the node from acting on either.
 
 ## Test plan
 
 Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation scenarios live in `sim/` and run on CW's deterministic runtime and simulated network (`commonware-p2p` `simulated`, CW `p2p/src/simulated/ingress.rs:173-305`), each reproducible from its seed. CW's twins harness comes from the `mocks` feature (CW `simplex/mocks/twins.rs`).
 
-**Checked in every scenario:** no two different blocks finalized at one height; no honest node releases two votes that conflict under D4; no honest node stops except where the scenario expects it; every certificate any node accepts passes V5 against the epoch's committee.
+**Checked in every scenario:** no two different blocks finalized at one height; no honest node releases two votes that conflict under D4; no honest node stops except where the scenario expects it; every certificate any node accepts passes V5 against the epoch's committee; no finalize vote is released before its block is synced (B3).
+
+**L3 recovery checks (T3–T6).** Each of T3–T6 has a deterministic variant, on a fixed seed, in which only L3 can restore the lagging node:
+- the simulated network drops every certificate-channel message to that node, so L2's entry certificates cannot reach it;
+- the node is kept sufficiently behind (L3), so CW drops its peers' live votes.
+
+The variant asserts three things:
+1. the node leaves its stalled view and votes again;
+2. the certificate that moved it was delivered for its stalled ask (counter `kestrel_l3_recovered_total{kind}`, set by the patch's resolver handler);
+3. on the same seed with L3 disabled, it never leaves that view.
+
+Recovery is covered both ways:
+- *by finalization*: the others keep finalizing, so peers answer with a finalization at or above v;
+- *by nullification*: the sim application withholds certification above view v until the lagging node has left v. No finalization or certified notarization at or above v then exists, and peers can only answer with v's nullification. The assertion is `kind = nullification`.
 
 **Link profile "home":** 7 or 13 validators split across North America and Europe; one-way latency 20–40 ms within a region and 45–60 ms across the Atlantic, jitter (standard deviation) 10 ms, 50 Mbps up and 300 Mbps down per validator. Fault scenarios add to it.
 
@@ -337,22 +424,25 @@ Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation 
 | --- | --- | --- | --- |
 | T1 Twins | CW's twins campaigns against the Kestrel scheme, n = 4 (f = 1) and n = 7 (f = 2), equal and skewed weights under the cap | No safety violation in any scenario; liveness resumes after the scripted prefix | W3, W5, V5, M3 |
 | T2 Skewed stakes | n = 7 weights [4, 4, 4, 4, 3, 3, 3] and n = 13 weights [13, 13, 13, 10 × 12] (both under the cap: 24 < 25 and 153 < 159); the heaviest f members offline, then the lightest f | Progress in both; finalizations carry signer sets of weight ≥ Q | W3, W5, V5 |
-| T3 One-third cut off | Partition the f heaviest members (just under one-third) for 60 s, reconnect; then partition f + 1 members (over one-third) for 60 s, reconnect | f: progress continues. f + 1: no finalization during the cut, no fork, progress resumes within 10 s of reconnecting | L3, L4, W2 |
-| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization, and then votes with them so they keep finalizing without the rest; repeated over 100 views | Every honest node leaves every such view and votes again; with L3 disabled, the nodes left behind on the same seed never re-enter | L1–L4 |
-| T5 Late join | One member starts 5 minutes after the rest | It catches up through L3 and marshal, and votes within 30 s of starting | L3, B4 |
-| T6 Kill -9 mid-block | Crash a random member at random points (including during journal and block-store syncs) every 10–60 s for 30 minutes, restarting it from its storage | No safety violation; each restart votes again within 10 s, while the others keep finalizing without it; every finalized block is held on disk by honest members over W/3. With L3 disabled, a restarted member never votes again | B3, L3, signer spec J1 |
+| T3 One-third cut off | Partition the f heaviest members (just under one-third) for 60 s, reconnect; then partition f + 1 members (over one-third) for 60 s, reconnect | f: progress continues. f + 1: no finalization during the cut, no fork, progress resumes after reconnecting (time reported in T11). L3 recovery check by finalization and by nullification | L3, L4, W2 |
+| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization, and then votes with them so they keep finalizing without the rest; repeated over 100 views | Every honest node leaves every such view and votes again. L3 recovery check by finalization | L1–L4 |
+| T5 Late join | One member starts 5 minutes after the rest | It catches up through L3 and marshal and votes again (time reported in T11). L3 recovery check by finalization | L3, B4 |
+| T6 Kill -9 mid-block | Crash a random member at random points (including during journal and block-store syncs) every 10–60 s for 30 minutes, restarting it from its storage | No safety violation; each restart votes again while the others keep finalizing without it (time reported in T11); every finalized block is held on disk by honest members over W/3; runs that kill a notarized block's honest shard holders before relaying end with that view nullified (B2). L3 recovery check by finalization and by nullification | B2, B3, L3, signer spec J1 |
 | T7 Epoch boundary | Three epochs with changed weights and one changed key; prune the old epoch's partitions after the boundary | Votes for epoch e check only against e's committee; the boundary finalization is kept; pruning loses nothing later needed | W6, L5, B4 |
 | T8 Loss and jitter | Home profile with 5% message drop and 100–200 ms jitter on every link | No safety violation; progress continues; report finality | L3, L4 |
 | T9 Flooded leader | Limit one member's links to 5 Mbps and flood its download with junk from a Byzantine member during its views | The chain continues; that leader's views cost at most one timeout each; votes keep flowing (priority) | L3 |
-| T10 Bandwidth | Healthy home profile, 7 and 13 validators, idle (empty block every 2 s) and loaded (blocks every 250 ms at 300 payments/s); same seeds with unpatched CW broadcasts | Report bytes sent per validator per second by channel; certificate-channel bytes are zero in healthy runs | L1 |
-| T11 Finality | Same runs as T10 | Report block finality p50, p95, p99 (proposal to local finalization at each validator) | design targets |
-| T12 Signer rollback | Restore one member's voter journal to a non-empty earlier snapshot in the same epoch and restart it without the wizard (signer spec AR3) | The chain stays safe with that member counted as Byzantine; any conflicting vote it sends is reported as D4 evidence by peers | signer spec AR3, D4 |
+| T10 Bandwidth | Healthy home profile, 7 and 13 validators, idle (empty block every 2 s) and loaded (blocks every 250 ms at 300 payments/s); same seeds with unpatched CW broadcasts | Report bytes sent per validator per second by channel. Fail if certificate-channel bytes are non-zero in healthy runs, or if loaded upload exceeds 25 Mbps per validator (the design's S1 pass bar) | L1 |
+| T11 Finality | Same runs as T10; and T3–T6's lagging nodes | Fail unless healthy runs at 7 and 13 validators reach block finality (proposal to local finalization at each validator) p50 ≤ 0.35 s and p99 ≤ 1 s (the design's S1 pass bars); report p95. Report L3 recovery latency (first stalled ask to leaving the view) p50, p99 and maximum from T3–T6. The simulation charges no CPU time, so passing is necessary for part 2, not sufficient | design pass bars, L3 |
+| T12 Signer rollback | Member X's voter journal is snapshotted (non-empty) before it votes in view v. A Byzantine leader of v (twins harness) sends X proposal A, and X notarizes A. X's journal is restored to the snapshot and X is restarted without the wizard (signer spec AR3); the leader then sends X a different proposal B for v | Non-vacuous: the run fails unless X releases a vote conflicting under D4 with its earlier vote. Peers still retaining view v report it as D4 evidence naming X. No safety violation with X counted as Byzantine | signer spec AR3, D4 |
 | T13 Conflicting own-vote replay | Write two different own notarizes (then finalizes) for a view above the replay floor into a member's journal, both orders | That member stops at replay; the rest continue | R1–R3 |
 | T14 Weighted acceptance | Feed every member certificates of weight Q − 1, wrong bitmap length, extra signatures, and one bad signature | Every one rejected before voting on it | V5, V7 |
 | T15 Model | Quint lemmas and safety runs (M1–M5) | M5's conditions, each night in CI | M1–M5 |
 | T16 Upstream suite | CW's consensus tests on the vendored crate | Pass except the listed broadcast tests | F2 |
+| T17 Long stall without finalization | n = 7 for 30 simulated minutes. After minute 1, a test filter on the vote channel drops every finalize vote, so views advance on certified notarizations and nullifications but nothing finalizes. One member is cut off for 10 s every 30 s, so it stalls in many views; the cut-off view is left by notarization in some cycles and by nullification in others | No safety violation. At every sample, the cut-off member has at most one stalled ask open and a bounded resolver fetch set. It leaves its stalled view after each cut. After the filter lifts, finalization resumes and the open ask retires | L3 |
 
 Fuzz targets: `consensus_certificate_decode`, `consensus_vote_decode` (nightly).
+
+Configuration test: `engine_config_is_pinned` asserts the engine is built with O-C6's pinned leader configuration.
 
 ## Measurements (S1 part 1)
 
@@ -436,11 +526,15 @@ Would you accept a change that moves the proof types and their `verify` function
 ## Open questions
 
 - **O-C1 (decided 2026-12-09):** approved by the owner. Committees are n = 3f + 1, with the f heaviest holding less than one-third of the stake, and CW's batcher stays unpatched (W1, W3 with its proof, decision 0022).
-- **O-C2 (decided 2026-12-09):** the owner asked whether CW's resolver already lets a stalled node fetch what it needs once Patch 3 is in place, with L3 to be dropped if so and kept minimal if not. It does not: CW never requests the current view (L3, "What the shipped resolver lacks"). L3 is kept as one voter call to the existing ancestry request, with no resolver change.
+- **O-C2 (decided 2026-12-09):** the owner asked whether CW's resolver already lets a stalled node fetch what it needs once Patch 3 is in place, with L3 to be dropped if so and kept minimal if not. It does not: CW never requests the current view (L3, "What the shipped resolver lacks"). L3 was first cut to one voter call to the existing ancestry request. After Codex round 1 it carries a small resolver change (a `Stalled` message and ask), to enforce at most one stalled-view ask per node.
 - **O-C3 (decided 2026-12-09):** approved by the owner. The fork is a vendored `commonware-consensus`, with one patch file per patch (F1, decision 0022). It changes the root `Cargo.toml` and adds `vendor/`.
 - **O-C4 (S3):** the handshake transcript that `ValidatorKey`'s `Verifier` will check (V8).
 - **O-C5 (staking spec, M3):** effective weights must meet W1's cap and n = 3f + 1; if too few seats qualify, the previous committee stays (design, Staking).
-- **O-C6 (S1 tuning):** engine timeouts (leader, certification, retry, skip), the idle heartbeat and the stable-leader option, set from T8–T11. They are local settings, not consensus rules.
+- **O-C6 (leader configuration pinned; timeouts tuned in S1).** *Pinned*, as consensus rules that the Quint model assumes (M2a):
+  - `RoundRobin` with `Terms::rotating()`: term length 1, so every nullification covers exactly one view; no stall timeout; zero optimistic views (CW `simplex/elector.rs:77-100`);
+  - the application answers every handoff request with `Handoff::Wait`, so there is no pipelined handoff (CW `simplex/mod.rs:278-300`).
+
+  The unit test `engine_config_is_pinned` checks this. Changing it needs a spec update, the model's re-scoping and owner approval. *Tuned from T8–T11*, as local settings rather than consensus rules: the leader, certification and retry timeouts, the skip policy and the idle heartbeat.
 
 ## Changelog
 
@@ -448,3 +542,14 @@ Would you accept a change that moves the proof types and their `verify` function
 - 2026-12-09: first full draft for spike S1 part 1: fork rules (F1–F3), Patch 1 by committee shape and weighted acceptance (W1–W6), Patch 2 (V1–V11), Patch 3 with the stalled-view fetch (L1–L5), Patch 4 as rules R1–R3, the block path (B1–B4), the Quint model (M1–M4), simulation tests T1–T16 and decision 0022.
 - 2026-12-09: Quint runs set at 5,000 samples with a 10-minute cap per instance, recorded in M5; the 100,000-sample runs move to the nightly CI job. The model's random-run steering was improved (`byzFollow`, `catchUp`; in `n4_skewed` and `n7_skewed` the Byzantine leader now leads view 2) so that every witness is reached; the two shortcuts do not change the reachable states. The model now also loads in Apalache.
 - 2026-12-09: owner decisions O-C1 to O-C3. W3 now states its proof and why each condition is needed. L3 is reduced to one voter call to CW's existing ancestry request: no resolver change, retirement exact, and the resolver's gap stated with code references. The security argument points to W3.
+- 2026-12-09: Codex round 1 (approve with fixes; `prompts/reviews/consensus-spec-codex-findings.md`):
+  - L3 is bounded to one stalled-view ask per node, through a small resolver change, with tests for the bound over a long period without finalization (T17);
+  - L3 recovery is stated as eventual under assumptions A1–A3, and the timing claim is dropped; recovery latency is measured in T11;
+  - the "sufficiently behind" case is stated;
+  - M2a scopes the Quint model and lists each omitted pinned transition with the test that covers it;
+  - W1 admission is separate from the shared `CommitteeVerifier` (V1);
+  - W5 separates quorum equivalence from reconstruction sufficiency, and B2 separates possible from guaranteed reconstruction;
+  - O-C6 pins the leader configuration;
+  - new tests: the cap near u64::MAX, B3 at each finalize release, T11's pass bars, a non-vacuous T12, and T3–T6's L3 recovery checks;
+  - the nightly negative control asserts a real violation;
+  - every rule's evidence is labelled proof, model check or test.

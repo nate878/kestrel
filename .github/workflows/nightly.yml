@@ -112,9 +112,17 @@ jobs:
         with:
           persist-credentials: false
       - run: npm install --no-save @informalsystems/quint@0.35.0
-      - run: >
-          ! npx quint run weighted_simplex.qnt --main=n4_too_byzantine --seed=$((0x5151 + GITHUB_RUN_NUMBER))
-          --max-samples=100000 --max-steps=60 --invariant=Safety
+      - name: Must report a Safety violation (not just any failure)
+        run: |
+          set +e
+          npx quint run weighted_simplex.qnt --main=n4_too_byzantine --seed=$((0x5151 + GITHUB_RUN_NUMBER)) \
+            --max-samples=100000 --max-steps=60 --invariant=Safety > run.txt 2>&1
+          rc=$?
+          set -e
+          cat run.txt
+          test "$rc" -ne 0
+          grep -q '^\[violation\]' run.txt
+          grep -q 'Invariant violated' run.txt
 
   long-simulation:
     # Placeholder: runs the long kestrel-sim scenarios once the simulation suite exists.
