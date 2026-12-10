@@ -6,15 +6,17 @@ Owns the single deterministic simulation suite (consensus spec "Test plan", T1�
 
 ## What runs
 
-Every node is Commonware's real Simplex engine from `vendor/commonware-consensus` (voter, batcher and resolver, with Patches 3 and 4) over Kestrel's `Scheme` (Patches 1 and 2). The application and reporter are Commonware's mocks: payloads are digests carried by an in-memory relay, not coded blocks (see Limits). The leader configuration is O-C6's (`engine_config_is_pinned`).
+Every node is Commonware's real Simplex engine from `vendor/commonware-consensus` (voter, batcher and resolver, with Patches 3, 4 and 5) over Kestrel's `Scheme` (Patches 1 and 2). The application and reporter are Commonware's mocks: payloads are digests carried by an in-memory relay, not coded blocks (see Limits). The leader configuration is O-C6's (`engine_config_is_pinned`).
 
-The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a dev-dependency, so the suite adds no crate and no feature to a node build. It enables two test-only features: Commonware's `mocks`, and `kestrel-consensus`'s `test-hedged-vote` (V10's second valid signature), which a release build refuses to compile.
+The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a dev-dependency, so the suite adds no crate and no feature to a node build. It enables three test-only features: Commonware's `mocks`; `kestrel-consensus`'s `test-hedged-vote` (V10's second valid signature); and the vendored crate's `kestrel-test-l3` (Patch 5: the L3-off switch and the L3 logs). A release build refuses the last two.
 
 ## Layout
 
 - `committee.rs`: deterministic composite keys, admitted committees and each member's `Scheme`.
 - `network.rs`: the simulated network, its three channels and the "home" link profile (NA/EU regions, 20–40 ms within and 45–60 ms across, 10 ms jitter, 50 Mbps up and 300 Mbps down).
-- `node.rs`: one validator. Everything it runs (engine, application, block writes) is a descendant of one task, so a kill stops all of it. Certification succeeds only after the block is written and synced to the node's block store (B3's application side).
+- `node.rs`: one validator. Everything it runs (engine, application, block writes) is a descendant of one task, so a kill stops all of it. Certification succeeds only after the block is written and synced to the node's block store (B3's application side). `Refusal` makes every node's application refuse certification from a view on (the L3 check by nullification).
+- `filter.rs`: test filters on what a node receives, set and lifted during a run: drop every certificate-channel message, or every vote a rule picks (by sender and decoded vote). Dropped messages are discarded on arrival.
+- `l3.rs`: the L3 recovery checks. Runs a scenario with L3 on or off (Patch 5's switch), reads Patch 5's stall and recovery logs and the node's `kestrel_l3_recovered_total`, ties each counted reply to the certificate the voter left its view by (byte for byte), and compares the two runs. `hold` keeps a node in one view; `release_behind` lets votes through once the rest are past it + 3.
 - `observer.rs`: the ledger's two taps on each node: its reporter (CW's mock reporter, shown every activity first) and its vote sender (each vote judged as the voter sends it, before the network's rate limit).
 - `ledger.rs`: judges each own vote of each node as it is released: D4 conflicts by signer and view slot, and finalize votes released before their block was synced (B3). Own votes are observed at three places: the vote sender, which CW's voter calls right after enqueuing the vote to its batcher with no await between, so the vote is judged at enqueue, before any rate limit, mailbox overflow or block sync; CW's batcher reporting each vote it accepts, own votes included; and replay's reports of restored own votes. It also records every finalization report, every block's parent (from the mock contents the relay carries) and every raw evidence report.
 - `finality.rs`: M3 over every finalization report: all finalized blocks lie on the highest one's ancestry, followed by parent digest down to genesis or the configured floor; a root reported at a view other than its own fails.
@@ -30,9 +32,14 @@ The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a de
 | baseline | `healthy.rs` | n = 7, home profile, 50 views |
 | T1 | `t01_twins.rs` | CW's twins cases at n = 4 and 7, equal and skewed weights; 4 sampled cases each in PR CI, the full campaign nightly (`--run-ignored only`) |
 | T2 | `t02_skewed.rs` | the f heaviest, then the f lightest, offline at n = 7 and 13; every finalization weighs at least Q |
+| T3 | `t03_cut.rs` | the f heaviest cut off 60 s (the rest finalize; the cut ones come back through L3), then f + 1 (nothing finalizes; progress resumes); L3 checks by finalization and by nullification on a member held in view 12 |
+| T4 | `t04_selective.rs` | n = 4: a Byzantine member sends its votes for the views it leads to two honest members only; the third leaves every such view and votes again over 100 views; L3 check by finalization when it withholds everything |
+| T5 | `t05_late_join.rs` | a member starts 30 s late (5 minutes nightly), catches up and finalizes; the same run is its L3 check by finalization |
+| T6 | `t06_kill.rs` | a random member killed every 10–60 s and restarted from storage for 3 minutes (30 nightly); each restart votes again, the rest keep finalizing, a kill lands mid-write, every finalized block is on disk at over W/3; L3 checks by finalization and by nullification on a restarted member |
 | T12 | `t12_rollback.rs` | a journal restored from a copy double-votes; peers report D4 evidence |
 | T13 | `t13_replay.rs` | conflicting own votes stop the member at replay; at and below the replay floor they are skipped and never reported |
 | T14 | `t14_acceptance.rs` | five forged certificates are rejected by every member |
+| T17 | `t17_long_stall.rs` | finalize votes dropped after minute 1 for 3 minutes (30 nightly) while one member is cut off 10 s in every 30: its resolver has at most one fetch open at every sample, its stalled views rise, it leaves each stalled view, every counted reply is what moved it, by notarization and by nullification; after the filter lifts, finalization resumes and its fetches fall to zero |
 | V10 | `v10_equivocation.rs` | one subject with changed signature bytes (three invalid re-encodings, and a second valid hedged signature) gives no evidence report through CW's batcher, and every member blocks at the same-subject comparison (checked by its source line) |
 | harness | `harness_selftest.rs`, unit tests in `ledger.rs` and `finality.rs` | each check trips: a cross-view fork, unknown ancestry, each D4 row, B3, own votes seen at the batcher and at replay with the sender unwatched, a vote judged though the rate limit refuses it, a floor reported at another view, and a kill during a block write |
 
@@ -52,4 +59,5 @@ CW's deterministic storage keeps only synced bytes durable: each open copies the
 ## Limits
 
 - Blocks are digests, not coded blocks: marshal's coded dissemination and reconstruction (B1, B2) are not simulated. B3 is checked at each finalize release against the node's synced block store.
+- Without marshal, T5 does not exercise B4's block sync, and T6 does not run B2's shard-holder kills; both come with PR 5c's coded blocks.
 - The mock application is used for the safety tests only. The measurements (T10, T11) use Commonware's real coded block spreading with realistically sized dummy payloads (owner decision).
