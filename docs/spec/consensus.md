@@ -384,7 +384,7 @@ M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with 
 | Vote with a bad signature, an unknown signer or non-canonical bytes | Invalid (V4); CW's batcher blocks the sender |
 | Certificate below Q, malformed, or oversized | Rejected before any signature check (V5, V7); the sender is blocked as CW does for invalid certificates |
 | A count quorum of verified votes fails to assemble | Cannot happen under W1 (W3, V6); if it did, CW's `expect` at `verifier.rs:219` panics and the node stops, which is the corruption rule |
-| Two different own notarizes or finalizes for one view in the journal | Panic at replay; the node stops (Patch 4) |
+| Two different own notarizes or finalizes for one view above the configured replay floor in the journal | Panic at replay; the node stops before live voting (Patch 4) |
 | Node sufficiently behind while peers moved on | L3: one stalled-view ask per node, replaced on each later stall |
 | Notarized block cannot be rebuilt | Certification stays pending, the view is nullified, the chain moves on (B2) |
 | Crash mid-block | CW's journal replay; votes are durable before release (signer spec) |
@@ -405,7 +405,7 @@ M5. **Runs.** Spec-stage runs use 5,000 samples per instance, seed 0x5151, with 
 
 **Finalized blocks are stored (B3). Proof; test at the instant of each finalize release.** A finalization's honest signers weigh more than Q − B > W/3, and each stored the whole block durably before releasing its finalize vote.
 
-**Replay (Patch 4). Proof; tests R1–R3, T13.** A journal with two different own votes of one kind for one view is corrupt; stopping keeps the node from acting on either.
+**Replay (Patch 4). Proof; tests R1–R3, T13.** A journal with two different own votes of one kind for one view is corrupt. The panic comes during replay, so the node never enters live voting on that journal. Replay may already have reported the first of the two votes (and earlier artifacts) before it reaches the conflict; the stop does not undo those reports.
 
 ## Test plan
 
@@ -563,3 +563,4 @@ Would you accept a change that moves the proof types and their `verify` function
   - every rule's evidence is labelled proof, model check or test.
 - 2026-12-09: owner decisions on S1 PR 3 (#18): L3 ignores a `Stalled` at or below the last accepted view, and a new epoch's resolver starts afresh; Patch 3 carries the counter `kestrel_l3_recovered_total{kind}`; the L3-off switch for T3–T6 is test-only. New tests `stalled_view_restarts_with_new_epoch` and `stalled_recovery_counted_once_per_ask`.
 - 2026-12-09: Codex round 1 on S1 PR 3 (`prompts/reviews/s1-pr3-patch3-codex-findings.md`): L3 keeps at most one stalled-ask retirement pending in CW's resolver mailbox and opens the replacement fetch only after it applies; the counter counts a reply only while its stalled ask is unsettled; the two upstream tests that waited for routine broadcasts are adapted, not excepted. New tests `stalled_recovery_counts_only_unsettled_asks` and `stalled_retirements_coalesce_under_backpressure`.
+- 2026-12-10: Codex review of S1 PR 4 (`prompts/reviews/s1-pr4-patch4-codex-findings.md`): the failure-handling row and the replay security argument are limited to views above the configured replay floor and say the stop comes before live voting, after any earlier replay reports.

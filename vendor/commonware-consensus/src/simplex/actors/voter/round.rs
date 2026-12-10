@@ -2217,7 +2217,8 @@ mod tests {
 
     /// R2: certificates are not compared with own votes, so our notarize and
     /// finalize for one proposal replay beside the network's notarization and
-    /// finalization of another, in either order.
+    /// finalization of another: own votes first, certificates first, and
+    /// interleaved.
     #[test]
     fn replay_own_notarize_with_other_certificate_ok() {
         let fixture = replay_fixture();
@@ -2225,8 +2226,9 @@ mod tests {
         let notarize = &fixture.own_notarize[0];
         let finalize = &fixture.own_finalize[0];
         for artifacts in [
-            [notarize, notarization, finalize, finalization],
+            [notarize, finalize, notarization, finalization],
             [notarization, finalization, notarize, finalize],
+            [notarize, notarization, finalize, finalization],
         ] {
             assert_eq!(replay_panic(&fixture, &artifacts), None);
         }

@@ -17,7 +17,7 @@ replay_own_notarize_with_other_certificate_ok}.
 No upstream test is adapted or excepted.
 
 diff --git a/src/simplex/actors/voter/round.rs b/src/simplex/actors/voter/round.rs
-index 0f3b7b4..feb3276 100644
+index 0f3b7b4..ff8a948 100644
 --- a/src/simplex/actors/voter/round.rs
 +++ b/src/simplex/actors/voter/round.rs
 @@ -131,6 +131,13 @@ pub struct Round<S: Scheme, D: Digest> {
@@ -71,7 +71,7 @@ index 0f3b7b4..feb3276 100644
  
                  // Votes are journaled only after construction, which refuses
                  // a finalize once we vote nullify.
-@@ -2070,4 +2093,142 @@ mod tests {
+@@ -2070,4 +2093,144 @@ mod tests {
          assert!(round.broadcast_notarize);
          assert_eq!(round.request_verify(), VerifyRequest::Send);
      }
@@ -199,7 +199,8 @@ index 0f3b7b4..feb3276 100644
 +
 +    /// R2: certificates are not compared with own votes, so our notarize and
 +    /// finalize for one proposal replay beside the network's notarization and
-+    /// finalization of another, in either order.
++    /// finalization of another: own votes first, certificates first, and
++    /// interleaved.
 +    #[test]
 +    fn replay_own_notarize_with_other_certificate_ok() {
 +        let fixture = replay_fixture();
@@ -207,8 +208,9 @@ index 0f3b7b4..feb3276 100644
 +        let notarize = &fixture.own_notarize[0];
 +        let finalize = &fixture.own_finalize[0];
 +        for artifacts in [
-+            [notarize, notarization, finalize, finalization],
++            [notarize, finalize, notarization, finalization],
 +            [notarization, finalization, notarize, finalize],
++            [notarize, notarization, finalize, finalization],
 +        ] {
 +            assert_eq!(replay_panic(&fixture, &artifacts), None);
 +        }

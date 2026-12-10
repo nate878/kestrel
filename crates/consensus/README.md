@@ -1,6 +1,6 @@
 # kestrel-consensus
 
-Owns Kestrel's patches to Commonware Simplex: stake weighting, the post-quantum vote scheme and local certificates.
+Owns Kestrel's patches to Commonware Simplex: stake weighting, the post-quantum vote scheme, local certificates and the replay corruption check (Patch 4: the node stops on two conflicting own votes in its journal).
 
 **Spec:** `docs/spec/consensus.md`.
 
