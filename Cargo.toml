@@ -12,7 +12,9 @@ members = [
     "sim",
 ]
 # Fuzz targets build with cargo-fuzz on nightly, outside the workspace.
-exclude = ["fuzz"]
+# vendor/ holds Commonware crates carried with Kestrel's patches (consensus spec F1);
+# they are patched dependencies, not workspace members.
+exclude = ["fuzz", "vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,3 +30,8 @@ publish = false
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# Consensus spec F1: the published commonware-consensus 2026.11.0 (git 2a4fd93) plus the
+# patch files in vendor/commonware-consensus.patches/. `scripts/vendor-check.sh` proves it.
+[patch.crates-io]
+commonware-consensus = { path = "vendor/commonware-consensus" }

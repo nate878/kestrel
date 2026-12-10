@@ -10,3 +10,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Pinned to the release the spec names; built from vendor/ through [patch.crates-io].
+commonware-consensus = "=2026.11.0"

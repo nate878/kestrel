@@ -1,0 +1,3 @@
+# Vendored Commonware crates must stay byte-identical to the published crate plus patches
+# (consensus spec F1): no line-ending conversion.
+vendor/** -text
