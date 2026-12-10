@@ -6,3 +6,7 @@ target/
 .env*
 *.key
 *.journal
+
+# Quint and Apalache tool output
+node_modules/
+_apalache-out/
