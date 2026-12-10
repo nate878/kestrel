@@ -31,6 +31,7 @@ use kestrel_consensus::scheme::Scheme;
 
 use crate::coded::app::{Load, PayApp};
 use crate::coded::block::{Commit, PayBlock};
+use crate::coded::gate::Gate;
 use crate::coded::{EPOCH, GENESIS_CODING, Provider, Variant, store};
 use crate::committee::Validators;
 use crate::ledger::Ledger;
@@ -70,6 +71,8 @@ pub struct Spec<'a> {
     pub start: u64,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
+    /// The node's send filter, kept across restarts.
+    pub gate: Gate,
 }
 
 /// A running coded node; aborting its task stops everything it runs.
@@ -80,6 +83,12 @@ pub struct CodedNode {
 }
 
 impl CodedNode {
+    /// Aborts the node and every task under it (`Coded::kill`).
+    pub fn kill(self) -> Handle<()> {
+        self.task.abort();
+        self.task
+    }
+
     pub fn stopped(&mut self) -> bool {
         if !self.ended {
             self.ended = (&mut self.task).now_or_never().is_some();
@@ -125,6 +134,7 @@ pub async fn start(
         start,
         meter,
         ledger,
+        gate,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -135,7 +145,7 @@ pub async fn start(
     let control = oracle.control(key.clone());
     let channel = async |id| {
         let (sender, receiver) = control.register(id, QUOTA).await.expect("register");
-        (meter.wrap(node, id, sender), receiver)
+        (meter.wrap(node, id, gate.wrap(id, sender)), receiver)
     };
     let (vote, certificate, votes_resolver, backfill, shard_net) = (
         channel(VOTE).await,

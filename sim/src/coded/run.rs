@@ -15,6 +15,7 @@ use kestrel_consensus::scheme::Scheme;
 use crate::coded::Variant;
 use crate::coded::app::Load;
 use crate::coded::block::Commit;
+use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec};
 use crate::committee::Validators;
 use crate::harness::check_run;
@@ -44,6 +45,8 @@ pub struct Coded {
     pub ledger: Ledger<Commit>,
     pub nodes: Vec<Option<CodedNode>>,
     pub reporters: Vec<Vec<CodedReporter>>,
+    /// Each member's send filter, kept across restarts.
+    pub gates: Vec<Gate>,
 }
 
 impl Coded {
@@ -74,6 +77,7 @@ impl Coded {
             ledger: Ledger::default(),
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
+            gates: (0..n).map(|_| Gate::default()).collect(),
         }
     }
 
@@ -89,11 +93,23 @@ impl Coded {
                 start: self.start,
                 meter: self.meter.clone(),
                 ledger: self.ledger.clone(),
+                gate: self.gates[i].clone(),
             },
         )
         .await;
         self.reporters[i].push(node.reporter.clone());
         self.nodes[i] = Some(node);
+    }
+
+    /// Kills member `i` as `Sim::kill` does: every task under it has ended before this returns,
+    /// and only its synced storage remains. `start` restarts it from that storage.
+    pub async fn kill(&mut self, i: usize) {
+        if let Some(node) = self.nodes[i].take() {
+            let _ = node.kill().await;
+            self.context
+                .sleep(std::time::Duration::from_millis(1))
+                .await;
+        }
     }
 
     pub async fn start_all(&mut self) {

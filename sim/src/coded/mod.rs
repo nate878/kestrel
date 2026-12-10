@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod block;
+pub mod gate;
 pub mod node;
 pub mod run;
 
