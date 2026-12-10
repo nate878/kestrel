@@ -11,13 +11,18 @@ L3. On a nullify retry in its current view v, the voter sends the resolver Stall
     at or below the last stalled view is a repeat and changes nothing. A stalled ask retires on a
     covering nullification or a finalization at or above v, never on a floor raise. In the
     mailbox overflow queue, a Stalled message replaces a queued one with a lower view. Each
-    epoch has its own resolver, so its views restart. The counter kestrel_l3_recovered_total{kind}
-    counts the first valid certificate delivered for each stalled ask.
+    epoch has its own resolver, so its views restart. At most one stalled-ask retirement is
+    pending in the resolver engine's mailbox: its predicate reads a shared bound when applied,
+    later stalls raise the bound, and the replacement fetch opens only after the retirement
+    applied (signalled by the engine dropping the predicate). The counter
+    kestrel_l3_recovered_total{kind} counts the first valid certificate delivered for each
+    stalled ask while that ask is unsettled.
 
 New tests: resolver::actor::tests::{stalled_view_requests_current_view,
 stalled_ask_replaced_by_higher_view, stalled_ask_settles_on_nullification,
 stalled_ask_retires_on_finalization, stalled_asks_bounded_without_finalization,
-stalled_view_restarts_with_new_epoch, stalled_recovery_counted_once_per_ask},
+stalled_view_restarts_with_new_epoch, stalled_recovery_counted_once_per_ask,
+stalled_recovery_counts_only_unsettled_asks, stalled_retirements_coalesce_under_backpressure},
 resolver::ingress::tests::stalled_messages_coalesce_in_overflow,
 voter::tests::{no_routine_certificate_broadcast, stalled_view_requests_current_view}.
 
@@ -66,10 +71,10 @@ index 3a0ea97..929f3b1 100644
 +    Stalled,
  }
 diff --git a/src/simplex/actors/resolver/actor.rs b/src/simplex/actors/resolver/actor.rs
-index 01e2312..d8f5b21 100644
+index 01e2312..7376863 100644
 --- a/src/simplex/actors/resolver/actor.rs
 +++ b/src/simplex/actors/resolver/actor.rs
-@@ -22,16 +22,34 @@ use commonware_p2p::{Blocker, Receiver, Sender, utils::StaticProvider};
+@@ -22,16 +22,37 @@ use commonware_p2p::{Blocker, Receiver, Sender, utils::StaticProvider};
  use commonware_parallel::Strategy;
  use commonware_resolver::{Fetch, Outcome, Resolution, Resolver, TargetedResolver, p2p};
  use commonware_runtime::{
@@ -81,7 +86,11 @@ index 01e2312..d8f5b21 100644
 +    },
  };
  use commonware_utils::{
-     NonZeroDuration, channel::fallible::OneshotExt, ordered::Quorum, sequence::U64,
+-    NonZeroDuration, channel::fallible::OneshotExt, ordered::Quorum, sequence::U64,
++    NonZeroDuration,
++    channel::{fallible::OneshotExt, oneshot},
++    ordered::Quorum,
++    sequence::U64,
      vec::NonEmptyVec,
  };
  use rand_core::CryptoRng;
@@ -106,7 +115,7 @@ index 01e2312..d8f5b21 100644
  /// Requests are made concurrently to multiple peers.
  pub struct Actor<
      E: Clock + CryptoRng + Metrics + Spawner,
-@@ -55,6 +73,18 @@ pub struct Actor<
+@@ -55,6 +76,23 @@ pub struct Actor<
      /// [Self::apply_effects]).
      state: State,
  
@@ -118,6 +127,11 @@ index 01e2312..d8f5b21 100644
 +    /// The bound a stalled-ask retirement reads when the resolver applies it:
 +    /// stalled asks below it retire. Each queued retirement holds a reference.
 +    stalled_bound: Arc<AtomicU64>,
++    /// The view whose stalled fetch was admitted, if any.
++    stalled_admitted: Option<View>,
++    /// The one pending stalled-ask retirement. It completes once the resolver
++    /// has applied or dropped the retirement.
++    stalled_retiring: Option<oneshot::Receiver<()>>,
 +    /// `kestrel_l3_recovered_total{kind}`: the first certificate delivered for
 +    /// each stalled ask, by kind.
 +    l3_recovered: CounterFamily<Recovered>,
@@ -125,7 +139,7 @@ index 01e2312..d8f5b21 100644
      mailbox_receiver: mailbox::Receiver<MailboxMessage<S, D>>,
  }
  
-@@ -68,6 +98,10 @@ impl<
+@@ -68,6 +106,10 @@ impl<
  {
      pub fn new(context: E, cfg: Config<S, B, T>) -> (Self, Mailbox<S, D>) {
          let (sender, receiver) = mailbox::new(context.child("mailbox"), cfg.mailbox_size);
@@ -136,18 +150,20 @@ index 01e2312..d8f5b21 100644
          (
              Self {
                  context: ContextCell::new(context),
-@@ -81,6 +115,10 @@ impl<
+@@ -81,6 +123,12 @@ impl<
                  fetch_retry_delay: cfg.fetch_retry_delay,
  
                  state: State::new(cfg.term_length),
 +                stalled: None,
 +                stalled_recovered: false,
 +                stalled_bound: Arc::new(AtomicU64::new(0)),
++                stalled_admitted: None,
++                stalled_retiring: None,
 +                l3_recovered,
  
                  mailbox_receiver: receiver,
              },
-@@ -174,6 +212,9 @@ impl<
+@@ -174,11 +222,20 @@ impl<
                      } => {
                          self.resolve(&mut resolver, proposal, view, kind, target);
                      }
@@ -157,29 +173,74 @@ index 01e2312..d8f5b21 100644
                      MailboxMessage::Replayed { .. } => {
                          self.replayed(&mut resolver);
                      }
-@@ -333,6 +374,68 @@ impl<
+                 }
+             },
++            _ = Self::stalled_retired(self.stalled_retiring.as_mut()) => {
++                // Kestrel Patch 3 (L3): the older stalled asks are retired, so
++                // the replacement fetch may open.
++                self.stalled_retiring = None;
++                self.admit_stalled(&mut resolver);
++            },
+             Some(message) = handler_rx.recv() else break => {
+                 if message.response_closed() {
+                     continue;
+@@ -333,6 +390,111 @@ impl<
          };
      }
  
 +    /// Asks peers for the view the voter is stalled in, keeping at most one
 +    /// stalled ask open (Kestrel Patch 3, consensus spec L3).
 +    ///
-+    /// The voter's view only rises, so a report at or below the last one is a
-+    /// repeat: its ask is still open, or it was retired because the view
-+    /// settled.
++    /// The voter's view only rises within an epoch, so a report at or below the
++    /// last one is a repeat. A repeat still admits a replacement fetch that a
++    /// pending retirement held back.
 +    fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
-+        if self.stalled.is_some_and(|last| view <= last) {
-+            return;
++        if self.stalled.is_none_or(|last| view > last) {
++            self.stalled = Some(view);
++            self.stalled_recovered = false;
++            self.stalled_bound.store(view.get(), Ordering::Relaxed);
++            if self.stalled_admitted.is_some() && self.stalled_retiring.is_none() {
++                self.retire_stalled(resolver);
++            }
 +        }
-+        self.stalled = Some(view);
-+        self.stalled_recovered = false;
++        self.admit_stalled(resolver);
++    }
 +
-+        // Stalled views only rise, so this predicate is monotonic.
-+        self.stalled_bound.store(view.get(), Ordering::Relaxed);
++    /// Submits the one stalled-ask retirement.
++    ///
++    /// It reads the bound when the resolver applies it, so stalls that arrive
++    /// meanwhile join it instead of queueing their own: at most one is pending,
++    /// however long the resolver's mailbox is backed up. Stalled views only
++    /// rise, so the predicate is monotonic. The resolver drops the predicate,
++    /// and with it `retired`, once it has applied it.
++    fn retire_stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R) {
++        let (retired, retiring) = oneshot::channel::<()>();
 +        let bound = self.stalled_bound.clone();
 +        Self::retire(resolver, move |key, ask| {
++            let _retired = &retired;
 +            ask.until == Until::Stalled && key.get() < bound.load(Ordering::Relaxed)
 +        });
++        self.stalled_retiring = Some(retiring);
++    }
++
++    /// Opens the fetch for the stalled view once no retirement is pending, so a
++    /// replacement never opens before the asks it replaces have retired.
++    fn admit_stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R) {
++        if let Some(retiring) = self.stalled_retiring.as_mut() {
++            if matches!(
++                retiring.try_recv(),
++                Err(oneshot::error::TryRecvError::Empty)
++            ) {
++                return;
++            }
++            self.stalled_retiring = None;
++        }
++        let Some(view) = self.stalled else {
++            return;
++        };
++        if self.stalled_admitted.replace(view) == Some(view) {
++            return;
++        }
 +        let ask = Ask::stalled();
 +        if self.state.settled(view, ask.kind) {
 +            return;
@@ -199,21 +260,30 @@ index 01e2312..d8f5b21 100644
 +        });
 +    }
 +
-+    /// Counts the first valid certificate delivered for the open stalled ask
-+    /// (Kestrel Patch 3, consensus spec L3). The stalled ask stays open after a
-+    /// notarization, so later answers to it are not counted again.
-+    fn count_recovery(
-+        &mut self,
-+        view: View,
-+        asks: &NonEmptyVec<Ask>,
-+        certificate: &Certificate<S, D>,
-+    ) {
-+        if self.stalled != Some(view)
-+            || self.stalled_recovered
-+            || !asks.iter().any(|ask| ask.until == Until::Stalled)
-+        {
-+            return;
++    /// Completes once the pending stalled-ask retirement has been applied or
++    /// dropped; never, if none is pending.
++    async fn stalled_retired(retiring: Option<&mut oneshot::Receiver<()>>) {
++        match retiring {
++            Some(retiring) => {
++                let _ = retiring.await;
++            }
++            None => std::future::pending().await,
 +        }
++    }
++
++    /// Whether a reply at `view` for `asks` answers the open stalled ask while
++    /// it is still unsettled and not yet answered (Kestrel Patch 3, consensus
++    /// spec L3). Judged before the reply is applied, whatever other asks share
++    /// the key.
++    fn recovers(&self, view: View, asks: &NonEmptyVec<Ask>) -> bool {
++        self.stalled == Some(view)
++            && !self.stalled_recovered
++            && asks.iter().any(|ask| ask.until == Until::Stalled)
++            && !self.state.settled(view, Ask::stalled().kind)
++    }
++
++    /// Counts a certificate delivered for the open stalled ask, once per ask.
++    fn count_recovery(&mut self, certificate: &Certificate<S, D>) {
 +        self.stalled_recovered = true;
 +        let kind = match certificate {
 +            Certificate::Notarization(_) => "notarization",
@@ -226,15 +296,25 @@ index 01e2312..d8f5b21 100644
      /// Validates an incoming message, returning the parsed message if valid.
      ///
      /// Validity is judged against `view` alone, because that is all the request
-@@ -460,6 +563,7 @@ impl<
+@@ -422,6 +584,7 @@ impl<
+                     .iter()
+                     .filter(|ask| self.state.settled(view, ask.kind))
+                     .count();
++                let recovers = self.recovers(view, &asks);
+ 
+                 // A failed notarization remains valid protocol evidence, but
+                 // replaying it cannot satisfy any outstanding repair ask.
+@@ -460,6 +623,9 @@ impl<
  
                  self.apply_effects(resolver, effects);
                  if !obsolete {
-+                    self.count_recovery(view, &asks, &parsed);
++                    if recovers {
++                        self.count_recovery(&parsed);
++                    }
                      let resolved = info_span!(
                          "simplex.resolver.resolved",
                          epoch = self.epoch.traced(),
-@@ -527,7 +631,7 @@ mod tests {
+@@ -527,7 +693,7 @@ mod tests {
          non_empty, non_empty_vec, probability,
          sync::Mutex,
      };
@@ -243,7 +323,7 @@ index 01e2312..d8f5b21 100644
  
      const NAMESPACE: &[u8] = b"resolver-actor";
      const EPOCH: Epoch = Epoch::new(9);
-@@ -623,6 +727,16 @@ mod tests {
+@@ -623,6 +789,16 @@ mod tests {
          fn singles(&self) -> Vec<u64> {
              self.singles.lock().clone()
          }
@@ -260,7 +340,7 @@ index 01e2312..d8f5b21 100644
      }
  
      impl Resolver for RecordingResolver {
-@@ -2837,4 +2951,411 @@ mod tests {
+@@ -2837,4 +3013,423 @@ mod tests {
              assert!(validated.is_none());
          });
      }
@@ -577,7 +657,13 @@ index 01e2312..d8f5b21 100644
 +            // A late reply, after a covering nullification settled the stalled ask.
 +            actor.stalled(&mut fetches, View::new(8));
 +            actor.updated(&mut fetches, &nullification(6));
-+            deliver_for(&mut actor, &mut voter, 8, notarization(8), non_empty_vec![Ask::stalled()]);
++            deliver_for(
++                &mut actor,
++                &mut voter,
++                8,
++                notarization(8),
++                non_empty_vec![Ask::stalled()],
++            );
 +            assert_eq!(l3_recovered(&context, "notarization"), None);
 +
 +            // A mixed key whose stalled ask is settled: the ancestry ask is
@@ -638,7 +724,10 @@ index 01e2312..d8f5b21 100644
 +            let (engine, mut engine_mailbox) = p2p::Engine::new(
 +                context.child("engine"),
 +                p2p::Config {
-+                    peer_provider: StaticProvider::new(EPOCH.get(), verifier.participants().clone()),
++                    peer_provider: StaticProvider::new(
++                        EPOCH.get(),
++                        verifier.participants().clone(),
++                    ),
 +                    blocker: NoopBlocker,
 +                    consumer: handler.clone(),
 +                    producer: handler,
@@ -657,7 +746,10 @@ index 01e2312..d8f5b21 100644
 +            for view in 1..=1_000u64 {
 +                actor.stalled(&mut engine_mailbox, View::new(view));
 +                let pending = Arc::strong_count(&actor.stalled_bound) - 1;
-+                assert!(pending <= 1, "{pending} stalled retirements queued at view {view}");
++                assert!(
++                    pending <= 1,
++                    "{pending} stalled retirements queued at view {view}"
++                );
 +            }
 +
 +            // The engine drains its queue. The voter's next retry repeats the
@@ -803,10 +895,22 @@ index d6faaa5..c328ab1 100644
 +    }
  }
 diff --git a/src/simplex/actors/voter/actor.rs b/src/simplex/actors/voter/actor.rs
-index 51e9dd4..76dae00 100644
+index 51e9dd4..b36cfa6 100644
 --- a/src/simplex/actors/voter/actor.rs
 +++ b/src/simplex/actors/voter/actor.rs
-@@ -590,8 +590,12 @@ impl<
+@@ -53,8 +53,9 @@ use std::{
+ use tracing::{Instrument as _, Span, debug, info, info_span, trace, warn};
+ 
+ /// Messages built and recorded during an event loop iteration, staged for
+-/// broadcast after the journal sync barrier (see [Actor::construct] and
+-/// [Actor::notify]).
++/// [Actor::notify] after the journal sync barrier (see [Actor::construct]).
++/// Votes are broadcast; certificates are reported, not broadcast (Kestrel
++/// Patch 3, L1).
+ #[allow(clippy::type_complexity)]
+ struct Staged<S: Scheme<D>, D: Digest> {
+     nullify: Option<(Nullify<S>, Option<Certificate<S, D>>)>,
+@@ -590,8 +591,12 @@ impl<
      /// the vote for broadcast by [Self::notify], along with the best entry
      /// certificate for the current view (on retry) to help others enter it
      /// (see [State::get_best_certificate]).
@@ -819,7 +923,7 @@ index 51e9dd4..76dae00 100644
          reason: TimeoutReason,
      ) -> (Self, Option<(Nullify<S>, Option<Certificate<S, D>>)>) {
          // Construct a nullify vote for the current view
-@@ -608,6 +612,10 @@ impl<
+@@ -608,6 +613,10 @@ impl<
              return (self, Some((nullify, None)));
          }
  
@@ -830,7 +934,34 @@ index 51e9dd4..76dae00 100644
          // Include entry to help others enter the view (if on retry).
          //
          // We don't worry about recording this certificate because it must've already existed (and thus
-@@ -1010,20 +1018,15 @@ impl<
+@@ -693,7 +702,7 @@ impl<
+         (self, Some(notarize))
+     }
+ 
+-    /// Returns the notarization certificate to broadcast, at most once per view.
++    /// Returns the notarization certificate to report, at most once per view.
+     fn prepare_notarization(&mut self, view: View) -> Option<Notarization<S, D>> {
+         let notarization = self.state.broadcast_notarization(view)?;
+ 
+@@ -722,7 +731,7 @@ impl<
+         (self, Some(finalize))
+     }
+ 
+-    /// Returns the finalization certificate to broadcast, at most once per view.
++    /// Returns the finalization certificate to report, at most once per view.
+     fn prepare_finalization(&mut self, view: View) -> Option<Finalization<S, D>> {
+         let finalization = self.state.broadcast_finalization(view)?;
+ 
+@@ -938,7 +947,7 @@ impl<
+     }
+ 
+     /// Builds and records any votes that became available for `view`, and takes
+-    /// any certificates for `view` not yet broadcast.
++    /// any certificates for `view` not yet reported.
+     ///
+     /// Returned artifacts must be synced through [Self::sync_journal] before
+     /// [Self::notify] publishes them.
+@@ -1010,20 +1019,15 @@ impl<
              debug!(proposal=?notarize.proposal, "broadcasting notarize");
              self.publish_vote(batcher, vote_sender, Vote::Notarize(notarize));
          }
@@ -856,7 +987,7 @@ index 51e9dd4..76dae00 100644
              self.reporter.report(Activity::Nullification(nullification));
          }
          if let Some(finalize) = staged.finalize {
-@@ -1031,11 +1034,7 @@ impl<
+@@ -1031,11 +1035,7 @@ impl<
              self.publish_vote(batcher, vote_sender, Vote::Finalize(finalize));
          }
          if let Some(finalization) = staged.finalization {
@@ -869,7 +1000,7 @@ index 51e9dd4..76dae00 100644
              self.reporter.report(Activity::Finalization(finalization));
          }
      }
-@@ -1318,7 +1317,7 @@ impl<
+@@ -1318,7 +1318,7 @@ impl<
                      view = current_view.traced(),
                      reason = reason.as_str()
                  );
@@ -878,8 +1009,29 @@ index 51e9dd4..76dae00 100644
                  view = self.state.current_view();
              },
              (request, span, proposed) = propose_wait => {
+@@ -1451,7 +1451,8 @@ impl<
+                     // durable by the end of the iteration that appended it.
+                     self = self.sync_journal().await;
+ 
+-                    // Broadcast everything we built (and report it to the application).
++                    // Broadcast the votes we built and report the certificates
++                    // to the application (Kestrel Patch 3, L1).
+                     self.notify(
+                         &mut batcher,
+                         &mut resolver,
+@@ -1465,8 +1466,8 @@ impl<
+                 .await;
+ 
+                 // Close the root span of any view the chain has now decided.
+-                // This runs after notify so the finalization broadcast and the
+-                // report into the application still nest under the view span.
++                // This runs after notify so the finalization report into the
++                // application still nests under the view span.
+                 self.state.close_decided_spans();
+ 
+                 // Update the batcher if we have moved to a new view
 diff --git a/src/simplex/actors/voter/mod.rs b/src/simplex/actors/voter/mod.rs
-index e837b4e..c92e085 100644
+index e837b4e..c182954 100644
 --- a/src/simplex/actors/voter/mod.rs
 +++ b/src/simplex/actors/voter/mod.rs
 @@ -1048,27 +1048,9 @@ mod tests {
@@ -1032,7 +1184,7 @@ index e837b4e..c92e085 100644
                          | MailboxMessage::Replayed { .. } => {}
                      },
                      msg = batcher_receiver.recv() => {
-@@ -14688,4 +14680,308 @@ mod tests {
+@@ -14688,4 +14680,322 @@ mod tests {
              .await;
          });
      }
@@ -1053,8 +1205,12 @@ index e837b4e..c92e085 100644
 +        Certificate::Finalization(build_finalization(schemes, &proposal, quorum).1)
 +    }
 +
-+    type KestrelReporter =
-+        mocks::reporter::Reporter<deterministic::Context, ed25519::Scheme, RoundRobin<Sha256>, Sha256Digest>;
++    type KestrelReporter = mocks::reporter::Reporter<
++        deterministic::Context,
++        ed25519::Scheme,
++        RoundRobin<Sha256>,
++        Sha256Digest,
++    >;
 +
 +    /// A voter for participant 0 of five, with participant 1 listening on the
 +    /// certificate channel.
@@ -1196,7 +1352,8 @@ index e837b4e..c92e085 100644
 +        let quorum = quorum(n);
 +        let executor = deterministic::Runner::timed(Duration::from_secs(30));
 +        executor.start(|mut context| async move {
-+            let mut voter = KestrelVoter::start(&mut context, b"no_routine_certificate_broadcast").await;
++            let mut voter =
++                KestrelVoter::start(&mut context, b"no_routine_certificate_broadcast").await;
 +            let schemes = voter.schemes.clone();
 +            kestrel_enter(&mut voter.batcher, View::new(1)).await;
 +
@@ -1237,7 +1394,12 @@ index e837b4e..c92e085 100644
 +            assert_eq!(given, sent);
 +
 +            // The reporter receives each one once.
-+            while !voter.reporter.notarizations.lock().contains_key(&View::new(3)) {
++            while !voter
++                .reporter
++                .notarizations
++                .lock()
++                .contains_key(&View::new(3))
++            {
 +                context.sleep(Duration::from_millis(1)).await;
 +            }
 +            {
@@ -1251,7 +1413,9 @@ index e837b4e..c92e085 100644
 +                assert_eq!(notarizations.len(), 1);
 +                assert_eq!(notarizations[&View::new(3)], notarization);
 +            }
-+            voter.assert_no_broadcast(&context, Duration::from_secs(2)).await;
++            voter
++                .assert_no_broadcast(&context, Duration::from_secs(2))
++                .await;
 +
 +            // After a restart, the journal replays the same certificates to the
 +            // resolver before the replay marker, and nothing is broadcast.
@@ -1271,7 +1435,9 @@ index e837b4e..c92e085 100644
 +            let mut expected = sent.clone();
 +            expected.sort();
 +            assert_eq!(replayed, expected);
-+            voter.assert_no_broadcast(&context, Duration::from_secs(2)).await;
++            voter
++                .assert_no_broadcast(&context, Duration::from_secs(2))
++                .await;
 +        });
 +    }
 +

@@ -53,8 +53,9 @@ use std::{
 use tracing::{Instrument as _, Span, debug, info, info_span, trace, warn};
 
 /// Messages built and recorded during an event loop iteration, staged for
-/// broadcast after the journal sync barrier (see [Actor::construct] and
-/// [Actor::notify]).
+/// [Actor::notify] after the journal sync barrier (see [Actor::construct]).
+/// Votes are broadcast; certificates are reported, not broadcast (Kestrel
+/// Patch 3, L1).
 #[allow(clippy::type_complexity)]
 struct Staged<S: Scheme<D>, D: Digest> {
     nullify: Option<(Nullify<S>, Option<Certificate<S, D>>)>,
@@ -701,7 +702,7 @@ impl<
         (self, Some(notarize))
     }
 
-    /// Returns the notarization certificate to broadcast, at most once per view.
+    /// Returns the notarization certificate to report, at most once per view.
     fn prepare_notarization(&mut self, view: View) -> Option<Notarization<S, D>> {
         let notarization = self.state.broadcast_notarization(view)?;
 
@@ -730,7 +731,7 @@ impl<
         (self, Some(finalize))
     }
 
-    /// Returns the finalization certificate to broadcast, at most once per view.
+    /// Returns the finalization certificate to report, at most once per view.
     fn prepare_finalization(&mut self, view: View) -> Option<Finalization<S, D>> {
         let finalization = self.state.broadcast_finalization(view)?;
 
@@ -946,7 +947,7 @@ impl<
     }
 
     /// Builds and records any votes that became available for `view`, and takes
-    /// any certificates for `view` not yet broadcast.
+    /// any certificates for `view` not yet reported.
     ///
     /// Returned artifacts must be synced through [Self::sync_journal] before
     /// [Self::notify] publishes them.
@@ -1450,7 +1451,8 @@ impl<
                     // durable by the end of the iteration that appended it.
                     self = self.sync_journal().await;
 
-                    // Broadcast everything we built (and report it to the application).
+                    // Broadcast the votes we built and report the certificates
+                    // to the application (Kestrel Patch 3, L1).
                     self.notify(
                         &mut batcher,
                         &mut resolver,
@@ -1464,8 +1466,8 @@ impl<
                 .await;
 
                 // Close the root span of any view the chain has now decided.
-                // This runs after notify so the finalization broadcast and the
-                // report into the application still nest under the view span.
+                // This runs after notify so the finalization report into the
+                // application still nests under the view span.
                 self.state.close_decided_spans();
 
                 // Update the batcher if we have moved to a new view

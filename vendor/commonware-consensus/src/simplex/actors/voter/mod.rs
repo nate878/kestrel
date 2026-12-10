@@ -14697,8 +14697,12 @@ mod tests {
         Certificate::Finalization(build_finalization(schemes, &proposal, quorum).1)
     }
 
-    type KestrelReporter =
-        mocks::reporter::Reporter<deterministic::Context, ed25519::Scheme, RoundRobin<Sha256>, Sha256Digest>;
+    type KestrelReporter = mocks::reporter::Reporter<
+        deterministic::Context,
+        ed25519::Scheme,
+        RoundRobin<Sha256>,
+        Sha256Digest,
+    >;
 
     /// A voter for participant 0 of five, with participant 1 listening on the
     /// certificate channel.
@@ -14840,7 +14844,8 @@ mod tests {
         let quorum = quorum(n);
         let executor = deterministic::Runner::timed(Duration::from_secs(30));
         executor.start(|mut context| async move {
-            let mut voter = KestrelVoter::start(&mut context, b"no_routine_certificate_broadcast").await;
+            let mut voter =
+                KestrelVoter::start(&mut context, b"no_routine_certificate_broadcast").await;
             let schemes = voter.schemes.clone();
             kestrel_enter(&mut voter.batcher, View::new(1)).await;
 
@@ -14881,7 +14886,12 @@ mod tests {
             assert_eq!(given, sent);
 
             // The reporter receives each one once.
-            while !voter.reporter.notarizations.lock().contains_key(&View::new(3)) {
+            while !voter
+                .reporter
+                .notarizations
+                .lock()
+                .contains_key(&View::new(3))
+            {
                 context.sleep(Duration::from_millis(1)).await;
             }
             {
@@ -14895,7 +14905,9 @@ mod tests {
                 assert_eq!(notarizations.len(), 1);
                 assert_eq!(notarizations[&View::new(3)], notarization);
             }
-            voter.assert_no_broadcast(&context, Duration::from_secs(2)).await;
+            voter
+                .assert_no_broadcast(&context, Duration::from_secs(2))
+                .await;
 
             // After a restart, the journal replays the same certificates to the
             // resolver before the replay marker, and nothing is broadcast.
@@ -14915,7 +14927,9 @@ mod tests {
             let mut expected = sent.clone();
             expected.sort();
             assert_eq!(replayed, expected);
-            voter.assert_no_broadcast(&context, Duration::from_secs(2)).await;
+            voter
+                .assert_no_broadcast(&context, Duration::from_secs(2))
+                .await;
         });
     }
 
