@@ -4,6 +4,8 @@ Owns Kestrel's patches to Commonware Simplex: stake weighting, the post-quantum 
 
 **Spec:** `docs/spec/consensus.md`.
 
+Built on `commonware-consensus` 2026.11.0, carried in `vendor/commonware-consensus/` with Kestrel's patch files (spec F1–F3; see `vendor/README.md`). It is Linux-only, because Commonware's runtime does not build on Windows (decision 0008); Windows validators use WSL2.
+
 ## Public interface
 
 None yet.

@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner merges the consensus spec (PR #15, branch `spike/s1-consensus-spec`); Codex round 1 fixes are applied and no further Codex round is planned. Then S1 part 1 code, test-first.
+**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PR 1 (vendored `commonware-consensus`, branch `spike/s1-vendor`) is up for review; Patch 2 follows on top of it.
 
 ## Done
 
@@ -139,6 +139,12 @@
   - the nightly negative control asserts a real violation;
   - new tests are added, and every rule's evidence is labelled.
 
+- 2026-12-09: S1 PR 1 (branch `spike/s1-vendor`): `commonware-consensus` 2026.11.0 is vendored byte for byte, with the patch-file layout and no patches yet.
+  - `scripts/vendor-check.sh` (F1) checks the crate digest against crates.io, the git commit, the applied patches and the resolved path.
+  - `scripts/vendor-upstream-tests.sh` (F2) runs Commonware's suite on the vendored source inside its git workspace: 1,321 passed, 310 skipped by upstream's default profile, about 2 minutes.
+  - The Windows CI job now excludes `kestrel-consensus` (decision 0008).
+  - Supply chain: cargo-deny ignores `paste` (RUSTSEC-2024-0436, unmaintained); 308 cargo-vet exemptions were added by `regenerate exemptions`.
+
 ## Up next, in order
 
 1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators.
@@ -153,6 +159,7 @@
 
 ## Reminders
 
+- Owner: file the tracking issue that deny.toml's `paste` ignore needs, and consider adding `vendor-check` and `vendor-upstream-tests` to the `protect main` ruleset's required checks.
 - The Windows CI job now builds aws-lc-rs and libcrux (crypto dev-dependencies) for the first time; if it fails there, limit the differential tests to Linux.
 - cargo-vet: the Mozilla, Google and Bytecode Alliance audit sets are imported, but they cover few of S2's crates: 19 are fully audited and 124 remain exempted at `spike/s2-address`.
 - Consensus spec (S1): equivocation judged by message, not encoding (V10). Implement Patch 4 with Patches 1–3.

@@ -21,7 +21,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            exclude: ""
+          # Commonware's runtime storage does not build on Windows (decision 0008): Windows
+          # validators run under WSL2, so crates on Commonware's runtime are Linux-only here.
+          - os: windows-latest
+            exclude: --exclude kestrel-consensus
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,8 +39,34 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo nextest run --workspace --locked
+      - run: cargo clippy --workspace ${{ matrix.exclude }} --all-targets --locked -- -D warnings
+      - run: cargo nextest run --workspace ${{ matrix.exclude }} --locked
+
+  vendor-check:
+    # Consensus spec F1: vendor/commonware-consensus = the published crate + the patch files.
+    name: vendor-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - run: scripts/vendor-check.sh
+
+  vendor-upstream-tests:
+    # Consensus spec F2: Commonware's consensus test suite on the vendored, patched source.
+    name: vendor-upstream-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: scripts/vendor-upstream-tests.sh
 
   supply-chain:
     name: cargo-deny, cargo-audit, cargo-vet

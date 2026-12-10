@@ -10,7 +10,13 @@ all-features = true
 # An ignore entry needs a reason and a linked issue.
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+    # paste is a compile-time proc-macro used throughout Commonware 2026.11.0 (consensus spec
+    # F1); the advisory is "unmaintained", not a vulnerability, and has no replacement we can
+    # apply without patching every Commonware crate. Revisit at the next Commonware pin.
+    # Tracking issue: to be filed by the owner (S1 vendor pull request).
+    { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained proc-macro pulled in by Commonware; no vulnerability; revisit at the next Commonware pin" },
+]
 
 [licenses]
 # Permissive licenses compatible with MIT OR Apache-2.0 only.
