@@ -88,6 +88,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
             relay: relay.clone(),
             ledger: ledger.clone(),
             floor: None,
+            certify_delay: Duration::ZERO,
         };
 
         let mut honest_reporters: Vec<Reporter<TwinsElector>> = Vec::new();
@@ -95,7 +96,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         for index in 0..n {
             let channels = network::register(&oracle, &keys[index]).await;
             if !case.compromised.contains(&index) {
-                let vote = ledger.watch(index, channels.vote);
+                let vote = ledger.watch(index, channels.vote, true);
                 let node = node::start(
                     &context,
                     &oracle,

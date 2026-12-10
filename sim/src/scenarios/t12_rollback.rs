@@ -107,7 +107,7 @@ fn t12_restored_journal_double_votes() {
 
         // X notarizes A, is rolled back to the copy and restarted, then notarizes B.
         propose(&sim, 1).await;
-        sim.kill(X);
+        sim.kill(X).await;
         sim.restore_journal(X, &snapshot).await;
         sim.start(X).await;
         propose(&sim, 2).await;

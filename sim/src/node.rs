@@ -17,7 +17,8 @@ use commonware_p2p::{Receiver, Sender};
 use commonware_parallel::Sequential;
 use commonware_runtime::buffer::paged::CacheRef;
 use commonware_runtime::{
-    Blob as _, Handle, Spawner as _, Storage as _, Supervisor as _, WriteOptions, deterministic,
+    Blob as _, Clock as _, Handle, Spawner as _, Storage as _, Supervisor as _, WriteOptions,
+    deterministic,
 };
 use commonware_utils::channel::fallible::OneshotExt as _;
 use commonware_utils::channel::oneshot;
@@ -76,6 +77,8 @@ pub struct Spec<'a, L> {
     pub ledger: Ledger,
     /// The configured floor; genesis when `None`.
     pub floor: Option<Finalization<Scheme, D>>,
+    /// How long storing a block takes before it is written (a slow disk); zero by default.
+    pub certify_delay: Duration,
 }
 
 /// A running node.
@@ -127,6 +130,7 @@ pub fn start<L: elector::Config<Scheme>>(
         relay,
         ledger,
         floor,
+        certify_delay,
     } = spec;
     let key = validators.keys[index].clone();
     let scheme = validators.scheme(index);
@@ -148,7 +152,10 @@ pub fn start<L: elector::Config<Scheme>>(
             verify_latency: (10.0, 5.0),
             certify_latency: (10.0, 5.0),
             should_certify: application::Certifier::Controlled(store_then_certify(
-                &context, node, ledger,
+                &context,
+                node,
+                ledger,
+                certify_delay,
             )),
         },
     );
@@ -203,11 +210,14 @@ fn store_then_certify(
     context: &deterministic::Context,
     node: usize,
     ledger: Ledger,
+    delay: Duration,
 ) -> Box<dyn Fn(Round, D, oneshot::Sender<bool>) + Send> {
     let context = context.child("blocks");
     Box::new(move |_round, payload, response| {
         let ledger = ledger.clone();
+        ledger.certifying(node, payload);
         context.child("store").spawn(move |context| async move {
+            context.sleep(delay).await;
             let (blob, _) = context
                 .open(&format!("blocks-{node}"), payload.as_ref())
                 .await

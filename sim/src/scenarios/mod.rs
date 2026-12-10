@@ -1,5 +1,6 @@
 //! Scenarios, one file per spec test.
 
+mod harness_selftest;
 mod healthy;
 mod t01_twins;
 mod t02_skewed;

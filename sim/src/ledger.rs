@@ -46,6 +46,8 @@ struct Inner {
     unsynced_finalizes: Vec<(usize, View)>,
     /// Payloads each node has synced to its block store.
     synced: BTreeMap<usize, BTreeSet<D>>,
+    /// Payloads each node has started to certify (store, then sync).
+    certifying: BTreeMap<usize, BTreeSet<D>>,
     /// Votes seen leaving each watched node, by (node, view).
     released: BTreeMap<(usize, View), u64>,
 }
@@ -55,12 +57,13 @@ struct Inner {
 pub struct Ledger(Arc<Mutex<Inner>>);
 
 impl Ledger {
-    /// Wraps `node`'s vote channel so every vote it sends is judged at release. Messages pass
-    /// through unchanged.
+    /// Wraps `node`'s vote channel so every vote it sends is judged at release (unless
+    /// `judged` is false: the harness self-tests). Messages pass through unchanged.
     pub fn watch(
         &self,
         node: usize,
         (sender, receiver): Channel,
+        judged: bool,
     ) -> (
         impl commonware_p2p::Sender<PublicKey = ValidatorKey>,
         crate::network::Receiver,
@@ -69,11 +72,39 @@ impl Ledger {
         let (primary, _secondary) = Sender::split_with(
             sender,
             move |_: SplitOrigin, recipients: &Recipients<ValidatorKey>, message: &IoBuf| {
-                ledger.release(node, message.clone());
+                if judged {
+                    ledger.release(node, message.clone());
+                }
                 Some(recipients.clone())
             },
         );
         (primary, receiver)
+    }
+
+    /// Records that `node` has started to certify `payload`: to store, then sync, its block.
+    pub fn certifying(&self, node: usize, payload: D) {
+        self.0
+            .lock()
+            .certifying
+            .entry(node)
+            .or_default()
+            .insert(payload);
+    }
+
+    /// The blocks `node` started to certify but has not synced.
+    pub fn unfinished_certifications(&self, node: usize) -> BTreeSet<D> {
+        let inner = self.0.lock();
+        let synced = inner.synced.get(&node).cloned().unwrap_or_default();
+        inner
+            .certifying
+            .get(&node)
+            .map(|c| c.difference(&synced).copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The blocks `node` has synced.
+    pub fn synced_blocks(&self, node: usize) -> BTreeSet<D> {
+        self.0.lock().synced.get(&node).cloned().unwrap_or_default()
     }
 
     /// Records that `node` has durably stored the block `payload`.
@@ -86,7 +117,7 @@ impl Ledger {
             .insert(payload);
     }
 
-    fn release(&self, node: usize, message: IoBuf) {
+    pub fn release(&self, node: usize, message: IoBuf) {
         let Ok(vote) = Vote::<Scheme, D>::decode(message) else {
             // Honest nodes only send votes that decode; anything else is a harness bug.
             self.0.lock().conflicts.push(Conflict {
@@ -156,6 +187,17 @@ impl Ledger {
     /// Votes released by any node.
     pub fn released(&self) -> u64 {
         self.0.lock().released.values().sum()
+    }
+
+    /// How many votes `node` has released, counting repeats.
+    pub fn released_by(&self, node: usize) -> u64 {
+        let inner = self.0.lock();
+        inner
+            .released
+            .iter()
+            .filter(|((i, _), _)| *i == node)
+            .map(|(_, count)| count)
+            .sum()
     }
 
     /// How many votes `node` has released in `view`, counting repeats.

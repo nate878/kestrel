@@ -57,6 +57,8 @@ pub struct Sim {
     pub reporters: Vec<Vec<Reporter>>,
     /// The configured floor every node starts from; genesis when `None`.
     pub floor: Option<Finalization<Scheme, D>>,
+    /// How long storing a block takes on every node (`node::Spec::certify_delay`).
+    pub certify_delay: Duration,
 }
 
 impl Sim {
@@ -90,13 +92,24 @@ impl Sim {
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             floor: None,
+            certify_delay: Duration::ZERO,
         }
     }
 
-    /// Starts member `i`.
+    /// Starts member `i`; the ledger watches its vote channel.
     pub async fn start(&mut self, i: usize) {
+        self.start_node(i, true).await;
+    }
+
+    /// Starts member `i` without watching its vote channel, so the ledger sees its votes only
+    /// where the node itself reports them (the harness self-tests).
+    pub async fn start_unwatched(&mut self, i: usize) {
+        self.start_node(i, false).await;
+    }
+
+    async fn start_node(&mut self, i: usize, watched: bool) {
         let channels = network::register(&self.oracle, &self.validators.keys[i]).await;
-        let vote = self.ledger.watch(i, channels.vote);
+        let vote = self.ledger.watch(i, channels.vote, watched);
         let node = node::start(
             &self.context,
             &self.oracle,
@@ -110,6 +123,7 @@ impl Sim {
                 relay: self.relay.clone(),
                 ledger: self.ledger.clone(),
                 floor: self.floor.clone(),
+                certify_delay: self.certify_delay,
             },
             vote,
             channels.certificate,
@@ -120,7 +134,7 @@ impl Sim {
     }
 
     /// Kills member `i` as kill -9 would.
-    pub fn kill(&mut self, i: usize) {
+    pub async fn kill(&mut self, i: usize) {
         if let Some(node) = self.nodes[i].take() {
             node.kill();
         }

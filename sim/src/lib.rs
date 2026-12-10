@@ -9,6 +9,7 @@
 #![cfg(test)]
 
 mod committee;
+mod finality;
 mod forge;
 mod harness;
 mod ledger;
