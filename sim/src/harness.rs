@@ -17,10 +17,11 @@ use kestrel_consensus::key::ValidatorKey;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::committee::Validators;
+use crate::filter::Inbound;
 use crate::finality::chain_violation;
 use crate::ledger::{D, Ledger};
 use crate::network::{self, Home};
-use crate::node::{self, Node, Relay, Reporter, Timeouts};
+use crate::node::{self, Node, Refusal, Relay, Reporter, Timeouts};
 
 pub const EPOCH: Epoch = Epoch::new(1);
 
@@ -61,6 +62,10 @@ pub struct Sim {
     pub floor: Option<Finalization<Scheme, D>>,
     /// How long storing a block takes on every node (`node::Spec::certify_delay`).
     pub certify_delay: Duration,
+    /// The view from which every node refuses certification (`node::Refusal`).
+    pub refuse: Refusal,
+    /// Each member's inbound filter, kept across restarts.
+    pub inbound: Vec<Inbound>,
 }
 
 impl Sim {
@@ -98,6 +103,8 @@ impl Sim {
             reporters: vec![Vec::new(); n],
             floor: None,
             certify_delay: Duration::ZERO,
+            refuse: Refusal::default(),
+            inbound: (0..n).map(|_| Inbound::default()).collect(),
         }
     }
 
@@ -114,7 +121,11 @@ impl Sim {
 
     async fn start_node(&mut self, i: usize, watched: bool) {
         let channels = network::register(&self.oracle, &self.validators.keys[i]).await;
-        let vote = self.ledger.watch(i, channels.vote, watched);
+        let (sender, receiver) = self.ledger.watch(i, channels.vote, watched);
+        let keys = &self.validators.keys;
+        let vote = (sender, self.inbound[i].wrap(receiver, keys, true));
+        let (sender, receiver) = channels.certificate;
+        let certificate = (sender, self.inbound[i].wrap(receiver, keys, false));
         let node = node::start(
             &self.context,
             &self.oracle,
@@ -129,9 +140,10 @@ impl Sim {
                 ledger: self.ledger.clone(),
                 floor: self.floor.clone(),
                 certify_delay: self.certify_delay,
+                refuse: self.refuse.clone(),
             },
             vote,
-            channels.certificate,
+            certificate,
             channels.resolver,
         );
         self.reporters[i].push(node.reporter.clone());
@@ -206,6 +218,24 @@ impl Sim {
             while latest < view {
                 latest = monitor.recv().await.expect("reporter closed");
             }
+        }
+    }
+
+    /// The highest view in which member `i` sent a vote; zero if none.
+    pub fn voted_view(&self, i: usize) -> View {
+        let views = self.ledger.views_voted(i);
+        views.into_iter().max().unwrap_or(View::zero())
+    }
+
+    /// Polls `done` every 100 ms of simulated time; fails the run with `what` if `limit` passes
+    /// first.
+    pub async fn wait(&self, limit: Duration, what: &str, done: impl Fn(&Self) -> bool) {
+        let step = Duration::from_millis(100);
+        let mut waited = Duration::ZERO;
+        while !done(self) {
+            assert!(waited < limit, "{what}: not within {limit:?}");
+            self.context.sleep(step).await;
+            waited += step;
         }
     }
 

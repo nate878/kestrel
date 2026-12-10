@@ -134,4 +134,41 @@ impl Home {
             }
         }
     }
+
+    /// Partitions `group` from the rest: removes every link between a member of `group` and a
+    /// member outside it, both ways. Links within each side stay.
+    pub async fn cut(
+        &self,
+        oracle: &Oracle<ValidatorKey, deterministic::Context>,
+        keys: &[ValidatorKey],
+        group: &[usize],
+    ) {
+        for (i, j) in across(keys.len(), group) {
+            // A link already removed is not an error here.
+            let _ = oracle.remove_link(keys[i].clone(), keys[j].clone()).await;
+        }
+    }
+
+    /// Restores the links `cut` removed, with this profile's latency.
+    pub async fn heal(
+        &self,
+        oracle: &Oracle<ValidatorKey, deterministic::Context>,
+        keys: &[ValidatorKey],
+        group: &[usize],
+    ) {
+        for (i, j) in across(keys.len(), group) {
+            oracle
+                .add_link(keys[i].clone(), keys[j].clone(), self.link(i, j))
+                .await
+                .expect("link");
+        }
+    }
+}
+
+/// Every ordered pair (i, j) with exactly one of i and j in `group`.
+fn across(n: usize, group: &[usize]) -> Vec<(usize, usize)> {
+    (0..n)
+        .flat_map(|i| (0..n).map(move |j| (i, j)))
+        .filter(|&(i, j)| group.contains(&i) != group.contains(&j))
+        .collect()
 }

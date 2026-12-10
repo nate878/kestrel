@@ -36,6 +36,10 @@ pub enum Message<S: Scheme, D: Digest> {
         span: Span,
         /// The verified certificate.
         certificate: Certificate<S, D>,
+        /// Kestrel Patch 5 (H2): the counted stalled-ask reply this message carries, if the
+        /// resolver sent it as one.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        reply: Option<u64>,
     },
 }
 
@@ -256,6 +260,8 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
                 certificate = %certificate.kind()
             ),
             certificate,
+            #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+            reply: crate::simplex::kestrel_test::outgoing(),
         });
     }
 }
@@ -342,6 +348,7 @@ mod tests {
         Message::Verified {
             span: Span::none(),
             certificate,
+            reply: None,
         }
     }
 

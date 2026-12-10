@@ -15,8 +15,9 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 - the post-quantum vote and certificate scheme, including the weighted verification wallets rely on (Patch 2, V1–V11);
 - local certificate assembly and the stalled-view fetch (Patch 3, L1–L5);
 - stopping on conflicting own votes at replay (Patch 4, R1–R3);
+- the simulation's test-only hooks (Patch 5, H1–H5);
 - how a block travels from proposal to finalization under weights (B1–B4);
-- the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T16);
+- the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T17);
 - requirements carried from the signer spec, and upstream issue drafts.
 
 **Does not cover (owned elsewhere):**
@@ -57,6 +58,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | --- | --- | --- |
 | `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/ingress.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/mod.rs` |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
+| `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/voter/actor.rs`, `simplex/actors/voter/ingress.rs`, `simplex/actors/voter/state.rs`; new `simplex/kestrel_test.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 
@@ -301,6 +303,30 @@ R3. **Scope:** the rounds replay restores. Artifacts at or below the replay floo
 - Evidence (test): `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics`, each pair in both orders; `replay_same_own_vote_twice_ok`; `replay_own_notarize_with_other_certificate_ok`; T13.
 - **Upstream:** issue draft 3 below. Kestrel drops the patch when upstream merges an equivalent check.
 
+### Patch 5: test-only simulation hooks (H)
+
+- **Where:** a new module `simplex/kestrel_test.rs`; calls in Patch 3's resolver (`stalled`, `admit_stalled`, `retire`, `count_recovery`, delivery), in the voter (start, applying a certificate message, certification, journal sync, `enter_view`), and a test-only `reply` field on the voter's certificate message. All compiled only under `cfg(any(test, all(feature = "mocks", debug_assertions)))`.
+- **Why:** the L3 recovery checks need a run with L3 off on the same seed, and must show that a reply counted for a stalled ask caused the voter's exit from its view. T17 must count open stalled asks directly, and T6 must crash at exact points around writes. None of this is visible from outside the engine.
+
+H1. **Test-only, scoped to simulation runs.** The hooks compile only into Commonware's own tests and into debug builds with Commonware's `mocks` feature, which `kestrel-sim` enables as a dev-dependency. Every hook is inert outside `kestrel_test::capture`, which only the simulation's tests call: it records nothing, switches nothing and halts nothing, so the engine behaves exactly as Patches 3 and 4 leave it. Inside a capture every log has a fixed maximum size (65,536 events; 4,096 bookkeeping entries across signers). What does not fit is counted as dropped, and a check fails on any drop. There is no new feature: a new one would be undeclared in Commonware's own workspace, where F2's upstream suite runs. The hooks are never a runtime option. The node has no Commonware dependency yet; once it gains one, M1's CI check (STATUS) enforces that node builds, release and joint debug, enable no Commonware `mocks` and so contain none of these hooks.
+- Evidence (test): the upstream suite (F2) passes with them; `kestrel_test::tests::inert_outside_capture` and `capped`.
+
+H2. **Ordered trace.** Inside a capture, one per-thread log records, in order:
+- each voter's start, before it replays its journal;
+- each stalled-view report the resolver receives, before acting on it;
+- each reply the resolver counts in `kestrel_l3_recovered_total`, with a fresh reply id. The id tags the voter message that carries the reply, which the resolver sends at once, without yielding;
+- each view transition the voter makes (`enter_view`), replay included, with the reply id whose message the voter was applying when it moved. Applying covers a nullification or finalization directly, and a notarization through the certification that follows it.
+- Evidence (test): T3–T6 and T17 read it; `kestrel_open_stalled_asks_follow_verdict_and_retirement` checks the tag.
+
+H3. **L3 off.** In `kestrel_test::capture(false, ..)`, every resolver on the thread ignores its voter's stalled-view reports after logging them, so no stalled-view ask is made. Everything else in Patch 3 is unchanged.
+- Evidence (test): the L3-off runs of T3–T6's recovery checks. They fail (the node leaves its view) with the switch disabled.
+
+H4. **Open stalled asks.** Inside a capture, the resolver counts a stalled-ask subscriber open from the fetch that adds it until Commonware's resolver removes it, mirroring its rules: the delivery that carried it is ruled complete, its verdict is dropped, the key is ignored, or a retirement removes it. The count does not fall when a reply arrives and still awaits the verdict.
+- Evidence (test): `kestrel_open_stalled_asks_follow_verdict_and_retirement`; T17.
+
+H5. **Crash points.** Inside a capture, a test may arm one named point per signer. A signer that reaches its armed point halts there for good, and the test kills it. The voter's points are `journal-sync-before` and `journal-sync-after`, around each vote-journal sync. The simulation's block store adds its own points through the same call (T6).
+- Evidence (test): T6.
+
 ### Block path under weights (B)
 
 B1. **Notarize.** A member votes notarize only after CW's coded checks: the commitment's context matches, and its own assigned shard is valid, after which it relays that shard to all (CW `marshal/coding/marshaled.rs:18-30`). Kestrel keeps this as shipped.
@@ -414,17 +440,19 @@ Unit tests and vectors live in `kestrel-consensus` next to the code. Simulation 
 **Checked in every scenario:** every block any honest node finalizes, at every report, lies on one chain, followed by parent digest from the highest down to genesis or the configured floor (M3; so no two different blocks are finalized at one height); no honest node releases two votes that conflict under D4, judged at every place an own vote leaves the voter (as the voter sends it, right after enqueuing it to its batcher; the batcher's reports; and replay's reports); no honest node stops except where the scenario expects it; every vote and certificate any honest node's engine reports passes V4 and V5 against the epoch's committee; no finalize vote is released before its block is synced (B3).
 
 **L3 recovery checks (T3–T6).** Each of T3–T6 has a deterministic variant, on a fixed seed, in which only L3 can restore the lagging node:
-- the simulated network drops every certificate-channel message to that node, so L2's entry certificates cannot reach it;
-- the node is kept sufficiently behind (L3), so CW drops its peers' live votes.
+- a test filter drops every certificate-channel message to that node, so L2's entry certificates cannot reach it;
+- the node is kept sufficiently behind (L3), so CW drops its peers' live votes. T5's late member starts behind and T6's restarts behind. T3 holds the node in view v: a filter drops every vote to it at v or above until every peer has voted past v + 3. T4's Byzantine member sends it nothing from v on, so it lacks a quorum in v and the views after.
 
-The variant asserts three things:
-1. the node leaves its stalled view and votes again;
-2. the certificate that moved it was delivered for its stalled ask (counter `kestrel_l3_recovered_total{kind}`, set by the patch's resolver handler);
-3. on the same seed with L3 disabled, it never leaves that view. The switch that disables L3 is test-only, `cfg(test)` or a simulation-only feature, and never a runtime option.
+The variant asserts three things, read from Patch 5's trace (H2):
+1. the node leaves its stalled view: the first view it reports stalled at or above v (v where it is held) has a view transition out of it after the report;
+2. a reply counted for its stalled ask caused that transition: the voter was applying the message carrying a reply that Patch 3's resolver counted in `kestrel_l3_recovered_total{kind}` for an ask at that view, earlier in the same incarnation. The kind is the one asserted, and the node's counter for that kind is at least 1. The same certificate arriving after the voter left by another path, or a reply from before a restart, earns no credit;
+3. on the same seed with L3 off (Patch 5, H3), it stalls in the same view, makes no transition out of it within 30 seconds of its first stall, and nothing is counted. The check reads transitions, not later votes.
 
 Recovery is covered both ways:
 - *by finalization*: the others keep finalizing, so peers answer with a finalization at or above v;
-- *by nullification*: the sim application withholds certification above view v until the lagging node has left v. No finalization or certified notarization at or above v then exists, and peers can only answer with v's nullification. The assertion is `kind = nullification`.
+- *by nullification*: every node's sim application refuses certification (answers `false`) from view v on, until the lagging node has left v. No finalization or certified notarization at or above v then exists, and peers can only answer with v's nullification. The assertion is `kind = nullification`.
+
+T5, T6 and T17 have a shorter run in pull-request CI and the spec's full length nightly (`--run-ignored only`).
 
 **Link profile "home":** 7 or 13 validators split across North America and Europe; one-way latency 20–40 ms within a region and 45–60 ms across the Atlantic, jitter (standard deviation) 10 ms, 50 Mbps up and 300 Mbps down per validator. Fault scenarios add to it.
 
@@ -432,10 +460,10 @@ Recovery is covered both ways:
 | --- | --- | --- | --- |
 | T1 Twins | CW's twins campaigns against the Kestrel scheme, n = 4 (f = 1) and n = 7 (f = 2), equal and skewed weights under the cap | No safety violation in any scenario; liveness resumes after the scripted prefix | W3, W5, V5, M3 |
 | T2 Skewed stakes | n = 7 weights [4, 4, 4, 4, 3, 3, 3] and n = 13 weights [13, 13, 13, 10 × 12] (both under the cap: 24 < 25 and 153 < 159); the heaviest f members offline, then the lightest f | Progress in both; finalizations carry signer sets of weight ≥ Q | W3, W5, V5 |
-| T3 One-third cut off | Partition the f heaviest members (just under one-third) for 60 s, reconnect; then partition f + 1 members (over one-third) for 60 s, reconnect | f: progress continues. f + 1: no finalization during the cut, no fork, progress resumes after reconnecting (time reported in T11). L3 recovery check by finalization and by nullification | L3, L4, W2 |
-| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization, and then votes with them so they keep finalizing without the rest; repeated over 100 views | Every honest node leaves every such view and votes again. L3 recovery check by finalization | L1–L4 |
-| T5 Late join | One member starts 5 minutes after the rest | It catches up through L3 and marshal and votes again (time reported in T11). L3 recovery check by finalization | L3, B4 |
-| T6 Kill -9 mid-block | Crash a random member at random points (including during journal and block-store syncs) every 10–60 s for 30 minutes, restarting it from its storage | No safety violation; each restart votes again while the others keep finalizing without it (time reported in T11); every finalized block is held on disk by honest members over W/3; runs that kill a notarized block's honest shard holders before relaying end with that view nullified (B2). L3 recovery check by finalization and by nullification | B2, B3, L3, signer spec J1 |
+| T3 One-third cut off | Partition the f heaviest members (just under one-third) for 60 s, reconnect; then partition f + 1 members (over one-third) for 60 s, reconnect | f: progress continues. f + 1: after an in-flight grace period of 2 s (messages already sent may still land), no node reports a new finalization for the rest of the cut, compared node by node; no fork; progress resumes after reconnecting (time reported in T11). L3 recovery check by finalization and by nullification | L3, L4, W2 |
+| T4 Selective delivery | A Byzantine member sends its notarize for view v only to some honest nodes, so only they assemble the notarization, and then votes with them so they keep finalizing without the rest; repeated over the 100 views after a short warm-up (views 5–104) | In every such view, both intended recipients report its notarization and its finalization (the view was not nullified); the third honest node never notarizes it, leaves it and votes again within 4 views. L3 recovery check by finalization | L1–L4 |
+| T5 Late join | One member starts 5 minutes after the rest (30 s in pull-request CI) | It catches up through L3 and marshal and votes again (time reported in T11). L3 recovery check by finalization. The simulation has no marshal until PR 5c, so B4 waits for it | L3, B4 |
+| T6 Kill -9 mid-block | Every 10–60 s for 30 minutes (3 minutes in pull-request CI, extended until every point is hit), crash a random member at one of Patch 5's crash points (H5), in turn: before a block write starts, after the write before its sync, after the sync before certification is answered, and just before and just after a vote-journal sync. Restart it from its storage after up to 15 s | No safety violation; every crash point is hit; while the victim is down the others finalize past their last finalization before the kill; each restart votes again (time reported in T11); at least one kill lands after a block write started and before its sync; every finalized block is held on disk by honest members over W/3; runs that kill a notarized block's honest shard holders before relaying end with that view nullified (B2, with PR 5c's coded blocks). L3 recovery check by finalization and by nullification | B2, B3, L3, signer spec J1 |
 | T7 Epoch boundary | Three epochs with changed weights and one changed key; prune the old epoch's partitions after the boundary | Votes for epoch e check only against e's committee; the boundary finalization is kept; pruning loses nothing later needed | W6, L5, B4 |
 | T8 Loss and jitter | Home profile with 5% message drop and 100–200 ms jitter on every link | No safety violation; progress continues; report finality | L3, L4 |
 | T9 Flooded leader | Limit one member's links to 5 Mbps and flood its download with junk from a Byzantine member during its views | The chain continues; that leader's views cost at most one timeout each; votes keep flowing (priority) | L3 |
@@ -446,7 +474,7 @@ Recovery is covered both ways:
 | T14 Weighted acceptance | Feed every member certificates of weight Q − 1, wrong bitmap length, extra signatures, and one bad signature | Every one rejected before voting on it | V5, V7 |
 | T15 Model | Quint lemmas and safety runs (M1–M5) | M5's conditions, each night in CI | M1–M5 |
 | T16 Upstream suite | CW's consensus tests on the vendored crate | Pass except the listed broadcast tests | F2 |
-| T17 Long stall without finalization | n = 7 for 30 simulated minutes. After minute 1, a test filter on the vote channel drops every finalize vote, so views advance on certified notarizations and nullifications but nothing finalizes. One member is cut off for 10 s every 30 s, so it stalls in many views; the cut-off view is left by notarization in some cycles and by nullification in others | No safety violation. At every sample, the cut-off member has at most one stalled ask open and a bounded resolver fetch set. It leaves its stalled view after each cut. After the filter lifts, finalization resumes and the open ask retires | L3 |
+| T17 Long stall without finalization | n = 7 for 30 simulated minutes (3 in pull-request CI). After minute 1, a test filter on the vote channel drops every finalize vote, so views advance on certified notarizations and nullifications but nothing finalizes. One member is cut off for 10 s every 30 s, so it stalls in many views; the cut-off view is left by notarization in some cycles and by nullification in others | No safety violation and nothing finalized while the filter holds. At every sample (each second), the cut-off member's resolver holds at most one stalled-ask subscriber open (Patch 5, H4: counted through delivery verdicts and retirement, not the fetch gauges); its stalled views only rise. Every cut makes it report a fresh stall, which it leaves within 20 s of the cut lifting. Over the run, counted replies cause its exits (H2) both by notarization and by nullification. After the filter lifts, finalization resumes and its open stalled asks fall to zero | L3 |
 
 Fuzz targets: `consensus_certificate_decode`, `consensus_vote_decode` (nightly).
 
@@ -567,3 +595,5 @@ Would you accept a change that moves the proof types and their `verify` function
 - 2026-12-10: S1 PR 5a (simulation harness and safety tests): T13 gains the cases exactly at and below the replay floor (Codex, PR #19); V10's evidence names the simulation through CW's batcher and reporter (Codex, PR #17).
 - 2026-12-10: Codex review of S1 PR 5a (`prompts/reviews/s1-pr5a-sim-harness-codex-findings.md`): "Checked in every scenario" names the M3 chain check over every finalization report, the three places own votes are judged, and V4 on reported votes; V10's simulation evidence adds a second valid signature.
 - 2026-12-10: Codex round 2 on S1 PR 5a: own votes are judged at the voter's send, which follows its batcher enqueue with no await between.
+- 2026-12-10: S1 PR 5b: Patch 5 (H1–H3), the test-only L3 hooks: the L3-off switch and the logs that tie each counted reply to the certificate the voter left its view by. The L3 recovery checks state how each of T3–T6 keeps its node behind, that the reply is matched byte for byte, and the L3-off window; certification is refused by answering `false`. T5, T6 and T17 name their pull-request lengths; T5's B4 and T6's B2 wait for PR 5c; T17 samples the resolver's open fetches (at most one).
+- 2026-12-10: Codex review of S1 PR 5b (`prompts/reviews/s1-pr5b-sim-l3-codex-findings.md`) and owner decisions: Patch 5 approved, renamed "test-only simulation hooks" and extended to H1–H5. Its hooks are inert outside `kestrel_test::capture` and its logs capped. H2's ordered trace ties each exit to the reply that caused it, replacing byte matching. H4 counts open stalled asks for T17. H5 adds crash points for T6. The L3-off check reads view transitions from the first stall. T3 states its 2 s grace period and compares nodes one by one; T4 requires the recipients' notarization and finalization over views 5–104; T6 crashes at every point and checks finality while the victim is down; T17 requires a fresh stall every cut.

@@ -3,14 +3,16 @@
 //! store the B3 check reads.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use commonware_consensus::simplex::Engine;
 use commonware_consensus::simplex::config::{self, ForwardPolicy, SkipBudget, SkipPolicy};
 use commonware_consensus::simplex::elector::{self, RoundRobin};
+use commonware_consensus::simplex::kestrel_test;
 use commonware_consensus::simplex::mocks::{application, relay, reporter};
 use commonware_consensus::simplex::types::Finalization;
-use commonware_consensus::types::{Epoch, Round, ViewDelta};
+use commonware_consensus::types::{Epoch, Round, View, ViewDelta};
 use commonware_cryptography::Sha256;
 use commonware_p2p::simulated::Oracle;
 use commonware_p2p::{Receiver, Sender};
@@ -81,6 +83,36 @@ pub struct Spec<'a, L> {
     pub floor: Option<Finalization<Scheme, D>>,
     /// How long storing a block takes before it is written (a slow disk); zero by default.
     pub certify_delay: Duration,
+    /// The view from which the application refuses certification (`Refusal`).
+    pub refuse: Refusal,
+}
+
+/// The view from which every node's application refuses certification, shared by the run's
+/// nodes: the L3 recovery check by nullification (consensus spec "L3 recovery checks"). None by
+/// default.
+#[derive(Clone, Debug)]
+pub struct Refusal(Arc<AtomicU64>);
+
+impl Default for Refusal {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU64::new(u64::MAX)))
+    }
+}
+
+impl Refusal {
+    /// Refuses certification of every view at or above `view`.
+    pub fn from(&self, view: View) {
+        self.0.store(view.get(), Ordering::Relaxed);
+    }
+
+    /// Certifies again.
+    pub fn lift(&self) {
+        self.0.store(u64::MAX, Ordering::Relaxed);
+    }
+
+    fn refuses(&self, view: View) -> bool {
+        view.get() >= self.0.load(Ordering::Relaxed)
+    }
 }
 
 /// A running node. Everything it runs (engine, application, block writes) is a descendant of
@@ -144,6 +176,7 @@ pub fn start<L: elector::Config<Scheme>>(
         ledger,
         floor,
         certify_delay,
+        refuse,
     } = spec;
     let key = validators.keys[index].clone();
     let scheme = validators.scheme(index);
@@ -178,6 +211,7 @@ pub fn start<L: elector::Config<Scheme>>(
                     node,
                     ledger,
                     certify_delay,
+                    refuse,
                 )),
             },
         );
@@ -230,34 +264,58 @@ pub fn start<L: elector::Config<Scheme>>(
 
 /// B3's application side: certification succeeds only after the block is written and synced
 /// to this node's block store, and the ledger learns of it only then. `context` is the node
-/// task's, so a kill aborts a write in progress.
+/// task's, so a kill aborts a write in progress. A view `refuse` covers fails certification.
+///
+/// The ledger marks a block as being certified when certification is asked for, and as being
+/// written only once its write starts. Patch 5's crash
+/// points (H5) halt the write for good, for a kill there: before the write starts
+/// (`block-write-before`), after the write and before its sync (`block-write-after`), and after
+/// the sync, before certification is answered (`block-sync-after`).
 fn store_then_certify(
     context: &deterministic::Context,
     node: usize,
     ledger: Ledger,
     delay: Duration,
+    refuse: Refusal,
 ) -> Box<dyn Fn(Round, D, oneshot::Sender<bool>) + Send> {
     let context = context.child("blocks");
-    Box::new(move |_round, payload, response| {
+    Box::new(move |round, payload, response| {
+        if refuse.refuses(round.view()) {
+            response.send_lossy(false);
+            return;
+        }
         let ledger = ledger.clone();
         ledger.certifying(node, payload);
+        let signer = u32::try_from(node).ok();
         context.child("store").spawn(move |context| async move {
             context.sleep(delay).await;
             let (blob, _) = context
                 .open(&format!("blocks-{node}"), payload.as_ref())
                 .await
                 .expect("open block blob");
+            crash_point(signer, "block-write-before").await;
+            ledger.writing(node, payload);
             blob.write_at(0, payload.as_ref().to_vec(), WriteOptions::default())
                 .await
                 .expect("write block");
+            crash_point(signer, "block-write-after").await;
             blob.sync().await.expect("sync block");
             drop(blob);
             ledger.synced(node, payload);
+            crash_point(signer, "block-sync-after").await;
             response.send_lossy(true);
         });
     })
 }
 
+/// Halts for good if `signer` is armed at `point` (Patch 5, H5).
+async fn crash_point(signer: Option<u32>, point: &'static str) {
+    if kestrel_test::halt(signer, point) {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use commonware_consensus::simplex::elector::{Elector as _, Terms};
     use commonware_utils::ordered::Set;
