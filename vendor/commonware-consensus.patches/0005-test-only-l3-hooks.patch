@@ -1,142 +1,769 @@
-Kestrel Patch 5: test-only L3 hooks for the simulation.
-Spec: docs/spec/consensus.md, "L3 recovery checks" and Patch 5 (H1-H3); T3-T6, T17.
+Kestrel Patch 5: test-only hooks for the simulation.
+Spec: docs/spec/consensus.md, "L3 recovery checks" and Patch 5 (H1-H5); T3-T6, T17.
 
-Adds the module simplex::kestrel_test, compiled only with Commonware's `mocks` feature and debug
-assertions. There, Patch 3's resolver logs every stalled-view report it receives and every
-certificate it counts in kestrel_l3_recovered_total (signer index, stalled view, certificate
-bytes), and ignores stalled-view reports while a test runs inside kestrel_test::with_l3_off, so
-no stalled-view ask is made: L3 is off. The logs and the switch are per thread.
+Adds the module simplex::kestrel_test, compiled only into Commonware's own tests and into debug
+builds with Commonware's `mocks` feature. Every hook is inert outside kestrel_test::capture; inside
+it, all state is per thread and every log has a fixed maximum size (MAX_EVENTS events,
+MAX_ENTRIES bookkeeping entries); what does not fit is counted as dropped.
 
-No new feature: the hooks ride on `mocks`, which only kestrel-sim enables (as a dev-dependency)
-and no node build may carry, and a release build never compiles them. Outside with_l3_off the
-resolver behaves exactly as Patches 3 and 4 leave it.
+- H2, the ordered trace: each voter's start, every stalled-view report the resolver receives,
+  every reply Patch 3 counts in kestrel_l3_recovered_total (with a reply id that tags the voter
+  message carrying it), and every voter view transition, with the reply id whose certificate the
+  voter was applying when it moved (directly, or by certifying the notarization it delivered).
+  The voter's Verified message gains a test-only `reply` field for this.
+- H3, the L3-off switch: with capture(false, ..), the resolver ignores stalled-view reports, so
+  no stalled-view ask is made.
+- H4, open stalled asks: the resolver counts a stalled-ask subscriber open from its fetch until
+  its delivery is ruled complete, dropped or ignored, or a retirement removes it.
+- H5, crash points: a test may arm one named point per signer; the voter halts for good just
+  before or just after a vote-journal sync.
+
+No new feature: the hooks ride on `mocks`, which only kestrel-sim enables (as a dev-dependency).
+Outside capture the code behaves exactly as Patches 3 and 4 leave it.
 
 No upstream test is adapted or excepted.
 
 diff --git a/src/simplex/actors/resolver/actor.rs b/src/simplex/actors/resolver/actor.rs
-index 7376863..6d4838e 100644
+index 7376863..513f3c4 100644
 --- a/src/simplex/actors/resolver/actor.rs
 +++ b/src/simplex/actors/resolver/actor.rs
-@@ -397,6 +397,14 @@ impl<
+@@ -287,12 +287,12 @@ impl<
+                     reason,
+                 } => fetches.push(self.fetch(view, cause, reason)),
+                 Effect::Settled { kind, start, end } => {
+-                    Self::retire(resolver, move |view, ask| {
++                    self.retire(resolver, move |view, ask| {
+                         ask.kind == kind && (start..=end).contains(&view)
+                     });
+                 }
+                 Effect::Finalized(finalized) => {
+-                    Self::retire(resolver, move |view, _| view <= finalized);
++                    self.retire(resolver, move |view, _| view <= finalized);
+                 }
+                 Effect::Raised(floor) => {
+                     // Resolver state does not repair at or below its floor, so a
+@@ -300,7 +300,7 @@ impl<
+                     // background asks retire here, because a proposal may name
+                     // ancestry below the floor and only finalization rules that
+                     // out.
+-                    Self::retire(resolver, move |view, ask| {
++                    self.retire(resolver, move |view, ask| {
+                         ask.until == Until::Floor && view <= floor
+                     });
+                 }
+@@ -323,9 +323,22 @@ impl<
+     /// the floor. A retirement therefore stays true however the resolver orders it
+     /// against fetches, which it reorders under backpressure.
+     fn retire<R: Resolver<Key = U64, Subscriber = Ask>>(
++        &self,
+         resolver: &mut R,
+         retired: impl Fn(View, Ask) -> bool + Send + 'static,
+     ) {
++        // Kestrel Patch 5 (H4): a retired stalled-ask subscriber is no longer open.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        let retired = {
++            let me = crate::simplex::kestrel_test::signer(self.scheme.me());
++            move |view: View, ask: Ask| {
++                let gone = retired(view, ask);
++                if gone && ask.until == Until::Stalled {
++                    crate::simplex::kestrel_test::closed(me, view.get());
++                }
++                gone
++            }
++        };
+         let _ = resolver.retain(move |key, ask| !retired(View::new(u64::from(key)), *ask));
+     }
+ 
+@@ -397,6 +410,14 @@ impl<
      /// last one is a repeat. A repeat still admits a replacement fetch that a
      /// pending retirement held back.
      fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
-+        // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
-+        #[cfg(all(feature = "mocks", debug_assertions))]
-+        if crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
-+            signer: self.scheme.me().map(|m| m.index().get()),
-+            view: view.get(),
-+        }) {
++        // Kestrel Patch 5 (H2, H3): the simulation's trace and its L3-off switch.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        if crate::simplex::kestrel_test::stalled(
++            crate::simplex::kestrel_test::signer(self.scheme.me()),
++            view.get(),
++        ) {
 +            return;
 +        }
          if self.stalled.is_none_or(|last| view > last) {
              self.stalled = Some(view);
              self.stalled_recovered = false;
-@@ -487,6 +495,13 @@ impl<
-     /// Counts a certificate delivered for the open stalled ask, once per ask.
-     fn count_recovery(&mut self, certificate: &Certificate<S, D>) {
-         self.stalled_recovered = true;
-+        // Kestrel Patch 5: the simulation's log of what this counts.
-+        #[cfg(all(feature = "mocks", debug_assertions))]
-+        crate::simplex::kestrel_test::record_recovery(crate::simplex::kestrel_test::Recovery {
-+            signer: self.scheme.me().map(|m| m.index().get()),
-+            stalled: self.stalled.map_or(0, |view| view.get()),
-+            certificate: commonware_codec::Encode::encode(certificate).to_vec(),
-+        });
-         let kind = match certificate {
-             Certificate::Notarization(_) => "notarization",
+@@ -418,7 +439,7 @@ impl<
+     fn retire_stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R) {
+         let (retired, retiring) = oneshot::channel::<()>();
+         let bound = self.stalled_bound.clone();
+-        Self::retire(resolver, move |key, ask| {
++        self.retire(resolver, move |key, ask| {
+             let _retired = &retired;
+             ask.until == Until::Stalled && key.get() < bound.load(Ordering::Relaxed)
+         });
+@@ -455,11 +476,19 @@ impl<
+             reason = "stalled",
+             kind = ask.kind.as_str()
+         );
+-        let _ = resolver.fetch(Fetch {
++        let _feedback = resolver.fetch(Fetch {
+             key: U64::from(view),
+             subscriber: ask,
+             span,
+         });
++        // Kestrel Patch 5 (H4): the stalled-ask subscriber is open.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        if _feedback.accepted() {
++            crate::simplex::kestrel_test::opened(
++                crate::simplex::kestrel_test::signer(self.scheme.me()),
++                view.get(),
++            );
++        }
+     }
+ 
+     /// Completes once the pending stalled-ask retirement has been applied or
+@@ -492,6 +521,14 @@ impl<
              Certificate::Nullification(_) => "nullification",
+             Certificate::Finalization(_) => "finalization",
+         };
++        // Kestrel Patch 5 (H2): the trace of what this counts; the reply id tags the
++        // voter message sent next.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        crate::simplex::kestrel_test::counted(
++            crate::simplex::kestrel_test::signer(self.scheme.me()),
++            self.stalled.map_or(0, |view| view.get()),
++            kind,
++        );
+         self.l3_recovered.get_or_create(&Recovered { kind }).inc();
+     }
+ 
+@@ -567,6 +604,12 @@ impl<
+                 // certificate kind that can share this view is settled.
+                 if self.state.key_settled(view) {
+                     response.send_lossy(Outcome::Ignored);
++                    // Kestrel Patch 5 (H4): ignoring retires every subscriber of the key.
++                    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                    crate::simplex::kestrel_test::closed(
++                        crate::simplex::kestrel_test::signer(self.scheme.me()),
++                        view.get(),
++                    );
+                     return;
+                 }
+ 
+@@ -604,8 +647,19 @@ impl<
+ 
+                 // Dropping the verdict retires this settled snapshot without scoring
+                 // the peer or removing subscribers that joined after this delivery.
++                // Kestrel Patch 5 (H4): a delivered stalled-ask subscriber is gone once the
++                // verdict is dropped or complete, not when the response arrived.
++                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                let delivered_stalled = asks.iter().any(|ask| ask.until == Until::Stalled);
+                 if settled_before == asks.len().get() {
+                     drop(response);
++                    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                    if delivered_stalled {
++                        crate::simplex::kestrel_test::closed(
++                            crate::simplex::kestrel_test::signer(self.scheme.me()),
++                            view.get(),
++                        );
++                    }
+                 } else {
+                     let settled_after = asks
+                         .iter()
+@@ -618,6 +672,13 @@ impl<
+                     } else {
+                         Outcome::Unresolved
+                     };
++                    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                    if delivered_stalled && outcome == Outcome::Resolved(Resolution::Complete) {
++                        crate::simplex::kestrel_test::closed(
++                            crate::simplex::kestrel_test::signer(self.scheme.me()),
++                            view.get(),
++                        );
++                    }
+                     response.send_lossy(outcome);
+                 }
+ 
+@@ -3270,6 +3331,74 @@ mod tests {
+         });
+     }
+ 
++    /// Kestrel Patch 5 (H4): a stalled-ask subscriber is open from its fetch until its
++    /// delivery is ruled complete or a retirement removes it, including while a reply has
++    /// been handed over and awaits the verdict (when Commonware's `fetch_active` gauge has
++    /// already dropped it). The counted reply reaches the voter tagged with its reply id.
++    #[test]
++    fn kestrel_open_stalled_asks_follow_verdict_and_retirement() {
++        use crate::simplex::kestrel_test::{self, Event};
++        kestrel_test::capture(true, || {
++            deterministic::Runner::default().start(|mut context| async move {
++                let Fixture {
++                    schemes, verifier, ..
++                } = ed25519::fixture(&mut context, NAMESPACE, 4);
++                let (voter_tx, mut voter_rx) = mailbox::new(context.child("voter"), NZUsize!(8));
++                let mut voter = voter::Mailbox::new(voter_tx);
++                let mut actor =
++                    build_actor(context.child("actor"), schemes[0].clone(), TERM_LENGTH);
++                let mut resolver = RecordingResolver::default();
++
++                actor.stalled(&mut resolver, View::new(7));
++                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
++
++                // The engine hands the reply over; the verdict is still to come.
++                let nullification = build_nullification(&schemes, &verifier, EPOCH, View::new(7));
++                let (response, receiver) = oneshot::channel();
++                let message = HandlerMessage::Deliver {
++                    span: tracing::Span::none(),
++                    view: View::new(7),
++                    data: Certificate::<TestScheme, Sha256Digest>::Nullification(nullification)
++                        .encode(),
++                    asks: non_empty_vec![Ask::stalled()],
++                    response,
++                };
++                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
++
++                // A complete verdict closes it.
++                actor.handle_resolver(message, &mut voter, &mut resolver);
++                assert_eq!(
++                    receiver.await.unwrap(),
++                    Outcome::Resolved(Resolution::Complete)
++                );
++                assert_eq!(kestrel_test::open_stalled_asks(0), 0);
++                let events = kestrel_test::take_trace().events;
++                let reply = events.iter().find_map(|event| match event {
++                    Event::Counted {
++                        signer: 0,
++                        reply,
++                        stalled: 7,
++                        kind: "nullification",
++                    } => Some(*reply),
++                    _ => None,
++                });
++                assert!(reply.is_some(), "{events:?}");
++                assert!(matches!(
++                    voter_rx.recv().await.unwrap(),
++                    voter::Message::Verified { reply: tagged, .. } if tagged == reply
++                ));
++
++                // A higher stall retires the open ask before its replacement opens (7's
++                // nullification covers its term, 6 ..= 10).
++                actor.stalled(&mut resolver, View::new(12));
++                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
++                actor.stalled(&mut resolver, View::new(14));
++                assert_eq!(resolver.stalled(), vec![14]);
++                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
++            });
++        });
++    }
++
+     /// Delivers `certificate` for `asks` at `view`, as the resolver engine does.
+     fn deliver_for(
+         actor: &mut TestActor,
+diff --git a/src/simplex/actors/voter/actor.rs b/src/simplex/actors/voter/actor.rs
+index b36cfa6..bbb2dc5 100644
+--- a/src/simplex/actors/voter/actor.rs
++++ b/src/simplex/actors/voter/actor.rs
+@@ -354,11 +354,20 @@ impl<
+             epoch = self.state.epoch().traced(),
+             view = view.traced()
+         );
++        // Kestrel Patch 5 (H5): crash points around the journal sync.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        if crate::simplex::kestrel_test::halt(self.state.kestrel_signer(), "journal-sync-before") {
++            std::future::pending::<()>().await;
++        }
+         rebind(&mut self.journal, |journal| {
+             journal.sync(view.get()).instrument(span)
+         })
+         .await
+         .expect("unable to sync journal");
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        if crate::simplex::kestrel_test::halt(self.state.kestrel_signer(), "journal-sync-after") {
++            std::future::pending::<()>().await;
++        }
+         self.dirty_section = None;
+         self
+     }
+@@ -876,6 +885,14 @@ impl<
+         if !certified {
+             warn!(?round, "proposal failed certification");
+         }
++        // Kestrel Patch 5 (H2): certifying a notarization a counted reply delivered is
++        // caused by that reply.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        let _cause = {
++            let me = self.state.kestrel_signer();
++            let reply = crate::simplex::kestrel_test::certifying(me, round.view().get());
++            crate::simplex::kestrel_test::Cause::new(me, reply)
++        };
+         let notarization;
+         (self, notarization) = self.handle_certification(round.view(), certified).await;
+         let Some(notarization) = notarization else {
+@@ -905,7 +922,19 @@ impl<
+                 }
+                 (self, Some(view))
+             }
+-            Message::Verified { certificate, .. } => {
++            Message::Verified {
++                certificate,
++                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                reply,
++                ..
++            } => {
++                // Kestrel Patch 5 (H2): a view transition while applying a counted reply is
++                // caused by it.
++                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                let me = self.state.kestrel_signer();
++                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                let _cause = crate::simplex::kestrel_test::Cause::new(me, reply);
++
+                 // Certificates can come from future views (they advance our view)
+                 let view = certificate.view();
+                 if !self.state.admits_certificate(view) {
+@@ -922,6 +951,10 @@ impl<
+                     Certificate::Notarization(notarization) => {
+                         trace!(%view, "received notarization");
+                         (self, added) = self.handle_notarization(notarization).await;
++                        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++                        if added {
++                            crate::simplex::kestrel_test::notarized(me, view.get(), reply);
++                        }
+                     }
+                     Certificate::Nullification(nullification) => {
+                         trace!(%view, "received nullification");
+@@ -1066,6 +1099,10 @@ impl<
+         let mut vote_sender = WrappedSender::new(vote_sender);
+         let mut certificate_sender = WrappedSender::new(certificate_sender);
+ 
++        // Kestrel Patch 5 (H2): a new incarnation of this signer starts here.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        crate::simplex::kestrel_test::started(self.state.kestrel_signer());
++
+         // Open the journal. Replayed artifacts become in-memory state, so journal pages don't
+         // need to stay in the OS page cache.
+         let mut replay = Journal::<_, Artifact<S, D>>::init(
+diff --git a/src/simplex/actors/voter/ingress.rs b/src/simplex/actors/voter/ingress.rs
+index d941bf1..c6ec235 100644
+--- a/src/simplex/actors/voter/ingress.rs
++++ b/src/simplex/actors/voter/ingress.rs
+@@ -36,6 +36,10 @@ pub enum Message<S: Scheme, D: Digest> {
+         span: Span,
+         /// The verified certificate.
+         certificate: Certificate<S, D>,
++        /// Kestrel Patch 5 (H2): the counted stalled-ask reply this message carries, if the
++        /// resolver sent it as one.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        reply: Option<u64>,
+     },
+ }
+ 
+@@ -256,6 +260,8 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
+                 certificate = %certificate.kind()
+             ),
+             certificate,
++            #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++            reply: crate::simplex::kestrel_test::outgoing(),
+         });
+     }
+ }
+@@ -342,6 +348,7 @@ mod tests {
+         Message::Verified {
+             span: Span::none(),
+             certificate,
++            reply: None,
+         }
+     }
+ 
+diff --git a/src/simplex/actors/voter/state.rs b/src/simplex/actors/voter/state.rs
+index 3d4dca2..54cc6ae 100644
+--- a/src/simplex/actors/voter/state.rs
++++ b/src/simplex/actors/voter/state.rs
+@@ -370,6 +370,12 @@ impl<E: Clock + CryptoRng + Metrics, S: Scheme<D>, L: Elector<S>, D: Digest> Sta
+         self.lookahead.admits_outbound(self.view, view)
+     }
+ 
++    /// Kestrel Patch 5: the local signer's index, if it signs.
++    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++    pub(crate) fn kestrel_signer(&self) -> Option<u32> {
++        crate::simplex::kestrel_test::signer(self.scheme.me())
++    }
++
+     /// Returns true when the local signer is the participant with index `idx`.
+     pub fn is_me(&self, idx: Participant) -> bool {
+         self.scheme.me().is_some_and(|m| m.signer() == Some(idx))
+@@ -380,6 +386,9 @@ impl<E: Clock + CryptoRng + Metrics, S: Scheme<D>, L: Elector<S>, D: Digest> Sta
+         if view <= self.view {
+             return false;
+         }
++        // Kestrel Patch 5 (H2): every view transition, replay included.
++        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
++        crate::simplex::kestrel_test::moved(self.kestrel_signer(), self.view.get(), view.get());
+ 
+         let now = self.context.current();
+         let leader_deadline = now + self.leader_timeout;
 diff --git a/src/simplex/kestrel_test.rs b/src/simplex/kestrel_test.rs
 new file mode 100644
-index 0000000..ca59a0e
+index 0000000..8f9e93e
 --- /dev/null
 +++ b/src/simplex/kestrel_test.rs
-@@ -0,0 +1,76 @@
-+//! Kestrel Patch 5: test-only hooks for L3 (consensus spec "L3 recovery checks"): a switch
-+//! that turns L3 off, a log of the views each voter reported stalled, and a log of the
-+//! certificates Patch 3 counts as delivered for a stalled ask. They exist only in debug builds
-+//! with Commonware's `mocks` feature, which Kestrel's simulation enables as a dev-dependency
-+//! and no node build may carry; a release build never has them.
+@@ -0,0 +1,351 @@
++//! Kestrel Patch 5: test-only hooks for the simulation (consensus spec H1–H5): a switch that
++//! turns L3 off, an ordered trace of what L3 did and of every view transition a voter made
++//! (with the stalled-ask reply that caused it, if one did), a count of each resolver's open
++//! stalled-ask subscribers, and crash points. They are compiled only into Commonware's own
++//! tests and into debug builds with Commonware's `mocks` feature, which Kestrel's simulation
++//! enables as a dev-dependency.
 +//!
-+//! All three are per thread: the deterministic runtime runs every task of a run on the thread
-+//! that starts it, so tests in parallel threads do not see each other's. The logs grow until a
-+//! test takes them.
++//! Every hook is inert outside [capture]: it records nothing, switches nothing and halts
++//! nothing. Inside it, every log has a fixed maximum size ([MAX_EVENTS], [MAX_ENTRIES]); what
++//! does not fit is counted in [Trace::dropped] instead of stored.
++//!
++//! All state is per thread: the deterministic runtime runs every task of a run on the thread
++//! that starts it, so tests in parallel threads do not see each other's.
 +
-+use std::cell::{Cell, RefCell};
++use commonware_cryptography::certificate::Membership;
++use std::{
++    cell::RefCell,
++    collections::{BTreeMap, BTreeSet},
++};
 +
-+/// A certificate Patch 3's resolver counted (`kestrel_l3_recovered_total`) as the first
-+/// delivered for an open stalled ask.
++/// The most events a capture keeps.
++pub const MAX_EVENTS: usize = 65_536;
++
++/// The most entries a capture keeps in its bookkeeping (reply causes, notarizations awaiting
++/// certification, open stalled asks), across all signers.
++pub const MAX_ENTRIES: usize = 4_096;
++
++/// One step, in the order the run made it.
 +#[derive(Clone, Debug, PartialEq, Eq)]
-+pub struct Recovery {
-+    /// The signer index of the node whose resolver counted it.
-+    pub signer: Option<u32>,
-+    /// The stalled view the ask was for.
-+    pub stalled: u64,
-+    /// The certificate, encoded.
-+    pub certificate: Vec<u8>,
++pub enum Event {
++    /// A voter started: a new incarnation of the signer. Logged before it replays its journal.
++    Started { signer: u32 },
++    /// A voter reported `view` stalled to its resolver (Patch 3's `Stalled` message), whether
++    /// or not L3 then acted on it.
++    Stalled { signer: u32, view: u64 },
++    /// The resolver counted a certificate as the first delivered for its open stalled ask at
++    /// `stalled` (`kestrel_l3_recovered_total{kind}`), and handed it to the voter as `reply`.
++    Counted {
++        signer: u32,
++        reply: u64,
++        stalled: u64,
++        kind: &'static str,
++    },
++    /// The voter entered view `to` from view `from`. `reply` is the counted reply whose
++    /// certificate it was applying when it did: directly (a nullification or finalization), or
++    /// through certifying the notarization that reply delivered. None for any other cause,
++    /// journal replay included.
++    Moved {
++        signer: u32,
++        from: u64,
++        to: u64,
++        reply: Option<u64>,
++    },
 +}
 +
-+/// A view a voter reported stalled to its resolver (Patch 3's `Stalled` message), whether or
-+/// not L3 then acted on it.
-+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-+pub struct Stall {
-+    /// The signer index of the node whose voter reported it.
-+    pub signer: Option<u32>,
-+    /// The stalled view.
-+    pub view: u64,
++/// What a capture recorded since it started or was last taken.
++#[derive(Debug, Default)]
++pub struct Trace {
++    pub events: Vec<Event>,
++    /// Events and entries that did not fit. A check must treat a nonzero count as a failure.
++    pub dropped: u64,
++}
++
++#[derive(Default)]
++struct Hooks {
++    capturing: bool,
++    l3_off: bool,
++    trace: Trace,
++    next_reply: u64,
++    /// The reply id most recently counted, until the resolver hands it to its voter.
++    outgoing: Option<u64>,
++    /// Per signer, the reply its voter is applying now.
++    causes: BTreeMap<u32, u64>,
++    /// Per signer and view, the reply that delivered a notarization still being certified.
++    notarized: BTreeMap<(u32, u64), u64>,
++    /// Per signer, the views of its resolver's open stalled-ask subscribers.
++    open: BTreeMap<u32, BTreeSet<u64>>,
++    /// Per signer, the armed crash point.
++    armed: BTreeMap<u32, &'static str>,
++    /// The crash point a signer halted at, until taken.
++    halted: Option<(u32, &'static str)>,
++}
++
++impl Hooks {
++    fn entries(&self) -> usize {
++        self.causes.len()
++            + self.notarized.len()
++            + self.open.values().map(BTreeSet::len).sum::<usize>()
++    }
++
++    fn log(&mut self, event: Event) {
++        if self.trace.events.len() < MAX_EVENTS {
++            self.trace.events.push(event);
++        } else {
++            self.trace.dropped += 1;
++        }
++    }
++
++    /// Whether one more bookkeeping entry fits; counts it as dropped if not.
++    fn room(&mut self) -> bool {
++        let room = self.entries() < MAX_ENTRIES;
++        if !room {
++            self.trace.dropped += 1;
++        }
++        room
++    }
 +}
 +
 +thread_local! {
-+    static L3_OFF: Cell<bool> = const { Cell::new(false) };
-+    static STALLS: RefCell<Vec<Stall>> = const { RefCell::new(Vec::new()) };
-+    static RECOVERIES: RefCell<Vec<Recovery>> = const { RefCell::new(Vec::new()) };
++    static HOOKS: RefCell<Hooks> = RefCell::new(Hooks::default());
 +}
 +
-+/// Runs `f` with L3 off for every engine on this thread: each resolver ignores its voter's
-+/// stalled-view reports, so no stalled-view ask is made. L3 is on again when `f` returns or
-+/// unwinds.
-+pub fn with_l3_off<R>(f: impl FnOnce() -> R) -> R {
-+    struct Restore;
-+    impl Drop for Restore {
++/// Runs `f` with every hook capturing, and with L3 on or off: off, each resolver ignores its
++/// voter's stalled-view reports, so no stalled-view ask is made. Starts from empty logs; the
++/// hooks are inert again, and their logs empty, when `f` returns or unwinds.
++pub fn capture<R>(l3: bool, f: impl FnOnce() -> R) -> R {
++    struct Reset;
++    impl Drop for Reset {
 +        fn drop(&mut self) {
-+            L3_OFF.with(|off| off.set(false));
++            HOOKS.with(|hooks| *hooks.borrow_mut() = Hooks::default());
 +        }
 +    }
-+    L3_OFF.with(|off| off.set(true));
-+    let _restore = Restore;
++    HOOKS.with(|hooks| {
++        *hooks.borrow_mut() = Hooks {
++            capturing: true,
++            l3_off: !l3,
++            ..Hooks::default()
++        }
++    });
++    let _reset = Reset;
 +    f()
++}
++
++/// Runs `f` on the hooks while a capture is on.
++fn with<R>(f: impl FnOnce(&mut Hooks) -> R) -> Option<R> {
++    HOOKS.with(|hooks| {
++        let mut hooks = hooks.borrow_mut();
++        hooks.capturing.then(|| f(&mut hooks))
++    })
++}
++
++/// The signer index of a membership, if it signs.
++pub(crate) fn signer(me: Option<Membership>) -> Option<u32> {
++    me.and_then(|m| m.signer()).map(|p| p.get())
++}
++
++/// Every event recorded since the capture started or this was last called.
++pub fn take_trace() -> Trace {
++    with(|hooks| std::mem::take(&mut hooks.trace)).unwrap_or_default()
++}
++
++/// The number of stalled-ask subscribers `signer`'s resolver holds open now: opened when the
++/// resolver fetches the stalled view, closed when its delivery is ruled complete or dropped,
++/// or when a retirement removes it (as Commonware's resolver removes subscribers).
++pub fn open_stalled_asks(signer: u32) -> usize {
++    with(|hooks| hooks.open.get(&signer).map_or(0, BTreeSet::len)).unwrap_or(0)
++}
++
++/// Arms a crash point: the next time `signer` reaches `point`, it halts there for good, and
++/// [take_halted] reports it, so a test can kill it exactly there.
++pub fn arm(signer: u32, point: &'static str) {
++    with(|hooks| hooks.armed.insert(signer, point));
++}
++
++/// The signer and crash point that halted since the last call, if any.
++pub fn take_halted() -> Option<(u32, &'static str)> {
++    with(|hooks| hooks.halted.take()).flatten()
++}
++
++/// Whether `signer` must halt at `point`: true once per arming. The caller then never
++/// proceeds past the point.
++pub fn halt(signer: Option<u32>, point: &'static str) -> bool {
++    let Some(signer) = signer else {
++        return false;
++    };
++    with(|hooks| {
++        if hooks.armed.get(&signer) != Some(&point) {
++            return false;
++        }
++        hooks.armed.remove(&signer);
++        hooks.halted = Some((signer, point));
++        true
++    })
++    .unwrap_or(false)
++}
++
++/// A voter started (before replay): logs it and forgets the previous incarnation's state.
++pub(crate) fn started(signer: Option<u32>) {
++    let Some(signer) = signer else { return };
++    with(|hooks| {
++        hooks.causes.remove(&signer);
++        hooks.notarized.retain(|(s, _), _| *s != signer);
++        hooks.open.remove(&signer);
++        hooks.log(Event::Started { signer });
++    });
 +}
 +
 +/// Logs a stalled-view report as the resolver receives it, and says whether L3 is off, in
 +/// which case the resolver ignores the report.
-+pub(crate) fn stalled(stall: Stall) -> bool {
-+    STALLS.with(|log| log.borrow_mut().push(stall));
-+    L3_OFF.with(Cell::get)
++pub(crate) fn stalled(signer: Option<u32>, view: u64) -> bool {
++    let Some(signer) = signer else { return false };
++    with(|hooks| {
++        hooks.log(Event::Stalled { signer, view });
++        hooks.l3_off
++    })
++    .unwrap_or(false)
 +}
 +
-+/// Every stalled-view report on this thread since the last call, in order.
-+pub fn take_stalls() -> Vec<Stall> {
-+    STALLS.with(|log| std::mem::take(&mut *log.borrow_mut()))
++/// Logs a certificate counted for a stalled ask, and tags the voter message the resolver
++/// sends next (it does so at once, without yielding) with the new reply id.
++pub(crate) fn counted(signer: Option<u32>, stalled: u64, kind: &'static str) {
++    let Some(signer) = signer else { return };
++    with(|hooks| {
++        let reply = hooks.next_reply;
++        hooks.next_reply += 1;
++        hooks.outgoing = Some(reply);
++        hooks.log(Event::Counted {
++            signer,
++            reply,
++            stalled,
++            kind,
++        });
++    });
 +}
 +
-+/// Records a certificate counted for a stalled ask (Patch 3's `count_recovery`).
-+pub(crate) fn record_recovery(recovery: Recovery) {
-+    RECOVERIES.with(|log| log.borrow_mut().push(recovery));
++/// The reply id to tag a certificate message to the voter with, if the resolver just counted
++/// it.
++pub(crate) fn outgoing() -> Option<u64> {
++    with(|hooks| hooks.outgoing.take()).flatten()
 +}
 +
-+/// Every certificate counted for a stalled ask on this thread since the last call, in order.
-+pub fn take_recoveries() -> Vec<Recovery> {
-+    RECOVERIES.with(|log| std::mem::take(&mut *log.borrow_mut()))
++/// Marks `signer`'s voter as applying `reply` until the guard drops.
++pub(crate) struct Cause(Option<u32>);
++
++impl Cause {
++    pub(crate) fn new(signer: Option<u32>, reply: Option<u64>) -> Self {
++        let (Some(signer), Some(reply)) = (signer, reply) else {
++            return Self(None);
++        };
++        let set = with(|hooks| {
++            let room = hooks.room();
++            if room {
++                hooks.causes.insert(signer, reply);
++            }
++            room
++        })
++        .unwrap_or(false);
++        Self(set.then_some(signer))
++    }
++}
++
++impl Drop for Cause {
++    fn drop(&mut self) {
++        if let Some(signer) = self.0 {
++            with(|hooks| hooks.causes.remove(&signer));
++        }
++    }
++}
++
++/// `signer`'s voter added a notarization of `view` that `reply` delivered: certifying it
++/// later is caused by that reply.
++pub(crate) fn notarized(signer: Option<u32>, view: u64, reply: Option<u64>) {
++    let (Some(signer), Some(reply)) = (signer, reply) else {
++        return;
++    };
++    with(|hooks| {
++        if hooks.room() {
++            hooks.notarized.insert((signer, view), reply);
++        }
++    });
++}
++
++/// The reply that delivered the notarization of `view` `signer`'s voter is now certifying,
++/// if one did.
++pub(crate) fn certifying(signer: Option<u32>, view: u64) -> Option<u64> {
++    let signer = signer?;
++    with(|hooks| {
++        hooks
++            .notarized
++            .retain(|(s, v), _| *s != signer || *v >= view);
++        hooks.notarized.remove(&(signer, view))
++    })
++    .flatten()
++}
++
++/// Logs a view transition of `signer`'s voter, with the reply it is applying, if any.
++pub(crate) fn moved(signer: Option<u32>, from: u64, to: u64) {
++    let Some(signer) = signer else { return };
++    with(|hooks| {
++        let reply = hooks.causes.get(&signer).copied();
++        hooks.log(Event::Moved {
++            signer,
++            from,
++            to,
++            reply,
++        });
++    });
++}
++
++/// `signer`'s resolver opened a stalled-ask subscriber for `view`.
++pub(crate) fn opened(signer: Option<u32>, view: u64) {
++    let Some(signer) = signer else { return };
++    with(|hooks| {
++        if hooks.room() {
++            hooks.open.entry(signer).or_default().insert(view);
++        }
++    });
++}
++
++/// `signer`'s resolver's stalled-ask subscriber for `view` is gone.
++pub(crate) fn closed(signer: Option<u32>, view: u64) {
++    let Some(signer) = signer else { return };
++    with(|hooks| {
++        if let Some(open) = hooks.open.get_mut(&signer) {
++            open.remove(&view);
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn inert_outside_capture() {
++        assert!(!stalled(Some(1), 5));
++        counted(Some(1), 5, "finalization");
++        opened(Some(1), 5);
++        arm(1, "p");
++        assert!(!halt(Some(1), "p"));
++        assert!(take_trace().events.is_empty());
++        assert_eq!(open_stalled_asks(1), 0);
++    }
++
++    #[test]
++    fn capped() {
++        capture(true, || {
++            for view in 0..(MAX_EVENTS as u64 + 10) {
++                stalled(Some(1), view);
++            }
++            for view in 0..(MAX_ENTRIES as u64 + 10) {
++                opened(Some(2), view);
++            }
++            let trace = take_trace();
++            assert_eq!(trace.events.len(), MAX_EVENTS);
++            assert_eq!(trace.dropped, 20);
++            assert_eq!(open_stalled_asks(2), MAX_ENTRIES);
++        });
++        assert!(take_trace().events.is_empty());
++    }
 +}
 diff --git a/src/simplex/mod.rs b/src/simplex/mod.rs
-index cd40629..5657542 100644
+index cd40629..d635111 100644
 --- a/src/simplex/mod.rs
 +++ b/src/simplex/mod.rs
 @@ -916,6 +916,9 @@ cfg_if::cfg_if! {
  #[cfg(any(test, feature = "mocks"))]
  pub mod mocks;
  
-+#[cfg(all(feature = "mocks", debug_assertions))]
++#[cfg(any(test, all(feature = "mocks", debug_assertions)))]
 +pub mod kestrel_test;
 +
  /// Convenience alias for [`N3f1::quorum`].

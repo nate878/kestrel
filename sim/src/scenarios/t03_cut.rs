@@ -1,6 +1,8 @@
 //! T3 (L3, L4, W2): one-third cut off. The f heaviest members are partitioned for 60 s and
-//! reconnected: the rest keep finalizing. Then f + 1 members are partitioned for 60 s: nothing
-//! finalizes during the cut, and progress resumes after reconnecting.
+//! reconnected: the rest keep finalizing. Then f + 1 members are partitioned for 60 s: after an
+//! in-flight grace period of `GRACE` (votes and certificates already sent may still land), no
+//! node reports a new finalization for the rest of the cut, and progress resumes after
+//! reconnecting.
 //!
 //! L3 recovery checks: one member is cut off from view `HOLD` on (every vote to it at that
 //! view or above is dropped, and every certificate-channel message to it), so it stalls in
@@ -10,6 +12,7 @@
 
 use std::time::Duration;
 
+use commonware_consensus::simplex::types::Certificate;
 use commonware_consensus::types::{View, ViewDelta};
 use commonware_runtime::{Clock as _, Runner as _};
 
@@ -22,6 +25,10 @@ use crate::network::Home;
 const N7: [u64; 7] = [4, 4, 4, 4, 3, 3, 3];
 
 const CUT: Duration = Duration::from_secs(60);
+
+/// How long votes and certificates already in flight when a cut starts may still land: past
+/// the slowest link's delay plus a vote retry.
+const GRACE: Duration = Duration::from_secs(2);
 
 #[test]
 fn t3_cut_f_then_f_plus_one() {
@@ -50,22 +57,29 @@ fn t3_cut_f_then_f_plus_one() {
         // The cut members are sufficiently behind; only L3 brings them back.
         sim.finalized(&all, during.next()).await;
 
-        // f + 1 cut off: nothing finalizes once in-flight votes have landed.
+        // f + 1 cut off: after the grace period, no node reports a new finalization.
         let cut = &order[..=f];
         sim.profile.cut(&sim.oracle, &keys, cut).await;
-        sim.context.sleep(Duration::from_secs(2)).await;
+        sim.context.sleep(GRACE).await;
+        let reports: Vec<usize> = all.iter().map(|&i| finalizations(&sim, i)).collect();
         let frozen = highest_finalized(&sim, &all);
-        sim.context.sleep(CUT - Duration::from_secs(2)).await;
-        assert_eq!(
-            highest_finalized(&sim, &all),
-            frozen,
-            "f + 1 cut: finalized"
-        );
+        sim.context.sleep(CUT - GRACE).await;
+        let after: Vec<usize> = all.iter().map(|&i| finalizations(&sim, i)).collect();
+        assert_eq!(after, reports, "f + 1 cut: finalization reports per node");
         sim.profile.heal(&sim.oracle, &keys, cut).await;
         sim.finalized(&all, frozen.saturating_add(ViewDelta::new(5)))
             .await;
         sim.check(&[]);
     });
+}
+
+/// How many finalizations member `i` has reported.
+fn finalizations(sim: &Sim, i: usize) -> usize {
+    sim.ledger
+        .certificates_of(i)
+        .iter()
+        .filter(|(c, _)| matches!(c, Certificate::Finalization(_)))
+        .count()
 }
 
 /// The highest view any of `members` has finalized.
@@ -86,12 +100,13 @@ fn held(seed: u64, l3: bool, kind: Kind) -> Lagging {
     l3::with_l3(l3, || {
         runner(seed, Duration::from_secs(300)).start(|context| async move {
             let mut sim = Sim::new(context, Validators::equal(7), Home::healthy(seed)).await;
+            let mut log = l3::Log::default();
             l3::hold(&sim, LAG, HOLD, kind);
             sim.start_all().await;
             l3::release_behind(&sim, LAG, HOLD).await;
-            l3::settle(&sim, LAG, HOLD).await;
+            l3::settle(&sim, &mut log, LAG, HOLD).await;
             sim.check(&[]);
-            l3::lagging(&sim, LAG, HOLD)
+            l3::lagging(&sim, &mut log, LAG, HOLD)
         })
     })
 }

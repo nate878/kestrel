@@ -9,6 +9,7 @@ use std::time::Duration;
 use commonware_consensus::simplex::Engine;
 use commonware_consensus::simplex::config::{self, ForwardPolicy, SkipBudget, SkipPolicy};
 use commonware_consensus::simplex::elector::{self, RoundRobin};
+use commonware_consensus::simplex::kestrel_test;
 use commonware_consensus::simplex::mocks::{application, relay, reporter};
 use commonware_consensus::simplex::types::Finalization;
 use commonware_consensus::types::{Epoch, Round, View, ViewDelta};
@@ -264,6 +265,12 @@ pub fn start<L: elector::Config<Scheme>>(
 /// B3's application side: certification succeeds only after the block is written and synced
 /// to this node's block store, and the ledger learns of it only then. `context` is the node
 /// task's, so a kill aborts a write in progress. A view `refuse` covers fails certification.
+///
+/// The ledger marks a block as being certified when certification is asked for, and as being
+/// written only once its write starts. Patch 5's crash
+/// points (H5) halt the write for good, for a kill there: before the write starts
+/// (`block-write-before`), after the write and before its sync (`block-write-after`), and after
+/// the sync, before certification is answered (`block-sync-after`).
 fn store_then_certify(
     context: &deterministic::Context,
     node: usize,
@@ -279,23 +286,36 @@ fn store_then_certify(
         }
         let ledger = ledger.clone();
         ledger.certifying(node, payload);
+        let signer = u32::try_from(node).ok();
         context.child("store").spawn(move |context| async move {
             context.sleep(delay).await;
             let (blob, _) = context
                 .open(&format!("blocks-{node}"), payload.as_ref())
                 .await
                 .expect("open block blob");
+            crash_point(signer, "block-write-before").await;
+            ledger.writing(node, payload);
             blob.write_at(0, payload.as_ref().to_vec(), WriteOptions::default())
                 .await
                 .expect("write block");
+            crash_point(signer, "block-write-after").await;
             blob.sync().await.expect("sync block");
             drop(blob);
             ledger.synced(node, payload);
+            crash_point(signer, "block-sync-after").await;
             response.send_lossy(true);
         });
     })
 }
 
+/// Halts for good if `signer` is armed at `point` (Patch 5, H5).
+async fn crash_point(signer: Option<u32>, point: &'static str) {
+    if kestrel_test::halt(signer, point) {
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use commonware_consensus::simplex::elector::{Elector as _, Terms};
     use commonware_utils::ordered::Set;

@@ -354,11 +354,20 @@ impl<
             epoch = self.state.epoch().traced(),
             view = view.traced()
         );
+        // Kestrel Patch 5 (H5): crash points around the journal sync.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        if crate::simplex::kestrel_test::halt(self.state.kestrel_signer(), "journal-sync-before") {
+            std::future::pending::<()>().await;
+        }
         rebind(&mut self.journal, |journal| {
             journal.sync(view.get()).instrument(span)
         })
         .await
         .expect("unable to sync journal");
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        if crate::simplex::kestrel_test::halt(self.state.kestrel_signer(), "journal-sync-after") {
+            std::future::pending::<()>().await;
+        }
         self.dirty_section = None;
         self
     }
@@ -876,6 +885,14 @@ impl<
         if !certified {
             warn!(?round, "proposal failed certification");
         }
+        // Kestrel Patch 5 (H2): certifying a notarization a counted reply delivered is
+        // caused by that reply.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        let _cause = {
+            let me = self.state.kestrel_signer();
+            let reply = crate::simplex::kestrel_test::certifying(me, round.view().get());
+            crate::simplex::kestrel_test::Cause::new(me, reply)
+        };
         let notarization;
         (self, notarization) = self.handle_certification(round.view(), certified).await;
         let Some(notarization) = notarization else {
@@ -905,7 +922,19 @@ impl<
                 }
                 (self, Some(view))
             }
-            Message::Verified { certificate, .. } => {
+            Message::Verified {
+                certificate,
+                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                reply,
+                ..
+            } => {
+                // Kestrel Patch 5 (H2): a view transition while applying a counted reply is
+                // caused by it.
+                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                let me = self.state.kestrel_signer();
+                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                let _cause = crate::simplex::kestrel_test::Cause::new(me, reply);
+
                 // Certificates can come from future views (they advance our view)
                 let view = certificate.view();
                 if !self.state.admits_certificate(view) {
@@ -922,6 +951,10 @@ impl<
                     Certificate::Notarization(notarization) => {
                         trace!(%view, "received notarization");
                         (self, added) = self.handle_notarization(notarization).await;
+                        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                        if added {
+                            crate::simplex::kestrel_test::notarized(me, view.get(), reply);
+                        }
                     }
                     Certificate::Nullification(nullification) => {
                         trace!(%view, "received nullification");
@@ -1065,6 +1098,10 @@ impl<
         // Wrap channels
         let mut vote_sender = WrappedSender::new(vote_sender);
         let mut certificate_sender = WrappedSender::new(certificate_sender);
+
+        // Kestrel Patch 5 (H2): a new incarnation of this signer starts here.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        crate::simplex::kestrel_test::started(self.state.kestrel_signer());
 
         // Open the journal. Replayed artifacts become in-memory state, so journal pages don't
         // need to stay in the OS page cache.

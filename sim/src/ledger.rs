@@ -60,6 +60,8 @@ struct Inner {
     synced: BTreeMap<usize, BTreeSet<D>>,
     /// Payloads each node has started to certify (store, then sync).
     certifying: BTreeMap<usize, BTreeSet<D>>,
+    /// Per node, the blocks whose write has started (`writing`).
+    writing: BTreeMap<usize, BTreeSet<D>>,
     /// Votes each watched node sent on its vote channel, by (node, view).
     released: BTreeMap<(usize, View), u64>,
     /// Own votes judged at any observation point, by (node, view).
@@ -222,6 +224,27 @@ impl Ledger {
             .certifying
             .get(&node)
             .map(|c| c.difference(&synced).copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Records that `node` started writing the block `payload` to its block store.
+    pub fn writing(&self, node: usize, payload: D) {
+        self.0
+            .lock()
+            .writing
+            .entry(node)
+            .or_default()
+            .insert(payload);
+    }
+
+    /// The blocks `node` started to write but has not synced.
+    pub fn unfinished_writes(&self, node: usize) -> BTreeSet<D> {
+        let inner = self.0.lock();
+        let synced = inner.synced.get(&node).cloned().unwrap_or_default();
+        inner
+            .writing
+            .get(&node)
+            .map(|w| w.difference(&synced).copied().collect())
             .unwrap_or_default()
     }
 

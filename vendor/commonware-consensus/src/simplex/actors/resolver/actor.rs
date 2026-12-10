@@ -287,12 +287,12 @@ impl<
                     reason,
                 } => fetches.push(self.fetch(view, cause, reason)),
                 Effect::Settled { kind, start, end } => {
-                    Self::retire(resolver, move |view, ask| {
+                    self.retire(resolver, move |view, ask| {
                         ask.kind == kind && (start..=end).contains(&view)
                     });
                 }
                 Effect::Finalized(finalized) => {
-                    Self::retire(resolver, move |view, _| view <= finalized);
+                    self.retire(resolver, move |view, _| view <= finalized);
                 }
                 Effect::Raised(floor) => {
                     // Resolver state does not repair at or below its floor, so a
@@ -300,7 +300,7 @@ impl<
                     // background asks retire here, because a proposal may name
                     // ancestry below the floor and only finalization rules that
                     // out.
-                    Self::retire(resolver, move |view, ask| {
+                    self.retire(resolver, move |view, ask| {
                         ask.until == Until::Floor && view <= floor
                     });
                 }
@@ -323,9 +323,22 @@ impl<
     /// the floor. A retirement therefore stays true however the resolver orders it
     /// against fetches, which it reorders under backpressure.
     fn retire<R: Resolver<Key = U64, Subscriber = Ask>>(
+        &self,
         resolver: &mut R,
         retired: impl Fn(View, Ask) -> bool + Send + 'static,
     ) {
+        // Kestrel Patch 5 (H4): a retired stalled-ask subscriber is no longer open.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        let retired = {
+            let me = crate::simplex::kestrel_test::signer(self.scheme.me());
+            move |view: View, ask: Ask| {
+                let gone = retired(view, ask);
+                if gone && ask.until == Until::Stalled {
+                    crate::simplex::kestrel_test::closed(me, view.get());
+                }
+                gone
+            }
+        };
         let _ = resolver.retain(move |key, ask| !retired(View::new(u64::from(key)), *ask));
     }
 
@@ -397,12 +410,12 @@ impl<
     /// last one is a repeat. A repeat still admits a replacement fetch that a
     /// pending retirement held back.
     fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
-        // Kestrel Patch 5: the simulation's stall log and its L3-off switch.
-        #[cfg(all(feature = "mocks", debug_assertions))]
-        if crate::simplex::kestrel_test::stalled(crate::simplex::kestrel_test::Stall {
-            signer: self.scheme.me().map(|m| m.index().get()),
-            view: view.get(),
-        }) {
+        // Kestrel Patch 5 (H2, H3): the simulation's trace and its L3-off switch.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        if crate::simplex::kestrel_test::stalled(
+            crate::simplex::kestrel_test::signer(self.scheme.me()),
+            view.get(),
+        ) {
             return;
         }
         if self.stalled.is_none_or(|last| view > last) {
@@ -426,7 +439,7 @@ impl<
     fn retire_stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R) {
         let (retired, retiring) = oneshot::channel::<()>();
         let bound = self.stalled_bound.clone();
-        Self::retire(resolver, move |key, ask| {
+        self.retire(resolver, move |key, ask| {
             let _retired = &retired;
             ask.until == Until::Stalled && key.get() < bound.load(Ordering::Relaxed)
         });
@@ -463,11 +476,19 @@ impl<
             reason = "stalled",
             kind = ask.kind.as_str()
         );
-        let _ = resolver.fetch(Fetch {
+        let _feedback = resolver.fetch(Fetch {
             key: U64::from(view),
             subscriber: ask,
             span,
         });
+        // Kestrel Patch 5 (H4): the stalled-ask subscriber is open.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        if _feedback.accepted() {
+            crate::simplex::kestrel_test::opened(
+                crate::simplex::kestrel_test::signer(self.scheme.me()),
+                view.get(),
+            );
+        }
     }
 
     /// Completes once the pending stalled-ask retirement has been applied or
@@ -495,18 +516,19 @@ impl<
     /// Counts a certificate delivered for the open stalled ask, once per ask.
     fn count_recovery(&mut self, certificate: &Certificate<S, D>) {
         self.stalled_recovered = true;
-        // Kestrel Patch 5: the simulation's log of what this counts.
-        #[cfg(all(feature = "mocks", debug_assertions))]
-        crate::simplex::kestrel_test::record_recovery(crate::simplex::kestrel_test::Recovery {
-            signer: self.scheme.me().map(|m| m.index().get()),
-            stalled: self.stalled.map_or(0, |view| view.get()),
-            certificate: commonware_codec::Encode::encode(certificate).to_vec(),
-        });
         let kind = match certificate {
             Certificate::Notarization(_) => "notarization",
             Certificate::Nullification(_) => "nullification",
             Certificate::Finalization(_) => "finalization",
         };
+        // Kestrel Patch 5 (H2): the trace of what this counts; the reply id tags the
+        // voter message sent next.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        crate::simplex::kestrel_test::counted(
+            crate::simplex::kestrel_test::signer(self.scheme.me()),
+            self.stalled.map_or(0, |view| view.get()),
+            kind,
+        );
         self.l3_recovered.get_or_create(&Recovered { kind }).inc();
     }
 
@@ -582,6 +604,12 @@ impl<
                 // certificate kind that can share this view is settled.
                 if self.state.key_settled(view) {
                     response.send_lossy(Outcome::Ignored);
+                    // Kestrel Patch 5 (H4): ignoring retires every subscriber of the key.
+                    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                    crate::simplex::kestrel_test::closed(
+                        crate::simplex::kestrel_test::signer(self.scheme.me()),
+                        view.get(),
+                    );
                     return;
                 }
 
@@ -619,8 +647,19 @@ impl<
 
                 // Dropping the verdict retires this settled snapshot without scoring
                 // the peer or removing subscribers that joined after this delivery.
+                // Kestrel Patch 5 (H4): a delivered stalled-ask subscriber is gone once the
+                // verdict is dropped or complete, not when the response arrived.
+                #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                let delivered_stalled = asks.iter().any(|ask| ask.until == Until::Stalled);
                 if settled_before == asks.len().get() {
                     drop(response);
+                    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                    if delivered_stalled {
+                        crate::simplex::kestrel_test::closed(
+                            crate::simplex::kestrel_test::signer(self.scheme.me()),
+                            view.get(),
+                        );
+                    }
                 } else {
                     let settled_after = asks
                         .iter()
@@ -633,6 +672,13 @@ impl<
                     } else {
                         Outcome::Unresolved
                     };
+                    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+                    if delivered_stalled && outcome == Outcome::Resolved(Resolution::Complete) {
+                        crate::simplex::kestrel_test::closed(
+                            crate::simplex::kestrel_test::signer(self.scheme.me()),
+                            view.get(),
+                        );
+                    }
                     response.send_lossy(outcome);
                 }
 
@@ -3282,6 +3328,74 @@ mod tests {
                 Some("1")
             );
             assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
+        });
+    }
+
+    /// Kestrel Patch 5 (H4): a stalled-ask subscriber is open from its fetch until its
+    /// delivery is ruled complete or a retirement removes it, including while a reply has
+    /// been handed over and awaits the verdict (when Commonware's `fetch_active` gauge has
+    /// already dropped it). The counted reply reaches the voter tagged with its reply id.
+    #[test]
+    fn kestrel_open_stalled_asks_follow_verdict_and_retirement() {
+        use crate::simplex::kestrel_test::{self, Event};
+        kestrel_test::capture(true, || {
+            deterministic::Runner::default().start(|mut context| async move {
+                let Fixture {
+                    schemes, verifier, ..
+                } = ed25519::fixture(&mut context, NAMESPACE, 4);
+                let (voter_tx, mut voter_rx) = mailbox::new(context.child("voter"), NZUsize!(8));
+                let mut voter = voter::Mailbox::new(voter_tx);
+                let mut actor =
+                    build_actor(context.child("actor"), schemes[0].clone(), TERM_LENGTH);
+                let mut resolver = RecordingResolver::default();
+
+                actor.stalled(&mut resolver, View::new(7));
+                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
+
+                // The engine hands the reply over; the verdict is still to come.
+                let nullification = build_nullification(&schemes, &verifier, EPOCH, View::new(7));
+                let (response, receiver) = oneshot::channel();
+                let message = HandlerMessage::Deliver {
+                    span: tracing::Span::none(),
+                    view: View::new(7),
+                    data: Certificate::<TestScheme, Sha256Digest>::Nullification(nullification)
+                        .encode(),
+                    asks: non_empty_vec![Ask::stalled()],
+                    response,
+                };
+                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
+
+                // A complete verdict closes it.
+                actor.handle_resolver(message, &mut voter, &mut resolver);
+                assert_eq!(
+                    receiver.await.unwrap(),
+                    Outcome::Resolved(Resolution::Complete)
+                );
+                assert_eq!(kestrel_test::open_stalled_asks(0), 0);
+                let events = kestrel_test::take_trace().events;
+                let reply = events.iter().find_map(|event| match event {
+                    Event::Counted {
+                        signer: 0,
+                        reply,
+                        stalled: 7,
+                        kind: "nullification",
+                    } => Some(*reply),
+                    _ => None,
+                });
+                assert!(reply.is_some(), "{events:?}");
+                assert!(matches!(
+                    voter_rx.recv().await.unwrap(),
+                    voter::Message::Verified { reply: tagged, .. } if tagged == reply
+                ));
+
+                // A higher stall retires the open ask before its replacement opens (7's
+                // nullification covers its term, 6 ..= 10).
+                actor.stalled(&mut resolver, View::new(12));
+                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
+                actor.stalled(&mut resolver, View::new(14));
+                assert_eq!(resolver.stalled(), vec![14]);
+                assert_eq!(kestrel_test::open_stalled_asks(0), 1);
+            });
         });
     }
 

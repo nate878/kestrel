@@ -1,24 +1,20 @@
 //! The L3 recovery checks (consensus spec "L3 recovery checks"): what a lagging node did in a
-//! run, read from Patch 5's test-only logs, the node's own reports and its metrics; and the
-//! comparison of a run with L3 on against the same seed with L3 off.
+//! run, read from Patch 5's ordered trace and the node's metrics, and the comparison of a run
+//! with L3 on against the same seed with L3 off.
 //!
-//! Patch 5's logs and switch are per thread. The deterministic runtime runs every task of a
-//! run on the thread that starts it, so a test sees only its own run's entries.
+//! Patch 5's hooks are per thread and capture only inside [with_l3]. The deterministic runtime
+//! runs every task of a run on the thread that starts it, so a test sees only its own run.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use commonware_codec::Encode as _;
 use commonware_consensus::Viewable as _;
-use commonware_consensus::simplex::kestrel_test::{self, Recovery, Stall};
-use commonware_consensus::simplex::types::Certificate;
+use commonware_consensus::simplex::kestrel_test::{self, Event};
 use commonware_consensus::types::{View, ViewDelta};
 use commonware_runtime::telemetry::metrics::metric_samples;
 use commonware_runtime::{Clock as _, Metrics as _};
-use kestrel_consensus::scheme::Scheme;
 
 use crate::harness::Sim;
-use crate::ledger::D;
 
 /// The kind of certificate that moved a node on (the counter's `kind` label).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,14 +25,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn of(certificate: &Certificate<Scheme, D>) -> Self {
-        match certificate {
-            Certificate::Notarization(_) => Self::Notarization,
-            Certificate::Nullification(_) => Self::Nullification,
-            Certificate::Finalization(_) => Self::Finalization,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Notarization => "notarization",
@@ -45,70 +33,101 @@ impl Kind {
         }
     }
 
+    fn of(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.label() == label)
+    }
+
     const ALL: [Self; 3] = [Self::Notarization, Self::Nullification, Self::Finalization];
 }
 
-/// Runs `f` with L3 on, or off through Patch 5's test-only switch. Either way it starts from
-/// empty logs.
+/// Runs `f` with Patch 5's hooks capturing, and L3 on or off (Patch 5's test-only switch).
 pub fn with_l3<R>(on: bool, f: impl FnOnce() -> R) -> R {
-    let _ = drain();
-    if on {
-        f()
-    } else {
-        kestrel_test::with_l3_off(f)
+    kestrel_test::capture(on, f)
+}
+
+/// The trace of a run, accumulated from Patch 5's capped log.
+#[derive(Debug, Default)]
+pub struct Log {
+    pub events: Vec<Event>,
+}
+
+impl Log {
+    /// Appends everything logged since the last pull. Patch 5's log is capped; a run that
+    /// overflowed it cannot be judged.
+    pub fn pull(&mut self) {
+        let trace = kestrel_test::take_trace();
+        assert_eq!(trace.dropped, 0, "Patch 5's log overflowed");
+        self.events.extend(trace.events);
     }
 }
 
-/// Every stall and counted recovery logged on this thread since the last call.
-pub fn drain() -> (Vec<Stall>, Vec<Recovery>) {
-    (kestrel_test::take_stalls(), kestrel_test::take_recoveries())
+pub fn signer(node: usize) -> u32 {
+    u32::try_from(node).expect("member index")
 }
 
-/// Whether `certificate`, reported by a node's voter (`certified` for a notarization reported
-/// as certified), moves a node in `view` on: a nullification or finalization at or above it, or
-/// a certified notarization at or above it.
-fn moves_on(certificate: &Certificate<Scheme, D>, certified: bool, view: View) -> bool {
-    certificate.view() >= view
-        && match certificate {
-            Certificate::Notarization(_) => certified,
-            Certificate::Nullification(_) | Certificate::Finalization(_) => true,
-        }
+/// How a node left the first view it reported stalled at or above some view.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Exit {
+    /// The first view it reported stalled at or above the given view; None if it never did.
+    pub stall: Option<View>,
+    /// Its first view transition out of that view after the report: from and to.
+    pub left: Option<(View, View)>,
+    /// The kind of the counted stalled-ask reply that caused that transition, if one did: a
+    /// reply counted for an ask at that view, before the transition and in the same
+    /// incarnation, whose message the voter was applying when it moved.
+    pub credited: Option<Kind>,
 }
 
-/// The certificate `node`'s voter used to leave `view`: the first it reported that moves a
-/// node in `view` on. None if it never left.
-pub fn left_by(sim: &Sim, node: usize, view: View) -> Option<Certificate<Scheme, D>> {
-    sim.ledger
-        .certificates_of(node)
-        .into_iter()
-        .find(|(c, certified)| moves_on(c, *certified, view))
-        .map(|(c, _)| c)
-}
-
-/// Correlates each of `node`'s counted recoveries with the certificate its voter used to leave
-/// the stalled view: they must be the same certificate, byte for byte. Returns each stalled
-/// view with the kind that moved the voter, in order, and a description of every recovery that
-/// did not move the voter.
-pub fn correlate(
-    sim: &Sim,
-    node: usize,
-    recoveries: &[Recovery],
-) -> (Vec<(View, Kind)>, Vec<String>) {
-    let mut kinds = Vec::new();
-    let mut uncorrelated = Vec::new();
-    for r in recoveries.iter().filter(|r| r.signer == Some(signer(node))) {
-        let stalled = View::new(r.stalled);
-        match left_by(sim, node, stalled) {
-            Some(used) if used.encode().as_ref() == r.certificate.as_slice() => {
-                kinds.push((stalled, Kind::of(&used)));
+/// Reads `signer`'s exit from its first stall at or above `from` in `events`.
+pub fn exit(events: &[Event], signer: u32, from: View) -> Exit {
+    let first = events
+        .iter()
+        .enumerate()
+        .find_map(|(i, event)| match event {
+            Event::Stalled { signer: s, view } if *s == signer && *view >= from.get() => {
+                Some((i, *view))
             }
-            used => uncorrelated.push(format!(
-                "stalled in {stalled}: the voter left by {:?}, not the reply counted for its ask",
-                used.map(|c| (Kind::of(&c), c.view()))
-            )),
+            _ => None,
+        });
+    let Some((at, stall)) = first else {
+        return Exit {
+            stall: None,
+            left: None,
+            credited: None,
+        };
+    };
+    let moved = events
+        .iter()
+        .enumerate()
+        .skip(at + 1)
+        .find_map(|(i, event)| match event {
+            Event::Moved {
+                signer: s,
+                from,
+                to,
+                reply,
+            } if *s == signer && *from <= stall && *to > stall => Some((i, *from, *to, *reply)),
+            _ => None,
+        });
+    let credited = moved.and_then(|(i, _, _, reply)| {
+        let reply = reply?;
+        let counted = events[..i].iter().rposition(|event| {
+            matches!(event, Event::Counted { signer: s, reply: r, stalled, .. }
+                if *s == signer && *r == reply && *stalled == stall)
+        })?;
+        let restarted = events[counted..i]
+            .iter()
+            .any(|event| matches!(event, Event::Started { signer: s } if *s == signer));
+        match &events[counted] {
+            Event::Counted { kind, .. } if !restarted => Kind::of(kind),
+            _ => None,
         }
+    });
+    Exit {
+        stall: Some(View::new(stall)),
+        left: moved.map(|(_, from, to, _)| (View::new(from), View::new(to))),
+        credited,
     }
-    (kinds, uncorrelated)
 }
 
 /// `kestrel_l3_recovered_total{kind}` of `node`'s resolver.
@@ -128,68 +147,52 @@ pub fn counted(sim: &Sim, node: usize) -> BTreeMap<Kind, u64> {
         .collect()
 }
 
-fn signer(node: usize) -> u32 {
-    u32::try_from(node).expect("member index")
-}
-
-/// What a lagging node did in one run, from its first stall at or above some view on.
+/// What a lagging node did in one run.
 #[derive(Debug)]
 pub struct Lagging {
-    /// The first view it reported stalled at or above the given view; None if it never stalled.
-    pub stall: Option<View>,
-    /// Whether it sent a vote in a view above that stall.
-    pub left: bool,
-    /// Each stalled view a counted recovery moved its voter out of, with the kind, in order.
-    pub kinds: Vec<(View, Kind)>,
-    /// Counted recoveries that did not move its voter.
-    pub uncorrelated: Vec<String>,
+    pub exit: Exit,
+    /// Replies counted for its stalled asks, in the trace.
+    pub replies: usize,
     /// Its counter, by kind.
     pub counted: BTreeMap<Kind, u64>,
 }
 
-/// Reads what `node` did, from its first stall at or above `from`. Drains the logs.
-pub fn lagging(sim: &Sim, node: usize, from: View) -> Lagging {
-    let (stalls, recoveries) = drain();
-    let stall = stalls
-        .iter()
-        .find(|s| s.signer == Some(signer(node)) && s.view >= from.get())
-        .map(|s| View::new(s.view));
-    let left = stall.is_some_and(|stall| sim.voted_view(node) > stall);
-    let (kinds, uncorrelated) = correlate(sim, node, &recoveries);
+/// Reads what `node` did in `log`, from its first stall at or above `from`.
+pub fn lagging(sim: &Sim, log: &mut Log, node: usize, from: View) -> Lagging {
+    log.pull();
+    let signer = signer(node);
     Lagging {
-        stall,
-        left,
-        kinds,
-        uncorrelated,
+        exit: exit(&log.events, signer, from),
+        replies: log
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::Counted { signer: s, .. } if *s == signer))
+            .count(),
         counted: counted(sim, node),
     }
 }
 
 /// The three assertions of an L3 recovery check (consensus spec), from the run with L3 on and
 /// the run on the same seed with L3 off:
-/// 1. with L3 the node leaves its stalled view and votes again;
-/// 2. the certificate that moved it is the one counted for its stalled ask, of `kind`, and
-///    every reply counted for it moved its voter;
-/// 3. with L3 off it never leaves that view.
+/// 1. with L3 the node leaves its stalled view;
+/// 2. a reply counted for its stalled ask, of `kind`, caused that transition;
+/// 3. with L3 off it makes no transition out of that view in the window after the stall.
 pub fn assert_recovery(on: &Lagging, off: &Lagging, kind: Kind) {
-    let stall = on.stall.expect("with L3 on, the node stalled");
-    assert_eq!(off.stall, Some(stall), "same seed, same stalled view");
-    assert!(on.left, "with L3 on, it never left view {stall}");
+    let stall = on.exit.stall.expect("with L3 on, the node stalled");
+    assert_eq!(off.exit.stall, Some(stall), "same seed, same stalled view");
     assert!(
-        on.uncorrelated.is_empty(),
-        "replies that did not move the voter: {:?}",
-        on.uncorrelated
+        on.exit.left.is_some(),
+        "with L3 on, it never left view {stall}"
     );
-    let moved = on.kinds.iter().find(|(view, _)| *view == stall);
     assert_eq!(
-        moved.map(|(_, k)| *k),
+        on.exit.credited,
         Some(kind),
-        "the counted certificate that moved it out of view {stall}"
+        "the counted reply that moved it out of view {stall}: {on:?}"
     );
     assert!(on.counted[&kind] >= 1, "counter: {:?}", on.counted);
-    assert!(!off.left, "with L3 off, it left view {stall}");
+    assert_eq!(off.exit.left, None, "with L3 off, it left view {stall}");
     assert!(
-        off.kinds.is_empty() && off.counted.values().all(|v| *v == 0),
+        off.replies == 0 && off.counted.values().all(|v| *v == 0),
         "with L3 off, recoveries were counted: {off:?}"
     );
 }
@@ -220,13 +223,26 @@ pub async fn release_behind(sim: &Sim, lag: usize, view: View) {
     sim.inbound[lag].pass_votes();
 }
 
-/// Runs for `WINDOW`, lifting the certification refusal once `lag` has voted past `view`.
-pub async fn settle(sim: &Sim, lag: usize, view: View) {
+/// Watches `lag` until `WINDOW` after its first stall at or above `from`, lifting the
+/// certification refusal once it has left that view. Gives up `STALL_LIMIT` after the call if
+/// it never stalls (the check then fails).
+pub async fn settle(sim: &Sim, log: &mut Log, lag: usize, from: View) {
     let step = Duration::from_millis(100);
-    let mut waited = Duration::ZERO;
-    while waited < WINDOW {
-        if sim.voted_view(lag) > view {
+    let signer = signer(lag);
+    let (mut waited, mut stalled_at) = (Duration::ZERO, None);
+    loop {
+        log.pull();
+        let seen = exit(&log.events, signer, from);
+        if seen.left.is_some() {
             sim.refuse.lift();
+        }
+        if seen.stall.is_some() && stalled_at.is_none() {
+            stalled_at = Some(waited);
+        }
+        match stalled_at {
+            Some(at) if waited >= at + WINDOW => break,
+            None if waited >= STALL_LIMIT => break,
+            _ => {}
         }
         sim.context.sleep(step).await;
         waited += step;
@@ -234,6 +250,13 @@ pub async fn settle(sim: &Sim, lag: usize, view: View) {
     sim.refuse.lift();
 }
 
-/// How long a check watches the lagging node once it is behind: with L3 it recovers in a few
-/// seconds; with L3 off it must not leave its view in all that time.
+/// How long a check watches the lagging node after its first stall: with L3 it recovers in a
+/// few seconds; with L3 off it must make no transition out of that view in all that time.
 pub const WINDOW: Duration = Duration::from_secs(30);
+
+/// How long a check waits for the lagging node's first stall.
+const STALL_LIMIT: Duration = Duration::from_secs(120);
+
+#[cfg(test)]
+#[path = "l3_tests.rs"]
+mod tests;

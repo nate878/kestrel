@@ -21,6 +21,7 @@ fn late(seed: u64, l3: bool, after: Duration) -> (Lagging, bool) {
     l3::with_l3(l3, || {
         runner(seed, after + Duration::from_secs(300)).start(|context| async move {
             let mut sim = Sim::new(context, Validators::equal(7), Home::healthy(seed)).await;
+            let mut log = l3::Log::default();
             sim.inbound[LATE].drop_certificates(true);
             for i in (0..7).filter(|&i| i != LATE) {
                 sim.start(i).await;
@@ -28,10 +29,10 @@ fn late(seed: u64, l3: bool, after: Duration) -> (Lagging, bool) {
             sim.context.sleep(after).await;
             let joined_at = sim.last_finalized(0);
             sim.start(LATE).await;
-            sim.context.sleep(l3::WINDOW).await;
+            l3::settle(&sim, &mut log, LATE, View::zero()).await;
             let caught_up = sim.last_finalized(LATE) > joined_at;
             sim.check(&[]);
-            (l3::lagging(&sim, LATE, View::zero()), caught_up)
+            (l3::lagging(&sim, &mut log, LATE, View::zero()), caught_up)
         })
     })
 }

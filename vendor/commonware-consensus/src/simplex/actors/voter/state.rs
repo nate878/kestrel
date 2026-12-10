@@ -370,6 +370,12 @@ impl<E: Clock + CryptoRng + Metrics, S: Scheme<D>, L: Elector<S>, D: Digest> Sta
         self.lookahead.admits_outbound(self.view, view)
     }
 
+    /// Kestrel Patch 5: the local signer's index, if it signs.
+    #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+    pub(crate) fn kestrel_signer(&self) -> Option<u32> {
+        crate::simplex::kestrel_test::signer(self.scheme.me())
+    }
+
     /// Returns true when the local signer is the participant with index `idx`.
     pub fn is_me(&self, idx: Participant) -> bool {
         self.scheme.me().is_some_and(|m| m.signer() == Some(idx))
@@ -380,6 +386,9 @@ impl<E: Clock + CryptoRng + Metrics, S: Scheme<D>, L: Elector<S>, D: Digest> Sta
         if view <= self.view {
             return false;
         }
+        // Kestrel Patch 5 (H2): every view transition, replay included.
+        #[cfg(any(test, all(feature = "mocks", debug_assertions)))]
+        crate::simplex::kestrel_test::moved(self.kestrel_signer(), self.view.get(), view.get());
 
         let now = self.context.current();
         let leader_deadline = now + self.leader_timeout;
