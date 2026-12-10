@@ -63,7 +63,7 @@ index 3a0ea97..929f3b1 100644
 +    Stalled,
  }
 diff --git a/src/simplex/actors/resolver/actor.rs b/src/simplex/actors/resolver/actor.rs
-index 01e2312..26eefe2 100644
+index 01e2312..7206a27 100644
 --- a/src/simplex/actors/resolver/actor.rs
 +++ b/src/simplex/actors/resolver/actor.rs
 @@ -55,6 +55,10 @@ pub struct Actor<
@@ -154,7 +154,7 @@ index 01e2312..26eefe2 100644
      }
  
      impl Resolver for RecordingResolver {
-@@ -2837,4 +2890,134 @@ mod tests {
+@@ -2837,4 +2890,246 @@ mod tests {
              assert!(validated.is_none());
          });
      }
@@ -286,6 +286,118 @@ index 01e2312..26eefe2 100644
 +                let first = *first.get_or_insert(open);
 +                assert!(open <= first, "open fetches grew to {open} at view {view}");
 +            }
++        });
++    }
++
++    /// Simplex builds a new engine, and so a new resolver, for each epoch, and
++    /// views restart there. The new resolver accepts its first stall at a view
++    /// below the previous epoch's last one.
++    #[test_async]
++    async fn stalled_view_restarts_with_new_epoch() {
++        let runtime = deterministic::Runner::default();
++        runtime.start(|mut context| async move {
++            let Fixture { verifier, .. } = ed25519::fixture(&mut context, NAMESPACE, 4);
++            let mut old = build_actor(context.child("old"), verifier.clone(), TERM_LENGTH);
++            let mut old_resolver = RecordingResolver::default();
++            old.stalled(&mut old_resolver, View::new(50));
++            assert_eq!(old_resolver.stalled(), vec![50]);
++
++            let (mut new, _): (TestActor, _) = Actor::new(
++                context.child("new"),
++                Config {
++                    scheme: verifier,
++                    blocker: NoopBlocker,
++                    strategy: Sequential,
++                    epoch: Epoch::new(EPOCH.get() + 1),
++                    mailbox_size: NZUsize!(8),
++                    fetch_timeout: NZDuration!(Duration::from_secs(1)),
++                    fetch_retry_delay: Duration::from_millis(100),
++                    term_length: TERM_LENGTH,
++                },
++            );
++            let mut new_resolver = RecordingResolver::default();
++            new.stalled(&mut new_resolver, View::new(1));
++            assert_eq!(new_resolver.singles(), vec![1]);
++            assert_eq!(new_resolver.stalled(), vec![1]);
++        });
++    }
++
++    /// The value of `kestrel_l3_recovered_total` for `kind`, if any.
++    fn l3_recovered(context: &deterministic::Context, kind: &str) -> Option<String> {
++        let labels = format!("kind=\"{kind}\"");
++        commonware_runtime::telemetry::metrics::metric_samples(
++            &context.encode(),
++            "kestrel_l3_recovered_total",
++        )
++        .find(|(set, _)| *set == labels)
++        .map(|(_, value)| value.to_string())
++    }
++
++    /// The first valid certificate delivered for each stalled ask is counted
++    /// once, by kind (Kestrel Patch 3, consensus spec L3 and T3-T6). Deliveries
++    /// for other asks, and repeats for the same stalled ask, are not.
++    #[test_async]
++    async fn stalled_recovery_counted_once_per_ask() {
++        let runtime = deterministic::Runner::default();
++        runtime.start(|mut context| async move {
++            let Fixture {
++                schemes, verifier, ..
++            } = ed25519::fixture(&mut context, NAMESPACE, 4);
++            let (voter_tx, _voter_rx) = mailbox::new(context.child("voter"), NZUsize!(8));
++            let mut voter = voter::Mailbox::new(voter_tx);
++            let mut actor = build_actor(context.child("actor"), verifier.clone(), TERM_LENGTH);
++            let mut resolver = RecordingResolver::default();
++            let mut deliver = |actor: &mut TestActor, view: u64, data: Bytes, ask: Ask| {
++                let (response, _receiver) = oneshot::channel();
++                actor.handle_resolver(
++                    HandlerMessage::Deliver {
++                        span: tracing::Span::none(),
++                        view: View::new(view),
++                        data,
++                        asks: non_empty_vec![ask],
++                        response,
++                    },
++                    &mut voter,
++                    &mut resolver,
++                );
++            };
++
++            // An ancestry delivery is not a recovery.
++            let ancestor = build_notarization(&schemes, &verifier, EPOCH, View::new(3));
++            deliver(
++                &mut actor,
++                3,
++                Certificate::Notarization(ancestor).encode(),
++                Ask::ancestry(Kind::Notarization),
++            );
++            assert_eq!(l3_recovered(&context, "notarization"), None);
++
++            // A notarization for the stalled view counts once, however often
++            // the open ask is answered.
++            let mut fetches = RecordingResolver::default();
++            actor.stalled(&mut fetches, View::new(9));
++            let notarization = build_notarization(&schemes, &verifier, EPOCH, View::new(9));
++            for _ in 0..2 {
++                deliver(
++                    &mut actor,
++                    9,
++                    Certificate::Notarization(notarization.clone()).encode(),
++                    Ask::stalled(),
++                );
++            }
++            assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
++
++            // A later stall is a new ask; a covering nullification answers it.
++            actor.stalled(&mut fetches, View::new(12));
++            let nullification = build_nullification(&schemes, &verifier, EPOCH, View::new(11));
++            deliver(
++                &mut actor,
++                12,
++                Certificate::<TestScheme, Sha256Digest>::Nullification(nullification).encode(),
++                Ask::stalled(),
++            );
++            assert_eq!(l3_recovered(&context, "nullification").as_deref(), Some("1"));
++            assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
 +        });
 +    }
  }
