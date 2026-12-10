@@ -1,0 +1,218 @@
+Kestrel Patch 4: stop on conflicting own votes at replay.
+Spec: docs/spec/consensus.md, rules R1-R3; decision 0010; upstream issue draft 3.
+
+R1. Round::replay keeps the proposal of the first replayed own notarize and of the first
+    replayed own finalize. A later replayed own notarize or finalize for that round with a
+    different proposal panics, which stops the node (catch_panics false). The same proposal
+    replayed twice is allowed.
+R2. Certificates are not compared with own votes, so a replayed certificate for another
+    proposal is not a conflict (the Twins case in slot.rs is unaffected).
+R3. Scope: the rounds replay restores. The voter skips artifacts at or below the replay floor
+    before Round::replay (unchanged code in actor.rs).
+
+New tests: voter::round::tests::{replay_conflicting_own_notarize_panics,
+replay_conflicting_own_finalize_panics, replay_same_own_vote_twice_ok,
+replay_own_notarize_with_other_certificate_ok}.
+
+No upstream test is adapted or excepted.
+
+diff --git a/src/simplex/actors/voter/round.rs b/src/simplex/actors/voter/round.rs
+index 0f3b7b4..ff8a948 100644
+--- a/src/simplex/actors/voter/round.rs
++++ b/src/simplex/actors/voter/round.rs
+@@ -131,6 +131,13 @@ pub struct Round<S: Scheme, D: Digest> {
+     // recording a local proposal, or recovered from a replayed local vote. A
+     // certificate may replace either.
+     verifying: Option<(Proposal<D>, D)>,
++
++    // Kestrel Patch 4 (R1): the proposals of the first replayed own notarize
++    // and own finalize. The voter never journals two own votes of one kind
++    // for different proposals, so a second one means the journal is corrupt.
++    // Certificates are not compared (R2).
++    replayed_notarize: Option<Proposal<D>>,
++    replayed_finalize: Option<Proposal<D>>,
+ }
+ 
+ impl<S: Scheme, D: Digest> Round<S, D> {
+@@ -159,6 +166,8 @@ impl<S: Scheme, D: Digest> Round<S, D> {
+             certify: CertifyState::Ready,
+             last_ancestry_request: None,
+             verifying: None,
++            replayed_notarize: None,
++            replayed_finalize: None,
+         }
+     }
+ 
+@@ -810,6 +819,13 @@ impl<S: Scheme, D: Digest> Round<S, D> {
+                     self.is_signer(notarize.signer()),
+                     "replaying notarize from another signer"
+                 );
++                let first = self
++                    .replayed_notarize
++                    .get_or_insert_with(|| notarize.proposal.clone());
++                assert!(
++                    first == &notarize.proposal,
++                    "replayed notarize conflicts with local notarize"
++                );
+ 
+                 // Our journaled notarize is a durable local verification of its
+                 // proposal, which a replayed certificate may already hold.
+@@ -835,6 +851,13 @@ impl<S: Scheme, D: Digest> Round<S, D> {
+                     self.is_signer(finalize.signer()),
+                     "replaying finalize from another signer"
+                 );
++                let first = self
++                    .replayed_finalize
++                    .get_or_insert_with(|| finalize.proposal.clone());
++                assert!(
++                    first == &finalize.proposal,
++                    "replayed finalize conflicts with local finalize"
++                );
+ 
+                 // Votes are journaled only after construction, which refuses
+                 // a finalize once we vote nullify.
+@@ -2070,4 +2093,144 @@ mod tests {
+         assert!(round.broadcast_notarize);
+         assert_eq!(round.request_verify(), VerifyRequest::Send);
+     }
++
++    // Kestrel Patch 4 (R1, R2): conflicting own votes at replay stop the node.
++
++    type KestrelArtifact = Artifact<ed25519::Scheme, Sha256Digest>;
++
++    /// Two proposals for one view, our signer's own notarizes and finalizes
++    /// for each, and the network's notarization and finalization of the
++    /// second, signed by every participant.
++    struct ReplayFixture {
++        scheme: ed25519::Scheme,
++        round: Rnd,
++        own_notarize: [KestrelArtifact; 2],
++        own_finalize: [KestrelArtifact; 2],
++        other_certificates: [KestrelArtifact; 2],
++    }
++
++    fn replay_fixture() -> ReplayFixture {
++        let mut rng = test_rng();
++        let Fixture {
++            schemes, verifier, ..
++        } = ed25519::fixture(&mut rng, b"ns", 4);
++        let round = Rnd::new(Epoch::new(5), View::new(2));
++        let proposals = [
++            Proposal::new(round, View::new(1), Sha256Digest::from([50u8; 32])),
++            Proposal::new(round, View::new(1), Sha256Digest::from([51u8; 32])),
++        ];
++        let own = |proposal: &Proposal<Sha256Digest>| {
++            (
++                Artifact::Notarize(Notarize::sign(&schemes[0], proposal.clone()).unwrap()),
++                Artifact::Finalize(Finalize::sign(&schemes[0], proposal.clone()).unwrap()),
++            )
++        };
++        let (notarize_a, finalize_a) = own(&proposals[0]);
++        let (notarize_b, finalize_b) = own(&proposals[1]);
++        let notarizes: Vec<_> = schemes
++            .iter()
++            .map(|scheme| Notarize::sign(scheme, proposals[1].clone()).unwrap())
++            .collect();
++        let finalizes: Vec<_> = schemes
++            .iter()
++            .map(|scheme| Finalize::sign(scheme, proposals[1].clone()).unwrap())
++            .collect();
++        let notarization =
++            Notarization::from_notarizes(&verifier, non_empty![@notarizes.iter()], &Sequential)
++                .unwrap();
++        let finalization =
++            Finalization::from_finalizes(&verifier, non_empty![@finalizes.iter()], &Sequential)
++                .unwrap();
++        ReplayFixture {
++            scheme: schemes[0].clone(),
++            round,
++            own_notarize: [notarize_a, notarize_b],
++            own_finalize: [finalize_a, finalize_b],
++            other_certificates: [
++                Artifact::Notarization(notarization),
++                Artifact::Finalization(finalization),
++            ],
++        }
++    }
++
++    /// Replays `artifacts` into a fresh round and returns its panic message, if any.
++    fn replay_panic(fixture: &ReplayFixture, artifacts: &[&KestrelArtifact]) -> Option<String> {
++        let mut round = Round::new(fixture.scheme.clone(), fixture.round);
++        round.set_leader(Participant::new(1));
++        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            for artifact in artifacts {
++                round.replay(artifact);
++            }
++        }));
++        let payload = result.err()?;
++        Some(
++            payload
++                .downcast_ref::<String>()
++                .cloned()
++                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
++                .unwrap_or_default(),
++        )
++    }
++
++    /// R1: two own notarizes for one view with different proposals stop the
++    /// node at replay, whichever comes first.
++    #[test]
++    fn replay_conflicting_own_notarize_panics() {
++        let fixture = replay_fixture();
++        let [a, b] = &fixture.own_notarize;
++        for order in [[a, b], [b, a]] {
++            assert_eq!(
++                replay_panic(&fixture, &order).as_deref(),
++                Some("replayed notarize conflicts with local notarize")
++            );
++        }
++    }
++
++    /// R1: two own finalizes for one view with different proposals stop the
++    /// node at replay, whichever comes first.
++    #[test]
++    fn replay_conflicting_own_finalize_panics() {
++        let fixture = replay_fixture();
++        let [a, b] = &fixture.own_finalize;
++        for order in [[a, b], [b, a]] {
++            assert_eq!(
++                replay_panic(&fixture, &order).as_deref(),
++                Some("replayed finalize conflicts with local finalize")
++            );
++        }
++    }
++
++    /// R1: the same own vote replayed twice is allowed, and so is an own
++    /// notarize and an own finalize for the same proposal.
++    #[test]
++    fn replay_same_own_vote_twice_ok() {
++        let fixture = replay_fixture();
++        for i in 0..2 {
++            let notarize = &fixture.own_notarize[i];
++            let finalize = &fixture.own_finalize[i];
++            assert_eq!(
++                replay_panic(&fixture, &[notarize, notarize, finalize, finalize]),
++                None
++            );
++        }
++    }
++
++    /// R2: certificates are not compared with own votes, so our notarize and
++    /// finalize for one proposal replay beside the network's notarization and
++    /// finalization of another: own votes first, certificates first, and
++    /// interleaved.
++    #[test]
++    fn replay_own_notarize_with_other_certificate_ok() {
++        let fixture = replay_fixture();
++        let [notarization, finalization] = &fixture.other_certificates;
++        let notarize = &fixture.own_notarize[0];
++        let finalize = &fixture.own_finalize[0];
++        for artifacts in [
++            [notarize, finalize, notarization, finalization],
++            [notarization, finalization, notarize, finalize],
++            [notarize, notarization, finalize, finalization],
++        ] {
++            assert_eq!(replay_panic(&fixture, &artifacts), None);
++        }
++    }
+ }

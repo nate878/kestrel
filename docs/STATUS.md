@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PRs 1 and 2 are merged. PR 3 (Patch 3, branch `spike/s1-patch3`) is up for Codex review and the owner; Patch 4 starts after it.
+**Next step:** S1 part 1 code, in five owner-merged pull requests (vendor, Patch 2, Patch 3, Patch 4, simulation suite). PRs 1 to 3 are merged. PR 4 (Patch 4, branch `spike/s1-patch4`) is up for Codex review and the owner; the simulation suite (PR 5) starts after it.
 
 ## Done
 
@@ -171,10 +171,19 @@
     - the two upstream tests that waited for routine broadcasts are adapted, not excepted: one keeps the reporter and resolver deduplication checks, the other the nullification as the retry's entry certificate;
     - L3's duplicate paragraphs are merged; voter comments no longer call reporting a broadcast.
     - Not unit-tested: the run-loop branch that opens a deferred fetch as soon as the retirement applies. The backpressure test opens it through the voter's repeated `Stalled`, the fallback path.
+- 2026-12-10: S1 PR 4 (branch `spike/s1-patch4`): Patch 4, `vendor/commonware-consensus.patches/0004-replay-conflicting-own-votes.patch`, test-first (the red commit holds the tests).
+  - R1: `Round::replay` keeps the proposal of the first replayed own notarize and own finalize, and panics on a later own vote of the same kind for another proposal. R2: certificates are not compared. R3: unchanged upstream code skips artifacts at or below the replay floor.
+  - Tests `replay_conflicting_own_notarize_panics` and `replay_conflicting_own_finalize_panics` (each in both orders), `replay_same_own_vote_twice_ok` and `replay_own_notarize_with_other_certificate_ok`, in `voter/round.rs`, run under F2. No upstream test is adapted or excepted.
+  - R3 has no unit test: T13 (PR 5) covers a conflicting pair above the floor and gains cases at and below it (see Up next).
+  - Codex review (approve with fixes, Lows only; `prompts/reviews/s1-pr4-patch4-codex-findings.md`), applied; the owner asked for no further round:
+    - the spec's failure row and replay argument are limited to views above the configured replay floor, and say the panic comes before live voting, after any earlier replay reports;
+    - the crate README's ownership summary names Patch 4;
+    - the R2 test also replays both own votes first and both certificates first;
+    - follow-ups for PR 5 (T13 at and below the floor) and M1 (`catch_panics`) are recorded below.
 
 ## Up next, in order
 
-1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also adds the test-only "L3 disabled" switch for T3–T6 (`cfg(test)` or a sim-only feature, never a runtime option; beware Cargo feature unification reaching a node build). For T3–T6 it correlates the reply to the stalled ask with the certificate the voter actually used to leave the view, keeping the counter as the first-reply measurement (Codex, PR #18). It also carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
+1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also adds the test-only "L3 disabled" switch for T3–T6 (`cfg(test)` or a sim-only feature, never a runtime option; beware Cargo feature unification reaching a node build). For T3–T6 it correlates the reply to the stalled ask with the certificate the voter actually used to leave the view, keeping the counter as the first-reply measurement (Codex, PR #18). T13 gains cases with the conflicting pair exactly at and below the configured replay floor: startup completes and those votes produce no replay reports (Codex, PR #19). It also carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
@@ -193,6 +202,7 @@
 - Wallet-trust E3 accepts committees of 1–128 members without the cap; consensus accepts only W1 committees. The wallet's weighted verifier (V5) stays correct either way.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
 - File the four Commonware upstream issues drafted in `docs/spec/consensus.md` (journal recovery, Windows storage, replay of conflicting own votes, QMDB proof verification without the runtime) once the owner approves. Drop Patch 4 when upstream merges an equivalent check.
+- M1 (node crate): test that the runtime keeps `catch_panics = false` and that the process exits on a voter panic, so Patch 4's replay stop really stops the node (Codex, PR #19).
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
 - Before M5: reassess proof of possession for rotated keys (decision 0006) and duplicate-key detection (signer spec AR2, decision 0005).
 - Once validator crates use Commonware storage, limit CI's Windows job to crates that build on Windows, such as the wallet (decision 0008).

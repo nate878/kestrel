@@ -7,7 +7,7 @@ Each file is a `git diff`-style patch (paths `a/src/...`, `b/src/...`, relative 
 | `0003-local-certificates.patch` | Patch 3: local certificates and the stalled-view fetch | L1–L5 |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4: stop on conflicting own votes at replay | R1–R3 |
 
-`0003` arrived with S1 PR 3; `0004` arrives with PR 4.
+`0003` arrived with S1 PR 3 and `0004` with PR 4.
 
 A patch file may also adapt an upstream test without excepting it, when the test checks something the patch keeps but names something the patch renames (a new enum variant in a match, a renamed trace). The header lists each adapted test.
 
