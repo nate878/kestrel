@@ -33,7 +33,14 @@ use commonware_utils::{
     vec::NonEmptyVec,
 };
 use rand_core::CryptoRng;
-use std::{num::NonZeroUsize, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tracing::{debug, info_span};
 
 /// Label of `kestrel_l3_recovered_total` (Kestrel Patch 3, consensus spec L3):
@@ -71,6 +78,9 @@ pub struct Actor<
     stalled: Option<View>,
     /// Whether a certificate was already delivered for that stalled ask.
     stalled_recovered: bool,
+    /// The bound a stalled-ask retirement reads when the resolver applies it:
+    /// stalled asks below it retire. Each queued retirement holds a reference.
+    stalled_bound: Arc<AtomicU64>,
     /// `kestrel_l3_recovered_total{kind}`: the first certificate delivered for
     /// each stalled ask, by kind.
     l3_recovered: CounterFamily<Recovered>,
@@ -107,6 +117,7 @@ impl<
                 state: State::new(cfg.term_length),
                 stalled: None,
                 stalled_recovered: false,
+                stalled_bound: Arc::new(AtomicU64::new(0)),
                 l3_recovered,
 
                 mailbox_receiver: receiver,
@@ -377,8 +388,10 @@ impl<
         self.stalled_recovered = false;
 
         // Stalled views only rise, so this predicate is monotonic.
+        self.stalled_bound.store(view.get(), Ordering::Relaxed);
+        let bound = self.stalled_bound.clone();
         Self::retire(resolver, move |key, ask| {
-            ask.until == Until::Stalled && key < view
+            ask.until == Until::Stalled && key.get() < bound.load(Ordering::Relaxed)
         });
         let ask = Ask::stalled();
         if self.state.settled(view, ask.kind) {
@@ -618,7 +631,7 @@ mod tests {
         non_empty, non_empty_vec, probability,
         sync::Mutex,
     };
-    use std::{collections::BTreeSet, num::NonZeroU32, sync::Arc, time::SystemTime};
+    use std::{collections::BTreeSet, num::NonZeroU32, time::SystemTime};
 
     const NAMESPACE: &[u8] = b"resolver-actor";
     const EPOCH: Epoch = Epoch::new(9);
@@ -3192,6 +3205,157 @@ mod tests {
                 Some("1")
             );
             assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
+        });
+    }
+
+    /// Delivers `certificate` for `asks` at `view`, as the resolver engine does.
+    fn deliver_for(
+        actor: &mut TestActor,
+        voter: &mut voter::Mailbox<TestScheme, Sha256Digest>,
+        view: u64,
+        certificate: Certificate<TestScheme, Sha256Digest>,
+        asks: NonEmptyVec<Ask>,
+    ) {
+        let (response, _receiver) = oneshot::channel();
+        actor.handle_resolver(
+            HandlerMessage::Deliver {
+                span: tracing::Span::none(),
+                view: View::new(view),
+                data: certificate.encode(),
+                asks,
+                response,
+            },
+            voter,
+            &mut RecordingResolver::default(),
+        );
+    }
+
+    /// The counter counts a reply only while its stalled ask is unsettled,
+    /// whichever other asks share the key, and labels each kind (Codex, #18).
+    #[test_async]
+    async fn stalled_recovery_counts_only_unsettled_asks() {
+        let runtime = deterministic::Runner::default();
+        runtime.start(|mut context| async move {
+            let Fixture {
+                schemes, verifier, ..
+            } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let (voter_tx, _voter_rx) = mailbox::new(context.child("voter"), NZUsize!(16));
+            let mut voter = voter::Mailbox::new(voter_tx);
+            let mut actor = build_actor(context.child("actor"), verifier.clone(), TERM_LENGTH);
+            let mut fetches = RecordingResolver::default();
+            let notarization = |view| {
+                Certificate::Notarization(build_notarization(
+                    &schemes,
+                    &verifier,
+                    EPOCH,
+                    View::new(view),
+                ))
+            };
+            let nullification = |view| {
+                Certificate::Nullification(build_nullification(
+                    &schemes,
+                    &verifier,
+                    EPOCH,
+                    View::new(view),
+                ))
+            };
+            let mixed = || non_empty_vec![Ask::ancestry(Kind::Notarization), Ask::stalled()];
+
+            // A late reply, after a covering nullification settled the stalled ask.
+            actor.stalled(&mut fetches, View::new(8));
+            actor.updated(&mut fetches, &nullification(6));
+            deliver_for(&mut actor, &mut voter, 8, notarization(8), non_empty_vec![Ask::stalled()]);
+            assert_eq!(l3_recovered(&context, "notarization"), None);
+
+            // A mixed key whose stalled ask is settled: the ancestry ask is
+            // answered, the stalled one is not.
+            actor.stalled(&mut fetches, View::new(13));
+            actor.updated(&mut fetches, &nullification(11));
+            deliver_for(&mut actor, &mut voter, 13, notarization(13), mixed());
+            assert_eq!(l3_recovered(&context, "notarization"), None);
+
+            // A mixed key whose stalled ask is open counts.
+            actor.stalled(&mut fetches, View::new(17));
+            deliver_for(&mut actor, &mut voter, 17, notarization(17), mixed());
+            assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
+
+            // A finalization at the stalled view counts under its own label.
+            actor.stalled(&mut fetches, View::new(22));
+            let finalization = build_finalization(&schemes, &verifier, EPOCH, View::new(22));
+            deliver_for(
+                &mut actor,
+                &mut voter,
+                22,
+                Certificate::Finalization(finalization),
+                non_empty_vec![Ask::stalled()],
+            );
+            assert_eq!(l3_recovered(&context, "finalization").as_deref(), Some("1"));
+            assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
+        });
+    }
+
+    /// Sums `fetch_pending` and `fetch_active`: the keys the resolver engine tracks.
+    fn engine_fetches(context: &deterministic::Context) -> u64 {
+        let encoded = context.encode();
+        ["fetch_pending", "fetch_active"]
+            .into_iter()
+            .flat_map(|name| {
+                commonware_runtime::telemetry::metrics::metric_samples(&encoded, name)
+                    .map(|(_, value)| value.parse::<u64>().unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .sum()
+    }
+
+    /// Under backpressure on the real resolver engine's mailbox, 1,000 rising
+    /// stalls queue at most one stalled-ask retirement, and once the engine
+    /// drains, one stalled ask is open (Codex, #18).
+    #[test_async]
+    async fn stalled_retirements_coalesce_under_backpressure() {
+        let runtime = deterministic::Runner::timed(Duration::from_secs(10));
+        runtime.start(|mut context| async move {
+            let Fixture {
+                participants,
+                verifier,
+                ..
+            } = ed25519::fixture(&mut context, NAMESPACE, 4);
+            let mut actor = build_actor(context.child("actor"), verifier.clone(), TERM_LENGTH);
+            let (handler_tx, _handler_rx) = mailbox::new(context.child("handler"), NZUsize!(8));
+            let handler = Handler::new(handler_tx);
+            let (engine, mut engine_mailbox) = p2p::Engine::new(
+                context.child("engine"),
+                p2p::Config {
+                    peer_provider: StaticProvider::new(EPOCH.get(), verifier.participants().clone()),
+                    blocker: NoopBlocker,
+                    consumer: handler.clone(),
+                    producer: handler,
+                    mailbox_size: NZUsize!(1),
+                    me: None,
+                    fetch_timeout: NZDuration!(Duration::from_secs(1)),
+                    fetch_retry_delay: Duration::from_millis(100),
+                    priority_requests: true,
+                    priority_responses: false,
+                },
+            );
+
+            // The engine is not running yet, so everything past its one-slot
+            // ready queue overflows. Besides the actor's own reference, each
+            // queued retirement holds one on the shared bound.
+            for view in 1..=1_000u64 {
+                actor.stalled(&mut engine_mailbox, View::new(view));
+                let pending = Arc::strong_count(&actor.stalled_bound) - 1;
+                assert!(pending <= 1, "{pending} stalled retirements queued at view {view}");
+            }
+
+            // The engine drains its queue. The voter's next retry repeats the
+            // stall, which admits the replacement fetch if it was held back.
+            let (sender, receiver) = inert_channel(&participants);
+            let _engine = engine.start((sender, receiver));
+            context.sleep(Duration::from_millis(10)).await;
+            actor.stalled(&mut engine_mailbox, View::new(1_000));
+            context.sleep(Duration::from_millis(10)).await;
+            assert_eq!(Arc::strong_count(&actor.stalled_bound), 1);
+            assert_eq!(engine_fetches(&context), 1);
         });
     }
 }

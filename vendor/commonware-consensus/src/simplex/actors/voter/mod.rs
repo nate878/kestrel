@@ -1048,27 +1048,9 @@ mod tests {
             mailbox.recovered(Certificate::Finalization(floor_finalization));
             mailbox.recovered(Certificate::Finalization(finalization(next_view)));
 
-            // Only the new finalization is broadcast, reported to the
-            // application, and reported to the resolver.
-            loop {
-                let (_, encoded) = certificates.recv().await.unwrap();
-                let certificate: Certificate<ed25519::Scheme, Sha256Digest> =
-                    Certificate::decode_cfg(encoded, &schemes[0].certificate_codec_config())
-                        .unwrap();
-                assert_ne!(
-                    certificate.view(),
-                    floor_view,
-                    "floor finalization broadcast again"
-                );
-                if certificate.view() == next_view {
-                    break;
-                }
-            }
-            {
-                let finalizations = reporter.finalizations.lock();
-                assert_eq!(finalizations[&floor_view].1, 1);
-                assert_eq!(finalizations[&next_view].1, 1);
-            }
+            // Only the new finalization is reported to the application and to
+            // the resolver. Kestrel Patch 3 (L1): neither is broadcast, so the
+            // resolver and the reporter are observed instead of the channel.
             loop {
                 if let resolver::MailboxMessage::Updated { certificate, .. } =
                     resolver_receiver.recv().await.unwrap()
@@ -1082,6 +1064,20 @@ mod tests {
                         break;
                     }
                 }
+            }
+            while !reporter.finalizations.lock().contains_key(&next_view) {
+                context.sleep(Duration::from_millis(1)).await;
+            }
+            {
+                let finalizations = reporter.finalizations.lock();
+                assert_eq!(finalizations[&floor_view].1, 1);
+                assert_eq!(finalizations[&next_view].1, 1);
+            }
+            select! {
+                message = certificates.recv() => {
+                    panic!("routine certificate broadcast: {message:?}");
+                },
+                _ = context.sleep(Duration::from_millis(100)) => {},
             }
         });
     }
@@ -3488,24 +3484,12 @@ mod tests {
                     _ => {}
                 }
             }
-            let (_, encoded) = certificates.recv().await.unwrap();
-            let certificate: Certificate<ed25519::Scheme, Sha256Digest> =
-                Certificate::decode_cfg(encoded, &schemes[0].certificate_codec_config()).unwrap();
-            assert!(matches!(
-                certificate,
-                Certificate::Finalization(finalization) if finalization.view() == View::new(1)
-            ));
-
+            // Kestrel Patch 3 (L1): the view 1 finalization and the
+            // nullification below are reported, not broadcast. The retry below
+            // still carries the nullification as its entry certificate (L2).
             let (_, nullification) =
                 build_nullification(&schemes, Round::new(epoch, View::new(2)), quorum);
             mailbox.recovered(Certificate::Nullification(nullification.clone()));
-            let (_, encoded) = certificates.recv().await.unwrap();
-            let certificate: Certificate<ed25519::Scheme, Sha256Digest> =
-                Certificate::decode_cfg(encoded, &schemes[0].certificate_codec_config()).unwrap();
-            assert!(matches!(
-                certificate,
-                Certificate::Nullification(received) if received == nullification
-            ));
             select! {
                 message = certificates.recv() => {
                     panic!("unexpected certificate after nullification: {message:?}");
@@ -14713,57 +14697,123 @@ mod tests {
         Certificate::Finalization(build_finalization(schemes, &proposal, quorum).1)
     }
 
-    /// Starts a voter for participant 0 of five, with participant 1 listening on
-    /// the certificate channel.
-    async fn kestrel_voter(
-        context: &mut deterministic::Context,
-        namespace: &[u8],
-    ) -> (
-        Vec<ed25519::Scheme>,
-        Mailbox<ed25519::Scheme, Sha256Digest>,
-        mailbox::Receiver<batcher::Message<ed25519::Scheme, Sha256Digest>>,
-        mailbox::Receiver<resolver::MailboxMessage<ed25519::Scheme, Sha256Digest>>,
-        commonware_p2p::simulated::Receiver<PublicKey>,
-    ) {
-        let Fixture {
-            participants,
-            schemes,
-            ..
-        } = ed25519::fixture(context, namespace, 5);
-        let oracle =
-            start_test_network_with_peers(context.child("network"), participants.clone(), true)
-                .await;
-        let (_, certificates) = oracle
-            .control(participants[1].clone())
-            .register(1, TEST_QUOTA)
-            .await
-            .unwrap();
-        oracle
-            .add_link(
-                participants[0].clone(),
-                participants[1].clone(),
-                Link {
-                    latency: Duration::ZERO,
-                    jitter: Duration::ZERO,
-                    success_rate: probability!(1.0),
+    type KestrelReporter =
+        mocks::reporter::Reporter<deterministic::Context, ed25519::Scheme, RoundRobin<Sha256>, Sha256Digest>;
+
+    /// A voter for participant 0 of five, with participant 1 listening on the
+    /// certificate channel.
+    struct KestrelVoter {
+        participants: Vec<PublicKey>,
+        schemes: Vec<ed25519::Scheme>,
+        oracle: Oracle<PublicKey, deterministic::Context>,
+        handle: Arc<Mutex<Option<Handle<()>>>>,
+        mailbox: Mailbox<ed25519::Scheme, Sha256Digest>,
+        batcher: mailbox::Receiver<batcher::Message<ed25519::Scheme, Sha256Digest>>,
+        resolver: mailbox::Receiver<resolver::MailboxMessage<ed25519::Scheme, Sha256Digest>>,
+        reporter: KestrelReporter,
+        certificates: commonware_p2p::simulated::Receiver<PublicKey>,
+    }
+
+    impl KestrelVoter {
+        async fn start(context: &mut deterministic::Context, namespace: &[u8]) -> Self {
+            let Fixture {
+                participants,
+                schemes,
+                ..
+            } = ed25519::fixture(context, namespace, 5);
+            let oracle =
+                start_test_network_with_peers(context.child("network"), participants.clone(), true)
+                    .await;
+            let (_, certificates) = oracle
+                .control(participants[1].clone())
+                .register(1, TEST_QUOTA)
+                .await
+                .unwrap();
+            oracle
+                .add_link(
+                    participants[0].clone(),
+                    participants[1].clone(),
+                    Link {
+                        latency: Duration::ZERO,
+                        jitter: Duration::ZERO,
+                        success_rate: probability!(1.0),
+                    },
+                )
+                .await
+                .unwrap();
+            let handle = Arc::new(Mutex::new(None));
+            let (mailbox, batcher, resolver, _, reporter) =
+                Self::setup(context, &oracle, &participants, &schemes, &handle).await;
+            Self {
+                participants,
+                schemes,
+                oracle,
+                handle,
+                mailbox,
+                batcher,
+                resolver,
+                reporter,
+                certificates,
+            }
+        }
+
+        async fn setup(
+            context: &deterministic::Context,
+            oracle: &Oracle<PublicKey, deterministic::Context>,
+            participants: &[PublicKey],
+            schemes: &[ed25519::Scheme],
+            handle: &Arc<Mutex<Option<Handle<()>>>>,
+        ) -> (
+            Mailbox<ed25519::Scheme, Sha256Digest>,
+            mailbox::Receiver<batcher::Message<ed25519::Scheme, Sha256Digest>>,
+            mailbox::Receiver<resolver::MailboxMessage<ed25519::Scheme, Sha256Digest>>,
+            Arc<mocks::relay::Relay<Sha256Digest, PublicKey>>,
+            KestrelReporter,
+        ) {
+            setup_voter(
+                context,
+                oracle,
+                participants,
+                schemes,
+                RoundRobin::<Sha256>::default(),
+                VoterOptions {
+                    leader_timeout: Duration::from_secs(5),
+                    timeout_retry: Duration::from_millis(100),
+                    actor_handle: Some(handle.clone()),
+                    ..Default::default()
                 },
             )
             .await
-            .unwrap();
-        let (mailbox, batcher, resolver, _, _) = setup_voter(
-            context,
-            &oracle,
-            &participants,
-            &schemes,
-            RoundRobin::<Sha256>::default(),
-            VoterOptions {
-                leader_timeout: Duration::from_secs(5),
-                timeout_retry: Duration::from_millis(100),
-                ..Default::default()
-            },
-        )
-        .await;
-        (schemes, mailbox, batcher, resolver, certificates)
+        }
+
+        /// Stops the voter and starts it again on the same journal.
+        async fn restart(&mut self, context: &deterministic::Context) {
+            let handle = self.handle.lock().take().unwrap();
+            handle.abort();
+            assert!(handle.await.is_err());
+            let (mailbox, batcher, resolver, _, reporter) = Self::setup(
+                &context.child("restarted"),
+                &self.oracle,
+                &self.participants,
+                &self.schemes,
+                &self.handle,
+            )
+            .await;
+            self.mailbox = mailbox;
+            self.batcher = batcher;
+            self.resolver = resolver;
+            self.reporter = reporter;
+        }
+
+        /// Asserts that nothing arrives on the certificate channel for `wait`.
+        async fn assert_no_broadcast(&mut self, context: &deterministic::Context, wait: Duration) {
+            select! {
+                message = self.certificates.recv() => {
+                    panic!("routine certificate broadcast: {message:?}");
+                },
+                _ = context.sleep(wait) => {},
+            }
+        }
     }
 
     /// Waits until the voter enters `view`.
@@ -14781,52 +14831,91 @@ mod tests {
         }
     }
 
-    /// L1: certificates the voter holds, whether assembled or recovered, are
-    /// journaled, reported and given to the resolver, but never broadcast.
+    /// L1: certificates the voter holds are journaled, reported and given to the
+    /// resolver, exactly as received, but never broadcast. A restart replays
+    /// them from the journal to the resolver, again without a broadcast.
     #[test_traced]
     fn no_routine_certificate_broadcast() {
         let n = 5;
         let quorum = quorum(n);
         let executor = deterministic::Runner::timed(Duration::from_secs(30));
         executor.start(|mut context| async move {
-            let (schemes, mut mailbox, mut batcher, mut resolver, mut certificates) =
-                kestrel_voter(&mut context, b"no_routine_certificate_broadcast").await;
-            kestrel_enter(&mut batcher, View::new(1)).await;
+            let mut voter = KestrelVoter::start(&mut context, b"no_routine_certificate_broadcast").await;
+            let schemes = voter.schemes.clone();
+            kestrel_enter(&mut voter.batcher, View::new(1)).await;
 
             // A finalization, a nullification and a notarization.
-            mailbox.recovered(kestrel_finalization(&schemes, quorum, View::new(1)));
-            kestrel_enter(&mut batcher, View::new(2)).await;
+            let finalization = kestrel_finalization(&schemes, quorum, View::new(1));
+            voter.mailbox.recovered(finalization.clone());
+            kestrel_enter(&mut voter.batcher, View::new(2)).await;
             let (_, nullification) =
                 build_nullification(&schemes, Round::new(Epoch::new(333), View::new(2)), quorum);
-            mailbox.recovered(Certificate::Nullification(nullification));
-            kestrel_enter(&mut batcher, View::new(3)).await;
+            voter
+                .mailbox
+                .recovered(Certificate::Nullification(nullification.clone()));
+            kestrel_enter(&mut voter.batcher, View::new(3)).await;
             let proposal = Proposal::new(
                 Round::new(Epoch::new(333), View::new(3)),
                 View::new(1),
                 Sha256::hash(&[b"kestrel"]),
             );
             let (_, notarization) = build_notarization(&schemes, &proposal, quorum);
-            mailbox.recovered(Certificate::Notarization(notarization));
+            voter
+                .mailbox
+                .recovered(Certificate::Notarization(notarization.clone()));
+            let sent = vec![
+                finalization.encode(),
+                Certificate::<_, Sha256Digest>::Nullification(nullification.clone()).encode(),
+                Certificate::Notarization(notarization.clone()).encode(),
+            ];
 
-            // The resolver receives each one, as shipped.
+            // The resolver receives each one, unchanged and in order.
             let mut given = Vec::new();
-            while given.len() < 3 {
+            while given.len() < sent.len() {
                 if let resolver::MailboxMessage::Updated { certificate, .. } =
-                    resolver.recv().await.unwrap()
+                    voter.resolver.recv().await.unwrap()
                 {
-                    given.push((certificate.kind().to_string(), certificate.view().get()));
+                    given.push(certificate.encode());
                 }
             }
-            given.sort();
-            assert_eq!(given.len(), 3, "{given:?}");
+            assert_eq!(given, sent);
 
-            // Nothing went out on the certificate channel.
-            select! {
-                message = certificates.recv() => {
-                    panic!("routine certificate broadcast: {message:?}");
-                },
-                _ = context.sleep(Duration::from_secs(2)) => {},
+            // The reporter receives each one once.
+            while !voter.reporter.notarizations.lock().contains_key(&View::new(3)) {
+                context.sleep(Duration::from_millis(1)).await;
             }
+            {
+                let finalizations = voter.reporter.finalizations.lock();
+                assert_eq!(finalizations.len(), 1);
+                assert_eq!(finalizations[&View::new(1)].1, 1);
+                let nullifications = voter.reporter.nullifications.lock();
+                assert_eq!(nullifications.len(), 1);
+                assert_eq!(nullifications[&View::new(2)], nullification);
+                let notarizations = voter.reporter.notarizations.lock();
+                assert_eq!(notarizations.len(), 1);
+                assert_eq!(notarizations[&View::new(3)], notarization);
+            }
+            voter.assert_no_broadcast(&context, Duration::from_secs(2)).await;
+
+            // After a restart, the journal replays the same certificates to the
+            // resolver before the replay marker, and nothing is broadcast.
+            voter.restart(&context).await;
+            let mut replayed = Vec::new();
+            loop {
+                match voter.resolver.recv().await.unwrap() {
+                    resolver::MailboxMessage::Updated { certificate, .. } => {
+                        replayed.push(certificate.encode());
+                    }
+                    resolver::MailboxMessage::Replayed { .. } => break,
+                    _ => {}
+                }
+            }
+            replayed.sort();
+            replayed.dedup();
+            let mut expected = sent.clone();
+            expected.sort();
+            assert_eq!(replayed, expected);
+            voter.assert_no_broadcast(&context, Duration::from_secs(2)).await;
         });
     }
 
@@ -14839,8 +14928,14 @@ mod tests {
         let quorum = quorum(n);
         let executor = deterministic::Runner::timed(Duration::from_secs(30));
         executor.start(|mut context| async move {
-            let (schemes, mut mailbox, mut batcher, mut resolver, mut certificates) =
-                kestrel_voter(&mut context, b"stalled_view_requests_current_view").await;
+            let KestrelVoter {
+                schemes,
+                mut mailbox,
+                mut batcher,
+                mut resolver,
+                mut certificates,
+                ..
+            } = KestrelVoter::start(&mut context, b"stalled_view_requests_current_view").await;
             kestrel_enter(&mut batcher, View::new(1)).await;
             let entry = kestrel_finalization(&schemes, quorum, View::new(1));
             mailbox.recovered(entry.clone());
