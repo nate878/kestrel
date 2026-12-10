@@ -174,6 +174,22 @@ impl<S: Scheme, D: Digest> Policy for MailboxMessage<S, D> {
             return;
         }
 
+        // Kestrel Patch 3 (consensus spec L3): keep only the highest stalled
+        // view, so the queue holds at most one stalled message.
+        if let Self::Stalled { view: new_stalled, .. } = &message {
+            let new_stalled = *new_stalled;
+            if overflow.messages.iter().any(
+                |old_message| matches!(old_message, Self::Stalled { view, .. } if *view >= new_stalled),
+            ) {
+                return;
+            }
+            overflow
+                .messages
+                .retain(|old_message| !matches!(old_message, Self::Stalled { .. }));
+            overflow.messages.push_back(message);
+            return;
+        }
+
         // Ignore duplicate work. Resolve requests with the same proposal,
         // requested view, and kind share one network fetch. An unrestricted
         // duplicate removes the target. Different kinds remain distinct
@@ -293,7 +309,6 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
 
     /// Reports that the voter retried a nullify in `view`, its current view,
     /// so the resolver asks peers for it (Kestrel Patch 3, consensus spec L3).
-    #[allow(dead_code)] // red stub: the voter calls this in the next commit
     pub(crate) fn stalled(&mut self, view: View) {
         let _ = self.sender.enqueue(MailboxMessage::Stalled {
             span: info_span!("simplex.resolver.mailbox.stalled", view = view.traced()),

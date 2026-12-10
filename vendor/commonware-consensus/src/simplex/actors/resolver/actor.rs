@@ -55,6 +55,10 @@ pub struct Actor<
     /// [Self::apply_effects]).
     state: State,
 
+    /// Kestrel Patch 3 (consensus spec L3): the highest view the voter reported
+    /// stalled. A stalled ask can be open only at this view.
+    stalled: Option<View>,
+
     mailbox_receiver: mailbox::Receiver<MailboxMessage<S, D>>,
 }
 
@@ -81,6 +85,7 @@ impl<
                 fetch_retry_delay: cfg.fetch_retry_delay,
 
                 state: State::new(cfg.term_length),
+                stalled: None,
 
                 mailbox_receiver: receiver,
             },
@@ -336,8 +341,40 @@ impl<
         };
     }
 
-    /// Kestrel Patch 3 (consensus spec L3): red stub, implemented in the next commit.
-    fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, _resolver: &mut R, _view: View) {}
+    /// Asks peers for the view the voter is stalled in, keeping at most one
+    /// stalled ask open (Kestrel Patch 3, consensus spec L3).
+    ///
+    /// The voter's view only rises, so a report at or below the last one is a
+    /// repeat: its ask is still open, or it was retired because the view
+    /// settled.
+    fn stalled<R: Resolver<Key = U64, Subscriber = Ask>>(&mut self, resolver: &mut R, view: View) {
+        if self.stalled.is_some_and(|last| view <= last) {
+            return;
+        }
+        self.stalled = Some(view);
+
+        // Stalled views only rise, so this predicate is monotonic.
+        Self::retire(resolver, move |key, ask| {
+            ask.until == Until::Stalled && key < view
+        });
+        let ask = Ask::stalled();
+        if self.state.settled(view, ask.kind) {
+            return;
+        }
+        let span = info_span!(
+            "simplex.resolver.fetch",
+            epoch = self.epoch.traced(),
+            cause = view.traced(),
+            view = view.traced(),
+            reason = "stalled",
+            kind = ask.kind.as_str()
+        );
+        let _ = resolver.fetch(Fetch {
+            key: U64::from(view),
+            subscriber: ask,
+            span,
+        });
+    }
 
     /// Validates an incoming message, returning the parsed message if valid.
     ///

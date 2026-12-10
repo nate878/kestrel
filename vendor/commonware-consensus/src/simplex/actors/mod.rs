@@ -39,7 +39,6 @@ impl Ask {
 
     /// Returns the ask for the view a stalled voter is retrying in (Kestrel
     /// Patch 3, consensus spec L3).
-    #[allow(dead_code)] // red stub: the resolver uses this in the next commit
     pub const fn stalled() -> Self {
         Self {
             kind: Kind::Nullification,

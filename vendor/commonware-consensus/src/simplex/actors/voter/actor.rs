@@ -590,8 +590,12 @@ impl<
     /// the vote for broadcast by [Self::notify], along with the best entry
     /// certificate for the current view (on retry) to help others enter it
     /// (see [State::get_best_certificate]).
+    ///
+    /// Kestrel Patch 3 (consensus spec L3): a retry also reports the view as
+    /// stalled to the resolver, which asks peers for it.
     async fn timeout(
         mut self,
+        resolver: &mut resolver::Mailbox<S, D>,
         reason: TimeoutReason,
     ) -> (Self, Option<(Nullify<S>, Option<Certificate<S, D>>)>) {
         // Construct a nullify vote for the current view
@@ -607,6 +611,10 @@ impl<
                 .await;
             return (self, Some((nullify, None)));
         }
+
+        // Kestrel Patch 3 (L3): without routine certificate broadcast, ask peers
+        // for the view this node is stuck in.
+        resolver.stalled(view);
 
         // Include entry to help others enter the view (if on retry).
         //
@@ -1010,20 +1018,15 @@ impl<
             debug!(proposal=?notarize.proposal, "broadcasting notarize");
             self.publish_vote(batcher, vote_sender, Vote::Notarize(notarize));
         }
+        // Kestrel Patch 3 (consensus spec L1): certificates are journaled,
+        // reported and given to the resolver, never broadcast routinely. Peers
+        // assemble their own, or fetch them (L3).
         if let Some(notarization) = staged.notarization {
-            debug!(proposal=?notarization.proposal, "broadcasting notarization");
-            self.broadcast_certificate(
-                certificate_sender,
-                Certificate::Notarization(notarization.clone()),
-            );
+            debug!(proposal=?notarization.proposal, "reporting notarization");
             self.reporter.report(Activity::Notarization(notarization));
         }
         if let Some(nullification) = staged.nullification {
-            debug!(round=?nullification.round(), "broadcasting nullification");
-            self.broadcast_certificate(
-                certificate_sender,
-                Certificate::Nullification(nullification.clone()),
-            );
+            debug!(round=?nullification.round(), "reporting nullification");
             self.reporter.report(Activity::Nullification(nullification));
         }
         if let Some(finalize) = staged.finalize {
@@ -1031,11 +1034,7 @@ impl<
             self.publish_vote(batcher, vote_sender, Vote::Finalize(finalize));
         }
         if let Some(finalization) = staged.finalization {
-            debug!(proposal=?finalization.proposal, "broadcasting finalization");
-            self.broadcast_certificate(
-                certificate_sender,
-                Certificate::Finalization(finalization.clone()),
-            );
+            debug!(proposal=?finalization.proposal, "reporting finalization");
             self.reporter.report(Activity::Finalization(finalization));
         }
     }
@@ -1318,7 +1317,7 @@ impl<
                     view = current_view.traced(),
                     reason = reason.as_str()
                 );
-                (self, nullify) = self.timeout(reason).instrument(span).await;
+                (self, nullify) = self.timeout(&mut resolver, reason).instrument(span).await;
                 view = self.state.current_view();
             },
             (request, span, proposed) = propose_wait => {

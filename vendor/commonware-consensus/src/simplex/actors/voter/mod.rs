@@ -4079,7 +4079,8 @@ mod tests {
             );
             let broadcast = trace_position(
                 &events,
-                "broadcasting nullification",
+                // Kestrel Patch 3 (L1): the nullification is reported, not broadcast.
+                "reporting nullification",
                 "simplex.voter.notify",
                 View::new(1),
             );
