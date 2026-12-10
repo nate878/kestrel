@@ -12,6 +12,10 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 kestrel-crypto = { path = "../crates/crypto" }
+kestrel-consensus = { path = "../crates/consensus" }
+commonware-codec = "=2026.11.0"
+commonware-consensus = "=2026.11.0"
+commonware-cryptography = "=2026.11.0"
 
 [[bin]]
 name = "crypto_composite_verify"
@@ -26,6 +30,24 @@ path = "fuzz_targets/crypto_address_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "consensus_certificate_decode"
+path = "fuzz_targets/consensus_certificate_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "consensus_vote_decode"
+path = "fuzz_targets/consensus_vote_decode.rs"
+test = false
+doc = false
+bench = false
+
+# The vendored, patched Commonware consensus crate, as in the main workspace (consensus spec F1).
+[patch.crates-io]
+commonware-consensus = { path = "../vendor/commonware-consensus" }
 
 # Standalone workspace: excluded from the main one.
 [workspace]

@@ -17,7 +17,8 @@ pub struct Certificate {
 
 /// `max_certificate_size(n)` = 8 + ⌈n/8⌉ + 5 + 2,484 × n.
 pub fn max_certificate_size(n: u32) -> usize {
-    todo!("red: max_certificate_size")
+    let n = n as usize;
+    8 + n.div_ceil(8) + 5 + SIGNATURE_LEN * n
 }
 
 impl Write for Certificate {
@@ -38,6 +39,17 @@ impl Read for Certificate {
     type Cfg = usize;
 
     fn read_cfg(buf: &mut impl Buf, n: &usize) -> Result<Self, CodecError> {
-        todo!("red: read_cfg")
+        let signers = Signers::read_cfg(buf, n)?;
+        if signers.count() == 0 {
+            return Err(CodecError::Invalid("Certificate", "no signers"));
+        }
+        let signatures = Vec::<VoteSignature>::read_range(buf, ..=*n)?;
+        if signatures.len() != signers.count() {
+            return Err(CodecError::Invalid("Certificate", "signature count"));
+        }
+        Ok(Self {
+            signers,
+            signatures,
+        })
     }
 }

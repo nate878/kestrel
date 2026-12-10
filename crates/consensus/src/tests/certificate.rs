@@ -213,7 +213,7 @@ fn assemble_rejects_duplicate_and_unknown() {
 /// Random W1 committees of 4 or 7 from the pool with weights 1 ..= 20.
 fn random_admitted(mix: &mut Mix) -> Vec<u64> {
     loop {
-        let n = if mix.next() % 2 == 0 { 4 } else { 7 };
+        let n = if mix.next().is_multiple_of(2) { 4 } else { 7 };
         let w: Vec<u64> = (0..n).map(|_| mix.range(1, 20)).collect();
         if AdmittedCommittee::admit(members(&w)).is_ok() {
             return w;
@@ -235,7 +235,7 @@ fn assembled_quorum_verifies() {
         for _ in 0..8 {
             let mut pick: Vec<_> = all
                 .iter()
-                .filter(|_| mix.next() % 3 != 0)
+                .filter(|_| !mix.next().is_multiple_of(3))
                 .cloned()
                 .collect();
             let weight: u128 = pick
@@ -251,8 +251,13 @@ fn assembled_quorum_verifies() {
                     assert!(weight >= q);
                     assert!(s.verify_certificate(&mut rng(), subject(&p), &c, &Sequential));
                 }
-                Err(AssemblyError::InsufficientAttestations(..)) => assert!(weight < q),
-                Err(e) => panic!("{e:?}"),
+                Err(e) => {
+                    assert!(
+                        matches!(e, AssemblyError::InsufficientAttestations(..)),
+                        "{e:?}"
+                    );
+                    assert!(weight < q);
+                }
             }
         }
         // optimistic_assemble is verify-then-assemble: a bad pending vote is reported.
@@ -276,7 +281,7 @@ fn scheme_and_verifier_agree() {
         let v = verifier(&w);
         let sigs: Vec<_> = (0..n).map(|i| sign_as(i, &CHAIN, &subject(&p))).collect();
         for _ in 0..8 {
-            let who: Vec<usize> = (0..n).filter(|_| mix.next() % 2 == 0).collect();
+            let who: Vec<usize> = (0..n).filter(|_| mix.next().is_multiple_of(2)).collect();
             let mut c = Certificate {
                 signers: Signers::new(n as u32, who.iter().map(|&i| Participant::new(i as u32)))
                     .unwrap(),
@@ -323,17 +328,27 @@ fn certificate_decode_bounds() {
     let mut longer = bytes.to_vec();
     longer.push(0);
     assert!(Certificate::decode_cfg(longer.clone(), &4).is_err());
-    // The spec's size table.
-    assert_eq!(max_certificate_size(7), 17_398);
-    assert_eq!(max_certificate_size(13), 32_303);
-    assert_eq!(max_certificate_size(20), 49_692);
-    assert_eq!(
-        <Scheme as commonware_cryptography::certificate::Verifier>::max_certificate_size(7),
-        17_398
-    );
-    let quorum_7 = Certificate {
-        signers: Signers::new(7, (0..5).map(Participant::new)).unwrap(),
-        signatures: vec![VoteSignature([0; 2484]); 5],
+    // The spec's size table: actual sizes (k is a one-byte varint here), and the bound, which
+    // allows the five-byte varint.
+    let size = |n: u32, k: u32| {
+        Certificate {
+            signers: Signers::new(n, (0..k).map(Participant::new)).unwrap(),
+            signatures: vec![VoteSignature([0; 2484]); k as usize],
+        }
+        .encode()
+        .len()
     };
-    assert_eq!(quorum_7.encode().len(), 12_430);
+    for (n, quorum, quorum_size, largest) in [
+        (7, 5, 12_430, 17_398),
+        (13, 9, 22_367, 32_303),
+        (20, 14, 34_788, 49_692),
+    ] {
+        assert_eq!(size(n, quorum), quorum_size);
+        assert_eq!(size(n, n), largest);
+        assert_eq!(max_certificate_size(n), largest + 4);
+        assert_eq!(
+            <Scheme as commonware_cryptography::certificate::Verifier>::max_certificate_size(n),
+            largest + 4
+        );
+    }
 }

@@ -231,22 +231,36 @@ fn seats_agree_with_weight() {
         }
         assert!(admitted > 0);
     }
-    // 100,000 random committees that pass W1, half of them within a few units of the cap.
+    // 100,000 random committees that pass W1. W1 allows little skew (the f heaviest weigh less
+    // than half of the other 2f + 1), so the generators build W1 shapes, many within a few units
+    // of the cap: near-equal weights, f heavy seats just under the cap, and k < f heavy seats.
     let mut mix = Mix(0x5ea7);
     for n in [10usize, 13, 31, 127] {
-        let f = (n - 1) / 3;
-        let mut found = 0;
+        let f = (n - 1) as u64 / 3;
+        let (mut found, mut tried) = (0, 0);
         while found < 25_000 {
-            let weights: Vec<u64> = if mix.next() % 2 == 0 {
-                (0..n).map(|_| mix.range(1, 1_000_000)).collect()
-            } else {
-                // f heavy seats with h just under the cap R / (2f), the rest uniform.
-                let rest: Vec<u64> = (0..n - f).map(|_| mix.range(1, 1_000_000)).collect();
-                let r: u64 = rest.iter().sum();
-                let h = ((r - 1) / (2 * f as u64))
-                    .saturating_sub(mix.range(0, 2))
-                    .max(1);
-                rest.into_iter().chain(std::iter::repeat_n(h, f)).collect()
+            tried += 1;
+            assert!(tried < 100_000, "generators too far from W1 at n = {n}");
+            let a = mix.range(1, 1_000_000_000);
+            let weights: Vec<u64> = match tried % 3 {
+                0 => (0..n).map(|_| mix.range(a, a + a / (2 * f))).collect(),
+                1 => {
+                    // f heavy seats at h just under the cap R / (2f), the rest in [a, a + a/(4f)].
+                    let rest: Vec<u64> = (0..n as u64 - f)
+                        .map(|_| mix.range(a, a + a / (4 * f)))
+                        .collect();
+                    let r: u64 = rest.iter().sum();
+                    let h = ((r - 1) / (2 * f)).saturating_sub(mix.range(0, 2));
+                    rest.into_iter()
+                        .chain(std::iter::repeat_n(h, f as usize))
+                        .collect()
+                }
+                _ => {
+                    // k heavy seats at H just under (1 + 2k)a / 2k, the rest at a.
+                    let k = mix.range(1, f);
+                    let h = (((1 + 2 * k) * a - 1) / (2 * k)).saturating_sub(mix.range(0, 2));
+                    (0..n as u64).map(|i| if i < k { h } else { a }).collect()
+                }
             };
             if check_shape(&weights).is_ok() {
                 assert_seats_agree(&weights);

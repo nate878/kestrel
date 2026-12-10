@@ -77,7 +77,7 @@ impl std::error::Error for CommitteeError {}
 
 /// W2: Q = ⌊2W/3⌋ + 1, computed in u128.
 pub fn quorum(total: u64) -> u128 {
-    todo!("red: quorum")
+    2 * u128::from(total) / 3 + 1
 }
 
 /// A committee record that passes the wallet-trust spec's E3: 1 to 128 members, strictly
@@ -90,7 +90,27 @@ pub struct Committee {
 
 impl Committee {
     pub fn new(members: Vec<Member>) -> Result<Self, CommitteeError> {
-        todo!("red: new")
+        let n = members.len();
+        if n == 0 || n > MAX_RECORD_MEMBERS {
+            return Err(CommitteeError::RecordSize { n });
+        }
+        for (index, pair) in members.windows(2).enumerate() {
+            match pair[0].key.cmp(&pair[1].key) {
+                core::cmp::Ordering::Less => {}
+                core::cmp::Ordering::Equal => {
+                    return Err(CommitteeError::DuplicateKey { index: index + 1 });
+                }
+                core::cmp::Ordering::Greater => {
+                    return Err(CommitteeError::NotAscending { index: index + 1 });
+                }
+            }
+        }
+        if let Some(index) = members.iter().position(|m| m.weight == 0) {
+            return Err(CommitteeError::ZeroWeight { index });
+        }
+        let total: u128 = members.iter().map(|m| u128::from(m.weight)).sum();
+        let total = u64::try_from(total).map_err(|_| CommitteeError::WeightOverflow)?;
+        Ok(Self { members, total })
     }
 
     pub fn members(&self) -> &[Member] {
@@ -115,7 +135,10 @@ pub struct AdmittedCommittee(Committee);
 impl AdmittedCommittee {
     /// W1: E3, then n = 3f + 1 with 4 ≤ n ≤ 127, then the voting-power cap 3 × top-f < W.
     pub fn admit(members: Vec<Member>) -> Result<Self, CommitteeError> {
-        todo!("red: admit")
+        let committee = Committee::new(members)?;
+        let weights: Vec<u64> = committee.members.iter().map(|m| m.weight).collect();
+        check_shape(&weights)?;
+        Ok(Self(committee))
     }
 
     pub fn committee(&self) -> &Committee {
@@ -131,5 +154,23 @@ impl AdmittedCommittee {
 /// W1's size and cap checks over the weights of an E3-valid record. Every sum and product is
 /// in u128.
 pub(crate) fn check_shape(weights: &[u64]) -> Result<(), CommitteeError> {
-    todo!("red: check_shape")
+    let n = weights.len();
+    if !(MIN_ADMITTED..=MAX_ADMITTED).contains(&n) {
+        return Err(CommitteeError::AdmissionSize { n });
+    }
+    if n % 3 != 1 {
+        return Err(CommitteeError::NotThreeFPlusOne { n });
+    }
+    let f = (n - 1) / 3;
+    let mut sorted = weights.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let top_f: u128 = sorted.iter().take(f).map(|&w| u128::from(w)).sum();
+    let total: u128 = weights.iter().map(|&w| u128::from(w)).sum();
+    if 3 * top_f >= total {
+        return Err(CommitteeError::Cap {
+            top_f,
+            total: u64::try_from(total).map_err(|_| CommitteeError::WeightOverflow)?,
+        });
+    }
+    Ok(())
 }

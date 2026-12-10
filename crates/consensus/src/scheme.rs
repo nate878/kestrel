@@ -94,7 +94,19 @@ impl certificate::Verifier for CommitteeVerifier {
         certificate: &Certificate,
         _strategy: &impl Strategy,
     ) -> bool {
-        todo!("red: verify_certificate")
+        let signers = &certificate.signers;
+        if signers.len() != self.n()
+            || signers.count() == 0
+            || signers.count() != certificate.signatures.len()
+            || self.weight(signers.iter()) < self.0.quorum
+        {
+            return false;
+        }
+        let msg = self.vote_message(&subject);
+        signers
+            .iter()
+            .zip(&certificate.signatures)
+            .all(|(signer, sig)| self.verify_vote(signer, &msg, sig))
     }
 
     fn is_batchable() -> bool {
@@ -210,7 +222,13 @@ impl certificate::Scheme for Scheme {
     /// V2: C4's M, deterministic composite signing under ctx(vote, chain_id). `None` for a
     /// non-member, and if signing fails (it fails closed rather than sending a bad vote).
     fn sign<D: Digest>(&self, subject: Subject<'_, D>) -> Option<Attestation<Self>> {
-        todo!("red: sign")
+        let (index, key) = self.signer.as_ref()?;
+        let msg = self.verifier.vote_message(&subject);
+        let sig = key.sign(&self.verifier.0.ctx, &msg).ok()?;
+        Some(Attestation {
+            signer: *index,
+            signature: VoteSignature(sig).into(),
+        })
     }
 
     /// V4.
@@ -221,7 +239,11 @@ impl certificate::Scheme for Scheme {
         attestation: &Attestation<Self>,
         _strategy: &impl Strategy,
     ) -> bool {
-        todo!("red: verify_attestation")
+        let Some(sig) = attestation.signature.get() else {
+            return false;
+        };
+        let msg = self.verifier.vote_message(&subject);
+        self.verifier.verify_vote(attestation.signer, &msg, sig)
     }
 
     /// V6: CW's `verify_then_assemble`, as for CW's non-batchable schemes.
@@ -256,7 +278,33 @@ impl certificate::Scheme for Scheme {
     where
         I: Iterator<Item = Attestation<Self>> + Send,
     {
-        todo!("red: assemble")
+        let n = self.verifier.n();
+        let mut entries = Vec::new();
+        for Attestation { signer, signature } in attestations {
+            if signer.get() as usize >= n {
+                return Err(AssemblyError::UnknownSigner(signer));
+            }
+            let sig = signature
+                .get()
+                .cloned()
+                .ok_or(AssemblyError::MalformedSignature(signer))?;
+            entries.push((signer, sig));
+        }
+        entries.sort_by_key(|(signer, _)| *signer);
+        let (indices, signatures): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+        let signers = Signers::new(n as u32, indices)?;
+        if self.verifier.weight(signers.iter()) < self.verifier.0.quorum {
+            // CW's error carries seat counts. Under W1, 2f + 1 seats is exactly the weight
+            // quorum (W3), so this reports the equivalent seat numbers; the decision is by weight.
+            return Err(AssemblyError::InsufficientAttestations(
+                N3f1::quorum(n),
+                signers.count() as u32,
+            ));
+        }
+        Ok(Certificate {
+            signers,
+            signatures,
+        })
     }
 
     fn is_attributable() -> bool {
