@@ -34,7 +34,7 @@ use crate::ledger::{D, Ledger};
 use crate::observer::Observed;
 
 pub type Elector = RoundRobin<Sha256>;
-pub type Reporter<L = Elector> = reporter::Reporter<deterministic::Context, Scheme, L, D>;
+pub type Reporter<L = Elector, P = D> = reporter::Reporter<deterministic::Context, Scheme, L, P>;
 pub type Relay = Arc<relay::Relay<D, ValidatorKey>>;
 
 /// The leader configuration O-C6 pins: round robin, rotating terms (term length 1, no stall

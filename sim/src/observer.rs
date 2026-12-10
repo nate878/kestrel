@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use commonware_actor::{Feedback, Unreliable};
 use commonware_consensus::simplex::elector;
 use commonware_consensus::simplex::types::Activity;
+use commonware_cryptography::Digest;
 use commonware_p2p::{CheckedSender, LimitedSender, Recipients};
 use commonware_runtime::IoBufs;
 use kestrel_consensus::scheme::Scheme;
@@ -18,17 +19,17 @@ use crate::ledger::{D, Ledger};
 use crate::node::Reporter;
 
 #[derive(Clone)]
-pub struct Observed<L: elector::Config<Scheme>> {
-    pub inner: Reporter<L>,
-    pub ledger: Ledger,
+pub struct Observed<L: elector::Config<Scheme>, P: Digest = D> {
+    pub inner: Reporter<L, P>,
+    pub ledger: Ledger<P>,
     /// The node's ID in the ledger.
     pub node: usize,
     /// The node's signer index.
     pub me: u32,
 }
 
-impl<L: elector::Config<Scheme>> commonware_consensus::Reporter for Observed<L> {
-    type Activity = Activity<Scheme, D>;
+impl<L: elector::Config<Scheme>, P: Digest> commonware_consensus::Reporter for Observed<L, P> {
+    type Activity = Activity<Scheme, P>;
 
     fn report(&mut self, activity: Self::Activity) -> Feedback {
         self.ledger.observe(self.node, self.me, &activity);
@@ -43,25 +44,25 @@ impl<L: elector::Config<Scheme>> commonware_consensus::Reporter for Observed<L> 
 /// the real sender, or not accepted if the real check refused every recipient, which is what
 /// `Sender::send` returns in that case too.
 #[derive(Clone)]
-pub struct Watched<S> {
+pub struct Watched<S, P: Digest = D> {
     pub inner: S,
-    pub ledger: Ledger,
+    pub ledger: Ledger<P>,
     pub node: usize,
     /// False only in the self-tests that run a node unwatched.
     pub judged: bool,
 }
 
-pub struct WatchedChecked<'a, S: LimitedSender + 'a> {
+pub struct WatchedChecked<'a, S: LimitedSender + 'a, P: Digest> {
     inner: Option<S::Checked<'a>>,
-    ledger: Ledger,
+    ledger: Ledger<P>,
     node: usize,
     judged: bool,
 }
 
-impl<S: LimitedSender> LimitedSender for Watched<S> {
+impl<S: LimitedSender, P: Digest> LimitedSender for Watched<S, P> {
     type PublicKey = S::PublicKey;
     type Checked<'a>
-        = WatchedChecked<'a, S>
+        = WatchedChecked<'a, S, P>
     where
         Self: 'a;
 
@@ -78,7 +79,7 @@ impl<S: LimitedSender> LimitedSender for Watched<S> {
     }
 }
 
-impl<S: LimitedSender> CheckedSender for WatchedChecked<'_, S> {
+impl<S: LimitedSender, P: Digest> CheckedSender for WatchedChecked<'_, S, P> {
     type PublicKey = S::PublicKey;
 
     fn recipients(&self) -> Vec<Self::PublicKey> {
@@ -136,7 +137,7 @@ mod tests {
         let v = Validators::equal(4);
         let a = forge::proposal(EPOCH, 3, 2, b"A");
         let b = forge::proposal(EPOCH, 3, 2, b"B");
-        let ledger = Ledger::default();
+        let ledger = Ledger::<D>::default();
         let mut sender = Watched {
             inner: Refusing,
             ledger: ledger.clone(),

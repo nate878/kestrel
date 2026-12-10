@@ -79,7 +79,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         let oracle = network::start(&context, &validators.keys, &[]).await;
         Home::healthy(seed).apply(&oracle, &validators.keys).await;
         let relay: node::Relay = Arc::new(relay::Relay::new());
-        let ledger = Ledger::default();
+        let ledger = Ledger::<D>::default();
         ledger.observe_relay(&relay);
         let spec = |index: usize, node: usize| node::Spec {
             validators: &validators,
@@ -221,7 +221,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         }
         let honest = |i: usize| i < n && !case.compromised.contains(&i);
         let roots = BTreeMap::from([(application::genesis::<Sha256>(EPOCH), View::zero())]);
-        check_run(honest_reporters.iter(), &ledger, honest, &roots);
+        check_run(honest_reporters.iter(), &ledger, honest, &roots, true);
         let twin_keys: Vec<_> = case.compromised.iter().map(|&i| keys[i].clone()).collect();
         for reporter in &honest_reporters {
             for faulter in reporter.faults.lock().keys() {

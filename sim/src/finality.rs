@@ -8,8 +8,9 @@ use commonware_consensus::types::View;
 
 use crate::ledger::D;
 
-/// A finalization one node reported: (node, view, block).
-pub type Finalized = (usize, View, D);
+/// A finalization one node reported: (node, view, payload). `chain_violation` reads the
+/// payload's block digest.
+pub type Finalized<P = D> = (usize, View, P);
 
 /// Returns why `finalized` is not one chain, or `None` if it is. `parents` maps each known
 /// block to (its view, its parent); `roots` maps the blocks every node starts from (genesis at

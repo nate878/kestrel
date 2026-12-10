@@ -17,6 +17,9 @@ workspace = true
 [dev-dependencies]
 commonware-actor = "=2026.11.0"
 commonware-codec = "=2026.11.0"
+# Reed–Solomon block coding for the coded runs (PR 5c): the scheme CW's coding marshal is built
+# with. Already in the lock as a dependency of commonware-consensus; same pinned version.
+commonware-coding = "=2026.11.0"
 commonware-consensus = { version = "=2026.11.0", features = ["mocks"] }
 commonware-cryptography = "=2026.11.0"
 commonware-macros = "=2026.11.0"

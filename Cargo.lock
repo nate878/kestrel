@@ -2655,6 +2655,7 @@ dependencies = [
  "bytes",
  "commonware-actor",
  "commonware-codec",
+ "commonware-coding",
  "commonware-consensus",
  "commonware-cryptography",
  "commonware-macros",

@@ -19,7 +19,7 @@ use kestrel_consensus::scheme::Scheme;
 use crate::committee::Validators;
 use crate::filter::Inbound;
 use crate::finality::chain_violation;
-use crate::ledger::{D, Ledger};
+use crate::ledger::{D, Ledger, Payload};
 use crate::network::{self, Home};
 use crate::node::{self, Node, Refusal, Relay, Reporter, Timeouts};
 
@@ -88,7 +88,7 @@ impl Sim {
         let oracle = network::start(&context, &validators.keys, outsiders).await;
         profile.apply(&oracle, &validators.keys).await;
         let n = validators.n();
-        let ledger = Ledger::default();
+        let ledger = Ledger::<D>::default();
         let relay: Relay = Arc::new(relay::Relay::new());
         ledger.observe_relay(&relay);
         Self {
@@ -278,17 +278,21 @@ impl Sim {
             .enumerate()
             .filter(|(i, _)| honest(*i))
             .flat_map(|(_, r)| r);
-        check_run(reporters, &self.ledger, honest, &self.roots());
+        check_run(reporters, &self.ledger, honest, &self.roots(), true);
     }
 }
 
 /// The checks every scenario ends with (consensus spec "Checked in every scenario"), over the
 /// reporters of the honest nodes and the run's ledger; `honest` says which node IDs count.
-pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
-    reporters: impl IntoIterator<Item = &'a Reporter<L>>,
-    ledger: &Ledger,
+/// `b3` checks each finalize against the harness's block store; the coded runs pass false, as
+/// their blocks are stored by CW's marshal, whose durable gate `Marshaled` awaits before it
+/// answers verify or certify (`marshal/coding/marshaled.rs`).
+pub fn check_run<'a, L: elector::Config<Scheme> + 'a, P: Payload + 'a>(
+    reporters: impl IntoIterator<Item = &'a Reporter<L, P>>,
+    ledger: &Ledger<P>,
     honest: impl Fn(usize) -> bool,
     roots: &BTreeMap<D, View>,
+    b3: bool,
 ) {
     // Every vote and certificate an honest node's engine reported passes the scheme's checks
     // (V4, V5): CW's mock reporter re-verifies each one.
@@ -301,6 +305,7 @@ pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
         .finalized()
         .into_iter()
         .filter(|(node, _, _)| honest(*node))
+        .map(|(node, view, payload)| (node, view, payload.block()))
         .collect();
     assert!(
         !finalized.is_empty(),
@@ -318,6 +323,9 @@ pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
     assert!(conflicts.is_empty(), "honest D4 conflicts: {conflicts:?}");
 
     // No finalize released before its block was synced (B3).
+    if !b3 {
+        return;
+    }
     let early: Vec<_> = ledger
         .unsynced_finalizes()
         .into_iter()

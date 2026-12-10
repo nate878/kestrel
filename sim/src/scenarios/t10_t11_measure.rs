@@ -1,0 +1,225 @@
+//! T8 (finality on faulty links), T10 (bandwidth) and T11 (finality) on the coded stack
+//! (consensus spec "Test plan"; PR 5c). Every figure is a simulation result: CW's real
+//! engine, marshal and shard engine on CW's deterministic runtime and simulated network, with
+//! the home link profile (20–60 ms one way, 50 Mbps up). The simulation charges no CPU time
+//! (signing, verifying, coding and disk), so these figures are lower bounds for part 2.
+//!
+//! What is measured, from outside the engine (`meter.rs`):
+//! - block finality: from the leader building a block to each validator's report of its
+//!   finalization;
+//! - payment-in-wallet proxy: from a payment's arrival at the leader (300 payments/s, evenly
+//!   spaced) to marshal delivering its stored, finalized block at each validator. It leaves out
+//!   the wallet's hops to and from a public node (one way 20–60 ms each on the home profile);
+//! - upload: bytes each validator handed to the network on all five channels, per second.
+
+use std::time::Duration;
+
+use commonware_runtime::{Clock as _, Runner as _};
+
+use crate::coded::app::Load;
+use crate::coded::run::{Coded, Report, mbps};
+use crate::committee::Validators;
+use crate::harness::runner;
+use crate::meter::ms;
+use crate::network::Home;
+use crate::node::Timeouts;
+
+/// The design's S1 pass bars.
+const FINALITY_P50_MS: u64 = 350;
+const FINALITY_P99_MS: u64 = 1_000;
+const PAYMENT_P50_MS: u64 = 500;
+const UPLOAD_MBPS: f64 = 25.0;
+
+const WARM_UP: Duration = Duration::from_secs(10);
+/// Time after the window for its last blocks to finalize everywhere.
+const TAIL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    None,
+    /// T8: 5% loss and 100–200 ms extra jitter on every link.
+    Lossy,
+    /// T8's loss alone, and its jitter alone: which of the two costs what.
+    LossOnly,
+    JitterOnly,
+    /// One-third of the stake (f of 3f + 1 equal members) cut off for the middle third of the
+    /// window, then reconnected.
+    Cut,
+}
+
+struct Measured {
+    report: Report,
+    /// For `Cut`: per cut member, ms from reconnection to its first finalization of a block
+    /// built after it.
+    catch_up: Vec<Option<u64>>,
+}
+
+fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> Measured {
+    let limit = WARM_UP + window + TAIL + Duration::from_secs(120);
+    runner(seed, limit).start(|context| async move {
+        let profile = match fault {
+            Fault::Lossy => Home::lossy(seed),
+            Fault::LossOnly => Home::loss_only(seed),
+            Fault::JitterOnly => Home::jitter_only(seed),
+            Fault::None | Fault::Cut => Home::healthy(seed),
+        };
+        let mut sim = Coded::new(context, Validators::equal(n), profile, load).await;
+        if load.interval > Timeouts::HOME.leader {
+            // The idle leader waits out `interval` before it proposes, so its view's leader
+            // timeout must outlast it (O-C6: local timeouts are tuned from T8–T11).
+            sim.timeouts.leader = load.interval + Timeouts::HOME.leader;
+            sim.timeouts.certification = sim.timeouts.leader + Duration::from_millis(500);
+        }
+        sim.start_all().await;
+        sim.context.sleep(WARM_UP).await;
+        sim.meter.open(sim.context.current());
+        let from = ms(sim.context.current());
+        let mut catch_up = Vec::new();
+        if let Fault::Cut = fault {
+            let cut: Vec<usize> = (1..=sim.validators.f()).collect();
+            let third = window / 3;
+            sim.context.sleep(third).await;
+            sim.profile
+                .cut(&sim.oracle, &sim.validators.keys, &cut)
+                .await;
+            sim.context.sleep(third).await;
+            sim.profile
+                .heal(&sim.oracle, &sim.validators.keys, &cut)
+                .await;
+            let healed = ms(sim.context.current());
+            sim.context.sleep(window - 2 * third).await;
+            let to = ms(sim.context.current());
+            sim.meter.close(sim.context.current());
+            sim.context.sleep(TAIL).await;
+            let after = sim.meter.built_between(healed, u64::MAX);
+            for &i in &cut {
+                let first = after
+                    .iter()
+                    .filter_map(|(block, _)| sim.meter.finalized_at(i, block))
+                    .min();
+                catch_up.push(first.map(|t| t - healed));
+            }
+            sim.check();
+            return Measured {
+                report: sim.report(from, to),
+                catch_up,
+            };
+        }
+        sim.context.sleep(window).await;
+        let to = ms(sim.context.current());
+        sim.meter.close(sim.context.current());
+        sim.context.sleep(TAIL).await;
+        sim.check();
+        Measured {
+            report: sim.report(from, to),
+            catch_up,
+        }
+    })
+}
+
+/// T10 and T11's failure conditions for a healthy run.
+fn assert_bars(name: &str, report: &Report) {
+    assert!(report.final_blocks > 0, "{name}: nothing finalized");
+    let certificate = report
+        .channels
+        .iter()
+        .find(|(c, _)| *c == "certificate")
+        .map_or(0.0, |(_, r)| *r);
+    assert!(
+        certificate == 0.0,
+        "{name}: certificate-channel bytes in a healthy run"
+    );
+    assert!(
+        mbps(report.upload_max) <= UPLOAD_MBPS,
+        "{name}: upload {:.2} Mbps over {UPLOAD_MBPS}",
+        mbps(report.upload_max)
+    );
+    assert!(
+        report.finality.p50 <= FINALITY_P50_MS && report.finality.p99 <= FINALITY_P99_MS,
+        "{name}: finality p50 {} ms, p99 {} ms",
+        report.finality.p50,
+        report.finality.p99
+    );
+}
+
+/// Every run at `n` validators. With `split`, also the loss-only and jitter-only runs, which
+/// split T8's cost between its two faults.
+fn run_all(n: usize, window: Duration, split: bool) {
+    let mut lines = Vec::new();
+    {
+        for (name, load, fault) in [
+            ("loaded healthy", Load::LOADED, Fault::None),
+            ("idle healthy", Load::IDLE, Fault::None),
+            ("loaded lossy (T8)", Load::LOADED, Fault::Lossy),
+            ("loaded loss only", Load::LOADED, Fault::LossOnly),
+            ("loaded jitter only", Load::LOADED, Fault::JitterOnly),
+            ("loaded 1/3 cut", Load::LOADED, Fault::Cut),
+        ] {
+            if !split && matches!(fault, Fault::LossOnly | Fault::JitterOnly) {
+                continue;
+            }
+            let seed = 0x5c10 + n as u64;
+            let measured = measure(seed, n, load, fault, window);
+            let report = &measured.report;
+            let name = format!("n={n} {name}");
+            println!("{name}\n{report}");
+            if !measured.catch_up.is_empty() {
+                println!(
+                    "  cut members' catch-up after reconnection (ms): {:?}",
+                    measured.catch_up
+                );
+            }
+            // T8: progress continues on every link profile.
+            assert!(report.final_blocks > 0, "{name}: nothing finalized");
+            if let Fault::None = fault {
+                assert_bars(&name, report);
+            }
+            if let Fault::Cut = fault {
+                assert!(
+                    measured.catch_up.iter().all(Option::is_some),
+                    "{name}: a cut member never caught up"
+                );
+            }
+            lines.push((
+                name,
+                report.finality,
+                report.payment,
+                mbps(report.upload_max),
+                (report.views, report.final_blocks),
+            ));
+        }
+    }
+    println!(
+        "bars: finality p50 <= {FINALITY_P50_MS} ms, p99 <= {FINALITY_P99_MS} ms; payment p50 <= {PAYMENT_P50_MS} ms; upload <= {UPLOAD_MBPS} Mbps"
+    );
+    for (name, f, p, up, (views, finalized)) in lines {
+        println!(
+            "{name:28} finality {}/{}/{} ms  payment p50 {} ms  upload max {up:.2} Mbps  views {views} finalized {finalized}",
+            f.p50, f.p95, f.p99, p.p50
+        );
+    }
+}
+
+/// Pull-request length: a 20 s window per run.
+#[test]
+fn t10_t11_n7() {
+    run_all(7, Duration::from_secs(20), false);
+}
+
+#[test]
+fn t10_t11_n13() {
+    run_all(13, Duration::from_secs(20), false);
+}
+
+/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, 5 minutes per run.
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n7_long() {
+    run_all(7, Duration::from_secs(300), true);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long() {
+    run_all(13, Duration::from_secs(300), true);
+}
