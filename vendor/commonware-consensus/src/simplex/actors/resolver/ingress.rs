@@ -176,7 +176,10 @@ impl<S: Scheme, D: Digest> Policy for MailboxMessage<S, D> {
 
         // Kestrel Patch 3 (consensus spec L3): keep only the highest stalled
         // view, so the queue holds at most one stalled message.
-        if let Self::Stalled { view: new_stalled, .. } = &message {
+        if let Self::Stalled {
+            view: new_stalled, ..
+        } = &message
+        {
             let new_stalled = *new_stalled;
             if overflow.messages.iter().any(
                 |old_message| matches!(old_message, Self::Stalled { view, .. } if *view >= new_stalled),

@@ -14847,7 +14847,10 @@ mod tests {
             kestrel_enter(&mut batcher, View::new(2)).await;
 
             // The first nullify in view 2.
-            mailbox.timeout(Round::new(Epoch::new(333), View::new(2)), TimeoutReason::Inactivity);
+            mailbox.timeout(
+                Round::new(Epoch::new(333), View::new(2)),
+                TimeoutReason::Inactivity,
+            );
             loop {
                 if let batcher::Message::Constructed(Vote::Nullify(nullify)) =
                     batcher.recv().await.unwrap()
@@ -14874,7 +14877,10 @@ mod tests {
                     _ = context.sleep_until(deadline) => break,
                 }
             }
-            assert!((1..=4).contains(&stalled), "{stalled} stalled messages in 450 ms");
+            assert!(
+                (1..=4).contains(&stalled),
+                "{stalled} stalled messages in 450 ms"
+            );
 
             // The retry's entry certificate is still broadcast (L2).
             let (_, encoded) = certificates.recv().await.unwrap();

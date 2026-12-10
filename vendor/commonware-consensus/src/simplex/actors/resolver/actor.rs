@@ -22,7 +22,11 @@ use commonware_p2p::{Blocker, Receiver, Sender, utils::StaticProvider};
 use commonware_parallel::Strategy;
 use commonware_resolver::{Fetch, Outcome, Resolution, Resolver, TargetedResolver, p2p};
 use commonware_runtime::{
-    Clock, ContextCell, Handle, Metrics, Spawner, spawn_cell, telemetry::traces::TracedExt as _,
+    Clock, ContextCell, Handle, Metrics, Spawner, spawn_cell,
+    telemetry::{
+        metrics::{CounterFamily, EncodeLabelSet, MetricsExt as _},
+        traces::TracedExt as _,
+    },
 };
 use commonware_utils::{
     NonZeroDuration, channel::fallible::OneshotExt, ordered::Quorum, sequence::U64,
@@ -31,6 +35,13 @@ use commonware_utils::{
 use rand_core::CryptoRng;
 use std::{num::NonZeroUsize, time::Duration};
 use tracing::{debug, info_span};
+
+/// Label of `kestrel_l3_recovered_total` (Kestrel Patch 3, consensus spec L3):
+/// the kind of certificate delivered for a stalled ask.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Recovered {
+    kind: &'static str,
+}
 
 /// Requests are made concurrently to multiple peers.
 pub struct Actor<
@@ -58,6 +69,11 @@ pub struct Actor<
     /// Kestrel Patch 3 (consensus spec L3): the highest view the voter reported
     /// stalled. A stalled ask can be open only at this view.
     stalled: Option<View>,
+    /// Whether a certificate was already delivered for that stalled ask.
+    stalled_recovered: bool,
+    /// `kestrel_l3_recovered_total{kind}`: the first certificate delivered for
+    /// each stalled ask, by kind.
+    l3_recovered: CounterFamily<Recovered>,
 
     mailbox_receiver: mailbox::Receiver<MailboxMessage<S, D>>,
 }
@@ -72,6 +88,10 @@ impl<
 {
     pub fn new(context: E, cfg: Config<S, B, T>) -> (Self, Mailbox<S, D>) {
         let (sender, receiver) = mailbox::new(context.child("mailbox"), cfg.mailbox_size);
+        let l3_recovered = context.family(
+            "kestrel_l3_recovered",
+            "certificates delivered for a stalled-view ask, first per ask (Kestrel L3)",
+        );
         (
             Self {
                 context: ContextCell::new(context),
@@ -86,6 +106,8 @@ impl<
 
                 state: State::new(cfg.term_length),
                 stalled: None,
+                stalled_recovered: false,
+                l3_recovered,
 
                 mailbox_receiver: receiver,
             },
@@ -352,6 +374,7 @@ impl<
             return;
         }
         self.stalled = Some(view);
+        self.stalled_recovered = false;
 
         // Stalled views only rise, so this predicate is monotonic.
         Self::retire(resolver, move |key, ask| {
@@ -374,6 +397,30 @@ impl<
             subscriber: ask,
             span,
         });
+    }
+
+    /// Counts the first valid certificate delivered for the open stalled ask
+    /// (Kestrel Patch 3, consensus spec L3). The stalled ask stays open after a
+    /// notarization, so later answers to it are not counted again.
+    fn count_recovery(
+        &mut self,
+        view: View,
+        asks: &NonEmptyVec<Ask>,
+        certificate: &Certificate<S, D>,
+    ) {
+        if self.stalled != Some(view)
+            || self.stalled_recovered
+            || !asks.iter().any(|ask| ask.until == Until::Stalled)
+        {
+            return;
+        }
+        self.stalled_recovered = true;
+        let kind = match certificate {
+            Certificate::Notarization(_) => "notarization",
+            Certificate::Nullification(_) => "nullification",
+            Certificate::Finalization(_) => "finalization",
+        };
+        self.l3_recovered.get_or_create(&Recovered { kind }).inc();
     }
 
     /// Validates an incoming message, returning the parsed message if valid.
@@ -503,6 +550,7 @@ impl<
 
                 self.apply_effects(resolver, effects);
                 if !obsolete {
+                    self.count_recovery(view, &asks, &parsed);
                     let resolved = info_span!(
                         "simplex.resolver.resolved",
                         epoch = self.epoch.traced(),
@@ -2924,7 +2972,13 @@ mod tests {
             let mut actor = build_actor(context, verifier, TERM_LENGTH);
             let mut resolver = RecordingResolver::default();
 
-            actor.resolve(&mut resolver, View::new(8), View::new(5), Kind::Notarization, None);
+            actor.resolve(
+                &mut resolver,
+                View::new(8),
+                View::new(5),
+                Kind::Notarization,
+                None,
+            );
             actor.stalled(&mut resolver, View::new(7));
             actor.stalled(&mut resolver, View::new(9));
             assert_eq!(resolver.stalled(), vec![9]);
@@ -2982,7 +3036,10 @@ mod tests {
             actor.stalled(&mut resolver, View::new(7));
             // A certified notarization at 9 raises the floor past 7.
             let notarization = build_notarization(&schemes, &verifier, EPOCH, View::new(9));
-            actor.updated(&mut resolver, &Certificate::Notarization(notarization.clone()));
+            actor.updated(
+                &mut resolver,
+                &Certificate::Notarization(notarization.clone()),
+            );
             actor.certified(&mut resolver, notarization, true);
             assert_eq!(resolver.stalled(), vec![7]);
 
@@ -3008,9 +3065,11 @@ mod tests {
             let mut first = None;
             for view in 1..=10_000u64 {
                 actor.stalled(&mut resolver, View::new(view));
-                let notarization =
-                    build_notarization(&schemes, &verifier, EPOCH, View::new(view));
-                actor.updated(&mut resolver, &Certificate::Notarization(notarization.clone()));
+                let notarization = build_notarization(&schemes, &verifier, EPOCH, View::new(view));
+                actor.updated(
+                    &mut resolver,
+                    &Certificate::Notarization(notarization.clone()),
+                );
                 actor.certified(&mut resolver, notarization, true);
 
                 assert_eq!(resolver.stalled(), vec![view]);
@@ -3128,7 +3187,10 @@ mod tests {
                 Certificate::<TestScheme, Sha256Digest>::Nullification(nullification).encode(),
                 Ask::stalled(),
             );
-            assert_eq!(l3_recovered(&context, "nullification").as_deref(), Some("1"));
+            assert_eq!(
+                l3_recovered(&context, "nullification").as_deref(),
+                Some("1")
+            );
             assert_eq!(l3_recovered(&context, "notarization").as_deref(), Some("1"));
         });
     }

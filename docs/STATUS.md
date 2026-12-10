@@ -157,12 +157,17 @@
 - 2026-12-09: S1 PR 3 (branch `spike/s1-patch3`): Patch 3, `vendor/commonware-consensus.patches/0003-local-certificates.patch`, test-first (the red commit holds the tests against stubs).
   - L1: the voter journals, reports and hands certificates to the resolver but no longer broadcasts them. L2: the nullify retry still broadcasts its entry certificate.
   - L3: on a nullify retry the voter sends `Stalled { view }`; the resolver keeps at most one `Until::Stalled` ask, replaced by a higher view, settled by a covering nullification, retired by finalization, kept across floor raises; the overflow queue keeps only the highest `Stalled`.
-  - The spec's eight L1–L3 unit tests live in the vendored actors and run under F2. F2: 1,327 passed, 312 skipped; two upstream tests that wait for a routine broadcast are excepted, one ordering test is adapted to the renamed trace.
-  - Flagged for the owner, with no spec change: a stalled report at or below the last one is ignored (the spec assumes stalled views only rise); the `kestrel_l3_recovered_total{kind}` counter and the "L3 disabled" switch that T3–T6 need are left to PR 5, because L3 says the handler, message, variant and overflow rule are the patch's only resolver changes.
+  - The spec's L1–L3 unit tests live in the vendored actors and run under F2. F2: 1,329 passed, 312 skipped; two upstream tests that wait for a routine broadcast are excepted, one ordering test is adapted to the renamed trace.
+  - Owner decisions on #18, written into L3 and the T3–T6 checks:
+    - a `Stalled` at or below the last accepted view is ignored, and each epoch's new resolver starts afresh (test `stalled_view_restarts_with_new_epoch`);
+    - Patch 3 carries `kestrel_l3_recovered_total{kind}`, the first certificate delivered for each stalled ask (test `stalled_recovery_counted_once_per_ask`);
+    - the L3-off switch is test-only;
+    - a stalled ask answered by a notarization stays open (no change).
+  - The patched files are formatted with rustfmt run directly on them: `cargo fmt -p commonware-consensus --check` in Commonware's workspace reported nothing and missed long lines.
 
 ## Up next, in order
 
-1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also adds the L3 recovery counter and the "L3 disabled" sim switch (see PR 3), and carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
+1. Spike S1 part 1 (one machine): after the consensus spec is approved, build test-first on branches `spike/s1-*`: the vendored crate and Patch 4, Patch 2's scheme with Patch 1's committee check, Patch 3, then the simulation suite T1–T16 with finality and bandwidth at 7 and 13 validators. PR 5 also adds the test-only "L3 disabled" switch for T3–T6 (`cfg(test)` or a sim-only feature, never a runtime option; beware Cargo feature unification reaching a node build), and carries V10 through Commonware's batcher and reporter: the same subject with changed signature bytes must produce no equivocation evidence (Codex, PR #17). CW's `simplex::actors` is private, so this needs the engine.
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
