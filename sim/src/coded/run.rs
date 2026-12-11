@@ -17,7 +17,9 @@ use kestrel_consensus::scheme::Scheme;
 
 use crate::coded::app::Load;
 use crate::coded::block::Commit;
+use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
+use crate::coded::votes::Votes;
 use crate::coded::{Variant, durable};
 use crate::committee::Validators;
 use crate::harness::check_run;
@@ -57,8 +59,11 @@ pub struct Coded {
     pub start: u64,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
+    pub votes: Votes,
     pub nodes: Vec<Option<CodedNode>>,
     pub reporters: Vec<Vec<CodedReporter>>,
+    /// Each member's send filter, kept across restarts.
+    pub gates: Vec<Gate>,
     /// Each running member's task, for `trip`.
     tasks: Arc<Mutex<Vec<Option<Task>>>>,
     trip: Arc<Mutex<Option<Trip>>>,
@@ -106,6 +111,7 @@ impl Coded {
             }
         };
         ledger.set_durable(Arc::new(probe));
+        let votes = Votes::new(context.child("votes"), validators.keys.clone());
         Self {
             context,
             oracle,
@@ -116,8 +122,10 @@ impl Coded {
             start,
             meter: Meter::default(),
             ledger,
+            votes,
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
+            gates: (0..n).map(|_| Gate::default()).collect(),
             tasks,
             trip,
         }
@@ -135,7 +143,9 @@ impl Coded {
                 start: self.start,
                 meter: self.meter.clone(),
                 ledger: self.ledger.clone(),
+                gate: self.gates[i].clone(),
                 profile: &self.profile,
+                votes: self.votes.clone(),
             },
         )
         .await;

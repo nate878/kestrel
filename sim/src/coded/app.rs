@@ -107,6 +107,7 @@ impl Application<deterministic::Context> for PayApp {
             digest,
             Built {
                 view: view.get(),
+                by: self.node,
                 at: now,
                 before: parent.cumulative,
                 payments,

@@ -28,6 +28,8 @@ pub fn ms(now: SystemTime) -> u64 {
 #[derive(Clone, Copy, Debug)]
 pub struct Built {
     pub view: u64,
+    /// The member that built it.
+    pub by: usize,
     /// When it was built (ms).
     pub at: u64,
     /// Payments carried by its ancestors; this block carries the next `payments`.

@@ -18,7 +18,7 @@ use commonware_consensus::simplex::mocks::reporter;
 use commonware_consensus::simplex::types::Activity;
 use commonware_consensus::types::coding::Commitment;
 use commonware_consensus::types::{FixedEpocher, ViewDelta};
-use commonware_consensus::{CertifiableBlock as _, Reporter, Reporters};
+use commonware_consensus::{CertifiableBlock as _, Reporter, Reporters, Viewable as _};
 use commonware_cryptography::{Digested, Digestible as _, Sha256};
 use commonware_p2p::simulated::Oracle;
 use commonware_parallel::Sequential;
@@ -32,7 +32,9 @@ use kestrel_consensus::scheme::Scheme;
 
 use crate::coded::app::{Load, PayApp};
 use crate::coded::block::{Commit, PayBlock};
+use crate::coded::gate::Gate;
 use crate::coded::retransmit::Retransmit;
+use crate::coded::votes::Votes;
 use crate::coded::{EPOCH, GENESIS_CODING, Provider, Variant, store};
 use crate::committee::Validators;
 use crate::ledger::Ledger;
@@ -72,8 +74,12 @@ pub struct Spec<'a> {
     pub start: u64,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
+    /// The node's send filter, kept across restarts.
+    pub gate: Gate,
     /// The run's link profile, for TCP-like loss (`retransmit.rs`).
     pub profile: &'a Home,
+    /// The run's vote and view timings (`votes.rs`).
+    pub votes: Votes,
 }
 
 /// A coded node's task, shared so a check can abort it at the instant it observes something
@@ -114,6 +120,7 @@ impl CodedNode {
 struct Timed {
     context: Arc<deterministic::Context>,
     meter: Meter,
+    votes: Votes,
     node: usize,
 }
 
@@ -121,6 +128,11 @@ impl Reporter for Timed {
     type Activity = Activity<Scheme, Commit>;
 
     fn report(&mut self, activity: Self::Activity) -> Feedback {
+        if let Activity::Notarization(_) | Activity::Nullification(_) | Activity::Finalization(_) =
+            &activity
+        {
+            self.votes.ended(self.node, activity.view().get());
+        }
         if let Activity::Finalization(f) = &activity {
             self.meter.finalized(
                 self.node,
@@ -146,7 +158,9 @@ pub async fn start(
         start,
         meter,
         ledger,
+        gate,
         profile,
+        votes,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -158,7 +172,7 @@ pub async fn start(
     let channel = async |id| {
         let (sender, receiver) = control.register(id, QUOTA).await.expect("register");
         let sender = Retransmit::new(&context, profile, &validators.keys, node, sender);
-        (meter.wrap(node, id, sender), receiver)
+        (meter.wrap(node, id, gate.wrap(id, sender)), receiver)
     };
     let (vote, certificate, votes_resolver, backfill, shard_net) = (
         channel(VOTE).await,
@@ -167,7 +181,7 @@ pub async fn start(
         channel(BACKFILL).await,
         channel(SHARDS).await,
     );
-    let vote = ledger.watch(node, vote, true);
+    let vote = votes.tap(node, ledger.watch(node, vote, true));
 
     let participants = validators.keys.clone().try_into().expect("committee keys");
     let reporter = CodedReporter::new(
@@ -264,6 +278,7 @@ pub async fn start(
         let timed = Timed {
             context: Arc::new(context.child("timed")),
             meter,
+            votes,
             node,
         };
         let reporters = Reporters::from((observed, Reporters::from((timed, marshaled.clone()))));

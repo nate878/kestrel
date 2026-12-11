@@ -1,6 +1,7 @@
 //! Scenarios, one file per spec test.
 
 mod coded_b3;
+mod coded_recovery;
 mod coded_smoke;
 mod harness_selftest;
 mod healthy;
@@ -10,6 +11,7 @@ mod t03_cut;
 mod t04_selective;
 mod t05_late_join;
 mod t06_kill;
+mod t09_flooded;
 mod t10_t11_measure;
 mod t12_rollback;
 mod t13_replay;

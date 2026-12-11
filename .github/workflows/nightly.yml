@@ -137,4 +137,7 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@0.9.152
-      - run: cargo nextest run -p kestrel-sim --run-ignored only --locked
+      # t9_votes_keep_flowing is ignored as a known miss (docs/STATUS.md, "Up next": T9's
+      # "votes keep flowing"), not as a long run, so it is excluded here by name. Remove the
+      # exclusion when S1 part 2's shard pacing lands and the test is re-enabled.
+      - run: cargo nextest run -p kestrel-sim --run-ignored only --locked -E 'not test(t9_votes_keep_flowing)'

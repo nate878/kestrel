@@ -7,9 +7,11 @@
 pub mod app;
 pub mod block;
 pub mod durable;
+pub mod gate;
 pub mod node;
 pub mod retransmit;
 pub mod run;
+pub mod votes;
 
 pub mod store;
 
