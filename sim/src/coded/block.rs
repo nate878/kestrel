@@ -85,6 +85,16 @@ impl PayBlock {
     }
 
     /// The height-zero block every coded node starts from; `leader` fills its context.
+    /// Whether this block may follow `parent`: it carries at most `MAX_PAYMENTS` payments of at
+    /// most `MAX_PAYMENT_BYTES`, its payment count continues the parent's without overflow, and
+    /// its timestamp does not go back.
+    pub fn extends(&self, parent: &Self) -> bool {
+        self.payments <= MAX_PAYMENTS
+            && self.payment_bytes <= MAX_PAYMENT_BYTES
+            && parent.cumulative.checked_add(u64::from(self.payments)) == Some(self.cumulative)
+            && self.timestamp >= parent.timestamp
+    }
+
     pub fn genesis(leader: ValidatorKey) -> Self {
         let context = Ctx {
             round: Round::zero(),
@@ -219,8 +229,7 @@ mod tests {
     use super::*;
     use crate::committee::Validators;
 
-    #[test]
-    fn round_trips_at_full_size() {
+    fn child(cumulative: u64, payments: u32, payment_bytes: u32) -> (PayBlock, PayBlock) {
         let leader = Validators::equal(4).keys[0].clone();
         let genesis = PayBlock::genesis(leader.clone());
         let context = Ctx {
@@ -233,15 +242,60 @@ mod tests {
             genesis.digest(),
             Height::new(1),
             250,
-            75,
-            75,
-            PAYMENT_BYTES,
+            cumulative,
+            payments,
+            payment_bytes,
         );
+        (genesis, block)
+    }
+
+    #[test]
+    fn round_trips_at_full_size() {
+        let (genesis, block) = child(75, 75, PAYMENT_BYTES);
+        assert!(block.extends(&genesis));
         let bytes = block.encode();
         assert_eq!(bytes.len(), block.encode_size());
         assert!(bytes.len() >= 75 * PAYMENT_BYTES as usize);
         assert!(bytes.len() <= PayBlock::max_encode_size(&()));
         assert_eq!(PayBlock::decode(bytes).expect("decodes"), block);
         assert_eq!(block.parent(), genesis.digest());
+    }
+
+    /// Decoding rejects a truncated block, trailing bytes, and a header claiming more or larger
+    /// payments than a block may carry.
+    #[test]
+    fn rejects_truncated_and_oversized_blocks() {
+        let (_, block) = child(75, 75, PAYMENT_BYTES);
+        let bytes = block.encode();
+        assert!(PayBlock::decode(bytes.slice(..bytes.len() - 1)).is_err());
+        let mut long = bytes.to_vec();
+        long.push(0);
+        assert!(PayBlock::decode(bytes::Bytes::from(long)).is_err());
+        for (payments, payment_bytes) in [
+            (MAX_PAYMENTS + 1, PAYMENT_BYTES),
+            (1, MAX_PAYMENT_BYTES + 1),
+        ] {
+            let (_, header) = child(1, 0, 0);
+            let mut raw = header.encode().to_vec();
+            // The header ends with `payments` then `payment_bytes`, each a big-endian u32.
+            let at = raw.len() - 8;
+            raw[at..at + 4].copy_from_slice(&payments.to_be_bytes());
+            raw[at + 4..].copy_from_slice(&payment_bytes.to_be_bytes());
+            raw.resize(raw.len() + payments as usize * payment_bytes as usize, 0);
+            assert!(
+                PayBlock::decode(bytes::Bytes::from(raw)).is_err(),
+                "{payments} x {payment_bytes}"
+            );
+        }
+    }
+
+    /// A payment count that would overflow, or that does not continue the parent's, is refused.
+    #[test]
+    fn refuses_overflowing_counts() {
+        let (mut parent, block) = child(u64::MAX, 1, PAYMENT_BYTES);
+        parent.cumulative = u64::MAX;
+        assert!(!block.extends(&parent));
+        let (genesis, skipped) = child(5, 4, PAYMENT_BYTES);
+        assert!(!skipped.extends(&genesis));
     }
 }

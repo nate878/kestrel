@@ -221,7 +221,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         }
         let honest = |i: usize| i < n && !case.compromised.contains(&i);
         let roots = BTreeMap::from([(application::genesis::<Sha256>(EPOCH), View::zero())]);
-        check_run(honest_reporters.iter(), &ledger, honest, &roots, true);
+        check_run(honest_reporters.iter(), &ledger, honest, &roots);
         let twin_keys: Vec<_> = case.compromised.iter().map(|&i| keys[i].clone()).collect();
         for reporter in &honest_reporters {
             for faulter in reporter.faults.lock().keys() {

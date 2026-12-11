@@ -24,6 +24,7 @@ use commonware_p2p::simulated::Oracle;
 use commonware_parallel::Sequential;
 use commonware_runtime::buffer::paged::CacheRef;
 use commonware_runtime::{Clock as _, Handle, Spawner as _, Supervisor as _, deterministic};
+use commonware_utils::sync::Mutex;
 use commonware_utils::{NZDuration, NZU16, NZU64, NZUsize};
 use futures::FutureExt as _;
 use kestrel_consensus::key::ValidatorKey;
@@ -32,11 +33,12 @@ use kestrel_consensus::scheme::Scheme;
 use crate::coded::app::{Load, PayApp};
 use crate::coded::block::{Commit, PayBlock};
 use crate::coded::gate::Gate;
+use crate::coded::retransmit::Retransmit;
 use crate::coded::{EPOCH, GENESIS_CODING, Provider, Variant, store};
 use crate::committee::Validators;
 use crate::ledger::Ledger;
 use crate::meter::Meter;
-use crate::network::{BACKFILL, CERTIFICATE, QUOTA, RESOLVER, SHARDS, VOTE};
+use crate::network::{BACKFILL, CERTIFICATE, Home, QUOTA, RESOLVER, SHARDS, VOTE};
 use crate::node::{Elector, Timeouts, pinned_elector};
 use crate::observer::Observed;
 
@@ -73,25 +75,38 @@ pub struct Spec<'a> {
     pub ledger: Ledger<Commit>,
     /// The node's send filter, kept across restarts.
     pub gate: Gate,
+    /// The run's link profile, for TCP-like loss (`retransmit.rs`).
+    pub profile: &'a Home,
 }
+
+/// A coded node's task, shared so a check can abort it at the instant it observes something
+/// (`Coded::trip`).
+pub type Task = Arc<Mutex<Option<Handle<()>>>>;
 
 /// A running coded node; aborting its task stops everything it runs.
 pub struct CodedNode {
     pub reporter: CodedReporter,
-    task: Handle<()>,
+    pub task: Task,
     ended: bool,
 }
 
 impl CodedNode {
     /// Aborts the node and every task under it (`Coded::kill`).
-    pub fn kill(self) -> Handle<()> {
-        self.task.abort();
-        self.task
+    pub fn kill(self) -> Option<Handle<()>> {
+        let task = self.task.lock().take();
+        if let Some(task) = &task {
+            task.abort();
+        }
+        task
     }
 
     pub fn stopped(&mut self) -> bool {
         if !self.ended {
-            self.ended = (&mut self.task).now_or_never().is_some();
+            self.ended = self
+                .task
+                .lock()
+                .as_mut()
+                .is_none_or(|task| task.now_or_never().is_some());
         }
         self.ended
     }
@@ -135,6 +150,7 @@ pub async fn start(
         meter,
         ledger,
         gate,
+        profile,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -145,6 +161,7 @@ pub async fn start(
     let control = oracle.control(key.clone());
     let channel = async |id| {
         let (sender, receiver) = control.register(id, QUOTA).await.expect("register");
+        let sender = Retransmit::new(&context, profile, &validators.keys, node, sender);
         (meter.wrap(node, id, gate.wrap(id, sender)), receiver)
     };
     let (vote, certificate, votes_resolver, backfill, shard_net) = (
@@ -291,7 +308,7 @@ pub async fn start(
     });
     CodedNode {
         reporter,
-        task,
+        task: Arc::new(Mutex::new(Some(task))),
         ended: false,
     }
 }
