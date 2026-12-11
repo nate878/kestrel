@@ -96,6 +96,17 @@ impl Coded {
         self.nodes[i] = Some(node);
     }
 
+    /// Kills member `i` as `Sim::kill` does: every task under it has ended before this returns,
+    /// and only its synced storage remains. `start` restarts it from that storage.
+    pub async fn kill(&mut self, i: usize) {
+        if let Some(node) = self.nodes[i].take() {
+            let _ = node.kill().await;
+            self.context
+                .sleep(std::time::Duration::from_millis(1))
+                .await;
+        }
+    }
+
     pub async fn start_all(&mut self) {
         for i in 0..self.validators.n() {
             self.start(i).await;

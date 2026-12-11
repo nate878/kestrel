@@ -1,5 +1,5 @@
 //! The coded runs' dummy block (PR 5c): a header plus `payments` dummy payments of
-//! `PAYMENT_BYTES` each, so blocks have the size real payments would give them. Nothing is
+//! `payment_bytes` each, so blocks have the size real payments would give them. Nothing is
 //! executed. The payments are zero bytes: their content changes no byte count, and CW's coding
 //! and hashing see a block of the real size.
 
@@ -17,9 +17,17 @@ use kestrel_consensus::key::ValidatorKey;
 
 use crate::ledger::D;
 
-/// The design's payment size: an ML-DSA-44 + Ed25519 composite signature plus the transfer
-/// (design "Upload per validator": about 2.6 KB).
-pub const PAYMENT_BYTES: usize = 2_600;
+/// The wire size of a plain transfer whose sender's keys are already in state (design
+/// "Transaction format": the fields, then the suite label and the ~2,484-byte composite
+/// signature; "a plain transfer is about 2.6 KB").
+pub const PAYMENT_BYTES: u32 = 2_600;
+
+/// The same transfer carrying the sender's public keys and recovery fingerprint, as an
+/// account's first outgoing transaction does (design "Account state": about 1.35 KB extra).
+pub const PAYMENT_WITH_KEYS_BYTES: u32 = PAYMENT_BYTES + 1_350;
+
+/// The largest payment size a block may claim.
+pub const MAX_PAYMENT_BYTES: u32 = 4_096;
 
 /// The most payments one block carries: one second at 300 payments/s. A backlog past it waits
 /// for the next block.
@@ -40,6 +48,8 @@ pub struct PayBlock {
     pub cumulative: u64,
     /// Payments in this block.
     pub payments: u32,
+    /// Wire bytes per payment.
+    pub payment_bytes: u32,
     digest: D,
 }
 
@@ -51,6 +61,7 @@ impl PayBlock {
         timestamp: u64,
         cumulative: u64,
         payments: u32,
+        payment_bytes: u32,
     ) -> Self {
         let digest = Sha256::hash(&[
             parent.as_ref(),
@@ -59,6 +70,7 @@ impl PayBlock {
             &timestamp.to_be_bytes(),
             &cumulative.to_be_bytes(),
             &payments.to_be_bytes(),
+            &payment_bytes.to_be_bytes(),
         ]);
         Self {
             context,
@@ -67,6 +79,7 @@ impl PayBlock {
             timestamp,
             cumulative,
             payments,
+            payment_bytes,
             digest,
         }
     }
@@ -78,11 +91,11 @@ impl PayBlock {
             leader,
             parent: (View::zero(), genesis_parent()),
         };
-        Self::new(context, D::EMPTY, Height::zero(), 0, 0, 0)
+        Self::new(context, D::EMPTY, Height::zero(), 0, 0, 0, 0)
     }
 
     fn padding(&self) -> usize {
-        self.payments as usize * PAYMENT_BYTES
+        self.payments as usize * self.payment_bytes as usize
     }
 }
 
@@ -106,6 +119,7 @@ impl Write for PayBlock {
         self.timestamp.write(writer);
         self.cumulative.write(writer);
         self.payments.write(writer);
+        self.payment_bytes.write(writer);
         writer.put_bytes(0, self.padding());
     }
 }
@@ -117,6 +131,7 @@ impl EncodeSize for PayBlock {
             + self.height.encode_size()
             + 8
             + 8
+            + 4
             + 4
             + self.padding()
     }
@@ -135,13 +150,23 @@ impl Read for PayBlock {
         if payments > MAX_PAYMENTS {
             return Err(Error::Invalid("PayBlock", "too many payments"));
         }
-        let padding = payments as usize * PAYMENT_BYTES;
+        let payment_bytes = u32::read(reader)?;
+        if payment_bytes > MAX_PAYMENT_BYTES {
+            return Err(Error::Invalid("PayBlock", "payment too large"));
+        }
+        let padding = payments as usize * payment_bytes as usize;
         if reader.remaining() < padding {
             return Err(Error::EndOfBuffer);
         }
         reader.advance(padding);
         Ok(Self::new(
-            context, parent, height, timestamp, cumulative, payments,
+            context,
+            parent,
+            height,
+            timestamp,
+            cumulative,
+            payments,
+            payment_bytes,
         ))
     }
 }
@@ -182,7 +207,8 @@ impl BoundedBlock for PayBlock {
             + 8
             + 8
             + 4
-            + MAX_PAYMENTS as usize * PAYMENT_BYTES
+            + 4
+            + MAX_PAYMENTS as usize * MAX_PAYMENT_BYTES as usize
     }
 }
 
@@ -202,10 +228,18 @@ mod tests {
             leader,
             parent: (View::zero(), genesis_parent()),
         };
-        let block = PayBlock::new(context, genesis.digest(), Height::new(1), 250, 75, 75);
+        let block = PayBlock::new(
+            context,
+            genesis.digest(),
+            Height::new(1),
+            250,
+            75,
+            75,
+            PAYMENT_BYTES,
+        );
         let bytes = block.encode();
         assert_eq!(bytes.len(), block.encode_size());
-        assert!(bytes.len() >= 75 * PAYMENT_BYTES);
+        assert!(bytes.len() >= 75 * PAYMENT_BYTES as usize);
         assert!(bytes.len() <= PayBlock::max_encode_size(&()));
         assert_eq!(PayBlock::decode(bytes).expect("decodes"), block);
         assert_eq!(block.parent(), genesis.digest());

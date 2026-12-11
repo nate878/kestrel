@@ -80,6 +80,12 @@ pub struct CodedNode {
 }
 
 impl CodedNode {
+    /// Aborts the node and every task under it (`Coded::kill`).
+    pub fn kill(self) -> Handle<()> {
+        self.task.abort();
+        self.task
+    }
+
     pub fn stopped(&mut self) -> bool {
         if !self.ended {
             self.ended = (&mut self.task).now_or_never().is_some();

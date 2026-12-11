@@ -20,7 +20,9 @@ use commonware_utils::Acknowledgement as _;
 use futures::StreamExt as _;
 use kestrel_consensus::scheme::Scheme;
 
-use crate::coded::block::{Commit, Ctx, MAX_PAYMENTS, PayBlock};
+use crate::coded::block::{
+    Commit, Ctx, MAX_PAYMENT_BYTES, MAX_PAYMENTS, PAYMENT_BYTES, PAYMENT_WITH_KEYS_BYTES, PayBlock,
+};
 use crate::ledger::Ledger;
 use crate::meter::{Built, Meter, ms};
 
@@ -31,6 +33,9 @@ pub struct Load {
     pub rate: u64,
     /// The shortest time from a parent's build to its child's.
     pub interval: Duration,
+    /// Wire bytes per payment (`block::PAYMENT_BYTES`, or `PAYMENT_WITH_KEYS_BYTES` when every
+    /// payment carries its sender's keys).
+    pub payment_bytes: u32,
 }
 
 impl Load {
@@ -38,11 +43,18 @@ impl Load {
     pub const IDLE: Self = Self {
         rate: 0,
         interval: Duration::from_secs(2),
+        payment_bytes: PAYMENT_BYTES,
     };
     /// T10 "loaded": 300 payments/s, blocks every 250 ms.
     pub const LOADED: Self = Self {
         rate: 300,
         interval: Duration::from_millis(250),
+        payment_bytes: PAYMENT_BYTES,
+    };
+    /// As `LOADED`, every payment carrying its sender's public keys.
+    pub const LOADED_WITH_KEYS: Self = Self {
+        payment_bytes: PAYMENT_WITH_KEYS_BYTES,
+        ..Self::LOADED
     };
 }
 
@@ -88,6 +100,7 @@ impl Application<deterministic::Context> for PayApp {
             now,
             parent.cumulative + u64::from(payments),
             payments,
+            self.load.payment_bytes,
         );
         let digest = block.digest();
         self.meter.built(
@@ -113,6 +126,7 @@ impl Application<deterministic::Context> for PayApp {
         };
         let (block, parent) = (block.inner(), parent.inner());
         block.payments <= MAX_PAYMENTS
+            && block.payment_bytes <= MAX_PAYMENT_BYTES
             && block.cumulative == parent.cumulative + u64::from(block.payments)
             && block.timestamp >= parent.timestamp
     }
