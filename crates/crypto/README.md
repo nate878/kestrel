@@ -15,7 +15,7 @@ Owns the algorithm suite labels, the composite signature format, addresses, key 
 - `Error`: names the failed check; `Error::kind()` is the stable name used in the vectors.
 - Test fixture, feature `test-hedged-vote` only: `CompositeSigningKey::sign_hedged_for_test(ctx, msg, rng)`, hedged ML-DSA for any role the key allows, `vote` included (spec M2). Enabled only by `kestrel-sim`; a release build with it fails to compile.
 
-Published vectors are in `vectors/` (spec V1). The differential tests against libcrux (portable and AVX2 ML-DSA backends) and aws-lc-rs are `src/differential_tests.rs` (spec D1–D6); every honest base must pass every verifier, and the nightly workflow runs the full pass bar. `tests/secret_cleanup.rs` checks that dropped keys, phrases and seeds leave no bytes in freed heap memory (spec Z1).
+Published vectors are in `vectors/` (spec V1). The differential tests against libcrux (portable and AVX2 ML-DSA backends) and aws-lc-rs are `src/differential_tests.rs` (spec D1–D6); every honest base must pass every verifier, and the nightly workflow runs the full pass bar. `tests/secret_cleanup.rs` checks that every secret key type wipes itself on drop, by requiring `ZeroizeOnDrop` on each type; it inspects no memory (spec Z1). An earlier scan of freed heap memory was removed because it read uninitialized padding.
 
 ## Invariants
 
