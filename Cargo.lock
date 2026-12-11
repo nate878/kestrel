@@ -2635,6 +2635,15 @@ dependencies = [
 [[package]]
 name = "kestrel-execution"
 version = "0.1.0"
+dependencies = [
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+ "serde_json",
+]
 
 [[package]]
 name = "kestrel-node"

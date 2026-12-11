@@ -1,0 +1,166 @@
+//! The pinned state instance and its storage configuration ID (storage spec Q1).
+
+use commonware_cryptography::{Hasher as _, Sha256};
+use commonware_storage::metadata::{Config as MetadataConfig, Metadata};
+use commonware_utils::sequence::{FixedBytes, U64};
+
+use super::{CHUNK_BYTES, Error, KEY_BYTES, VALUE_MAX, VALUE_MIN};
+
+/// Domain tag of the storage configuration ID (storage spec, QMDB instance).
+const CONFIG_ID_TAG: &[u8] = b"KESTREL-STORAGE-CONFIG";
+
+/// The Metadata key holding the ID in the node's config partition.
+const CONFIG_ID_KEY: U64 = U64::new(0);
+
+/// Every root-relevant parameter of state scheme 1 and the history MMR, and the Commonware
+/// version. Two nodes with the same ID compute the same roots from the same blocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StorageParams {
+    pub qmdb: &'static str,
+    pub merkle_family: &'static str,
+    pub hasher: &'static str,
+    pub qmdb_bagging: &'static str,
+    pub chunk_bytes: usize,
+    pub key_bytes: usize,
+    pub value_min: usize,
+    pub value_max: usize,
+    pub floor_policy: &'static str,
+    pub commit_metadata: &'static str,
+    pub genesis: &'static str,
+    pub history_family: &'static str,
+    pub history_hasher: &'static str,
+    pub history_bagging: &'static str,
+    pub history_inactive_peaks: usize,
+    pub commonware: &'static str,
+}
+
+/// The one instance every validator and public node runs. The numeric fields are the constants
+/// the database is built with, so the ID cannot drift from the code.
+pub const PINNED: StorageParams = StorageParams {
+    qmdb: "qmdb::current::ordered::variable",
+    merkle_family: "merkle::mmr",
+    hasher: "Sha256",
+    qmdb_bagging: "BackwardFold",
+    chunk_bytes: CHUNK_BYTES,
+    key_bytes: KEY_BYTES,
+    value_min: VALUE_MIN,
+    value_max: VALUE_MAX,
+    floor_policy: "floor::Proportional",
+    commit_metadata: "none",
+    genesis: "one batch onto an empty database",
+    history_family: "merkle::mmr",
+    history_hasher: "merkle::hasher::Standard<Sha256>",
+    history_bagging: "ForwardFold",
+    history_inactive_peaks: 0,
+    commonware: "2026.11.0 2a4fd93",
+};
+
+impl StorageParams {
+    /// `H("KESTREL-STORAGE-CONFIG", encoding)`: each field in declaration order as a u32
+    /// big-endian length and its bytes; numbers as u64 big-endian.
+    pub fn id(&self) -> [u8; 32] {
+        let numbers = |n: usize| (n as u64).to_be_bytes();
+        let fields: [&[u8]; 16] = [
+            self.qmdb.as_bytes(),
+            self.merkle_family.as_bytes(),
+            self.hasher.as_bytes(),
+            self.qmdb_bagging.as_bytes(),
+            &numbers(self.chunk_bytes),
+            &numbers(self.key_bytes),
+            &numbers(self.value_min),
+            &numbers(self.value_max),
+            self.floor_policy.as_bytes(),
+            self.commit_metadata.as_bytes(),
+            self.genesis.as_bytes(),
+            self.history_family.as_bytes(),
+            self.history_hasher.as_bytes(),
+            self.history_bagging.as_bytes(),
+            &numbers(self.history_inactive_peaks),
+            self.commonware.as_bytes(),
+        ];
+        let mut encoding = Vec::new();
+        for f in fields {
+            encoding.extend_from_slice(&(f.len() as u32).to_be_bytes());
+            encoding.extend_from_slice(f);
+        }
+        Sha256::hash(&[CONFIG_ID_TAG, &encoding]).0
+    }
+}
+
+fn bytes(id: &FixedBytes<32>) -> [u8; 32] {
+    let mut out = [0; 32];
+    out.copy_from_slice(id.as_ref());
+    out
+}
+
+type IdStore<E> = Metadata<E, U64, FixedBytes<32>>;
+
+async fn id_store<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+) -> Result<IdStore<E>, Error> {
+    let cfg = MetadataConfig {
+        partition,
+        codec_config: (),
+    };
+    IdStore::init(context, cfg)
+        .await
+        .map_err(|e| Error::Metadata {
+            op: "open the storage configuration ID",
+            source: e,
+        })
+}
+
+/// Refuses a data directory that already holds an ID.
+pub(super) async fn require_no_id<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+) -> Result<(), Error> {
+    let store = id_store(context, partition).await?;
+    match store.get(&CONFIG_ID_KEY) {
+        Some(stored) => Err(Error::ConfigIdExists {
+            stored: bytes(stored),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Records `id` and syncs it. Called once genesis is committed.
+pub(super) async fn write_id<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+    id: [u8; 32],
+) -> Result<(), Error> {
+    let store = id_store(context, partition).await?;
+    if let Some(stored) = store.get(&CONFIG_ID_KEY) {
+        return Err(Error::ConfigIdExists {
+            stored: bytes(stored),
+        });
+    }
+    store
+        .put_sync(CONFIG_ID_KEY, FixedBytes::new(id))
+        .await
+        .map_err(|e| Error::Metadata {
+            op: "write the storage configuration ID",
+            source: e,
+        })?;
+    Ok(())
+}
+
+/// Requires the stored ID to equal `id`. A missing ID (including both Metadata copies lost to
+/// corruption) refuses like a different one.
+pub(super) async fn check_id<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+    id: [u8; 32],
+) -> Result<(), Error> {
+    let store = id_store(context, partition).await?;
+    match store.get(&CONFIG_ID_KEY).map(bytes) {
+        None => Err(Error::ConfigIdMissing),
+        Some(stored) if stored != id => Err(Error::ConfigIdMismatch {
+            stored,
+            expected: id,
+        }),
+        Some(_) => Ok(()),
+    }
+}
