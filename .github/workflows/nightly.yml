@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Quint and the Rust evaluator release it pins; the evaluator job checks they agree.
+  QUINT_VERSION: 0.35.0
+  QUINT_EVALUATOR: v0.8.0
+
 jobs:
   fuzz:
     name: cargo-fuzz targets
@@ -84,6 +89,32 @@ jobs:
           tool: cargo-nextest@0.9.152
       - run: cargo nextest run -p kestrel-crypto --release --locked
 
+  quint-evaluator:
+    # Restores the Quint Rust evaluator from the cache or downloads it once, so the model jobs
+    # never fetch it themselves: several jobs at once share GitHub's unauthenticated rate limit
+    # (run 48867824647). A failure here is infrastructure, and the model jobs are skipped.
+    name: Quint evaluator (infrastructure)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.quint/rust-evaluator-${{ env.QUINT_EVALUATOR }}
+          key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-quint-${{ env.QUINT_VERSION }}-${{ env.QUINT_EVALUATOR }}
+      - name: Download the evaluator, with retries
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/fetch-quint-evaluator.sh"
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.quint/rust-evaluator-${{ env.QUINT_EVALUATOR }}
+          key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-quint-${{ env.QUINT_VERSION }}-${{ env.QUINT_EVALUATOR }}
+
   quint-model:
     # Consensus spec M4: the Quint safety runs at 100,000 samples per instance (5,000 run in
     # the spec stage). The seed changes every night and is printed for reproduction.
@@ -96,6 +127,7 @@ jobs:
           - { instance: n4_skewed, steps: 60 }
           - { instance: n5_uncapped, steps: 60 }
           - { instance: n7_skewed, steps: 80 }
+    needs: quint-evaluator
     runs-on: ubuntu-latest
     timeout-minutes: 240
     defaults:
@@ -105,7 +137,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: npm install --no-save @informalsystems/quint@0.35.0
+      - run: npm install --no-save "@informalsystems/quint@$QUINT_VERSION"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.quint/rust-evaluator-${{ env.QUINT_EVALUATOR }}
+          key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-quint-${{ env.QUINT_VERSION }}-${{ env.QUINT_EVALUATOR }}
+      - name: Check the evaluator is present (infrastructure)
+        run: |
+          if [ ! -x "$HOME/.quint/rust-evaluator-$QUINT_EVALUATOR/quint_evaluator" ]; then
+            echo "::error title=Infrastructure failure (not a model result)::the Quint evaluator $QUINT_EVALUATOR was not restored from the cache. No model was run."
+            exit 1
+          fi
       - name: Committee lemmas (M1)
         run: >
           npx quint run weighted_simplex.qnt --main=${{ matrix.instance }} --max-samples=1 --max-steps=0
@@ -123,6 +165,7 @@ jobs:
   quint-negative-control:
     # Consensus spec M4: with half the weight Byzantine the simulator must find a violation.
     name: Quint model (negative control)
+    needs: quint-evaluator
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -132,7 +175,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: npm install --no-save @informalsystems/quint@0.35.0
+      - run: npm install --no-save "@informalsystems/quint@$QUINT_VERSION"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.quint/rust-evaluator-${{ env.QUINT_EVALUATOR }}
+          key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-quint-${{ env.QUINT_VERSION }}-${{ env.QUINT_EVALUATOR }}
+      - name: Check the evaluator is present (infrastructure)
+        run: |
+          if [ ! -x "$HOME/.quint/rust-evaluator-$QUINT_EVALUATOR/quint_evaluator" ]; then
+            echo "::error title=Infrastructure failure (not a model result)::the Quint evaluator $QUINT_EVALUATOR was not restored from the cache. No model was run."
+            exit 1
+          fi
       - name: Must report a Safety violation (not just any failure)
         run: |
           set +e
