@@ -275,8 +275,8 @@ where
 
     /// Prunes the retained-block archive below min(`b`, the published tip): whole sections
     /// only, so every block from `b` up is kept (R3). The node supplies `b`.
-    pub async fn prune_retained(self, b: u64) -> Result<Self, Error> {
-        let _ = b;
+    pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
+        self.archive = self.archive.prune(b.min(self.applied.height)).await?;
         Ok(self)
     }
 

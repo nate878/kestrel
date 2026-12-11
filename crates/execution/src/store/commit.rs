@@ -327,7 +327,11 @@ where
             )));
         }
         self.stop_at(Point::AfterState)?;
-        // 4. The retained-block archive (R3).
+        // 4. The retained-block archive (R3), synced.
+        self.archive = self
+            .archive
+            .put(header.height, header.digest, &block.retained)
+            .await?;
         self.stop_at(Point::AfterArchive)?;
         // 5. Publication (G3).
         self.applied = header;

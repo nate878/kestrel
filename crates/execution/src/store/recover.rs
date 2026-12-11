@@ -1,7 +1,7 @@
 //! Creating a node's storage from genesis, and G4's restart.
 
 use super::{
-    Block, Error, Header, Pending, Published, Reject, Store, Tip,
+    Block, Error, Header, Pending, Published, Reject, Retained, Store, Tip,
     archive::BlockArchive,
     commit::{check_roots, check_size, reject_changes},
     disk::{BoundaryStore, Wal},
@@ -80,7 +80,7 @@ where
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
-            retained: super::Retained {
+            retained: Retained {
                 header: genesis.header.clone(),
                 receipts: genesis.receipts.clone(),
             },
@@ -182,8 +182,27 @@ where
             )));
         }
 
-        // 3. The retained-block archive (R3).
-        let archive = BlockArchive::init(context.child("archive"), prefix).await?;
+        // 3. The retained-block archive (R3): nothing above h, and h's entry as the WAL holds
+        // it, rewritten if a stop came before G2 step 4 finished.
+        let mut archive = BlockArchive::init(context.child("archive"), prefix).await?;
+        if archive.last().is_some_and(|last| last > h) {
+            return Err(corrupt(format!(
+                "the retained-block archive holds a block above {h}"
+            )));
+        }
+        let retained = Retained {
+            header: block.header.clone(),
+            receipts: block.receipts.clone(),
+        };
+        match archive.get(h).await? {
+            Some(entry) if entry != retained => {
+                return Err(corrupt(format!(
+                    "the retained-block archive's block {h} differs from the WAL's"
+                )));
+            }
+            Some(_) => {}
+            None => archive = archive.put(h, record.digest, &retained).await?,
+        }
 
         // 4. Both stores are at h: finish G2 step 5's pruning if a stop cut it short.
         let mut store = Self::assemble(state, history, boundary, wal, archive, header);

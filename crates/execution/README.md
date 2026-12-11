@@ -2,7 +2,7 @@
 
 Owns the ledger, staking, fees and the canonical state root over Commonware QMDB.
 
-**Specs:** `docs/spec/storage.md` (Q1–Q6, state scheme 1; M1–M4 history; R1–R2 receipts; G1–G5 certification, commit, publication, restart and catch-up); `docs/spec/wallet-trust.md` (S1–S3); `docs/spec/execution.md` (not written yet).
+**Specs:** `docs/spec/storage.md` (Q1–Q6, state scheme 1; M1–M4 history; R1–R3 receipts and retained blocks; G1–G5 certification, commit, publication, restart and catch-up); `docs/spec/wallet-trust.md` (S1–S3); `docs/spec/execution.md` (not written yet).
 
 ## Public interface
 
@@ -22,11 +22,12 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 `receipts` (storage spec R1–R2):
 - `leaf(receipt)` is `H("KESTREL-RECEIPT", receipt)`; `root(receipts)` is the header's `receipts_root`; `proof(receipts, index)` rebuilds the tree from the stored receipts. The caller bounds the receipt count.
 
-`store` (storage spec G1–G5, Q3, Q4, M2):
+`store` (storage spec G1–G5, R3, Q3, Q4, M2):
 - `Store::create(context, layout, genesis)` creates every store in an empty data directory and commits the genesis `Block` like any other; the configuration ID is written last. `Store::open(context, layout, finalized)` recovers both stores to the boundary record, resumes WAL pruning, replays the WAL's certified blocks one at a time checking their lineage, commits those consensus reports `finalized` (height to digest), then publishes; it returns the finalized blocks the WAL does not hold, for the caller to deliver.
-- `Store::certify(block)` executes the block on its parent (state batch, receipt tree, history leaf), checks every header root and syncs it to the WAL; a refusal is a `Reject` and writes nothing. A speculative block past `MAX_PENDING_BLOCKS` or `MAX_PENDING_BYTES` in the WAL above the committed height is refused (`TooManyPending`). `Store::finalize(digest)` commits finalized blocks in parent order: boundary record, history MMR, QMDB, publication. `Store::deliver(block)` is catch-up (G5): it certifies and commits a finalized block delivered in height order, idempotently, never refused for the speculative bounds. `Store::propose(parent, changes, receipts)` gives the `Roots` a block on `parent` must carry, writing nothing.
+- `Store::certify(block)` executes the block on its parent (state batch, receipt tree, history leaf), checks every header root and syncs it to the WAL; a refusal is a `Reject` and writes nothing. A speculative block past `MAX_PENDING_BLOCKS` or `MAX_PENDING_BYTES` in the WAL above the committed height is refused (`TooManyPending`). `Store::finalize(digest)` commits finalized blocks in parent order: boundary record, history MMR, QMDB, retained-block archive, publication. `Store::deliver(block)` is catch-up (G5): it certifies and commits a finalized block delivered in height order, idempotently, never refused for the speculative bounds. `Store::propose(parent, changes, receipts)` gives the `Roots` a block on `parent` must carry, writing nothing.
 - `Store::published()` is the readers' handle on the tip (`Tip`); `Store::state()` and `Store::history()` are the committed stores.
-- `Error::Corrupt` means the node halts; Commonware's corruption errors (WAL, MMR, QMDB, boundary record) map to it with their context. `Block`, `Header` (the wallet-trust HeaderV1 prefix only) and the WAL entry are provisional until the execution and protocol specs (storage spec O-S4).
+- `Store::retained(height)` reads a committed block's header bytes and receipts (`Retained`) from the retained-block archive (R3), a CW prunable archive keyed by height and digest; `retained_from()` is the lowest height held. `Store::prune_retained(b)` prunes it below min(b, the published tip), in whole sections of 1,024 heights; the node supplies b.
+- `Error::Corrupt` means the node halts; Commonware's corruption errors (WAL, MMR, QMDB, boundary record) map to it with their context, as do the retained-block archive's. `Block`, `Header` (the wallet-trust HeaderV1 prefix only) and the WAL entry are provisional until the execution and protocol specs (storage spec O-S4).
 
 ## Invariants
 
@@ -41,6 +42,8 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - A delivered finalized block is acknowledged only after it is committed, and delivering it again changes nothing (G5).
 - The WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and `MAX_PENDING_BYTES` above the committed height, plus one delivered finalized block.
 - The WAL keeps blocks from h − 1 up, where h is the committed height.
+- The retained-block archive holds every committed block from the pruned floor to the committed height and nothing above it; restart rewrites the committed block's entry from the WAL if a stop came before it was written, and halts on an entry above it or one that differs from the WAL's (R3, G4).
+- A certified block's header bytes and receipts are also held in memory until it commits, bounded with the WAL by `MAX_PENDING_BYTES`.
 - Corruption stops the node; it is never treated as missing data or as success.
 
 ## Vectors
