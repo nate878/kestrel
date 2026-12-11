@@ -33,13 +33,13 @@ The CLI wallet shows a balance or a payment as verified only after it has checke
 
 ## Build order
 
-All formats are fixed now, because validators write them into headers and storage from the first block. The wallet's use of them is staged (decision 0018, which supersedes 0015):
+All formats are fixed now, because validators write them into headers and storage from the first block. The wallet's use of them is staged (decisions 0018, which supersedes 0015, and 0025):
 
 | Milestone | Wallet builds | Validators and nodes build |
 | --- | --- | --- |
 | M2 | Anchor acceptance under the fixed genesis committee (E1, E2, E4); balance and absence proofs (S1, S2); **recent receipt proofs** (H1 kind 0, H2, H3); the commit point (W1–W3); all three promises (P1–P3) for recent payments; chain-ID refusal (X1); budgets (B1, B2) | Every header field; the state commitment and its canonical order (S3); recent receipt serving (RT0) |
-| M3 | Epoch handoff and catch-up (E3, E5). Checkpoints and the trust window (C0–C6), gated on the staking spec's accountability invariant (C0) | Terminal headers with committee records; checkpoint issuance once C0 holds |
-| M4 | Trust updates and revocation (A3–A6) | Release-key tooling |
+| M3 | Epoch handoff and catch-up (E3, E5). Checkpoint adoption and the trust window (C0–C6) together with trust updates and revocation (A3–A6), so no wallet depends on a checkpoint before it can process a revocation; both gated on the staking spec's accountability invariant (C0), including F2 (decision 0025) | Terminal headers with committee records; checkpoint issuance once C0 holds; release-key tooling for trust updates |
+| M4 | Nothing new in the wallet's trust rules; signed releases and coordinated restart (X2) | Signed releases |
 | M4–M5 | Old receipt proofs through `history_root` (H1 kind 1); 7-day history and phrase restore (RT6); the receipt-sum warning over older history (H5) | 7-day retention and serving (RT1–RT5) |
 
 In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Nonce advanced; payment unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
@@ -78,7 +78,7 @@ ctx = "KESTREL" ‖ layout u8 = 0x01 ‖ protocol_ver u16 = 0x0001 ‖ role_len 
 | Role | Signer | chain_id | ctx length | Built |
 | --- | --- | --- | --- | --- |
 | `checkpoint` | C | The chain the checkpoint is for | 53 | M3 |
-| `trust-update` | R, or B after R is revoked | 32 zero bytes: an update applies to the whole network, across testnet resets | 55 | M4 |
+| `trust-update` | R, or B after R is revoked | 32 zero bytes: an update applies to the whole network, across testnet resets | 55 | M3 (decision 0025) |
 | `release-genesis` | R | Reserved for coordinated restart | — | M4 |
 | `release-binary` | R | Reserved for signed releases | — | M4 |
 
@@ -530,7 +530,7 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 
 ## Open findings
 
-**F2: no evidence for forks across views.** The signer spec's D4 table covers conflicts within one view. The trust window (C3) needs evidence that two finalizations of different blocks at one height, possibly in different views, are slashable (C0). The M3 staking spec owns it. It must be closed before M5, and checkpoints stay disabled until then (C0).
+**F2: no evidence for forks across views.** The signer spec's D4 table covers conflicts within one view. The trust window (C3) needs evidence that two finalizations of different blocks at one height, possibly in different views, are slashable (C0). The M3 staking spec owns it. It must be closed before M5, and checkpoints and trust updates stay disabled until then (C0, decision 0025).
 
 ## Sizes
 
@@ -616,3 +616,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
 - 2026-12-10: S4 corrections (storage spec): scheme 1 uses QMDB's own root bagging, `BackwardFold`, not `ForwardFold` (QMDB does not let it be set); the provisional receipt's `sender` and `recipient` grow to 32 bytes (decision 0021), so a receipt is 132 bytes. The QMDB instance, history MMR, receipt BMT, proof serving and sync are fixed in `docs/spec/storage.md`.
 - 2026-12-10: Codex round 1 on the storage spec: S4 runs live consensus at 7 and 19 validators, keeping the 20-validator byte targets with signed wallet fixtures; T2 asserts that the original signatures and the old non-terminal finalization are gone after one hour.
 - 2026-12-10: B1 gains the proof request frame bound, at most 128 bytes (storage spec P2, Codex round 2).
+- 2026-12-11: build order (decision 0025, owner): checkpoint adoption and trust updates with revocation (A3–A6) ship together in M3, both gated on C0 and F2; the release-key tooling for trust updates moves to M3; M4 keeps signed releases and coordinated restart.
