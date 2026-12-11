@@ -272,7 +272,7 @@
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
-   - **Known miss from PR 5c:** T9's "votes keep flowing". Re-enable the ignored `t9_votes_keep_flowing` when S1 part 2's shard pacing lands.
+   - **Known miss from PR 5c:** T9's "votes keep flowing". Re-enable the ignored `t9_votes_keep_flowing` when S1 part 2's shard pacing lands, and remove its exclusion from the nightly run (`.github/workflows/nightly.yml`).
    - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
