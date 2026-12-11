@@ -4,9 +4,12 @@
 use super::fixtures::*;
 use super::receipt::{BMT_MAX_SIBLINGS, MMR_MAX_DIGESTS, RECEIPT_PROOF_MAX};
 use super::{Anchor, Error, ReceiptProof};
-use commonware_cryptography::sha256::Digest;
+use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_runtime::Supervisor as _;
-use kestrel_execution::store::{HEADER_MAX, HEADER_PREFIX, Header};
+use kestrel_execution::{
+    receipts,
+    store::{HEADER_MAX, HEADER_PREFIX, Header},
+};
 
 fn round_trip(proof: &ReceiptProof) -> ReceiptProof {
     let back = ReceiptProof::decode(&proof.encode().unwrap()).unwrap();
@@ -19,7 +22,7 @@ fn round_trip(proof: &ReceiptProof) -> ReceiptProof {
 fn kind0_round_trips_and_verifies() {
     for index in 0..5 {
         let (proof, anchor) = kind0(9, index);
-        let v = round_trip(&proof).verify(&anchor).unwrap();
+        let v = round_trip(&proof).verify(&anchor, 9).unwrap();
         assert_eq!(
             (v.receipt, v.index, v.height),
             (block_receipts(9)[index as usize], index, 9)
@@ -35,7 +38,7 @@ fn kind1_round_trips_and_verifies() {
         for (height, index) in [(0, 0), (6, 1), (12, 2)] {
             let (proof, anchor) =
                 kind1(ctx.child("k"), &format!("rt{height}"), height, index, 13).await;
-            let v = round_trip(&proof).verify(&anchor).unwrap();
+            let v = round_trip(&proof).verify(&anchor, height).unwrap();
             assert_eq!((v.index, v.height), (index, height));
         }
     });
@@ -46,22 +49,22 @@ fn kind1_round_trips_and_verifies() {
 fn kind0_refusals() {
     let (proof, anchor) = kind0(9, 1);
     let (_, other) = kind0(8, 0);
-    assert_eq!(proof.verify(&other), Err(Error::Anchor));
+    assert_eq!(proof.verify(&other, 9), Err(Error::Anchor));
     let mut p = proof.clone();
     p.receipt[0] ^= 1;
-    assert_eq!(p.verify(&anchor), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
     let mut p = proof.clone();
     p.index = 2;
-    assert_eq!(p.verify(&anchor), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
     let mut p = proof.clone();
     p.branch.leaf_count += 1;
-    assert_eq!(p.verify(&anchor), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
     // A receipt of another block, proved in its own tree, is refused against this header.
     let (foreign, _) = kind0(8, 0);
     let mut p = proof.clone();
     p.receipt = foreign.receipt;
     p.branch = foreign.branch;
-    assert_eq!(p.verify(&anchor), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
 }
 
 /// H1's refusals for kind 1: another anchor digest, `mmr_leaves` other than the anchor's height,
@@ -83,7 +86,7 @@ fn kind1_refusals() {
             {
                 f(anchor_digest, mmr_leaves, digests);
             }
-            p.verify(&anchor)
+            p.verify(&anchor, 6)
         };
         assert_eq!(
             with(&|a, _, _| *a = Digest::from(h("x", 0))),
@@ -102,7 +105,7 @@ fn kind1_refusals() {
 
         let mut moved = anchor;
         moved.history_root = Digest::from(h("x", 2));
-        assert_eq!(proof.verify(&moved), Err(Error::Proof));
+        assert_eq!(proof.verify(&moved, 6), Err(Error::Proof));
 
         // A header at the anchor's own height is refused as not covered, before CW's verifier,
         // even with `mmr_leaves` and the digest matching that anchor.
@@ -118,12 +121,12 @@ fn kind1_refusals() {
             *anchor_digest = high.digest;
             *mmr_leaves = 6;
         }
-        assert_eq!(p.verify(&high), Err(Error::Anchor));
+        assert_eq!(p.verify(&high, 6), Err(Error::Anchor));
 
         // Kind 0 is refused for a header that is not the anchor, even if it is in history.
         let mut p = proof.clone();
         p.anchor = Anchor::Itself;
-        assert_eq!(p.verify(&anchor), Err(Error::Anchor));
+        assert_eq!(p.verify(&anchor, 6), Err(Error::Anchor));
     });
 }
 
@@ -246,5 +249,69 @@ fn largest_receipt_proof_round_trips() {
         mmr_leaves: u64::MAX,
         digests: vec![Digest::from([3; 32]); MMR_MAX_DIGESTS],
     };
-    assert_eq!(proof.verify(&anchor), Err(Error::Proof));
+    assert_eq!(proof.verify(&anchor, 9), Err(Error::Proof));
+}
+
+/// The verifier answers a request (Codex round 1 on PR 3a): a valid proof for any other block
+/// than the one asked for is refused, whatever the anchor covers.
+#[test]
+fn proof_for_another_block_refused() {
+    let (proof, anchor) = kind0(9, 1);
+    assert_eq!(proof.verify(&anchor, 8), Err(Error::Block));
+    run(|ctx| async move {
+        let (proof, anchor) = kind1(ctx.child("k"), "another", 6, 1, 13).await;
+        assert!(proof.verify(&anchor, 6).is_ok());
+        for asked in [0, 5, 7, 12, 13] {
+            assert_eq!(
+                proof.verify(&anchor, asked),
+                Err(Error::Block),
+                "asked {asked}"
+            );
+        }
+    });
+}
+
+/// A receipt is version 0x01 (wallet-trust, Receipt): another version is refused when decoding
+/// and encoding, even with a valid inclusion branch.
+#[test]
+fn receipt_version_checked() {
+    let mut rs = block_receipts(9);
+    rs[1][0] = 0x02;
+    let root = receipts::root(&rs);
+    let branch = receipts::proof(&rs, 1).unwrap();
+    assert!(
+        branch
+            .verify_element_inclusion::<Sha256>(1, &receipts::leaf(&rs[1]), &root)
+            .is_ok()
+    );
+    let mut proof = ReceiptProof {
+        receipt: rs[1],
+        index: 1,
+        branch,
+        header: header(9, &root, &Digest::from(h("history", 9)), HEADER_PREFIX),
+        anchor: Anchor::Itself,
+    };
+    assert_eq!(proof.encode(), Err(Error::Malformed("receipt version")));
+    // The same bytes with the version patched after encoding.
+    proof.receipt[0] = 0x01;
+    let mut bytes = proof.encode().unwrap();
+    bytes[1] = 0x02;
+    assert_eq!(
+        ReceiptProof::decode(&bytes),
+        Err(Error::Malformed("receipt version"))
+    );
+}
+
+/// The header's minimum length is checked before its bytes are taken (Codex round 1 on PR 3a).
+#[test]
+fn short_header_len_refused_before_reading() {
+    let (proof, _) = kind0(9, 1);
+    let good = proof.encode().unwrap();
+    let len_at = 1 + 132 + 4 + 4 + 1 + 32 * proof.branch.siblings.len();
+    let mut b = good[..len_at].to_vec();
+    b.extend_from_slice(&((HEADER_PREFIX - 1) as u16).to_be_bytes());
+    assert_eq!(
+        ReceiptProof::decode(&b),
+        Err(Error::Malformed("header_len"))
+    );
 }

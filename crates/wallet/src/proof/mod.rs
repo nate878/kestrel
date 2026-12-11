@@ -45,6 +45,8 @@ pub enum Error {
     Anchor,
     /// Commonware's verifier refuses the proof.
     Proof,
+    /// The proof is valid but for another block than the one asked for.
+    Block,
 }
 
 impl core::fmt::Display for Error {
@@ -57,6 +59,7 @@ impl core::fmt::Display for Error {
             Self::StateRoot => write!(f, "the proof's root is not the header's state root"),
             Self::Anchor => write!(f, "the receipt's header is not covered by the anchor"),
             Self::Proof => write!(f, "the proof does not verify"),
+            Self::Block => write!(f, "the proof is for another block than the one asked for"),
         }
     }
 }

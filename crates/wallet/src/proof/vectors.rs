@@ -35,6 +35,7 @@ fn error_name(e: &Error) -> &'static str {
         Error::StateRoot => "state_root",
         Error::Anchor => "anchor",
         Error::Proof => "proof",
+        Error::Block => "block",
     }
 }
 
@@ -169,11 +170,24 @@ fn check_state(v: &Json) -> Json {
     }
 }
 
+/// A case asking for the proved block's own height.
 fn receipt_case(description: &str, proof: &ReceiptProof, anchor: &[u8], expect: Json) -> Json {
+    let asked = Header::decode(&proof.header).unwrap().height;
+    receipt_case_asked(description, proof, anchor, asked, expect)
+}
+
+fn receipt_case_asked(
+    description: &str,
+    proof: &ReceiptProof,
+    anchor: &[u8],
+    asked: u64,
+    expect: Json,
+) -> Json {
     json!({
         "description": description,
         "proof": hex(&proof.encode().unwrap()),
         "anchor_header": hex(anchor),
+        "requested_height": asked,
         "expect": expect,
     })
 }
@@ -224,14 +238,24 @@ async fn receipt_vectors(ctx: Ctx) -> Vec<(&'static str, Json)> {
         ),
     ));
     let mut p = k0.clone();
-    p.receipt[0] ^= 1;
+    p.receipt[1] ^= 1;
     out.push((
         "tampered-receipt",
         receipt_case(
-            "The receipt's first byte is flipped.",
+            "The first byte of the receipt's tx_id is flipped.",
             &p,
             &k0.header,
             error("proof"),
+        ),
+    ));
+    out.push((
+        "another-block",
+        receipt_case_asked(
+            "A valid proof for block 6, but block 7 was asked for.",
+            &k1,
+            &a1_bytes,
+            7,
+            error("block"),
         ),
     ));
     let (_, other) = kind0(8, 0);
@@ -282,7 +306,8 @@ fn a1_len() -> usize {
 
 fn check_receipt(v: &Json) -> Json {
     let anchor = Header::decode(&unhex(v["anchor_header"].as_str().unwrap())).unwrap();
-    match ReceiptProof::decode(&unhex(v["proof"].as_str().unwrap())).and_then(|p| p.verify(&anchor))
+    match ReceiptProof::decode(&unhex(v["proof"].as_str().unwrap()))
+        .and_then(|p| p.verify(&anchor, v["requested_height"].as_u64().unwrap()))
     {
         Ok(r) => json!({ "receipt": hex(&r.receipt), "index": r.index, "height": r.height }),
         Err(e) => error(error_name(&e)),
@@ -315,7 +340,7 @@ fn generate() -> Vec<(String, Json)> {
 #[test]
 fn proof_vectors() {
     let all = generate();
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
     for (file, fresh) in all {
         let stored: Json =
             serde_json::from_str(&std::fs::read_to_string(&file).expect(&file)).unwrap();

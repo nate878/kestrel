@@ -146,7 +146,8 @@ impl ReceiptProof {
     }
 
     /// H1 against `anchor`, a header the wallet accepted through E4.
-    pub fn verify(&self, anchor: &Header) -> Result<Verified, Error> {
+    pub fn verify(&self, anchor: &Header, height: u64) -> Result<Verified, Error> {
+        let _ = height;
         let header = Header::decode(&self.header).map_err(|_| Error::Malformed("header"))?;
         match &self.anchor {
             Anchor::Itself => {

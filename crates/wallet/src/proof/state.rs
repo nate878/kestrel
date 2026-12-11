@@ -125,7 +125,7 @@ impl StateProof {
     /// S1: the account's value (`None` for a proved absence) at the header whose `state_root`
     /// is given. The proof must be for `account`, scheme 1 must bind its root to `state_root`,
     /// and Commonware's verifier must accept it against that root.
-    pub fn verify(&self, state_root: &Digest, account: &Key) -> Result<Option<Value>, Error> {
+    pub fn verify(self, state_root: &Digest, account: &Key) -> Result<Option<Value>, Error> {
         if self.account != *account {
             return Err(Error::Account);
         }

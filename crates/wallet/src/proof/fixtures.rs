@@ -76,10 +76,10 @@ pub(super) async fn state_proof(
     )
 }
 
-/// Receipt `i`: every byte from `h("receipt", i)`, repeated.
+/// Receipt `i`: version 0x01, then every byte from `h("receipt", i)`, repeated.
 pub(super) fn receipt(i: u64) -> Receipt {
     let seed = h("receipt", i);
-    core::array::from_fn(|j| seed[j % 32])
+    core::array::from_fn(|j| if j == 0 { 0x01 } else { seed[j % 32] })
 }
 
 /// Block `height`'s receipts: `height % 5 + 1` of them.

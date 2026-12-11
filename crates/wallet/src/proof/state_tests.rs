@@ -7,7 +7,7 @@ use super::{Error, StateProof};
 use commonware_codec::Encode as _;
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
-use kestrel_execution::state::VALUE_MAX;
+use kestrel_execution::state::{AbsentProof, VALUE_MAX};
 
 /// Present, absent between neighbours, absent beside the only key (cyclic span) and absent in
 /// an empty database: each round-trips and verifies to the stored value or to absence.
@@ -40,12 +40,15 @@ fn state_proof_round_trips_and_verifies() {
 fn state_proof_refusals() {
     run(|ctx| async move {
         let (proof, state_root) = state_proof(ctx.child("a"), "rf", &[0, 1, 2], 1).await;
-        assert_eq!(proof.verify(&state_root, &key(2)), Err(Error::Account));
+        assert_eq!(
+            proof.clone().verify(&state_root, &key(2)),
+            Err(Error::Account)
+        );
         let other = Digest::from(h("other", 0));
-        assert_eq!(proof.verify(&other, &key(1)), Err(Error::StateRoot));
+        assert_eq!(proof.clone().verify(&other, &key(1)), Err(Error::StateRoot));
         // The bare QMDB root is not a state_root: scheme 1 must bind it.
         assert_eq!(
-            proof.verify(&proof.qmdb_root.clone(), &key(1)),
+            proof.clone().verify(&proof.qmdb_root.clone(), &key(1)),
             Err(Error::StateRoot)
         );
         let mut tampered = proof.clone();
@@ -167,5 +170,71 @@ fn largest_value_round_trips() {
         let bytes = proof.encode().unwrap();
         assert!(bytes.len() <= HEAD_BYTES + BODY_MAX);
         assert_eq!(StateProof::decode(&bytes).unwrap(), proof);
+    });
+}
+
+/// `encode` refuses what `decode` would refuse, in both body variants (Codex round 1 on PR
+/// 3a): an embedded branch past 122 digests, and a value outside 1–4,096 bytes in an absence
+/// proof's neighbour or commit.
+#[test]
+fn encode_refuses_embedded_fields_past_b1() {
+    run(|ctx| async move {
+        let branch = Error::TooLarge {
+            what: "state proof branch",
+            len: 123,
+            max: 122,
+        };
+        let long = vec![Digest::from([7; 32]); 123];
+        let (mut present, _) = state_proof(ctx.child("p"), "e_present", &[0, 1, 2], 1).await;
+        if let Body::Present { proof, .. } = &mut present.body {
+            proof.proof.range_proof.proof.digests = long.clone();
+        }
+        assert_eq!(present.encode(), Err(branch.clone()));
+
+        let (between, _) = state_proof(ctx.child("b"), "e_between", &[0, 1, 2], 9).await;
+        let Body::Absent(AbsentProof::KeyValue(..)) = &between.body else {
+            unreachable!()
+        };
+        let with = |f: &dyn Fn(&mut AbsentProof)| {
+            let mut p = between.clone();
+            if let Body::Absent(a) = &mut p.body {
+                f(a);
+            }
+            p.encode()
+        };
+        assert_eq!(
+            with(&|a| if let AbsentProof::KeyValue(op, _) = a {
+                op.range_proof.proof.digests = long.clone();
+            }),
+            Err(branch.clone())
+        );
+        assert_eq!(
+            with(&|a| if let AbsentProof::KeyValue(_, u) = a {
+                u.value = vec![1; VALUE_MAX + 1];
+            }),
+            Err(Error::TooLarge {
+                what: "value",
+                len: VALUE_MAX + 1,
+                max: VALUE_MAX
+            })
+        );
+        assert_eq!(
+            with(&|a| if let AbsentProof::KeyValue(_, u) = a {
+                u.value = Vec::new();
+            }),
+            Err(Error::Malformed("value"))
+        );
+
+        let (empty, _) = state_proof(ctx.child("e"), "e_empty", &[], 9).await;
+        let Body::Absent(AbsentProof::Commit(op, _)) = &empty.body else {
+            unreachable!()
+        };
+        let mut p = empty.clone();
+        p.body = Body::Absent(AbsentProof::Commit(op.clone(), Some(Vec::new())));
+        assert_eq!(p.encode(), Err(Error::Malformed("value")));
+        let mut op = op.clone();
+        op.range_proof.proof.digests = long;
+        p.body = Body::Absent(AbsentProof::Commit(op, None));
+        assert_eq!(p.encode(), Err(branch));
     });
 }
