@@ -42,3 +42,38 @@ Apply every finding above, Codex's missing tests, and V2's simplification.
 - **Y1, Y2, Q3–Q4/M2, P1–P3/Y1–Y2 (High):** as Codex's smallest fixes.
 - **Q4/M1–M4, Q1, failure row, design and S4 pass bar (Medium):** as Codex's smallest fixes. Live consensus runs at an admitted size (19). The 20-member byte target is kept with signed wallet fixtures. The design asks for tip state proofs and historical receipt proofs, not historical state proofs.
 - **O-S1 correction:** do not file the upstream issue. The owner verified against CW `2a4fd93` and current `main`, and Codex agrees: init rejects a non-`Commit` last operation, and merkleize always sets an empty database's commit floor to its own location. Both `exclusion_proof` panics are therefore invariant checks, reachable only through a Commonware writer bug or tampering that passes the checksums, never through disk corruption or network input. Reword the spec and decision 0024, remove the upstream issue draft and the STATUS reminder, and add a test that a panic in the proof-serving task exits the process.
+
+---
+
+# Round 2: Codex re-check of PR #25 at `eb237fe`
+
+Reviewer: Codex. Verbatim as received; the owner's instructions on it follow at the end.
+
+---
+
+**Verdict — reject PR #25 at `eb237fe`.** The sync and proof-serving limits still leave network-controlled work outside the stated caps. I checked the lockfile-matched Commonware 2026.11.0 source at `2a4fd93`. The checkout is clean.
+
+| Severity | Blocks merge | Rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|---|
+| High | Yes | Y1 / Limits | Four outstanding requests do not bound buffered operations. A peer can return short, valid batches before each timeout while later batches accumulate. | [Engine verification and scheduling](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/storage/src/qmdb/sync/engine.rs#L333-L417) | Cap fetched-but-unapplied bytes or use a fixed fetch window ahead of the journal tip. |
+| High | Yes | P2–P4 | The job cap starts after receipt-count lookups. Per-peer throttling leaves aggregate pre-admission work uncapped. | [P2–P4](/workspace/kestrel/docs/spec/storage.md:178) | Bound ingress before decoding and lookups. Define request frame limits, which wallet B1 omits. |
+| Follow-up | No | G1–G4 / M2 / F1 | G1 and G3 require durable certification and publication. G4 fails closed, but a clean G2 leaves **a + 1** MMR leaves while header(a) commits **a**. A crash between the two store syncs also leaves a split boundary. M2 checks the post-append root only when a successor exists. | [G2–M2](/workspace/kestrel/docs/spec/storage.md:131) | Record a durable joint boundary with the expected post-append root. Recover both stores to it before WAL replay and keep readers on the committed view through G2. |
+| Follow-up | No | Y2–Y4 | Y2’s `[b,b]` cannot construct a `NonEmptyRange`. Y3 omits recent nonterminal finalizations required by RT3. Y4 may require operations or signed blocks honest peers have already pruned. | [Pinned MMR API](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/storage/src/merkle/persisted/full.rs#L123-L142), [RT3](/workspace/kestrel/docs/spec/wallet-trust.md:425) | Initialize with `b..X.height` for a nonempty suffix and handle the empty case explicitly. Backfill RT3 finalizations and allow the ordinary Y1 start when `b = 0`. |
+
+**Y1 authentication closes the original root finding.** The witness binds the ops root to X. Verify the last commit with `ProofExt` and `proof.leaves == e`, require `s ≤ floor < e`, and keep the rebuilt canonical-root check. The 256-operation alignment is correct for this MMR. Scope `inactive_peaks = 0` to history because QMDB derives its own count. M3’s `full.rs:882` citation is a test accessor. [Sync boundary](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/storage/src/qmdb/current/db.rs#L498-L532), [QMDB proof generation](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/storage/src/qmdb/any/db.rs#L535-L550), [Pruning](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/storage/src/merkle/persisted/full.rs#L789-L809)
+
+**Q7/P6 — confirmed at runtime.** With `catch_panics` off, a Commonware-spawned task exited the subprocess with status 101. A raw Tokio task panic exited 0. Use Commonware supervision and let the runner’s unwind reach `main`. The actual Kestrel `proof_task_panic_exits_process` test remains **unverified** because the node is a stub. [Runner](https://github.com/commonwarexyz/monorepo/blob/2a4fd93/runtime/src/tokio/runtime.rs#L480-L507)
+
+Q1’s codec and open checks, the F1 reference, the design/pass bar, and V2’s simplification are addressed. T13 and the named tests cover the Round 1 list on paper. S4 execution remains **unverified**.
+
+---
+
+## Owner's instructions on round 2 (2026-12-10)
+
+Apply both Highs and every follow-up now. There is no further Codex round; the owner verifies.
+- **Sync:** cap fetched-but-unapplied bytes, or a fixed fetch window ahead of the journal tip, not only outstanding requests.
+- **Proof serving:** bound ingress before decoding and lookups: request frame size limits, and aggregate (not only per-peer) rate and queue limits. Add the frame limits to wallet B1 too.
+- **Joint durability boundary:** record one durable joint boundary (QMDB and MMR) with the expected post-append root. On restart, recover both stores to it before WAL replay, so that a crash between the two syncs never leaves the node unable to start. Readers stay on the committed view through G2. Test: a crash between the two store syncs, and the restart succeeds.
+- **Y2:** initialize with `b..X.height` for a nonempty suffix, and handle the empty case explicitly. **Y3:** backfill RT3's recent non-terminal finalizations. **Y4:** allow the ordinary Y1 start when b = 0, and don't require data that honest peers have pruned.
+- **Y1:** verify the last commit with `ProofExt` and `proof.leaves == e`, and require s ≤ floor < e. Scope `inactive_peaks = 0` to history only. Fix M3's citation (`full.rs:882` is a test accessor).
+- **Q7/P6:** add a rule to the spec and to the `CLAUDE.md` code rules: every Kestrel task is spawned through Commonware's runtime, never `tokio::spawn` directly.

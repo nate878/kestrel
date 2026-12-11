@@ -480,6 +480,7 @@ B1. **Decode bounds**, checked before allocating:
 | MMR branch | ≤ 122 digests, matching `merkle::Proof::max_encode_size(122)` (CW `merkle/proof.rs:128-134`, `1253-1256`) |
 | State proof body | ≤ 16,384 bytes, decoded with at most 122 digests and a value of at most 4,096 bytes |
 | Receipt proof | ≤ 8,192 bytes |
+| Proof request frame (wallet to node) | ≤ 128 bytes; a node drops a larger frame before decoding it (storage spec P2) |
 
 - Proved by: fuzz targets `fuzz_wallet_header`, `fuzz_committee_record`, `fuzz_finalization`, `fuzz_state_proof`, `fuzz_receipt_proof`, `fuzz_checkpoint`, `fuzz_trust_update`; test `oversized_inputs_rejected_early`.
 
@@ -614,3 +615,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
 - 2026-12-09: the state proof's `account` and the QMDB key grow to 32 bytes (owner's address decision, crypto spec and decision 0021); later offsets shift by 8. The checkpoint-key fingerprint is the crypto spec's key fingerprint.
 - 2026-12-10: S4 corrections (storage spec): scheme 1 uses QMDB's own root bagging, `BackwardFold`, not `ForwardFold` (QMDB does not let it be set); the provisional receipt's `sender` and `recipient` grow to 32 bytes (decision 0021), so a receipt is 132 bytes. The QMDB instance, history MMR, receipt BMT, proof serving and sync are fixed in `docs/spec/storage.md`.
 - 2026-12-10: Codex round 1 on the storage spec: S4 runs live consensus at 7 and 19 validators, keeping the 20-validator byte targets with signed wallet fixtures; T2 asserts that the original signatures and the old non-terminal finalization are gone after one hour.
+- 2026-12-10: B1 gains the proof request frame bound, at most 128 bytes (storage spec P2, Codex round 2).

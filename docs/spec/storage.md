@@ -1,6 +1,6 @@
 # Spec: state and history storage
 
-Status: draft (spike S4), revised after Codex round 1
+Status: draft (spike S4), revised after Codex rounds 1 and 2
 Owner approval: decisions O-S1 to O-S3 taken on 2026-12-10 (decision 0024); spec review pending
 
 ## Purpose
@@ -41,6 +41,7 @@ It also records what spike S4 confirmed in the pinned Commonware, and two places
 - **WAL**: the node's write-ahead log of certified blocks (execution spec).
 - **Applied height a**: the height of the last block whose state, history leaf and receipts are durably committed. **Published tip**: the block that proof serving and every reader treat as current.
 - **Retention boundary b**: the lowest height whose header and receipts a node keeps (wallet-trust RT0, RT1). It is 0 while the chain is younger than the window.
+- **Storage boundary record**: the node's single durable record of the height its QMDB and history MMR are committed to, with the roots both must have (G2).
 
 ## State and formats
 
@@ -67,7 +68,7 @@ It also records what spike S4 confirmed in the pinned Commonware, and two places
 
 ### History MMR
 
-A persisted `merkle::full` MMR (CW `storage/src/merkle/persisted/full.rs`), family `merkle::mmr`, hasher `merkle::hasher::Standard<Sha256>` with `Bagging::ForwardFold` (wallet-trust H1). Leaf i is the block digest of height i, added with the hasher's leaf hashing (CW `merkle/hasher.rs:44-47`). `history_root` of the header at height h is its root over leaves 0 … h − 1 with `inactive_peaks = 0`; for genesis, over no leaves. Every root and proof in this spec uses `inactive_peaks = 0`.
+A persisted `merkle::full` MMR (CW `storage/src/merkle/persisted/full.rs`), family `merkle::mmr`, hasher `merkle::hasher::Standard<Sha256>` with `Bagging::ForwardFold` (wallet-trust H1). Leaf i is the block digest of height i, added with the hasher's leaf hashing (CW `merkle/hasher.rs:44-47`). `history_root` of the header at height h is its root over leaves 0 … h − 1 with `inactive_peaks = 0`; for genesis, over no leaves. Every history-MMR root and proof uses `inactive_peaks = 0`. QMDB derives its own count and is not configured with one.
 
 ### Receipt BMT
 
@@ -79,6 +80,9 @@ Testnet constants in the node crate, not configuration options; S4 tunes them an
 
 | Limit | Value |
 | --- | --- |
+| Proof request frame (wallet-trust B1) | at most 128 bytes; a larger frame is dropped by the transport before decoding |
+| Proof requests admitted, all peers together | 200 per second (one token bucket for the whole ingress channel), on top of the per-peer rate |
+| Proof request frames waiting to be decoded, all peers together | 256 (CW's channel backlog); frames beyond it are dropped undecoded |
 | Proof jobs queued | 64; a request beyond it is answered `busy` |
 | Proof jobs running at once | 2 |
 | Deadline per proof job, from admission | 2 s; it is then dropped and answered `busy` |
@@ -86,6 +90,8 @@ Testnet constants in the node crate, not configuration options; S4 tunes them an
 | Sync: outstanding requests (CW `max_outstanding_requests`) | 4 |
 | Sync: operations per fetch (CW `fetch_batch_size`) | 1,024 |
 | Sync: bytes per response | 1,024 × the largest encoded operation, plus its range proof (B1's bounds) |
+| Sync: fetch window | 8,192 operations past the contiguous prefix already returned to the engine; a request starting beyond it is held by the source until the prefix catches up |
+| Sync: fetched-but-unapplied bytes | at most 64 MiB, and at most (8,192 + 4 × 1,024) operations, whichever is lower |
 | Sync: per-request timeout | 10 s |
 | Sync: retries | 3 per peer, at most 8 peers per sync attempt; then the sync fails and is reported |
 | Headers or receipts per backfill response | 256 blocks |
@@ -115,8 +121,13 @@ Q7. **The two panics in `exclusion_proof` are invariant checks** (decision 0024)
 - init rewinds the log to its last `Commit`;
 - merkleizing a batch that empties the database sets the commit's floor to its own location (CW `qmdb/any/batch.rs:1447-1481`).
 
-Only a CW writer bug, or tampering that passes the checksums, reaches them. Kestrel accepts this and adds no patch. A panic in the proof-serving task must still stop the node: the runtime runs with CW's `catch_panics` off, so a task panic ends the process with a non-zero status (P6).
-- Proved by: integration test `proof_task_panic_exits_process` (a test-only hook panics inside a proof job; the node process exits non-zero, and no later request is answered).
+Only a CW writer bug, or tampering that passes the checksums, reaches them. Kestrel accepts this and adds no patch. A panic in the proof-serving task must still stop the node (P6):
+- the runtime runs with CW's `catch_panics` off;
+- every Kestrel task is spawned through CW's runtime (`Spawner`), never with `tokio::spawn` directly;
+- `main` lets the runner's unwind reach it.
+
+Codex confirmed at `2a4fd93` that a CW-spawned task panic then ends the process with status 101, while a raw Tokio task panic exits 0 (CW `runtime/src/tokio/runtime.rs:480-507`).
+- Proved by: integration test `proof_task_panic_exits_process` (a test-only hook panics inside a proof job; the node process exits with status 101, and no later request is answered); review against the `CLAUDE.md` code rule on spawning.
 
 ### Certification, commit and publication (G)
 
@@ -128,35 +139,42 @@ G1. **Certification gate.** A node answers a block's certification with success 
 Any failure answers certification with failure. This is the Finalizing hard rule; the consensus spec's B3 relies on it.
 - Proved by: unit test `certify_waits_for_execution_and_wal_sync` (certification blocks until a fault-injected WAL sync completes, and fails if execution or validation fails); T6's kill-at-release run on real S4 execution.
 
-G2. **Finalized application, in parent order.** When a block at height a + 1 is finalized, and only once a = its parent's height, the node:
-1. applies that block's state batch alone, never a descendant's batch. Applying a descendant would apply pending ancestors implicitly;
-2. stages the history leaf (M2);
-3. commits QMDB and the history MMR durably;
-4. records a + 1 as applied.
+G2. **Finalized application, in parent order, through one boundary record.** The storage boundary record is a CW `Metadata` partition with two checksummed copies. It holds:
+- the height h being committed;
+- the block digest;
+- the expected canonical state root r_h, where scheme1(r_h) = header(h).`state_root`;
+- the expected history MMR leaf count h + 1 and root m_{h+1}, which G1 computed for block h from its staged append (M2).
 
-A block finalized ahead of its parent waits. Its WAL entry already makes it durable (G1).
-- Proved by: unit tests `apply_in_parent_order` (finalizations delivered out of order are applied in height order) and `never_apply_descendant_batch`.
+When block h is finalized, and only once h − 1 is fully committed, the node:
+1. writes and syncs the boundary record for h. It is the commit point, and nothing is applied before it;
+2. appends h's digest to the history MMR, syncs it, and checks the leaf count h + 1 and root m_{h+1};
+3. applies h's state batch alone, never a descendant's batch (applying a descendant would apply pending ancestors implicitly), commits QMDB durably, and checks the root r_h;
+4. publishes h (G3).
 
-G3. **Publication after commit.** The published tip moves to a + 1 only after G2's commit has succeeded. No proof, RPC answer or local reader ever sees state that is not committed, and the tip never moves backward.
+A block finalized ahead of its parent waits; its WAL entry already makes it durable (G1). During steps 1–4, readers stay on the published view of h − 1. State proof jobs and G2 hold one lock, so no state proof is built against a QMDB that is past the published tip. Receipt and history proofs are built at the published tip's size (M4), so a leaf appended in step 2 is never served before step 4.
+- Proved by: unit tests `apply_in_parent_order` (finalizations delivered out of order are applied in height order), `never_apply_descendant_batch` and `readers_stay_on_published_view`.
+
+G3. **Publication after commit.** The published tip moves to h only after G2's steps 2 and 3 have succeeded. No proof, RPC answer or local reader ever sees state that is not committed, and the tip never moves backward.
 - Proved by: unit test `tip_published_after_commit`.
 
-G4. **Restart and committed boundary.** Before a node reopens for service after any stop, it:
-1. verifies the committed boundary: QMDB's canonical root and the MMR's root and leaf count match header(a), by Q4 and M1;
-2. re-applies, through G2, every finalized block above a that the WAL holds;
-3. publishes only then.
+G4. **Restart: recover both stores to the boundary, then replay.** Before a node reopens for service after any stop, it reads the boundary record for h and:
+1. recovers the history MMR with `init_at_most(h + 1)` (CW `merkle/persisted/full.rs:274`). With h leaves, it re-appends h's digest from the WAL. It then requires leaf count h + 1 and root m_{h+1};
+2. opens QMDB, whose init rewinds to its last committed batch. A root of r_h means it is done. A root whose scheme1 equals header(h − 1).`state_root` means it re-applies h's batch from the WAL and requires r_h. Any other root means corruption;
+3. replays, through G2, every finalized block above h that the WAL holds;
+4. publishes only then.
 
-If the stored roots match no stored header, the node halts as corrupt.
-- Proved by: crash tests `crash_between_wal_qmdb_mmr_publish` (a crash before and after each of G1 step 3 and G2 steps 1–4, and before G3; each restart ends at a consistent published tip with no finalized block lost).
+The boundary record is written before either store moves, and QMDB, which cannot be rewound, commits last. So any crash leaves each store at h − 1 or h, and restart always completes. A missing or unrecoverable store state (fewer than h MMR leaves, or a QMDB root at neither h − 1 nor h) halts the node as corrupt.
+- Proved by: crash tests `crash_between_wal_qmdb_mmr_publish` (a crash before and after each of G1 step 3 and G2 steps 1–4) and `crash_between_store_syncs_restarts` (a crash after the MMR sync and before the QMDB commit). Each restart succeeds and ends at a consistent published tip with no finalized block lost.
 
 ### History (M)
 
 M1. **Root.** `history_root` is computed as in State and formats.
 - Proved by: vector `vectors/history-root.json` (roots for 0, 1, 2, 3, 7 and 64 leaves).
 
-M2. **Append with checks before and after.** Before appending block h's digest, the MMR holds exactly h leaves and its root equals header(h).`history_root`. After staging the append, it holds h + 1 leaves, and its staged root equals the root the node computed for h's successor when certifying it, if it has done so. The digest is appended once. Unfinalized leaves live in a merkleized batch chained on the persisted MMR (CW `merkle/persisted/full.rs:83`, `909-923`), and are applied only by G2.
+M2. **Append with checks before and after.** When certifying block h (G1), the node checks that the MMR, with any unfinalized ancestors staged, holds exactly h leaves with root header(h).`history_root`. It then stages h's digest and records the staged leaf count h + 1 and root m_{h+1}. G2 writes m_{h+1} into the boundary record and checks the applied MMR against it, so the post-append check never waits for a successor header. The digest is appended once. Unfinalized leaves live in a merkleized batch chained on the persisted MMR (CW `merkle/persisted/full.rs:83`, `909-923`), and are applied only by G2.
 - Proved by: unit tests `history_checked_before_append`, `history_count_and_root_after_append` and `history_speculative_equals_applied`.
 
-M3. **Pruning keeps the root.** A node prunes leaves below b with `prune`, which keeps the pinned nodes the root and proofs need (CW `full.rs:789`, `882`). The root is unchanged, and every retained leaf still has a proof.
+M3. **Pruning keeps the root.** A node prunes leaves below b with `prune`, which keeps the pinned nodes the root and proofs need (CW `full.rs:789-809`). The root is unchanged, and every retained leaf still has a proof.
 - Proved by: unit test `history_prune_keeps_root_and_proofs`; wallet-trust T9 (d).
 
 M4. **Proofs at the anchor's size.** A kind-1 receipt proof is generated with `historical_proof(leaves = A.height, loc = header.height)` (CW `full.rs:946`), so it verifies against `A.history_root` even if the node's MMR has grown since.
@@ -175,12 +193,14 @@ R2. **Proofs.** A receipt proof's branch is `Tree::proof(index)`, rebuilt from t
 P1. **One state, one header.** A state proof is built against the published tip, in one step that G3 cannot interleave with. It is sent with that tip's header, whose `state_root` is scheme1 of the root the proof was built against.
 - Proved by: `kestrel-node` test `state_proof_matches_served_header` (wallet-trust S2), run while blocks are applied concurrently.
 
-P2. **Requests checked before any work.** Before a job is queued, the request must decode exactly within wallet-trust B1. A receipt request must also name a height in [b, published tip] and an index below that block's receipt count. Otherwise the request is answered:
-- `invalid` for a malformed request;
-- `expired` for a height below b or above the tip.
+P2. **Ingress bounded before decoding; requests checked before any lookup.** In this order:
+1. The transport drops any proof request frame over 128 bytes, undecoded.
+2. Frames wait in CW's bounded channel backlog (256, all peers together). An aggregate token bucket admits at most 200 per second across all peers, on top of the per-peer rate. Frames beyond either are dropped undecoded.
+3. An admitted frame is decoded exactly (wallet-trust B1). It is checked only against values held in memory: the retention boundary b and the published tip's height. The answer is `invalid` for a malformed request, and `expired` for a height outside [b, tip].
+4. Only then is it queued as a job (P3).
 
-Neither costs a proof build.
-- Proved by: unit tests `invalid_request_rejected_before_build` and `expired_request_rejected_before_build`.
+Every storage lookup, including the receipt count and index bound (answered `invalid` from inside the job), happens inside a job.
+- Proved by: unit tests `oversized_frame_dropped_undecoded`, `aggregate_rate_limits_all_peers` (many peers, each under its own rate, together held to the aggregate), `invalid_request_rejected_before_queue`, `expired_request_rejected_before_queue` and `no_lookup_before_admission`.
 
 P3. **Bounded work.** Proof jobs obey the Limits table: a bounded queue, two builders, a per-job deadline, and at most one proof per request. Each response is checked against wallet-trust B1's size bound before it is sent. Requests are also rate-limited per peer on the public-node ingress channel (design, Networking).
 - Proved by: unit tests `proof_queue_full_answers_busy`, `proof_job_deadline` and `response_size_bounded`.
@@ -200,22 +220,29 @@ A new or wiped node chooses a finalized header X verified through its certificat
 
 Y1. **State.**
 1. **Target.** A peer supplies the canonical root r, the ops root o, an `OpsRootWitness` w and an operation range [s, e). The node checks scheme1(r) = X.`state_root` and `w.verify::<Sha256>(o, r)` (CW `qmdb/current/proof/mod.rs:133-168`). CW's sync engine verifies operations against o only and does not authenticate its target (CW `qmdb/sync/engine.rs:148-152`).
-2. **Range and safe start.** The node fetches the operation at e − 1 with a range proof against o, and checks that it is a `Commit` whose floor is at least s. This proves every active operation lies in [s, e). s must also be a multiple of 256 operations, one 32-byte bitmap chunk, so the pruned prefix holds whole chunks.
-3. **Replay.** The node runs CW's Current sync to the target (o, [s, e)), within the Limits table. A sync interrupted by a crash resumes through CW's `init_sync` reuse cases with the same target.
+2. **Last commit and safe start.** The node fetches the operation at e − 1 with its proof and verifies it with QMDB's `ProofExt::verify` against o (CW `storage/src/qmdb/verify.rs:27-38`). It requires:
+   - the proof's leaf count is exactly e;
+   - the operation is a `Commit` whose floor satisfies s ≤ floor < e. This proves every active operation lies in [s, e);
+   - s is a multiple of 256 operations, one 32-byte bitmap chunk, so the pruned prefix holds whole chunks.
+3. **Replay, within a fetch window.** The node runs CW's Current sync to the target (o, [s, e)) within the Limits table. Kestrel's sync source holds any request that starts more than 8,192 operations past the contiguous prefix it has already returned to the engine, until that prefix catches up. CW's engine asks for the next gap past its journal tip (CW `qmdb/sync/engine.rs:366-417`), so the gap at the prefix is always among the outstanding requests and progress continues. Short valid batches cannot widen the window. Fetched-but-unapplied operations therefore never exceed the Limits table's operation and byte caps. A sync interrupted by a crash resumes through CW's `init_sync` reuse cases with the same target.
 4. **Install.** The node recomputes the rebuilt database's canonical root and installs the database only if it equals r. Otherwise the database is discarded, the peer is dropped, and the sync is retried from another peer within the retry limits.
-- Proved by: unit tests `sync_rejects_root_not_in_header`, `sync_rejects_bad_witness`, `sync_rejects_unsafe_start` (s above the final commit's floor, and s not chunk-aligned) and `sync_rejects_rebuilt_root_mismatch`; wallet-trust T9 (c).
+- Proved by: unit tests `sync_rejects_root_not_in_header`, `sync_rejects_bad_witness`, `sync_rejects_last_commit` (wrong leaf count, not a `Commit`, floor below s, floor at or above e), `sync_rejects_unaligned_start`, `sync_fetch_window_bounded` (a peer returning short valid batches before each timeout; buffered operations and bytes never exceed the caps) and `sync_rejects_rebuilt_root_mismatch`; wallet-trust T9 (c).
 
 Y2. **History.** With b the retention boundary at X:
-1. A peer supplies the pinned nodes for b, in `Family::nodes_to_pin(b)` order. The node initializes the MMR with `init_sync`, range [b, b] and those pins (CW `full.rs:131-141`, `480`). For b = 0 there are no pins.
-2. The node appends the block digests of heights b … X.height − 1, taken from the headers Y3 verifies.
-3. Before activation, it checks that the leaf count is X.height and the root is X.`history_root`. Wrong pins or digests fail this check, so the MMR is discarded and the peer dropped.
-- Proved by: unit tests `history_sync_appends_retained_suffix` and `history_sync_rejects_bad_pins`.
+1. **X.height = 0** (genesis): the MMR is empty; it is created with the ordinary `init`, and no pins are fetched.
+2. **Otherwise b < X.height**, since retention always keeps at least the newest block. A peer supplies the pinned nodes for b in `Family::nodes_to_pin(b)` order, or none for b = 0. The node calls `init_sync` with the non-empty range b..X.height and those pins (CW `full.rs:123-142`, `480`). It then appends the block digests of heights b … X.height − 1, taken from the headers Y3 verifies.
+3. **Before activation,** it checks leaf count X.height and root X.`history_root`. Wrong pins or digests fail this check, and the MMR is discarded and the peer dropped.
+- Proved by: unit tests `history_sync_genesis_empty`, `history_sync_appends_retained_suffix` and `history_sync_rejects_bad_pins`.
 
-Y3. **Headers and receipts.** The node backfills the headers of heights b … X.height, newest first. Each is accepted only if its digest equals the next accepted header's `parent`, so the chain hangs from X. It fetches each block's receipts and accepts them only if their BMT root equals that header's `receipts_root`. It fetches the finalizations RT3 keeps (genesis and terminal headers) and verifies each against its committee. Backfill is in responses of at most 256 blocks, within the sync limits.
-- Proved by: unit tests `backfill_rejects_broken_parent_chain` and `backfill_rejects_receipts_root_mismatch`.
+Y3. **Headers, receipts and finalizations.** The node backfills the headers of heights b … X.height, newest first. Each is accepted only if its digest equals the next accepted header's `parent`, so the chain hangs from X. It fetches each block's receipts and accepts them only if their BMT root equals that header's `receipts_root`. It fetches every finalization RT3 keeps and verifies each against its epoch's committee:
+- the recent ones, for every block in the last hour, terminal or not;
+- genesis and every terminal header, kept forever.
 
-Y4. **Bootstrap from genesis.** While X.height is within the retention window, b = 0. State then syncs from s = 0, or the node replays every block from the genesis header pinned in the binary through G2. History needs no pins.
-- Proved by: unit test `bootstrap_from_genesis`; T13.
+Backfill is in responses of at most 256 blocks, within the sync limits.
+- Proved by: unit tests `backfill_rejects_broken_parent_chain`, `backfill_rejects_receipts_root_mismatch` and `backfill_recent_finalizations`.
+
+Y4. **Young chains.** While X.height is within the retention window, b = 0 and history needs no pins (Y2). State still syncs by Y1 from whatever start s the peer's pruning gives. s = 0 is not required, and the node never requires operations, signed blocks or finalizations that RT0–RT3 let honest peers prune. Replaying every block from the binary's genesis header through G2 is allowed only while peers still serve every block. When they don't, the node falls back to Y1.
+- Proved by: unit test `young_chain_sync_does_not_need_pruned_data`; T13.
 
 ### Commonware version (V)
 
@@ -233,13 +260,16 @@ V2. When the pin moves (handshake spec P1), every S4 vector and T9 are re-run. N
 
 | Event | Result |
 | --- | --- |
-| Applied roots differ from header(a), or match no stored header at restart | Corrupt: the node halts (Q4, G4) |
+| A store not at the boundary record's height h or h − 1 at restart, or a root that differs from the record's | Corrupt: the node halts (G4) |
+| A crash between the MMR sync and the QMDB commit | G4 recovers both stores to the boundary and replays; the restart succeeds |
 | A proof built from present, consistent inputs fails its own check | Corrupt: the node halts (P5) |
 | A corruption error reported by CW (checksum, missing node, inconsistent log) | The node halts. CW repairs some checksum failures by truncation instead of reporting them (signer spec J4, open finding F1). So after any stop, G4 verifies the committed boundary before the node serves again |
 | A panic in a CW invariant check (Q7) | The process exits (P6) |
 | Storage configuration ID missing or different | The node refuses to start (Q1) |
 | A synced root, witness, range, pin or backfilled item fails its check | Discarded; the peer is dropped and another tried within the limits; after the limits, the sync fails and is reported (Y1–Y3) |
-| Invalid, expired or excess proof requests | `invalid`, `expired` or `busy`, before any build (P2, P3) |
+| Oversized frames, or frames over the aggregate rate or backlog | Dropped undecoded (P2) |
+| Invalid, expired or excess proof requests | `invalid`, `expired` or `busy`, before any storage lookup (P2, P3) |
+| A peer returning short batches to grow the sync buffer | Held by the fetch window; buffered operations stay within the caps (Y1) |
 | A stale batch after a sibling is finalized | Dropped (Q3) |
 | A crash anywhere in G1–G3 | G4 on restart |
 
@@ -248,8 +278,9 @@ V2. When the pin moves (handshake spec P1), every S4 vector and T9 are re-run. N
 Assumptions: SHA-256 is collision resistant; CW's QMDB, MMR and BMT verifiers are sound as pinned; finalized blocks are agreed (consensus spec); CW's checksums detect corruption except as F1 states.
 
 - **One root per state.** Every root-relevant parameter and codec is fixed and checked at open (Q1), and each block is one batch (Q2). QMDB stages by key order, so staging order cannot change the root (wallet-trust S3). Honest nodes therefore compute identical roots.
-- **Finalize only what is durable.** Certification waits for full execution, validation and a synced WAL entry (G1). Finalized blocks are applied one at a time in parent order (G2) and published only after commit (G3). A restart verifies the committed boundary before serving (G4).
-- **Proofs only from the published tip.** Each proof is checked against the header it is sent with (P1, P5). Requests are checked before any work, and work is bounded (P2–P4).
+- **Finalize only what is durable.** Certification waits for full execution, validation and a synced WAL entry (G1). Finalized blocks are applied one at a time in parent order, behind one boundary record written before either store moves (G2). They are published only after both stores commit (G3). A restart recovers both stores to the record before replaying and serving (G4).
+- **Proofs only from the published tip.** Each proof is checked against the header it is sent with (P1, P5).
+- **Network input is bounded.** Request frames are capped and admitted at an aggregate rate before decoding, and storage is touched only inside a bounded job (P2–P4). Sync holds requests outside a fixed window, so fetched-but-unapplied data is capped (Y1).
 - **History survives pruning.** Pinned nodes keep the root and the retained proofs (M3). Kind-1 proofs are built at the anchor's size (M4), and in-flight jobs keep their inputs (P4).
 - **Sync trusts only X.** The ops root is tied to X's state root through the witness, the range is proved safe, and the rebuilt canonical root is checked again (Y1). History, headers and receipts all hang from X by hashes (Y2, Y3).
 
@@ -264,17 +295,17 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 | Q3–Q4 | `speculative_root_equals_applied_root`, `stale_sibling_batch_dropped`, `applied_root_matches_header`, `root_mismatch_halts` |
 | Q5 | wallet-trust `state-proof-*` vectors, including one key alone (cyclic span) |
 | Q7, P6 | `proof_task_panic_exits_process` |
-| G1–G4 | `certify_waits_for_execution_and_wal_sync`, `apply_in_parent_order`, `never_apply_descendant_batch`, `tip_published_after_commit`, `crash_between_wal_qmdb_mmr_publish`; T6's kill-at-release run with real S4 execution |
+| G1–G4 | `certify_waits_for_execution_and_wal_sync`, `apply_in_parent_order`, `never_apply_descendant_batch`, `readers_stay_on_published_view`, `tip_published_after_commit`, `crash_between_wal_qmdb_mmr_publish`, `crash_between_store_syncs_restarts`; T6's kill-at-release run with real S4 execution |
 | M1–M4 | `vectors/history-root.json`, `history_checked_before_append`, `history_count_and_root_after_append`, `history_speculative_equals_applied`, `history_prune_keeps_root_and_proofs`, `history_proof_at_anchor_size` |
 | R1–R2 | `vectors/receipts-root.json`, wallet-trust `receipt-proof-*` |
-| P1–P5 | `state_proof_matches_served_header` (with concurrent application), `invalid_request_rejected_before_build`, `expired_request_rejected_before_build`, `proof_queue_full_answers_busy`, `proof_job_deadline`, `response_size_bounded`, `prune_during_proof_job`, `self_check_failure_halts` |
-| Y1–Y4 | `sync_rejects_root_not_in_header`, `sync_rejects_bad_witness`, `sync_rejects_unsafe_start`, `sync_rejects_rebuilt_root_mismatch`, `history_sync_appends_retained_suffix`, `history_sync_rejects_bad_pins`, `backfill_rejects_broken_parent_chain`, `backfill_rejects_receipts_root_mismatch`, `bootstrap_from_genesis`, T13 |
+| P1–P5 | `state_proof_matches_served_header` (with concurrent application), `oversized_frame_dropped_undecoded`, `aggregate_rate_limits_all_peers`, `invalid_request_rejected_before_queue`, `expired_request_rejected_before_queue`, `no_lookup_before_admission`, `proof_queue_full_answers_busy`, `proof_job_deadline`, `response_size_bounded`, `prune_during_proof_job`, `self_check_failure_halts` |
+| Y1–Y4 | `sync_rejects_root_not_in_header`, `sync_rejects_bad_witness`, `sync_rejects_last_commit`, `sync_rejects_unaligned_start`, `sync_fetch_window_bounded`, `sync_rejects_rebuilt_root_mismatch`, `history_sync_genesis_empty`, `history_sync_appends_retained_suffix`, `history_sync_rejects_bad_pins`, `backfill_rejects_broken_parent_chain`, `backfill_rejects_receipts_root_mismatch`, `backfill_recent_finalizations`, `young_chain_sync_does_not_need_pruned_data`, T13 |
 
 **T13 Sync from empty storage** (`sim/`, 7 validators):
 1. A node with empty storage syncs to a header X past the retention window.
 2. It is killed mid-state-sync and mid-backfill, then restarted, and resumes.
 3. It then serves a kind-1 proof for the oldest retained receipt, and a tip state proof, that the wallet verifies.
-4. The same run is repeated with peers serving a wrong r, a bad witness, an unsafe s, wrong pins and a broken header chain. Each is rejected, and the sync completes from an honest peer.
+4. The same run is repeated with peers serving a wrong r, a bad witness, a bad last commit or start, short batches meant to grow the buffer, wrong pins and a broken header chain. Each is rejected, and the sync completes from an honest peer.
 
 Pass bar: no data from a rejected peer is installed, and the resumed sync ends with roots equal to X's.
 
@@ -308,3 +339,11 @@ None open. Resolved by the owner on 2026-12-10 (decision 0024):
   - Q7 corrects O-S1: invariant checks, no upstream issue, and the process exits on a proof-task panic (owner);
   - T13 is added, the tests named by Codex are added, and V2 is simplified;
   - S4 runs live consensus at 7 and 19, with 20-member signed fixtures.
+- 2026-12-10: revised after Codex round 2, which rejected on two Highs (findings file, Round 2):
+  - Y1 adds a fetch window and byte cap, so fetched-but-unapplied operations are bounded;
+  - P2 caps request frames and adds an aggregate rate and backlog before decoding, with storage lookups only inside jobs; wallet-trust B1 gains the frame limit;
+  - follow-ups fixed now: one storage boundary record, written before either store moves, with the expected post-append root; G4 recovers both stores to it before WAL replay; readers stay on the published view through G2;
+  - Y1 verifies the last commit with `ProofExt` and its leaf count, and requires s ≤ floor < e;
+  - Y2 handles genesis and initializes with b..X.height; Y3 backfills RT3's recent finalizations; Y4 never needs pruned data;
+  - `inactive_peaks = 0` is scoped to history, and M3's citation is corrected;
+  - Q7 adds the spawning rule (Commonware's runtime only, never `tokio::spawn`), also in `CLAUDE.md`.
