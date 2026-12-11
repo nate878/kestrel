@@ -122,12 +122,14 @@ fn restart_before_pruning_resumes_it() {
 }
 
 /// Points where the next sync fails and the crash keeps a random prefix of its unsynced
-/// writes: the WAL append, the boundary record, the MMR append and the QMDB commit.
-const TORN: [Point; 4] = [
+/// writes: the WAL append, the boundary record, the MMR append, the QMDB commit and the archive
+/// write.
+const TORN: [Point; 5] = [
     Point::BeforeWal,
     Point::BeforeBoundary,
     Point::AfterBoundary,
     Point::AfterHistory,
+    Point::AfterState,
 ];
 
 #[test]

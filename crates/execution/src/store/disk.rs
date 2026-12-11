@@ -94,9 +94,9 @@ impl<E: commonware_storage::Context> BoundaryStore<E> {
 }
 
 /// Node-local tuning.
-const PAGE_SIZE: u16 = 4_096;
-const PAGE_CACHE_PAGES: usize = 256;
-const IO_BUFFER: usize = 1 << 16;
+pub(super) const PAGE_SIZE: u16 = 4_096;
+pub(super) const PAGE_CACHE_PAGES: usize = 256;
+pub(super) const IO_BUFFER: usize = 1 << 16;
 
 /// The most WAL blocks `open` reads from the boundary's parent up. Above the committed height
 /// the WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and one delivered finalized

@@ -5,7 +5,10 @@
 
 use crate::{history::MerkleError, state::QmdbError};
 use commonware_runtime::Error as RuntimeError;
-use commonware_storage::{journal::Error as JournalError, metadata::Error as MetadataError};
+use commonware_storage::{
+    archive::Error as ArchiveError, journal::Error as JournalError,
+    metadata::Error as MetadataError,
+};
 
 pub(super) fn runtime(e: &RuntimeError) -> bool {
     matches!(
@@ -32,6 +35,17 @@ pub(super) fn metadata(e: &MetadataError) -> bool {
     match e {
         MetadataError::Corruption(_) => true,
         MetadataError::Runtime(e) => runtime(e),
+    }
+}
+
+/// The prunable archive uses only its journals and metadata; ordinal and freezer errors come
+/// from other archive kinds.
+pub(super) fn archive(e: &ArchiveError) -> bool {
+    match e {
+        ArchiveError::RecordCorrupted => true,
+        ArchiveError::Journal(e) => journal(e),
+        ArchiveError::Metadata(e) => metadata(e),
+        ArchiveError::Ordinal(_) | ArchiveError::Freezer(_) => false,
     }
 }
 

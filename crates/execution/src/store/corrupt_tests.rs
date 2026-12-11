@@ -6,6 +6,7 @@ use super::{Error, corrupt, history, state};
 use crate::{history::MerkleError, state::QmdbError};
 use commonware_runtime::Error as RuntimeError;
 use commonware_storage::{
+    archive::Error as ArchiveError,
     journal::Error as JournalError,
     merkle::{Location, Position},
     metadata::Error as MetadataError,
@@ -77,6 +78,24 @@ fn metadata_variants() {
         &MetadataError::Runtime(runtime_corrupt())
     ));
     assert!(!corrupt::metadata(&MetadataError::Runtime(runtime_fault())));
+}
+
+#[test]
+fn archive_variants() {
+    for e in [
+        ArchiveError::RecordCorrupted,
+        ArchiveError::Journal(JournalError::ChecksumMismatch(1, 2)),
+        ArchiveError::Metadata(MetadataError::Corruption("why".into())),
+    ] {
+        assert!(corrupt::archive(&e), "{e}");
+    }
+    for e in [
+        ArchiveError::Journal(JournalError::Runtime(runtime_fault())),
+        ArchiveError::Journal(JournalError::AlreadyPrunedToSection(3)),
+        ArchiveError::Metadata(MetadataError::Runtime(runtime_fault())),
+    ] {
+        assert!(!corrupt::archive(&e), "{e}");
+    }
 }
 
 #[test]

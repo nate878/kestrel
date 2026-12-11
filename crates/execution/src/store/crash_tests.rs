@@ -5,13 +5,14 @@ use super::{disk::BoundaryStore, tests::*, *};
 use crate::state::scheme1;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
-const POINTS: [Point; 7] = [
+const POINTS: [Point; 8] = [
     Point::BeforeWal,
     Point::AfterWal,
     Point::BeforeBoundary,
     Point::AfterBoundary,
     Point::AfterHistory,
     Point::AfterState,
+    Point::AfterArchive,
     Point::AfterPublish,
 ];
 

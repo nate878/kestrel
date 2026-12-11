@@ -2,7 +2,7 @@
 
 use super::{
     Block, Error, Header, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_PENDING_BLOCKS, MAX_PENDING_BYTES,
-    MAX_RECEIPTS, Pending, Point, Reject, Roots, Store, Tip, disk::Boundary,
+    MAX_RECEIPTS, Pending, Point, Reject, Retained, Roots, Store, Tip, disk::Boundary,
 };
 use crate::{
     history, receipts,
@@ -153,6 +153,10 @@ where
             state,
             history,
             history_next,
+            retained: Retained {
+                header: block.header.clone(),
+                receipts: block.receipts.clone(),
+            },
         }))
     }
 
@@ -323,7 +327,9 @@ where
             )));
         }
         self.stop_at(Point::AfterState)?;
-        // 4. Publication (G3).
+        // 4. The retained-block archive (R3).
+        self.stop_at(Point::AfterArchive)?;
+        // 5. Publication (G3).
         self.applied = header;
         self.published.set(Tip { header });
         self.stop_at(Point::AfterPublish)?;
