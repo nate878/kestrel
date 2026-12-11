@@ -36,12 +36,18 @@ pub enum Error {
         op: &'static str,
         source: MerkleError,
     },
+    /// The requested leaf is pruned or past the requested size, or the size is past the MMR's:
+    /// the request is answered "not available" and is never corruption (storage spec P4).
+    Unavailable { leaves: u64, height: u64 },
 }
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Merkle { op, source } => write!(f, "{op}: {source}"),
+            Self::Unavailable { leaves, height } => {
+                write!(f, "no proof of leaf {height} at size {leaves} is available")
+            }
         }
     }
 }
@@ -142,9 +148,19 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         Ok(Self { mmr })
     }
 
+    /// The oldest retained leaf: every leaf from here to [`Self::leaves`] has a proof (M3).
+    pub fn oldest(&self) -> u64 {
+        *self.mmr.bounds().start
+    }
+
     /// A proof of the leaf at `height` against the root over the first `leaves` leaves: the
-    /// `history_root` of the anchor at height `leaves` (M4).
+    /// `history_root` of the anchor at height `leaves` (M4). The request is checked against the
+    /// retained window before anything is built, and a leaf pruned meanwhile is still
+    /// [`Error::Unavailable`], not corruption.
     pub async fn proof(&self, leaves: u64, height: u64) -> Result<Proof, Error> {
+        if leaves > self.leaves() || height >= leaves || height < self.oldest() {
+            return Err(Error::Unavailable { leaves, height });
+        }
         self.mmr
             .historical_proof(
                 &hasher(),
@@ -153,7 +169,21 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
                 INACTIVE_PEAKS,
             )
             .await
-            .map_err(merkle_err("build a history proof"))
+            .map_err(|source| proof_error(source, leaves, height))
+    }
+}
+
+/// A pruned or out-of-range leaf found while building a proof is unavailable, not a storage
+/// error (P4); every other CW error keeps its context.
+pub(crate) fn proof_error(source: MerkleError, leaves: u64, height: u64) -> Error {
+    match source {
+        MerkleError::ElementPruned(_) | MerkleError::RangeOutOfBounds(_) => {
+            Error::Unavailable { leaves, height }
+        }
+        source => Error::Merkle {
+            op: "build a history proof",
+            source,
+        },
     }
 }
 

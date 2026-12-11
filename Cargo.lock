@@ -2684,6 +2684,16 @@ dependencies = [
 [[package]]
 name = "kestrel-wallet"
 version = "0.1.0"
+dependencies = [
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+ "kestrel-execution",
+ "serde_json",
+]
 
 [[package]]
 name = "konst"

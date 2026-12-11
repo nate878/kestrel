@@ -53,7 +53,8 @@ pub const SCHEME_1: u16 = 0x0001;
 pub type Family = mmr::Family;
 pub type Key = FixedBytes<KEY_BYTES>;
 pub type Value = Vec<u8>;
-type Encoding = VariableEncoding<Value>;
+/// The value encoding the database and every proof use.
+pub type Encoding = VariableEncoding<Value>;
 pub type QmdbError = qmdb::Error<Family>;
 
 /// The pinned database. The translator `T` and strategy `S` are node-local (storage spec T9 (f)).

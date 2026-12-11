@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S4 PR 3, proof serving (branch `s4/proofs`). S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released). S1 part 1 is done.
+**Next step:** the owner reviews and merges S4 PR 3a (#31, Codex: approve with fixes, applied). Then PR 3b: spec the retained-block archive in the storage spec (owner's decision below), then build it. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released). S1 part 1 is done.
 
 ## Done
 
@@ -297,6 +297,24 @@
   - PR 4: errors caused by peer-supplied data (such as `MissingNode` from bad pins in `init_sync`) reject the peer and retry another, never `Error::Corrupt`; sync errors are classified apart from local-store corruption, with tests.
   - Commonware check: #6030/#6031 merged upstream on 2026-12-09, not yet released (latest v2026.11.0).
 
+- 2026-12-11: S4 PR 3a, proof formats (branch `s4/proof-formats`), red tests first (commit `966a7f0`: 15 fail against stubs):
+  - `kestrel-wallet::proof`: `StateProof` (S1) and `ReceiptProof` (H1, kinds 0 and 1) in wallet-trust's byte layouts, decoded exactly within B1 (the whole input bounded first), with `encode` refusing anything past B1 so a node can check a response's size (P3). Vectors `crates/wallet/vectors/state-proof-*.json` (wallet-trust's S1 list plus Q5's one-key case) and `receipt-proof-*.json`, generated from `kestrel-execution`'s stores; expected outcomes set by construction.
+  - `History::proof` checks the retained window before building and answers CW's `ElementPruned` and `RangeOutOfBounds` `Unavailable` (`expired`, "not available"), never corruption (P4).
+  - Tests carried from PR 2's round 2: the corruption classifier per variant, a boundary record with both `Metadata` copies damaged halts, restart reads exactly 99 WAL blocks and halts at 100.
+  - Each guard was removed once and its test went red (20 guards).
+  - Flagged: `kestrel-wallet` depends on `kestrel-execution` for the HeaderV1 reader, the receipt leaf and scheme 1, the single copy until the protocol spec (owner ruling 2); `state::Encoding` is now public.
+  - Commonware check: #6030/#6031 merged upstream on 2026-12-09, not yet released (latest v2026.11.0).
+
+- 2026-12-11: Codex approved S4 PR 3a with fixes (`prompts/reviews/s4-pr3a-proof-formats-codex-findings.md`, verbatim; reviewer ran the tests). Fixed, red tests first (`7c90295`, 5 fail):
+  - `ReceiptProof::verify(anchor, height)` answers a request: a valid proof for another block than the one asked for is refused (`Error::Block`);
+  - `StateProof::encode` refuses what `decode` would, in both body variants: embedded branches past 122 digests, values outside 1–4,096 bytes in an absence proof's neighbour or commit;
+  - receipts must be version 0x01 (decode and encode); the positive vectors are regenerated with version-1 receipts, and the receipt vectors carry the height asked for (new `receipt-proof-another-block.json`);
+  - the header's 249-byte minimum is checked before its bytes are read;
+  - `StateProof::verify` takes the proof by value and returns the value from its one match.
+  - Each new guard was removed once and its test went red (10 guards).
+  - Owner decision for PR 3b: retained headers and receipts live in Commonware's prunable archive keyed by height, written after the QMDB commit and before publication. On restart, a missing archive entry for the committed height is rewritten from the retained WAL entry; WAL pruning stays as ruled (G2 step 4). Crash tests at the new step; the archive is pruned at the retention boundary. Spec it in the storage spec first.
+  - Carried to PR 3c: an end-to-end test of an `expired` reply followed by a successful request to the same node.
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
@@ -304,10 +322,10 @@
    - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10). Measure peaks, not only averages (owner, 2026-12-10): per-validator upload per second (peak and p99), the leader's burst size per proposal, how long votes queue behind shards, and how long the uplink stays saturated. M6 (batch spreading) stays unless that evidence says otherwise.
 3. Spike S3 (handshake), **parked until Commonware releases #6030 and #6031** (check each session: `gh release list -R commonwarexyz/monorepo`). Then the Codex spec review of the handshake spec (`prompts/reviews/handshake-spec-codex.md`), the pin bump (its own PR, owner approval: re-vendor consensus, move the simulation's imports to `simplex::marshal`), then the code PRs. Watch CW #6034 (O-H5) and #6169 (hybrid KEM upstream).
-4. Spike S4 (storage and wallet proofs), in five owner-merged PRs: (1) state, merged; (2) history MMR, receipt BMT, the boundary record and G1–G5, with crash tests, merged; (3) proof serving with ingress and job limits, plus the wallet's state-proof format and `state-proof-*` vectors (P5's self-check needs the wallet verifier); (4) sync Y1–Y4 with T9 (c) and T13; (5) the pass-bar measurements. Codex prompts for 2–4.
+4. Spike S4 (storage and wallet proofs), in five owner-merged PRs: (1) state, merged; (2) history MMR, receipt BMT, the boundary record and G1–G5, with crash tests, merged; (3) proof serving, split in three: (3a) the wallet's proof formats, verifiers and vectors, in review; (3b) the retained-block archive (CW prunable archive keyed by height, written after the QMDB commit and before publication, rebuilt from the WAL on restart, pruned at the retention boundary; spec first, owner, 2026-12-11), store-side proof inputs at the published tip, inputs pinned across pruning (P4) and the anchor-during-commit test; (3c) the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with an end-to-end `expired` reply followed by a successful request to the same node; (4) sync Y1–Y4 with T9 (c) and T13; (5) the pass-bar measurements. Codex prompts for 2–4.
 5. Spike S5, as listed in the design's Build plan.
 6. **M1, node wiring of catch-up:** `kestrel-node`'s marshal `Update::Block` handler calls `Store::deliver` for each finalized block and acknowledges only after it returns, and feeds marshal's finalizations to `Store::open` on restart (storage spec G4, G5); when peers have pruned the blocks it needs, the node syncs state through Y1–Y4 instead.
-7. **Header reader:** move the HeaderV1-prefix reader from `kestrel-execution` (`store/block.rs`) into `kestrel-protocol` as the single copy, once the protocol spec defines the header (owner, 2026-12-11).
+7. **Header reader, receipt leaf and scheme 1:** move the HeaderV1-prefix reader (`kestrel-execution` `store/block.rs`), the receipt leaf (`receipts::leaf`) and scheme 1 (`state::scheme1`) into `kestrel-protocol` as the single copy, with no storage dependency, once the protocol spec defines the header, so `kestrel-wallet` no longer depends on `kestrel-execution` and a native Windows wallet stays possible (owner, 2026-12-11).
 8. **M1: real end-to-end characterization** (owner, 2026-12-10). The simulation charged no CPU time, so its latencies are network-only. Run real nodes with real crypto, execution, storage and transport, including first-time senders carrying their keys (3,950-byte transactions). Measure CPU per core and memory (peak and steady) per validator next to finality and upload, at n = 7 and 13, against the 4-core / 8 GB / 50 Mbps targets.
 
 ## Open findings

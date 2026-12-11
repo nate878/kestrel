@@ -16,7 +16,7 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 `history` (storage spec M1–M4):
 - `History::init(context, prefix, strategy)` opens the persisted history MMR, keeping every complete leaf (G4 checks the count).
 - `History::stage(parent, block_digest)` merkleizes one leaf on a staged parent or on the applied MMR; `batch_root` gives its leaf count and root. `History::apply` applies one staged batch and syncs it.
-- `History::root`, `leaves`, `prune(below)` (keeps the root and every retained proof) and `proof(leaves, height)`, built at an anchor's size (M4).
+- `History::root`, `leaves`, `oldest` (the oldest retained leaf), `prune(below)` (keeps the root and every retained proof) and `proof(leaves, height)`, built at an anchor's size (M4). A request outside the retained window, checked before anything is built, and a leaf Commonware reports pruned or out of range, give `Error::Unavailable`: answered "not available", never corruption (P4).
 - `hasher()` and `INACTIVE_PEAKS`: `Standard<Sha256>` with `ForwardFold`, `inactive_peaks = 0`.
 
 `receipts` (storage spec R1–R2):
@@ -33,7 +33,7 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - Execution is deterministic: no floating point, no wall-clock time and no hash-map iteration order in state.
 - Every node holds state in exactly one QMDB instance: `current::ordered::variable`, MMR family, SHA-256, 32-byte chunks, 32-byte keys, values of 1..=4,096 bytes through the codec, default `merkleize`, no commit metadata (Q1). The translator, strategy and buffers are node-local and never change a root.
 - A block's changes are one batch; unfinalized blocks are merkleized, never applied (Q2, Q3).
-- State proofs prove against the present root only (Q6).
+- State proofs prove against the present root only (Q6). `state::Encoding` is the value encoding every proof verifies with.
 - History leaf i is the block digest of height i; the header at height h carries the root over h leaves. History proofs are built at the anchor's size, never at the current size (M4).
 - A block is certified only after it is executed, all three header roots are checked and it is synced to the WAL (G1).
 - A finalized block is committed only after its parent, behind one boundary record written before either store moves; the published tip moves only after both stores commit, and never backward (G2, G3).
