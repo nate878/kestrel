@@ -208,17 +208,29 @@ where
         layout: &Layout<T, S>,
         genesis: &Changes,
     ) -> Result<Self, Error> {
+        let state = Self::fresh(context.child("fresh"), layout).await?;
+        let batch = state.stage(None, genesis).await?;
+        let state = state.apply(batch).await?;
+        Self::record_id(context.child("config_write"), layout).await?;
+        Ok(state)
+    }
+
+    /// Opens an empty database in a data directory with no configuration ID: the first half of
+    /// [`Self::create`], for a caller that commits genesis across several stores.
+    pub(crate) async fn fresh(context: E, layout: &Layout<T, S>) -> Result<Self, Error> {
         let partition = config_partition(&layout.prefix);
-        config::require_no_id(context.child("config"), partition.clone()).await?;
+        config::require_no_id(context.child("config"), partition).await?;
         let state = Self::init(context.child("create"), layout, value_codec()).await?;
         // A fresh database holds only its initial commit.
         if *state.db.bounds().end != 1 {
             return Err(Error::NotFresh);
         }
-        let batch = state.stage(None, genesis).await?;
-        let state = state.apply(batch).await?;
-        config::write_id(context.child("config_write"), partition, PINNED.id()).await?;
         Ok(state)
+    }
+
+    /// Records the configuration ID: the last step of creating storage (Q1).
+    pub(crate) async fn record_id(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
+        config::write_id(context, config_partition(&layout.prefix), PINNED.id()).await
     }
 
     /// Opens existing state. Refuses before Commonware opens any database unless the stored

@@ -67,6 +67,9 @@ pub struct PayApp {
     pub start: u64,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
+    /// When set, each finalized block goes to the member's executor, which acknowledges it
+    /// once committed (`exec.rs`).
+    pub exec: Option<futures::channel::mpsc::UnboundedSender<crate::coded::exec::Delivery>>,
 }
 
 impl Application<deterministic::Context> for PayApp {
@@ -137,7 +140,13 @@ impl Reporter for PayApp {
         if let Update::Block(block, ack) = activity {
             self.meter
                 .delivered(self.node, block.digest(), self.context.current());
-            ack.acknowledge();
+            match &self.exec {
+                // Marshal bounds the deliveries awaiting acknowledgement (`max_pending_acks`).
+                Some(exec) => {
+                    let _ = exec.unbounded_send((block, ack));
+                }
+                None => ack.acknowledge(),
+            }
         }
         Feedback::Ok
     }

@@ -35,7 +35,7 @@ use crate::coded::block::{Commit, PayBlock};
 use crate::coded::gate::Gate;
 use crate::coded::retransmit::Retransmit;
 use crate::coded::votes::Votes;
-use crate::coded::{EPOCH, GENESIS_CODING, Provider, Variant, store};
+use crate::coded::{EPOCH, GENESIS_CODING, Provider, Variant, exec, store};
 use crate::committee::Validators;
 use crate::ledger::Ledger;
 use crate::meter::Meter;
@@ -80,6 +80,8 @@ pub struct Spec<'a> {
     pub profile: &'a Home,
     /// The run's vote and view timings (`votes.rs`).
     pub votes: Votes,
+    /// Execution of finalized blocks (`exec.rs`), when the run enables it.
+    pub exec: Option<(Arc<exec::Oracle>, exec::Member)>,
 }
 
 /// A coded node's task, shared so a check can abort it at the instant it observes something
@@ -161,6 +163,7 @@ pub async fn start(
         gate,
         profile,
         votes,
+        exec,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -248,6 +251,8 @@ pub async fn start(
             },
         );
         shard_engine.start(shard_net);
+        let exec =
+            exec.map(|(oracle, member)| exec::spawn(context.child("exec"), node, oracle, member));
         let app = PayApp {
             context: Arc::new(context.child("app")),
             node,
@@ -255,6 +260,7 @@ pub async fn start(
             start,
             meter: meter.clone(),
             ledger,
+            exec,
         };
         let (actor, marshal, _floor) = Actor::<_, Variant, _, _, _, _, _, _>::init(
             context.child("marshal"),

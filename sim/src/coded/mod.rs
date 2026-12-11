@@ -7,6 +7,7 @@
 pub mod app;
 pub mod block;
 pub mod durable;
+pub mod exec;
 pub mod gate;
 pub mod node;
 pub mod retransmit;

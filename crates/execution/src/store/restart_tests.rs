@@ -1,0 +1,236 @@
+//! G4 after Codex round 1: stores ahead of the boundary, WAL lineage, finalizations from
+//! consensus, pruning resumed on open, torn writes inside syncs, malformed WAL frames.
+
+use super::{tests::*, *};
+use crate::history::History;
+use commonware_codec::RangeCfg;
+use commonware_parallel::Sequential;
+use commonware_runtime::{
+    ReadOptions, Runner as _, Storage as _, Supervisor as _,
+    buffer::paged::CacheRef,
+    deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig},
+};
+use commonware_storage::journal::segmented::variable::{Config as JournalConfig, Journal};
+use commonware_utils::{NZU16, NZUsize, probability};
+
+async fn open(
+    ctx: &Ctx,
+    label: &'static str,
+    finalized: &[(u64, Digest)],
+) -> Result<(TestStore, BTreeMap<u64, Digest>), Error> {
+    let finalized = finalized.iter().copied().collect();
+    TestStore::open(ctx.child(label), &layout("node"), &finalized).await
+}
+
+async fn committed(ctx: &Ctx, blocks: &[Block], to: usize) -> TestStore {
+    let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+        .await
+        .unwrap();
+    extend(store, &blocks[1..=to]).await
+}
+
+/// A complete history leaf past the boundary, which no G2 step writes, is corruption: it is
+/// not truncated away.
+#[test]
+fn restart_halts_on_history_ahead_of_boundary() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(3)).await;
+        drop(committed(&ctx, &blocks, 2).await);
+        let history = History::init(ctx.child("extra"), "node", Sequential)
+            .await
+            .unwrap();
+        let batch = history.stage(None, &digest(&blocks[3]));
+        drop(history.apply(&batch).await.unwrap());
+        assert!(matches!(
+            open(&ctx, "open", &[]).await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}
+
+/// A certified block above the boundary whose parent is in neither the WAL nor the committed
+/// chain is corruption, not a stale fork.
+#[test]
+fn restart_halts_on_missing_wal_parent() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(4)).await;
+        let store = committed(&ctx, &blocks, 2).await;
+        drop(certify_all(store, &blocks[3..5]).await);
+        ctx.remove("node-wal", Some(&3u64.to_be_bytes()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            open(&ctx, "open", &[]).await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}
+
+/// A stale fork's descendants are dropped on restart; a finalization that conflicts with the
+/// committed chain is corruption; one the WAL does not hold is returned to the caller.
+#[test]
+fn restart_sorts_stale_forks_and_finalizations() {
+    run(|ctx| async move {
+        // genesis ← 1 ← 2 ← 3a ← 4a, 2 ← 3b.
+        let specs = [(0, 0), (0, 1), (1, 2), (2, 3), (3, 4), (2, 1_003)];
+        let blocks = build(&ctx, "ref", &specs).await;
+        let store = committed(&ctx, &blocks, 2).await;
+        let store = certify_all(store, &blocks[3..6]).await;
+        let store = finalize(store, &blocks[5]).await;
+        assert_eq!(store.published().tip().header, header(&blocks[5]));
+        drop(store);
+
+        let (store, unresolved) = open(&ctx, "a", &[]).await.unwrap();
+        assert_eq!(store.published().tip().header, header(&blocks[5]));
+        assert!(store.pending_blocks().is_empty());
+        assert!(unresolved.is_empty());
+        drop(store);
+
+        let unknown = (7, Digest::from([9; 32]));
+        let (store, unresolved) = open(&ctx, "b", &[unknown]).await.unwrap();
+        assert_eq!(unresolved, BTreeMap::from([unknown]));
+        drop(store);
+
+        // 3a conflicts with the committed 3b; 4a descends from it.
+        for (label, conflict) in [
+            ("c", (3, digest(&blocks[3]))),
+            ("d", (4, digest(&blocks[4]))),
+        ] {
+            assert!(
+                matches!(open(&ctx, label, &[conflict]).await, Err(Error::Corrupt(_))),
+                "{conflict:?}"
+            );
+        }
+    });
+}
+
+/// A crash after publication and before the WAL is pruned: `open` resumes the pruning.
+#[test]
+fn restart_before_pruning_resumes_it() {
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(5)).await;
+        let store = committed(&ctx, &blocks, 4).await;
+        let mut store = certify(store, &blocks[5]).await;
+        store.hooks.stop = Some(Point::AfterPublish);
+        assert!(store.finalize(digest(&blocks[5])).await.is_err());
+    });
+    deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        let (store, _) = open(&ctx, "open", &[]).await.unwrap();
+        assert_eq!(tip_height(&store), 5);
+        assert_eq!(store.wal.oldest(), Some(4));
+    });
+}
+
+/// Points where the next sync fails and the crash keeps a random prefix of its unsynced
+/// writes: the WAL append, the boundary record, the MMR append and the QMDB commit.
+const TORN: [Point; 4] = [
+    Point::BeforeWal,
+    Point::BeforeBoundary,
+    Point::AfterBoundary,
+    Point::AfterHistory,
+];
+
+#[test]
+fn torn_writes_inside_syncs_restart() {
+    for point in TORN {
+        let (_, checkpoint) =
+            deterministic::Runner::default().start_and_recover(|ctx| async move {
+                let blocks = build(&ctx, "ref", &linear(5)).await;
+                let mut store = committed(&ctx, &blocks, 2).await;
+                let faults = ctx.storage_fault_config();
+                store.hooks.fault = Some((
+                    point,
+                    Box::new(move || {
+                        let mut f = faults.write();
+                        f.sync_rate = Some(probability!(1.0));
+                        f.write_rate = Some(WriteConfig {
+                            failure_rate: probability!(0.0),
+                            retention_rate: probability!(0.5),
+                            mode: PartialWriteMode::Prefix,
+                        });
+                    }),
+                ));
+                let failed = match store.certify(blocks[3].clone()).await {
+                    Err(e) => e,
+                    Ok((store, _)) => match store.finalize(digest(&blocks[3])).await {
+                        Err(e) => e,
+                        Ok(_) => unreachable!("{point:?}: no sync failed"),
+                    },
+                };
+                assert!(!matches!(failed, Error::Corrupt(_)), "{point:?}: {failed}");
+            });
+        deterministic::Runner::from(checkpoint).start(|ctx| async move {
+            *ctx.storage_fault_config().write() = FaultConfig::default();
+            let blocks = build(&ctx, "ref2", &linear(6)).await;
+            let (store, unresolved) = open(&ctx, "open", &[(3, digest(&blocks[3]))])
+                .await
+                .unwrap();
+            let store = if unresolved.is_empty() {
+                store
+            } else {
+                deliver(store, &blocks[3]).await
+            };
+            assert_eq!(tip_height(&store), 3, "{point:?}");
+            let store = extend(store, &blocks[4..6]).await;
+            assert_eq!(store.published().tip().header, header(&blocks[5]));
+        });
+    }
+}
+
+/// Refused blocks leave nothing durable: after a crash, the WAL replays only the good one.
+#[test]
+fn rejected_blocks_leave_nothing_durable() {
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        let mut store = committed(&ctx, &blocks, 1).await;
+        for at in [121, 153, 185, 57] {
+            let mut bad = blocks[2].clone();
+            bad.header[at] ^= 1;
+            let (s, verdict) = store.certify(bad).await.unwrap();
+            assert!(verdict.is_err());
+            store = s;
+        }
+        drop(certify(store, &blocks[2]).await);
+    });
+    deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        let blocks = build(&ctx, "ref2", &linear(2)).await;
+        let (store, _) = open(&ctx, "open", &[]).await.unwrap();
+        assert_eq!(store.pending_blocks(), vec![(2, digest(&blocks[2]))]);
+    });
+}
+
+/// A complete WAL frame that does not decode under the WAL's bounds is corruption, not a
+/// storage error.
+#[test]
+fn malformed_wal_frame_is_corrupt() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        drop(committed(&ctx, &blocks, 2).await);
+        // The WAL's own entry type, read with a looser header bound.
+        let mut codec = super::block::entry_cfg();
+        codec.0 = (RangeCfg::new(0..=HEADER_MAX), ());
+        let cfg = JournalConfig {
+            partition: "node-wal".into(),
+            compression: None,
+            codec_config: codec,
+            page_cache: CacheRef::new(NZU16!(4_096), NZUsize!(16)),
+            write_buffer: NZUsize!(1 << 16),
+            replay_buffer: NZUsize!(1 << 16),
+        };
+        let mut recovery =
+            Journal::<_, super::block::Entry>::init(ctx.child("raw"), cfg, ReadOptions::default())
+                .await
+                .unwrap();
+        while let Some(item) = recovery.next().await {
+            item.unwrap();
+        }
+        let journal = recovery.finish().unwrap();
+        let entry = (vec![1u8; 10], Default::default(), Vec::new());
+        let (journal, _, _) = journal.append(3, &entry).await.unwrap();
+        drop(journal.sync(3).await.unwrap());
+        assert!(matches!(
+            open(&ctx, "open", &[]).await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}

@@ -20,7 +20,7 @@ use crate::coded::block::Commit;
 use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
 use crate::coded::votes::Votes;
-use crate::coded::{Variant, durable};
+use crate::coded::{Variant, durable, exec};
 use crate::committee::Validators;
 use crate::harness::check_run;
 use crate::ledger::{D, Ledger};
@@ -48,6 +48,12 @@ pub struct Trip {
     pub fired: Option<(View, D, bool)>,
 }
 
+/// The run's reference executor and each member's executor handle.
+pub struct Execution {
+    pub oracle: Arc<exec::Oracle>,
+    pub members: Vec<exec::Member>,
+}
+
 pub struct Coded {
     pub context: deterministic::Context,
     pub oracle: Oracle<ValidatorKey, deterministic::Context>,
@@ -64,6 +70,8 @@ pub struct Coded {
     pub reporters: Vec<Vec<CodedReporter>>,
     /// Each member's send filter, kept across restarts.
     pub gates: Vec<Gate>,
+    /// Execution of finalized blocks, when enabled (`execute`).
+    pub execution: Option<Execution>,
     /// Each running member's task, for `trip`.
     tasks: Arc<Mutex<Vec<Option<Task>>>>,
     trip: Arc<Mutex<Option<Trip>>>,
@@ -126,6 +134,7 @@ impl Coded {
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
+            execution: None,
             tasks,
             trip,
         }
@@ -146,6 +155,10 @@ impl Coded {
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
                 votes: self.votes.clone(),
+                exec: self
+                    .execution
+                    .as_ref()
+                    .map(|e| (e.oracle.clone(), e.members[i].clone())),
             },
         )
         .await;
@@ -166,6 +179,16 @@ impl Coded {
                 .sleep(std::time::Duration::from_millis(1))
                 .await;
         }
+    }
+
+    /// Members started from now on execute every finalized block before acknowledging it
+    /// (storage spec G5, `exec.rs`).
+    pub async fn execute(&mut self) {
+        let oracle = exec::Oracle::new(self.context.child("oracle")).await;
+        let members = (0..self.validators.n())
+            .map(|_| exec::Member::default())
+            .collect();
+        self.execution = Some(Execution { oracle, members });
     }
 
     pub async fn start_all(&mut self) {
