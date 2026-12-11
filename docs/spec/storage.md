@@ -17,7 +17,7 @@ It also records what spike S4 confirmed in the pinned Commonware, and two places
 
 **Covers:**
 - the QMDB instance behind state scheme 1, and how a block's changes become a root (Q1–Q7);
-- the certification gate, finalized application and tip publication (G1–G4);
+- the certification gate, finalized application, tip publication, restart and catch-up (G1–G5);
 - the history MMR behind `history_root` (M1–M4);
 - the receipt BMT behind `receipts_root` (R1–R2);
 - building and serving proofs (P1–P6);
@@ -95,6 +95,9 @@ Testnet constants in the node crate, not configuration options; S4 tunes them an
 | Sync: per-request timeout | 10 s |
 | Sync: retries | 3 per peer, at most 8 peers per sync attempt; then the sync fails and is reported |
 | Headers or receipts per backfill response | 256 blocks |
+| Block contents (G1; provisional, O-S4) | header 249–1,024 bytes; at most `MAX_RECEIPTS` = the block byte limit ÷ the smallest transaction receipts (1 MiB ÷ 2,600 = 403); at most 3 × `MAX_RECEIPTS` + 256 = 1,465 state changes, values 1–4,096 bytes; a WAL entry of at most twice the block byte limit (2 MiB) |
+| Speculative blocks (G1) | the WAL holds at most 32 blocks, and at most 16 × the entry limit (32 MiB), above the committed height; a block past either is refused certification until a commit. A finalized block delivered under G5 is never refused for them |
+| WAL blocks read at restart (G4) | at most 3 × (32 + 1) from the boundary's parent up; more is corruption. One block is held whole at a time |
 
 ## Rules
 
@@ -109,7 +112,7 @@ Q2. **One batch per block.** A block's state changes are one batch (wallet-trust
 - Proved by: wallet-trust T9 (a)–(e); T9 (f): two translators and both the sequential and the parallel strategy give the same roots.
 
 Q3. **Unfinalized blocks are merkleized, never applied.** A proposer or verifier computes the roots of a block that is not yet finalized from a merkleized batch chained on its parent's batch. When a sibling is finalized instead, its batches become stale and are dropped (CW `qmdb/current/mod.rs:9-23`).
-- Proved by: unit tests `speculative_root_equals_applied_root` and `stale_sibling_batch_dropped`.
+- Proved by: unit tests `speculative_root_equals_applied_root`, `stale_sibling_batch_dropped` and `propose_gives_the_roots_a_block_must_carry` (a proposer's roots on the committed block or a certified parent, written nowhere).
 
 Q4. **Applied state matches its header.** After a block at height a is committed (G2), the applied state's canonical root r satisfies scheme1(r) = header(a).`state_root`. A mismatch is corruption: the node halts.
 - Proved by: unit test `applied_root_matches_header`; fault-injection test `root_mismatch_halts`.
@@ -138,8 +141,8 @@ G1. **Certification gate.** A node answers a block's certification with success 
 2. it has validated every header root against its own merkleized state batch, staged history leaf and receipt tree;
 3. it has written the block, with its receipts, to the WAL and synced it.
 
-Any failure answers certification with failure. This is the Finalizing hard rule; the consensus spec's B3 relies on it.
-- Proved by: unit tests `certify_waits_for_execution_and_wal_sync` (a fault-injected WAL sync failure fails certification) and `certify_rejects_and_writes_nothing` (a bad root, value, header or parent fails certification and writes nothing); the `AfterWal` case of `crash_between_wal_qmdb_mmr_publish` (a certified block survives a crash); T6's kill-at-release run on real S4 execution.
+Any failure answers certification with failure. This is the Finalizing hard rule; the consensus spec's B3 relies on it. A block over the Limits table's block bounds, or one that would take the WAL past its speculative bounds, is refused before anything is written.
+- Proved by: unit tests `certify_waits_for_execution_and_wal_sync` (a fault-injected WAL sync failure fails certification), `certify_rejects_and_writes_nothing` (a bad root, value, header or parent fails certification and writes nothing), `rejected_blocks_leave_nothing_durable` (after refusals and a crash, the WAL replays only the good block), `wal_entries_round_trip_at_codec_limits` (blocks at every bound are written, replayed after a crash and committed), `oversized_blocks_refused`, `speculative_blocks_capped` and `speculative_bytes_capped`; the `AfterWal` case of `crash_between_wal_qmdb_mmr_publish` (a certified block survives a crash); T6's kill-at-release run on real S4 execution.
 
 G2. **Finalized application, in parent order, through one boundary record.** The storage boundary record is a CW `Metadata` partition with two checksummed copies. It holds:
 - the height h being committed;
@@ -154,19 +157,29 @@ When block h is finalized, and only once h − 1 is fully committed, the node:
 4. publishes h (G3), then drops WAL entries below h − 1, which G4 no longer needs.
 
 A block finalized ahead of its parent waits; its WAL entry already makes it durable (G1). During steps 1–4, readers stay on the published view of h − 1. State proof jobs and G2 hold one lock, so no state proof is built against a QMDB that is past the published tip. Receipt and history proofs are built at the published tip's size (M4), so a leaf appended in step 2 is never served before step 4.
-- Proved by: unit tests `apply_in_parent_order` (finalizations delivered out of order are applied in height order), `never_apply_descendant_batch`, `readers_stay_on_published_view` and `wal_keeps_only_what_restart_needs`.
+- Proved by: unit tests `apply_in_parent_order` (finalizations delivered out of order are applied in height order), `never_apply_descendant_batch`, `readers_stay_on_published_view` and `wal_keeps_only_what_restart_needs`; fault-injection test `wrong_applied_history_root_halts` (step 2's check).
 
 G3. **Publication after commit.** The published tip moves to h only after G2's steps 2 and 3 have succeeded. No proof, RPC answer or local reader ever sees state that is not committed, and the tip never moves backward.
 - Proved by: unit test `tip_published_after_commit`.
 
 G4. **Restart: recover both stores to the boundary, then replay.** Before a node reopens for service after any stop, it reads the boundary record for h and:
-1. recovers the history MMR with `init_at_most(h + 1)` (CW `merkle/persisted/full.rs:274`). With h leaves, it re-appends h's digest from the WAL. It then requires leaf count h + 1 and root m_{h+1};
-2. opens QMDB, whose init rewinds to its last committed batch. A root of r_h means it is done. A root whose scheme1 equals header(h − 1).`state_root` means it re-applies h's batch from the WAL and requires r_h. Any other root means corruption;
-3. replays, through G2, every finalized block above h that the WAL holds;
-4. publishes only then.
+1. opens the history MMR whole with CW's `init`, which recovers a torn tail to the last complete leaf and truncates nothing complete. With h leaves, it re-appends h's digest from the WAL. It then requires leaf count h + 1 and root m_{h+1}. Any other count is corruption, including more than h + 1: no G2 step writes a leaf past the record, so a complete one is evidence of an inconsistent store and is never truncated away;
+2. opens QMDB, whose init selects its last committed batch. QMDB commits after the record (G2 step 3), so it is never past h, and CW's bounded reopen (`init` with a maximum size, `qmdb/current/mod.rs:455`) is not needed. A root of r_h means it is done. A root whose scheme1 equals header(h − 1).`state_root` means it re-applies h's batch from the WAL and requires r_h. Any other root means corruption;
+3. drops WAL entries below h − 1, finishing G2 step 4 if a stop cut it short;
+4. replays the WAL's blocks above h in height order, holding one at a time. A block whose parent is the committed block or a replayed one is executed and checked again (G1). One whose parent is a block at h other than the committed one, or a block already found stale, is stale and dropped. Any other parent is missing: the WAL's lineage is broken, and the node halts as corrupt. More WAL blocks than the Limits table allows is corruption;
+5. sorts the finalizations consensus reports (marshal's, by height). One at h or h − 1 must name the committed block there, or the node halts as corrupt. One replayed above h is committed through G2 in parent order. One on a stale fork is corruption. One the WAL does not hold is returned to the caller, which delivers it through G5;
+6. publishes only then.
 
-The boundary record is written before either store moves, and QMDB, which cannot be rewound, commits last. So any crash leaves each store at h − 1 or h, and restart always completes. A missing or unrecoverable store state (fewer than h MMR leaves, or a QMDB root at neither h − 1 nor h) halts the node as corrupt.
-- Proved by: crash tests `crash_between_wal_qmdb_mmr_publish` (a crash before and after each of G1 step 3 and G2 steps 1–4) and `crash_between_store_syncs_restarts` (a crash after the MMR sync and before the QMDB commit). Each restart succeeds and ends at a consistent published tip with no finalized block lost. Unit test `restart_halts_on_stores_off_the_boundary` (a boundary record whose state root, history root or height neither store can reach halts the node).
+The boundary record is written before either store moves, and QMDB commits last. So any crash leaves each store at h − 1 or h, and restart always completes. A missing or unrecoverable store state (an MMR at neither h nor h + 1 leaves, or a QMDB root at neither h − 1 nor h) halts the node as corrupt, as does any corruption error a CW store reports (Failure handling).
+- Proved by: crash tests `crash_between_wal_qmdb_mmr_publish` (a crash before and after each of G1 step 3 and G2 steps 1–4, with consensus reporting the block finalized), `crash_between_store_syncs_restarts` (a crash after the MMR sync and before the QMDB commit) and `torn_writes_inside_syncs_restart` (the sync of the WAL append, the boundary record, the MMR append or the QMDB commit fails, and the crash keeps a random prefix of its unsynced writes). Each restart succeeds and ends at a consistent published tip with no finalized block lost. Unit tests `restart_halts_on_stores_off_the_boundary` (a boundary record whose state root, history root or height neither store can reach), `restart_halts_on_history_ahead_of_boundary` (a complete MMR leaf past h + 1), `restart_halts_on_missing_wal_parent`, `restart_sorts_stale_forks_and_finalizations` (stale descendants dropped; a finalization that conflicts with the committed chain or names a stale block halts; one not held is returned), `restart_before_pruning_resumes_it` and `malformed_wal_frame_is_corrupt`.
+
+G5. **Catch-up: a delivered finalized block.** Consensus's marshal delivers every finalized block in height order, from its durable store, fetching missing ones from peers, and waits for the application's acknowledgement (CW `marshal::Update::Block`). The node passes each delivered block to storage and acknowledges it only once storage answers. Storage, with committed height h:
+1. answers success again, changing nothing, for the committed block or its parent; a different block at h or h − 1 contradicts finality, and the node halts as corrupt;
+2. refuses a block above h + 1 (a gap; marshal delivers in order);
+3. for a block at h + 1: halts as corrupt if its parent is not the committed block; otherwise certifies it through G1 unless it is already certified, without the speculative bounds, then commits it through G2 and G3. A block that fails G1's checks is refused, and the node does not acknowledge it.
+
+A crash before the acknowledgement is safe: marshal delivers the block again after restart, and storage answers it under step 1 or certifies and commits it under step 3. In M1, `kestrel-node` wires marshal's `Update::Block` handler to this rule. When peers have pruned the blocks it needs, the node syncs state through Y1–Y4 instead.
+- Proved by: unit tests `deliver_commits_in_height_order_and_is_idempotent` and `deliver_after_crash_before_ack` (a stop after the WAL write and after publication); the `BeforeWal` case of `crash_between_wal_qmdb_mmr_publish` (a finalized block not in the WAL is returned by G4 and delivered); sim scenario `s4_offline_member_catches_up` (every member executes each block marshal delivers before acknowledging it; a member started late, and one killed after committing a block but before acknowledging it, reach the reference executor's headers and roots, and the unacknowledged block is delivered again).
 
 ### History (M)
 
@@ -265,7 +278,7 @@ V2. When the pin moves (handshake spec P1), every S4 vector and T9 are re-run. N
 | A store not at the boundary record's height h or h − 1 at restart, or a root that differs from the record's | Corrupt: the node halts (G4) |
 | A crash between the MMR sync and the QMDB commit | G4 recovers both stores to the boundary and replays; the restart succeeds |
 | A proof built from present, consistent inputs fails its own check | Corrupt: the node halts (P5) |
-| A corruption error reported by CW (checksum, missing node, inconsistent log) | The node halts. CW repairs some checksum failures by truncation instead of reporting them (signer spec J4, open finding F1). So after any stop, G4 verifies the committed boundary before the node serves again |
+| A corruption error reported by CW (checksum, malformed complete frame, missing node, corrupted data, no retained commit) | Mapped to `Error::Corrupt` with its context; the node halts. CW repairs some checksum failures by truncation instead of reporting them (signer spec J4, open finding F1). So after any stop, G4 verifies the committed boundary before the node serves again |
 | A panic in a CW invariant check (Q7) | The process exits (P6) |
 | Storage configuration ID missing or different | The node refuses to start (Q1) |
 | A synced root, witness, range, pin or backfilled item fails its check | Discarded; the peer is dropped and another tried within the limits; after the limits, the sync fails and is reported (Y1–Y3) |
@@ -273,7 +286,10 @@ V2. When the pin moves (handshake spec P1), every S4 vector and T9 are re-run. N
 | Invalid, expired or excess proof requests | `invalid`, `expired` or `busy`, before any storage lookup (P2, P3) |
 | A peer returning short batches to grow the sync buffer | Held by the fetch window; buffered operations stay within the caps (Y1) |
 | A stale batch after a sibling is finalized | Dropped (Q3) |
-| A crash anywhere in G1–G3 | G4 on restart |
+| A crash anywhere in G1–G3 or G5 | G4 on restart; marshal delivers unacknowledged blocks again (G5) |
+| A history MMR with a complete leaf past the boundary, or a WAL block above it whose parent is missing | Corrupt: the node halts (G4) |
+| A finalization that conflicts with the committed chain or names a stale block | Corrupt: the node halts (G4, G5) |
+| A speculative block past the WAL's bounds | Refused certification (`TooManyPending`), nothing written (G1) |
 
 ## Security argument
 
@@ -297,7 +313,7 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 | Q3–Q4 | `speculative_root_equals_applied_root`, `stale_sibling_batch_dropped`, `applied_root_matches_header`, `root_mismatch_halts` |
 | Q5 | wallet-trust `state-proof-*` vectors, including one key alone (cyclic span) |
 | Q7, P6 | `proof_task_panic_exits_process` |
-| G1–G4 | `certify_waits_for_execution_and_wal_sync`, `certify_rejects_and_writes_nothing`, `apply_in_parent_order`, `never_apply_descendant_batch`, `readers_stay_on_published_view`, `tip_published_after_commit`, `wal_keeps_only_what_restart_needs`, `crash_between_wal_qmdb_mmr_publish`, `crash_between_store_syncs_restarts`, `restart_halts_on_stores_off_the_boundary`; T6's kill-at-release run with real S4 execution |
+| G1–G5 | `certify_waits_for_execution_and_wal_sync`, `certify_rejects_and_writes_nothing`, `rejected_blocks_leave_nothing_durable`, `wal_entries_round_trip_at_codec_limits`, `oversized_blocks_refused`, `speculative_blocks_capped`, `speculative_bytes_capped`, `apply_in_parent_order`, `never_apply_descendant_batch`, `readers_stay_on_published_view`, `tip_published_after_commit`, `wal_keeps_only_what_restart_needs`, `wrong_applied_history_root_halts`, `crash_between_wal_qmdb_mmr_publish`, `crash_between_store_syncs_restarts`, `torn_writes_inside_syncs_restart`, `restart_halts_on_stores_off_the_boundary`, `restart_halts_on_history_ahead_of_boundary`, `restart_halts_on_missing_wal_parent`, `restart_sorts_stale_forks_and_finalizations`, `restart_before_pruning_resumes_it`, `malformed_wal_frame_is_corrupt`, `deliver_commits_in_height_order_and_is_idempotent`, `deliver_after_crash_before_ack`; sim `s4_offline_member_catches_up`; T6's kill-at-release run with real S4 execution |
 | M1–M4 | `vectors/history-root.json`, `history_checked_before_append`, `history_count_and_root_after_append`, `history_speculative_equals_applied`, `history_prune_keeps_root_and_proofs`, `history_proof_at_anchor_size` |
 | R1–R2 | `vectors/receipts-root.json`, wallet-trust `receipt-proof-*` |
 | P1–P5 | `state_proof_matches_served_header` (with concurrent application), `oversized_frame_dropped_undecoded`, `aggregate_rate_limits_all_peers`, `invalid_request_rejected_before_queue`, `expired_request_rejected_before_queue`, `no_lookup_before_admission`, `proof_queue_full_answers_busy`, `proof_job_deadline`, `response_size_bounded`, `prune_during_proof_job`, `self_check_failure_halts` |
@@ -320,7 +336,7 @@ Pass bar: no data from a rejected peer is installed, and the resumed sync ends w
 
 ## Open questions
 
-- **O-S4 (provisional in S4, PR 2):** until the execution and protocol specs exist, the WAL is CW's `journal::segmented::variable` with one section per height, and an entry is `(header bytes, changes, receipts)` in CW's codec, read with bounds 249–1,024 header bytes, at most 132,096 changes (values 1–4,096 bytes) and at most 65,536 receipts. Storage reads only the HeaderV1 prefix (wallet-trust). The execution spec replaces the entry format and the protocol spec the bounds.
+- **O-S4 (provisional in S4, PR 2):** until the execution and protocol specs exist, the WAL is CW's `journal::segmented::variable` with one section per height, and an entry is `(header bytes, changes, receipts)` in CW's codec, read with the Limits table's provisional block bounds, which derive from a 1 MiB block byte limit and a 2,600-byte smallest transaction. Storage reads only the HeaderV1 prefix (wallet-trust), with its own reader in `kestrel-execution` until the protocol crate holds the single copy. The execution spec replaces the entry format and the protocol spec the bounds. Approved as provisional by the owner (2026-12-11).
 
 Resolved by the owner on 2026-12-10 (decision 0024):
 - **O-S1:** the two `exclusion_proof` panics are invariant checks, reachable only through a CW writer bug or tampering that passes the checksums. They are accepted with no patch and no upstream issue, and a proof-task panic must exit the process (Q7, P6).
@@ -353,3 +369,4 @@ Resolved by the owner on 2026-12-10 (decision 0024):
   - Q7 adds the spawning rule (Commonware's runtime only, never `tokio::spawn`), also in `CLAUDE.md`.
 - 2026-12-11: Q1: the configuration ID is written after genesis commits, and creation refuses a database that is not fresh (`NotFresh`), so an interrupted creation never opens (owner, PR #27). The ID encodes the genesis row as its procedure, not the genesis set; the chain ID binds the set (owner).
 - 2026-12-11: S4 PR 2 (history, receipts, G1–G4): G2 step 4 drops WAL entries below h − 1 after publishing; tests added for certification refusals, restart on stores off the boundary, WAL retention and creation over existing storage; open question O-S4 records the provisional WAL entry and block bounds.
+- 2026-12-11: S4 PR 2 after Codex's review (`prompts/reviews/s4-pr2-history-commit-codex-findings.md`): G4 opens the MMR whole and halts on a complete leaf past the boundary instead of truncating it; QMDB's bounded reopen is noted and unneeded; restart resumes WAL pruning, replays one block at a time, halts on a missing WAL parent, and sorts consensus's finalizations (conflicting or stale ones halt, unheld ones are returned). New G5: catch-up by delivered finalized blocks, idempotent across a crash before acknowledgement. G1 refuses oversized blocks and caps speculative blocks and bytes; the Limits table gains the provisional block, speculative and replay bounds (O-S4, owner). CW corruption errors map to `Corrupt`.

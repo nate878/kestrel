@@ -198,6 +198,8 @@ pub struct Member {
     /// Withhold the acknowledgement of this height, after committing it (crash before ack).
     pub hold: Arc<Mutex<Option<u64>>>,
     pub held: Arc<Mutex<bool>>,
+    /// Blocks delivered again at or below the committed height (G5's idempotence).
+    pub redelivered: Arc<Mutex<usize>>,
 }
 
 impl Member {
@@ -230,6 +232,9 @@ pub fn spawn(
         let mut store = store;
         while let Some((pay, ack)) = rx.next().await {
             let block = oracle.block(&pay).await;
+            if pay.height().get() <= store.published().tip().header.height {
+                *member.redelivered.lock() += 1;
+            }
             let (next, verdict) = store.deliver(block).await.expect("deliver");
             verdict.expect("a finalized block was refused");
             store = next;

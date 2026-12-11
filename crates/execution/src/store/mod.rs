@@ -13,6 +13,7 @@ mod bounds_tests;
 #[cfg(test)]
 mod catchup_tests;
 mod commit;
+mod corrupt;
 #[cfg(test)]
 mod crash_tests;
 mod disk;
@@ -56,7 +57,9 @@ pub enum Reject {
     TooManyReceipts(usize),
     /// The block's WAL entry exceeds `MAX_ENTRY_BYTES`.
     TooLarge(usize),
-    /// Certified, unfinalized blocks already fill `MAX_PENDING_BLOCKS` or `MAX_PENDING_BYTES`.
+    /// The WAL already holds `MAX_PENDING_BLOCKS` blocks, or `MAX_PENDING_BYTES`, above the
+    /// committed height: a speculative block waits for a commit (G1; a finalized block
+    /// delivered under G5 is never refused for this).
     TooManyPending,
     /// A state value outside the bounds (Q1).
     Changes(state::Error),
@@ -110,15 +113,30 @@ impl core::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Explicit backend corruption becomes [`Error::Corrupt`], keeping its context (G4).
 impl From<state::Error> for Error {
     fn from(e: state::Error) -> Self {
-        Self::State(e)
+        let corrupt = match &e {
+            state::Error::Metadata { source, .. } => corrupt::metadata(source),
+            state::Error::Qmdb { source, .. } => corrupt::qmdb(source),
+            _ => false,
+        };
+        if corrupt {
+            Self::Corrupt(e.to_string())
+        } else {
+            Self::State(e)
+        }
     }
 }
 
 impl From<history::Error> for Error {
     fn from(e: history::Error) -> Self {
-        Self::History(e)
+        let history::Error::Merkle { source, .. } = &e;
+        if corrupt::merkle(source) {
+            Self::Corrupt(e.to_string())
+        } else {
+            Self::History(e)
+        }
     }
 }
 
@@ -156,8 +174,6 @@ pub struct Roots {
 /// A certified, unfinalized block: its staged batches and the history the next block must see.
 struct Pending<S: Strategy> {
     header: Header,
-    /// Its WAL entry's size, counted against `MAX_PENDING_BYTES`.
-    bytes: usize,
     state: state::Batch<S>,
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).
@@ -205,8 +221,6 @@ where
     published: Published,
     /// Certified, unfinalized blocks by (height, digest).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
-    /// The sum of `Pending::bytes`.
-    pending_bytes: usize,
     /// Finalized blocks not yet committed.
     finalized: BTreeSet<Digest>,
     #[cfg(test)]

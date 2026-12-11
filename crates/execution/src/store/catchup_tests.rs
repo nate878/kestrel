@@ -109,3 +109,25 @@ fn propose_gives_the_roots_a_block_must_carry() {
         ));
     });
 }
+
+/// A finalized block at the next height whose parent is not the committed block contradicts
+/// finality.
+#[test]
+fn deliver_halts_off_the_committed_chain() {
+    run(|ctx| async move {
+        // genesis ← 1 ← 2, 1 ← 2b ← 3b.
+        let blocks = build(
+            &ctx,
+            "ref",
+            &[(0, 0), (0, 1), (1, 2), (1, 1_002), (3, 1_003)],
+        )
+        .await;
+        let store = created(&ctx, &blocks).await;
+        let store = deliver(store, &blocks[1]).await;
+        let store = deliver(store, &blocks[2]).await;
+        assert!(matches!(
+            store.deliver(blocks[4].clone()).await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}

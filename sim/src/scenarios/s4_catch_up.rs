@@ -83,6 +83,13 @@ fn s4_offline_member_catches_up() {
             true
         })
         .await;
+        let redelivered = *sim.execution.as_ref().unwrap().members[held]
+            .redelivered
+            .lock();
+        assert!(
+            redelivered >= 1,
+            "the unacknowledged block was not delivered again"
+        );
         for i in 0..n {
             assert!(
                 agreed(&sim, i).await.is_some_and(|h| h >= target),

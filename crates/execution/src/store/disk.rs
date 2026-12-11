@@ -1,8 +1,9 @@
 //! The storage boundary record (G2) and the write-ahead log of certified blocks (G1).
 
 use super::{
-    Error,
+    Error, MAX_PENDING_BLOCKS,
     block::{Block, Entry, entry_cfg},
+    corrupt,
 };
 use commonware_codec::{Buf, EncodeSize, Read, ReadExt as _, Write};
 use commonware_cryptography::sha256::Digest;
@@ -13,6 +14,7 @@ use commonware_storage::{
     metadata::{Config as MetadataConfig, Metadata},
 };
 use commonware_utils::{NZU16, NZUsize, sequence::U64};
+use std::collections::BTreeMap;
 
 /// The single durable record of the height both stores are committed to, and the roots they
 /// must then have (G2).
@@ -72,10 +74,7 @@ impl<E: commonware_storage::Context> BoundaryStore<E> {
         };
         let metadata = Metadata::init(context, cfg)
             .await
-            .map_err(|source| Error::Metadata {
-                op: "open the boundary record",
-                source,
-            })?;
+            .map_err(metadata_err("open the boundary record"))?;
         Ok(Self { metadata })
     }
 
@@ -89,10 +88,7 @@ impl<E: commonware_storage::Context> BoundaryStore<E> {
             .metadata
             .put_sync(BOUNDARY_KEY, record)
             .await
-            .map_err(|source| Error::Metadata {
-                op: "write the boundary record",
-                source,
-            })?;
+            .map_err(metadata_err("write the boundary record"))?;
         Ok(Self { metadata })
     }
 }
@@ -102,18 +98,35 @@ const PAGE_SIZE: u16 = 4_096;
 const PAGE_CACHE_PAGES: usize = 256;
 const IO_BUFFER: usize = 1 << 16;
 
+/// The most WAL blocks `open` reads from the boundary's parent up. Above the committed height
+/// the WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and one delivered finalized
+/// block (G1, G5), so each section from the boundary's parent up holds at most that many.
+const MAX_REPLAY_BLOCKS: usize = 3 * (MAX_PENDING_BLOCKS + 1);
+
 /// The write-ahead log: one CW segmented journal section per block height.
 pub(super) struct Wal<E: commonware_storage::Context> {
     journal: Journal<E, Entry>,
+    /// Blocks and entry bytes per retained section.
+    sizes: BTreeMap<u64, (usize, usize)>,
+}
+
+/// What `Wal::init` found from the boundary's parent up, without holding any block whole.
+pub(super) struct Replay {
+    /// Section, offset and header bytes of each block at or below the boundary.
+    pub near: Vec<(u64, u64, Vec<u8>)>,
+    /// Section and offset of each block above the boundary, in height order.
+    pub later: Vec<(u64, u64)>,
 }
 
 impl<E: commonware_storage::Context> Wal<E> {
-    /// Opens the log and returns every entry at or above `from`, in height order.
+    /// Opens the log, which drops a torn tail, and lists the blocks from height `from` up,
+    /// split at `boundary`. A complete frame that does not decode is corruption.
     pub(super) async fn init(
         context: E,
         prefix: &str,
         from: u64,
-    ) -> Result<(Self, Vec<(u64, Block)>), Error> {
+        boundary: u64,
+    ) -> Result<(Self, Replay), Error> {
         let cfg = JournalConfig {
             partition: format!("{prefix}-wal"),
             compression: None,
@@ -122,24 +135,53 @@ impl<E: commonware_storage::Context> Wal<E> {
             write_buffer: NZUsize!(IO_BUFFER),
             replay_buffer: NZUsize!(IO_BUFFER),
         };
-        let mut recovery = Journal::init(context, cfg, ReadOptions::default())
+        let mut recovery = Journal::<E, Entry>::init(context, cfg, ReadOptions::default())
             .await
             .map_err(wal_err("open the write-ahead log"))?;
-        let mut blocks = Vec::new();
+        let mut sizes = BTreeMap::<u64, (usize, usize)>::new();
+        let mut replay = Replay {
+            near: Vec::new(),
+            later: Vec::new(),
+        };
         while let Some(item) = recovery.next().await {
-            let (section, _, _, entry) = item.map_err(wal_err("replay the write-ahead log"))?;
-            if section >= from {
-                blocks.push((section, Block::from(entry)));
+            let (section, offset, _, entry) =
+                item.map_err(wal_err("replay the write-ahead log"))?;
+            let size = sizes.entry(section).or_default();
+            size.0 += 1;
+            size.1 += entry.encode_size();
+            if section < from {
+                continue;
+            }
+            if replay.near.len() + replay.later.len() >= MAX_REPLAY_BLOCKS {
+                return Err(Error::Corrupt(format!(
+                    "the write-ahead log holds more than {MAX_REPLAY_BLOCKS} blocks from height {from}"
+                )));
+            }
+            if section <= boundary {
+                replay.near.push((section, offset, entry.0));
+            } else {
+                replay.later.push((section, offset));
             }
         }
         let journal = recovery
             .finish()
             .map_err(wal_err("finish replaying the write-ahead log"))?;
-        Ok((Self { journal }, blocks))
+        Ok((Self { journal, sizes }, replay))
+    }
+
+    /// Reads the block at `section` and `offset`.
+    pub(super) async fn get(&self, section: u64, offset: u64) -> Result<Block, Error> {
+        let entry = self
+            .journal
+            .get(section, offset)
+            .await
+            .map_err(wal_err("read the write-ahead log"))?;
+        Ok(Block::from(entry))
     }
 
     /// Appends `block` at `height` and syncs it (G1 step 3).
     pub(super) async fn append(self, height: u64, block: Block) -> Result<Self, Error> {
+        let bytes = block.entry_bytes();
         let (journal, _, _) = self
             .journal
             .append(height, &block.into_entry())
@@ -149,7 +191,25 @@ impl<E: commonware_storage::Context> Wal<E> {
             .sync(height)
             .await
             .map_err(wal_err("sync the write-ahead log"))?;
-        Ok(Self { journal })
+        let mut sizes = self.sizes;
+        let size = sizes.entry(height).or_default();
+        size.0 += 1;
+        size.1 += bytes;
+        Ok(Self { journal, sizes })
+    }
+
+    /// Blocks and entry bytes the log holds above `height`.
+    pub(super) fn above(&self, height: u64) -> (usize, usize) {
+        let Some(from) = height.checked_add(1) else {
+            return (0, 0);
+        };
+        self.sizes
+            .range(from..)
+            .fold((0, 0), |(n, b), (_, (dn, db))| (n + dn, b + db))
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.sizes.is_empty()
     }
 }
 
@@ -161,7 +221,9 @@ impl<E: commonware_storage::Context> Wal<E> {
             .prune(height)
             .await
             .map_err(wal_err("prune the write-ahead log"))?;
-        Ok(Self { journal })
+        let mut sizes = self.sizes;
+        sizes = sizes.split_off(&height);
+        Ok(Self { journal, sizes })
     }
 
     /// The lowest height the log still holds.
@@ -171,6 +233,24 @@ impl<E: commonware_storage::Context> Wal<E> {
     }
 }
 
+/// A WAL error; explicit corruption becomes [`Error::Corrupt`] (G4).
 fn wal_err(op: &'static str) -> impl FnOnce(commonware_storage::journal::Error) -> Error {
-    move |source| Error::Wal { op, source }
+    move |source| {
+        if corrupt::journal(&source) {
+            Error::Corrupt(format!("{op}: {source}"))
+        } else {
+            Error::Wal { op, source }
+        }
+    }
+}
+
+/// A boundary record error; explicit corruption becomes [`Error::Corrupt`] (G4).
+fn metadata_err(op: &'static str) -> impl FnOnce(commonware_storage::metadata::Error) -> Error {
+    move |source| {
+        if corrupt::metadata(&source) {
+            Error::Corrupt(format!("{op}: {source}"))
+        } else {
+            Error::Metadata { op, source }
+        }
+    }
 }

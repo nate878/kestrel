@@ -1,8 +1,8 @@
 //! G1 (certification) and G2–G3 (finalized application and publication).
 
 use super::{
-    Block, Error, Header, MAX_CHANGES, MAX_RECEIPTS, Pending, Point, Reject, Store, Tip,
-    disk::Boundary,
+    Block, Error, Header, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_PENDING_BLOCKS, MAX_PENDING_BYTES,
+    MAX_RECEIPTS, Pending, Point, Reject, Roots, Store, Tip, disk::Boundary,
 };
 use crate::{
     history, receipts,
@@ -33,13 +33,24 @@ pub(super) fn check_roots(
     Ok(())
 }
 
-/// Refuses a block the WAL codec could not read back (storage spec, Limits).
-pub(super) fn check_size(block: &Block) -> Result<(), Reject> {
-    if block.changes.len() > MAX_CHANGES {
-        return Err(Reject::TooManyChanges(block.changes.len()));
+/// Refuses a block over the per-block bounds (storage spec, Limits).
+fn check_counts(changes: usize, receipts: usize) -> Result<(), Reject> {
+    if changes > MAX_CHANGES {
+        return Err(Reject::TooManyChanges(changes));
     }
-    if block.receipts.len() > MAX_RECEIPTS {
-        return Err(Reject::TooManyReceipts(block.receipts.len()));
+    if receipts > MAX_RECEIPTS {
+        return Err(Reject::TooManyReceipts(receipts));
+    }
+    Ok(())
+}
+
+/// Refuses a block the WAL codec could not read back, or larger than `MAX_ENTRY_BYTES`
+/// (storage spec, Limits).
+pub(super) fn check_size(block: &Block) -> Result<(), Reject> {
+    check_counts(block.changes.len(), block.receipts.len())?;
+    let bytes = block.entry_bytes();
+    if bytes > MAX_ENTRY_BYTES {
+        return Err(Reject::TooLarge(bytes));
     }
     Ok(())
 }
@@ -60,18 +71,37 @@ where
 {
     /// Answers a block's certification (G1). `Ok` only once the block is executed, every header
     /// root is checked and the block is synced to the WAL. The outer error is a storage fault.
-    pub async fn certify(mut self, block: Block) -> Result<(Self, Result<Digest, Reject>), Error> {
+    /// A speculative block is refused while the WAL holds `MAX_PENDING_BLOCKS` blocks or
+    /// `MAX_PENDING_BYTES` above the committed height.
+    pub async fn certify(self, block: Block) -> Result<(Self, Result<Digest, Reject>), Error> {
+        self.write(block, true).await
+    }
+
+    /// G1 steps 1–3; `capped` applies the speculative bounds.
+    async fn write(
+        mut self,
+        block: Block,
+        capped: bool,
+    ) -> Result<(Self, Result<Digest, Reject>), Error> {
         let pending = match self.execute(&block).await? {
             Ok(pending) => pending,
             Err(reject) => return Ok((self, Err(reject))),
         };
         let (height, digest) = (pending.header.height, pending.header.digest);
-        if !self.pending.contains_key(&(height, digest)) {
-            self.stop_at(Point::BeforeWal)?;
-            self.wal = self.wal.append(height, block).await?;
-            self.stop_at(Point::AfterWal)?;
-            self.pending.insert((height, digest), pending);
+        if self.pending.contains_key(&(height, digest)) {
+            return Ok((self, Ok(digest)));
         }
+        let (blocks, bytes) = self.wal.above(self.applied.height);
+        if capped
+            && (blocks >= MAX_PENDING_BLOCKS
+                || bytes.saturating_add(block.entry_bytes()) > MAX_PENDING_BYTES)
+        {
+            return Ok((self, Err(Reject::TooManyPending)));
+        }
+        self.stop_at(Point::BeforeWal)?;
+        self.wal = self.wal.append(height, block).await?;
+        self.stop_at(Point::AfterWal)?;
+        self.pending.insert((height, digest), pending);
         Ok((self, Ok(digest)))
     }
 
@@ -120,7 +150,6 @@ where
         let history_next = history::batch_root(&history)?;
         Ok(Ok(Pending {
             header,
-            bytes: block.entry_bytes(),
             state,
             history,
             history_next,
@@ -132,19 +161,93 @@ where
     pub async fn propose(
         &self,
         parent: &Digest,
-        changes: &crate::state::Changes,
+        changes: &state::Changes,
         receipts: &[receipts::Receipt],
-    ) -> Result<Result<super::Roots, Reject>, Error> {
-        let _ = (parent, changes, receipts);
-        Ok(Err(Reject::UnknownParent))
+    ) -> Result<Result<Roots, Reject>, Error> {
+        if let Err(r) = check_counts(changes.len(), receipts.len()) {
+            return Ok(Err(r));
+        }
+        let parent = if *parent == self.applied.digest {
+            None
+        } else {
+            match self.pending.values().find(|p| p.header.digest == *parent) {
+                Some(p) => Some(p),
+                None => return Ok(Err(Reject::UnknownParent)),
+            }
+        };
+        let (height, history_root) = match parent {
+            Some(p) => p.history_next,
+            None => (self.history.leaves(), self.history.root()?),
+        };
+        let state = match self.state.stage(parent.map(|p| &p.state), changes).await {
+            Ok(batch) => batch,
+            Err(e) => return reject_changes(e).map(Err),
+        };
+        Ok(Ok(Roots {
+            height,
+            state_root: scheme1(&state.root()),
+            receipts_root: receipts::root(receipts),
+            history_root,
+        }))
     }
 
     /// Catch-up (G5): executes, certifies and commits a block consensus has finalized, delivered
-    /// in height order. A block at or below the committed height is acknowledged again if it is
-    /// the committed one; a different block there is corruption.
+    /// in height order. Idempotent: the committed block, or its parent, is acknowledged again;
+    /// a different block at either height contradicts finality and is corruption. A block past
+    /// the next height is refused (a gap). A finalized block is never refused for the
+    /// speculative bounds. The outer error is a storage fault, after which the caller must not
+    /// acknowledge the block.
     pub async fn deliver(self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
-        let _ = block;
+        let header = match Header::decode(&block.header) {
+            Ok(h) => h,
+            Err(r) => return Ok((self, Err(r))),
+        };
+        let applied = self.applied;
+        let committed = if header.height == applied.height {
+            Some(applied.digest)
+        } else if header.height.checked_add(1) == Some(applied.height) {
+            Some(applied.parent)
+        } else if header.height < applied.height {
+            // Below what restart keeps; marshal redelivers only above its processed height.
+            None
+        } else if header.height == applied.height + 1 {
+            return self.deliver_next(block, header).await;
+        } else {
+            return Ok((self, Err(Reject::Height)));
+        };
+        if committed.is_some_and(|d| d != header.digest) {
+            return Err(Error::Corrupt(format!(
+                "finalized block {} at height {} differs from the committed one",
+                header.digest, header.height
+            )));
+        }
         Ok((self, Ok(())))
+    }
+
+    async fn deliver_next(
+        self,
+        block: Block,
+        header: Header,
+    ) -> Result<(Self, Result<(), Reject>), Error> {
+        if header.parent != self.applied.digest {
+            return Err(Error::Corrupt(format!(
+                "finalized block {} at height {} does not extend the committed block",
+                header.digest, header.height
+            )));
+        }
+        let (mut store, verdict) = self.write(block, false).await?;
+        if let Err(r) = verdict {
+            return Ok((store, Err(r)));
+        }
+        store.finalized.insert(header.digest);
+        let store = store.advance().await?;
+        if store.applied.digest != header.digest {
+            return Err(Error::Corrupt(format!(
+                "finalized block {} at height {} was certified but not committed",
+                header.digest, header.height
+            )));
+        }
+        Ok((store, Ok(())))
     }
 
     /// Records that `digest` is finalized, then commits every finalized block whose parent is
@@ -197,7 +300,9 @@ where
         self.stop_at(Point::AfterBoundary)?;
         // 2. The history leaf.
         self.history = self.history.apply(&block.history).await?;
-        if (self.history.leaves(), self.history.root()?) != block.history_next {
+        if (self.history.leaves(), self.history.root()?)
+            != self.expected_history(block.history_next)
+        {
             return Err(Error::Corrupt(format!(
                 "history MMR after block {} differs from its staged root",
                 header.height
@@ -245,6 +350,20 @@ where
     #[cfg(not(test))]
     fn expected_root(&self, root: Digest) -> Digest {
         root
+    }
+
+    #[cfg(not(test))]
+    fn expected_history(&self, next: (u64, Digest)) -> (u64, Digest) {
+        next
+    }
+
+    #[cfg(test)]
+    fn expected_history(&self, next: (u64, Digest)) -> (u64, Digest) {
+        if self.hooks.wrong_history_root {
+            (next.0, Digest::from([0xee; 32]))
+        } else {
+            next
+        }
     }
 
     #[cfg(test)]
