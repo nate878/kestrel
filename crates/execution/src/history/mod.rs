@@ -36,12 +36,18 @@ pub enum Error {
         op: &'static str,
         source: MerkleError,
     },
+    /// The requested leaf is pruned or past the requested size, or the size is past the MMR's:
+    /// the request is answered "not available" and is never corruption (storage spec P4).
+    Unavailable { leaves: u64, height: u64 },
 }
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Merkle { op, source } => write!(f, "{op}: {source}"),
+            Self::Unavailable { leaves, height } => {
+                write!(f, "no proof of leaf {height} at size {leaves} is available")
+            }
         }
     }
 }
@@ -142,8 +148,15 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         Ok(Self { mmr })
     }
 
+    /// The oldest retained leaf: every leaf from here to [`Self::leaves`] has a proof (M3).
+    pub fn oldest(&self) -> u64 {
+        *self.mmr.bounds().start
+    }
+
     /// A proof of the leaf at `height` against the root over the first `leaves` leaves: the
-    /// `history_root` of the anchor at height `leaves` (M4).
+    /// `history_root` of the anchor at height `leaves` (M4). The request is checked against the
+    /// retained window before anything is built, and a leaf pruned meanwhile is still
+    /// [`Error::Unavailable`], not corruption.
     pub async fn proof(&self, leaves: u64, height: u64) -> Result<Proof, Error> {
         self.mmr
             .historical_proof(

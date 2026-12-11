@@ -6,7 +6,7 @@ use crate::history::History;
 use commonware_codec::RangeCfg;
 use commonware_parallel::Sequential;
 use commonware_runtime::{
-    ReadOptions, Runner as _, Storage as _, Supervisor as _,
+    Blob as _, ReadOptions, Runner as _, Storage as _, Supervisor as _,
     buffer::paged::CacheRef,
     deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig},
 };
@@ -233,4 +233,60 @@ fn malformed_wal_frame_is_corrupt() {
             Err(Error::Corrupt(_))
         ));
     });
+}
+
+/// A boundary record with both CW `Metadata` copies damaged is corruption: the node halts and
+/// does not open as if it had no record.
+#[test]
+fn boundary_record_with_both_copies_damaged_halts() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        drop(committed(&ctx, &blocks, 2).await);
+        for name in [b"left".as_slice(), b"right"] {
+            let (blob, len) = ctx.open("node-boundary", name).await.unwrap();
+            assert!(len > 4);
+            let byte = blob
+                .read_at(len - 1, 1, ReadOptions::default())
+                .await
+                .unwrap();
+            let flipped = byte.coalesce().as_ref()[0] ^ 0xff;
+            blob.write_at(len - 1, vec![flipped], Default::default())
+                .await
+                .unwrap();
+            blob.sync().await.unwrap();
+        }
+        assert!(matches!(
+            open(&ctx, "open", &[]).await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}
+
+/// G4's replay bound: `open` reads exactly `MAX_REPLAY_BLOCKS` WAL blocks from the boundary's
+/// parent up (99), and one more is corruption.
+#[test]
+fn restart_reads_up_to_the_replay_bound() {
+    let bound = super::disk::MAX_REPLAY_BLOCKS;
+    assert_eq!(bound, 99);
+    for extra in [0, 1] {
+        run(|ctx| async move {
+            let blocks = build(&ctx, "ref", &linear(bound as u64 + 1)).await;
+            // Committed at 2: the WAL keeps heights 1 and 2, then holds the chain above.
+            let mut store = committed(&ctx, &blocks, 2).await;
+            let above = bound - 2 + extra;
+            for b in &blocks[3..3 + above] {
+                store.wal = store.wal.append(header(b).height, b.clone()).await.unwrap();
+            }
+            drop(store);
+            match open(&ctx, "open", &[]).await {
+                Ok((store, _)) if extra == 0 => {
+                    assert_eq!(store.pending_blocks().len(), above);
+                    assert_eq!(tip_height(&store), 2);
+                }
+                Err(Error::Corrupt(_)) if extra == 1 => {}
+                Ok(_) => unreachable!("{} blocks opened", bound + extra),
+                Err(e) => unreachable!("{} blocks: {e}", bound + extra),
+            }
+        });
+    }
 }

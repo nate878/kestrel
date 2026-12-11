@@ -1,0 +1,100 @@
+//! The receipt proof (wallet-trust, Receipt proof; H1): a receipt in its block's BMT, and the
+//! block's header either as the anchor itself (kind 0) or through the anchor's history MMR
+//! (kind 1).
+//!
+//! | Field | Size |
+//! | --- | --- |
+//! | `format = 0x01` | 1 |
+//! | `receipt` | 132 |
+//! | `index u32` | 4 |
+//! | `bmt_leaf_count u32` ‖ `n u8` (≤ 32) ‖ n × 32 siblings | 5 + 32n |
+//! | `header_len u16` ‖ `header` | 2 + ≤ 1,024 |
+//! | `anchor_kind u8`: 0 the header is the anchor; 1 through history | 1 |
+//! | kind 1 only: `anchor_digest [32]` ‖ `mmr_leaves u64` ‖ `m u8` (≤ 122) ‖ m × 32 digests | 41 + 32m |
+
+use super::{Error, FORMAT, Reader, bounded};
+use commonware_cryptography::{Sha256, sha256::Digest};
+use commonware_storage::{bmt, merkle::Location};
+use kestrel_execution::{
+    history::{self, INACTIVE_PEAKS},
+    receipts::{self, RECEIPT_BYTES, Receipt},
+    store::{HEADER_MAX, Header},
+};
+
+/// The whole proof's bound (B1).
+pub const RECEIPT_PROOF_MAX: usize = 8_192;
+/// The BMT's `MAX_LEVELS` (B1).
+pub const BMT_MAX_SIBLINGS: usize = 32;
+/// The MMR branch bound (B1).
+pub const MMR_MAX_DIGESTS: usize = 122;
+
+const ITSELF: u8 = 0;
+const HISTORY: u8 = 1;
+
+/// How the receipt's header is covered by an anchor the wallet accepted (E4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// Kind 0: the header is itself the anchor.
+    Itself,
+    /// Kind 1: the header's block digest is leaf `header.height` of the anchor's history MMR,
+    /// which holds `mmr_leaves` = the anchor's height leaves.
+    History {
+        anchor_digest: Digest,
+        mmr_leaves: u64,
+        digests: Vec<Digest>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptProof {
+    pub receipt: Receipt,
+    pub index: u32,
+    pub branch: bmt::Proof<Digest>,
+    pub header: Vec<u8>,
+    pub anchor: Anchor,
+}
+
+/// A receipt H1 accepted, with where it sits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub receipt: Receipt,
+    pub index: u32,
+    pub height: u64,
+    pub block: Digest,
+}
+
+fn put_digests(out: &mut Vec<u8>, digests: &[Digest], max: usize) -> Result<(), Error> {
+    let n = bounded(digests.len(), max, "branch")?;
+    out.push(n as u8);
+    for d in digests {
+        out.extend_from_slice(d.as_ref());
+    }
+    Ok(())
+}
+
+fn digests(r: &mut Reader<'_>, max: usize) -> Result<Vec<Digest>, Error> {
+    let n = bounded(r.u8("branch length")? as usize, max, "branch")?;
+    (0..n)
+        .map(|_| Ok(Digest::from(r.array::<32>("branch digest")?)))
+        .collect()
+}
+
+impl ReceiptProof {
+    /// The encoding, or [`Error::TooLarge`] past B1.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        Err(Error::Malformed("unimplemented"))
+    }
+
+    /// Decodes exactly, within B1: the whole input is bounded before any field is read, and the
+    /// header must be a well-formed HeaderV1 prefix.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let _ = bytes;
+        Err(Error::Malformed("unimplemented"))
+    }
+
+    /// H1 against `anchor`, a header the wallet accepted through E4.
+    pub fn verify(&self, anchor: &Header) -> Result<Verified, Error> {
+        let _ = anchor;
+        Err(Error::Proof)
+    }
+}

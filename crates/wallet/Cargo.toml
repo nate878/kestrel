@@ -10,3 +10,18 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# Commonware at the pinned release (storage spec V1): the wallet verifies with the same QMDB, BMT
+# and MMR verifiers the node builds with. The HeaderV1 reader, the receipt leaf and the state
+# scheme come from kestrel-execution, the single copy, until the protocol spec owns the header.
+[dependencies]
+commonware-codec = "=2026.11.0"
+commonware-cryptography = "=2026.11.0"
+commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
+kestrel-execution = { path = "../execution" }
+
+[dev-dependencies]
+commonware-parallel = "=2026.11.0"
+commonware-runtime = { version = "=2026.11.0", features = ["test-utils"] }
+commonware-utils = "=2026.11.0"
+serde_json = "1"

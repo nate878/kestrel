@@ -142,12 +142,12 @@ fn history_prune_keeps_root_and_proofs() {
             let proof = hist.proof(LEAVES, height).await.unwrap();
             assert!(verifies(&proof, height, &root), "leaf {height}");
         }
-        // The first blob is gone.
+        // The first blob is gone: the leaf is unavailable, which is not corruption.
         assert!(matches!(
             hist.proof(LEAVES, 100).await,
-            Err(Error::Merkle {
-                source: MerkleError::ElementPruned(_),
-                ..
+            Err(Error::Unavailable {
+                leaves: LEAVES,
+                height: 100
             })
         ));
         drop(hist);
@@ -181,6 +181,49 @@ fn history_proof_at_anchor_size() {
         // Not past the MMR's size, nor a leaf outside the anchor's.
         assert!(hist.proof(65, 10).await.is_err());
         assert!(hist.proof(40, 40).await.is_err());
+    });
+}
+
+/// P4 (owner, after PR 2 round 2): a request outside the retained window is checked before
+/// anything is built and answered unavailable: a size past the MMR's, a leaf at or past the
+/// requested size, a pruned leaf. A retained leaf at any anchor size either proves against that
+/// size's root or is unavailable; it never surfaces Commonware's `ElementPruned` or
+/// `RangeOutOfBounds`.
+#[test]
+fn history_proof_unavailable_outside_window() {
+    const LEAVES: u64 = 64;
+    run(|ctx| async move {
+        let sizes: Vec<u64> = (1..=LEAVES).collect();
+        let roots = roots_at(&ctx, &sizes).await;
+        let hist = append(open_at(&ctx, "a", "pruned").await, 0, LEAVES).await;
+        let hist = hist.prune(40).await.unwrap();
+        let oldest = hist.oldest();
+        assert!((1..=40).contains(&oldest), "oldest {oldest}");
+        let unavailable = |leaves, height| Error::Unavailable { leaves, height };
+        for (leaves, height) in [
+            (LEAVES + 1, 50),
+            (u64::MAX, 50),
+            (LEAVES, LEAVES),
+            (50, 51),
+            (LEAVES, oldest - 1),
+            (LEAVES, 0),
+        ] {
+            let got = hist.proof(leaves, height).await.unwrap_err();
+            assert_eq!(got.to_string(), unavailable(leaves, height).to_string());
+        }
+        for leaves in oldest + 1..=LEAVES {
+            for height in [oldest, leaves - 1] {
+                match hist.proof(leaves, height).await {
+                    Ok(proof) => assert!(
+                        verifies(&proof, height, &roots[leaves as usize - 1]),
+                        "leaf {height} at {leaves}"
+                    ),
+                    Err(Error::Unavailable { .. }) => {}
+                    Err(e) => unreachable!("leaf {height} at {leaves}: {e}"),
+                }
+            }
+        }
+        assert!(hist.proof(LEAVES, LEAVES - 1).await.is_ok());
     });
 }
 

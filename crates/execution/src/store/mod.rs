@@ -15,6 +15,8 @@ mod catchup_tests;
 mod commit;
 mod corrupt;
 #[cfg(test)]
+mod corrupt_tests;
+#[cfg(test)]
 mod crash_tests;
 mod disk;
 mod recover;
@@ -131,11 +133,11 @@ impl From<state::Error> for Error {
 
 impl From<history::Error> for Error {
     fn from(e: history::Error) -> Self {
-        let history::Error::Merkle { source, .. } = &e;
-        if corrupt::merkle(source) {
-            Self::Corrupt(e.to_string())
-        } else {
-            Self::History(e)
+        match &e {
+            history::Error::Merkle { source, .. } if corrupt::merkle(source) => {
+                Self::Corrupt(e.to_string())
+            }
+            _ => Self::History(e),
         }
     }
 }
