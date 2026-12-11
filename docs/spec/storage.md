@@ -1,7 +1,7 @@
 # Spec: state and history storage
 
 Status: draft (spike S4)
-Owner approval: pending
+Owner approval: decisions O-S1 to O-S3 taken on 2026-12-10 (decision 0024); spec review pending
 
 ## Purpose
 
@@ -114,7 +114,7 @@ P2. **Self-check before sending.** The node verifies each state and receipt proo
 P3. **Bounded work per request.** Each request builds at most one state proof or one receipt proof. Requests are rate-limited on the public-node ingress channel (design, Networking).
 - Proved by: node spec (M2).
 
-P4. **Upstream panic on an inconsistent log.** CW's `exclusion_proof` panics, through `unreachable!` and `assert_eq!`, if the last log operation is not a `Commit` with its own floor (CW `qmdb/current/ordered/db.rs:150-160`; unchanged on CW `main`). That only happens when stored state is already inconsistent, and stopping is then the required result. But a panic reached from a wallet request breaks the code rule against panics on network-reachable paths (O-S1).
+P4. **Upstream panic on an inconsistent log.** CW's `exclusion_proof` panics, through `unreachable!` and `assert_eq!`, if the last log operation is not a `Commit` with its own floor (CW `qmdb/current/ordered/db.rs:150-160`; unchanged on CW `main`). That only happens when stored state is already inconsistent, and stopping is then the required result. Accepted by the owner (decision 0024): it is reached only on already-corrupt state, so the process stops, as "corruption stops the node" requires, though through a panic rather than an orderly stop. Kestrel adds no local patch. An upstream issue asks for an error in its place (Upstream issue draft).
 
 ### Sync (Y)
 
@@ -131,7 +131,7 @@ V1. **S4 runs at the current pin.** Every vector and size in this spec is produc
 V2. **Re-run at the pin bump.** The handshake spec's P1 moves the pin. QMDB, the MMR and the BMT have changed upstream since `2a4fd93` (71 files under `storage/src/qmdb` alone at CW `main` `e8bfa4c`). When the pin moves, every S4 vector and T9 are re-run. No chain exists yet, so a changed root only regenerates the vectors, with owner approval. Decision 0014's scheme 2 applies only once a chain is running.
 - Proved by: the pin-bump pull request reruns `kestrel-execution`, `kestrel-wallet` and the S4 simulations.
 
-## Corrections to the wallet-trust spec (in this pull request)
+## Corrections to the wallet-trust spec (in this pull request; approved, decision 0024)
 
 - **QMDB bagging:** wallet-trust's scheme 1 listed `Bagging::ForwardFold` for QMDB. QMDB fixes its own root bagging to `BackwardFold` (CW `qmdb/mod.rs:252-258`), and the parameter is not configurable. Scheme 1 now says "QMDB's own root bagging". The history MMR keeps `ForwardFold`, which is Kestrel's choice there (H1).
 - **Receipt account fields:** decision 0021 grew account hashes from 24 to 32 bytes in every layout that carries one. The provisional receipt still had 24-byte `sender` and `recipient`. They are now 32 bytes each, so the receipt is 132 bytes and later offsets shift.
@@ -145,7 +145,7 @@ V2. **Re-run at the pin bump.** The handshake spec's P1 moves the pin. QMDB, the
 | A synced root differs from the header's | Sync discarded, another peer tried (Y1, Y2) |
 | A stale batch after a sibling is finalized | Dropped (Q3) |
 | QMDB or journal checksum failure | CW reports corruption; the node stops |
-| CW `exclusion_proof` on an inconsistent log | The process panics (P4, O-S1) |
+| CW `exclusion_proof` on an inconsistent log | The process panics: the node stops (P4, decision 0024) |
 
 ## Security argument
 
@@ -177,14 +177,24 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 - the kind-1 receipt proof at 7 days of blocks;
 - proof build time and QMDB disk use at 10⁶ accounts, on the benchmark drive (rested, as the drive note requires).
 
+## Upstream issue draft (owner files it)
+
+> **[storage/qmdb] `current::ordered::Db::exclusion_proof` panics on an inconsistent log; return an error instead**
+>
+> `exclusion_proof` on an empty database reads the last log operation and, at v2026.11.0 (`storage/src/qmdb/current/ordered/db.rs:150-160`, unchanged on `main`), calls `unreachable!` if it is not a `Commit` and `assert_eq!` if the commit's floor is not its own location. Both conditions mean the persisted state is inconsistent.
+>
+> A server that builds exclusion proofs for remote clients reaches this from a network request. Stopping is the right outcome on corrupt state, but a panic gives the application no orderly shutdown and no error to report.
+>
+> **Ask:** return a corruption error from `exclusion_proof` (for example a new `Error::Corrupt` variant, or the existing one used for inconsistent persisted state) in both places. Callers can then stop cleanly. Test: a database whose last operation is replaced with a non-`Commit`, and one with a mismatched floor, each return the error rather than panicking.
+
 ## Open questions
 
-- **O-S1 (owner): CW's panic in `exclusion_proof` (P4).** Options:
-  - accept it and file an upstream issue asking for `Error` in place of the panic (Claude's recommendation). It is reached only on already-inconsistent state, where stopping is right;
-  - add a local patch to `commonware-storage`. This would be the first patch outside the consensus crate.
-- **O-S2 (owner): `variable` QMDB for two record shapes under one root (State and formats).** The alternative is padding into `fixed`, which gives larger balance proofs.
-- **O-S3 (owner): the two wallet-trust corrections above** (bagging, receipt account width).
+None open. Resolved by the owner on 2026-12-10 (decision 0024):
+- **O-S1:** accept the absence-proof panic on already-corrupt state (P4); the upstream issue above is filed by the owner.
+- **O-S2:** variable-size QMDB for two record shapes under one root (State and formats).
+- **O-S3:** both wallet-trust corrections approved.
 
 ## Changelog
 
 - 2026-12-10: first draft (S4). Pinned-CW findings: QMDB root bagging is `BackwardFold` and fixed; Current proves only against the present root (Q6); `exclusion_proof` panics on an inconsistent log (P4). Wallet-trust corrected for bagging and the receipt's account width.
+- 2026-12-10: owner decisions O-S1 to O-S3 (decision 0024): the panic accepted with an upstream issue draft, variable-size QMDB, both wallet-trust corrections approved.
