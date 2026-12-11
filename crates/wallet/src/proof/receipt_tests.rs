@@ -159,7 +159,7 @@ fn receipt_proof_decode_is_exact() {
     p.header.truncate(HEADER_PREFIX - 1);
     assert_eq!(
         ReceiptProof::decode(&p.encode().unwrap()),
-        Err(Error::Malformed("header"))
+        Err(Error::Malformed("header_len"))
     );
     let mut p = proof.clone();
     p.header[0] = 2;

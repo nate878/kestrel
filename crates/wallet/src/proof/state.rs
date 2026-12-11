@@ -46,28 +46,51 @@ fn value_cfg() -> (RangeCfg<usize>, ()) {
     (RangeCfg::new(VALUE_MIN..=VALUE_MAX), ())
 }
 
+/// A value the decoder would accept: 1–4,096 bytes.
+fn check_value(value: &[u8]) -> Result<(), Error> {
+    if value.len() < VALUE_MIN {
+        return Err(Error::Malformed("value"));
+    }
+    bounded(value.len(), VALUE_MAX, "value").map(|_| ())
+}
+
+/// An embedded range proof the decoder would accept: at most 122 MMR digests.
+fn check_branch(digests: usize) -> Result<(), Error> {
+    bounded(digests, STATE_MAX_DIGESTS, "state proof branch").map(|_| ())
+}
+
 fn codec(_: commonware_codec::Error) -> Error {
     Error::Malformed("state proof body")
 }
 
 impl StateProof {
-    /// The encoding, or [`Error::TooLarge`] if the value or body is past B1.
+    /// The encoding, refused if the decoder would refuse it: a value, an embedded branch or the
+    /// body past B1, in either body variant.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let (kind, body) = match &self.body {
             Body::Present { value, proof } => {
-                if !(VALUE_MIN..=VALUE_MAX).contains(&value.len()) {
-                    return Err(Error::TooLarge {
-                        what: "value",
-                        len: value.len(),
-                        max: VALUE_MAX,
-                    });
-                }
+                check_value(value)?;
+                check_branch(proof.proof.range_proof.proof.digests.len())?;
                 let mut body = (value.len() as u32).to_be_bytes().to_vec();
                 body.extend_from_slice(value);
                 body.extend_from_slice(&proof.encode());
                 (PRESENT, body)
             }
-            Body::Absent(proof) => (ABSENT, proof.encode().to_vec()),
+            Body::Absent(proof) => {
+                match proof {
+                    AbsentProof::KeyValue(op, update) => {
+                        check_branch(op.range_proof.proof.digests.len())?;
+                        check_value(&update.value)?;
+                    }
+                    AbsentProof::Commit(op, value) => {
+                        check_branch(op.range_proof.proof.digests.len())?;
+                        if let Some(value) = value {
+                            check_value(value)?;
+                        }
+                    }
+                }
+                (ABSENT, proof.encode().to_vec())
+            }
         };
         let len = bounded(body.len(), BODY_MAX, "state proof body")?;
         let mut out = Vec::with_capacity(HEAD_BYTES + len);
@@ -132,18 +155,13 @@ impl StateProof {
         if scheme1(&self.qmdb_root) != *state_root {
             return Err(Error::StateRoot);
         }
-        let ok = match &self.body {
-            Body::Present { value, proof } => {
-                proof.verify::<Sha256, Encoding>(account.clone(), value.clone(), &self.qmdb_root)
-            }
-            Body::Absent(proof) => proof.verify::<Sha256>(account, &self.qmdb_root),
-        };
-        if !ok {
-            return Err(Error::Proof);
+        let root = self.qmdb_root;
+        match self.body {
+            Body::Present { value, proof } => proof
+                .verify::<Sha256, Encoding>(account.clone(), value.clone(), &root)
+                .then_some(Some(value)),
+            Body::Absent(proof) => proof.verify::<Sha256>(account, &root).then_some(None),
         }
-        Ok(match &self.body {
-            Body::Present { value, .. } => Some(value.clone()),
-            Body::Absent(_) => None,
-        })
+        .ok_or(Error::Proof)
     }
 }

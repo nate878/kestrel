@@ -18,7 +18,7 @@ use commonware_storage::{bmt, merkle::Location};
 use kestrel_execution::{
     history::{self, INACTIVE_PEAKS},
     receipts::{self, RECEIPT_BYTES, Receipt},
-    store::{HEADER_MAX, Header},
+    store::{HEADER_MAX, HEADER_PREFIX, Header},
 };
 
 /// The whole proof's bound (B1).
@@ -27,6 +27,9 @@ pub const RECEIPT_PROOF_MAX: usize = 8_192;
 pub const BMT_MAX_SIBLINGS: usize = 32;
 /// The MMR branch bound (B1).
 pub const MMR_MAX_DIGESTS: usize = 122;
+
+/// The provisional receipt's version byte (wallet-trust, Receipt).
+const RECEIPT_VERSION: u8 = 0x01;
 
 const ITSELF: u8 = 0;
 const HISTORY: u8 = 1;
@@ -83,6 +86,9 @@ impl ReceiptProof {
     /// The encoding, or [`Error::TooLarge`] past B1.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let header_len = bounded(self.header.len(), HEADER_MAX, "header")?;
+        if self.receipt[0] != RECEIPT_VERSION {
+            return Err(Error::Malformed("receipt version"));
+        }
         let mut out = Vec::with_capacity(RECEIPT_PROOF_MAX);
         out.push(FORMAT);
         out.extend_from_slice(&self.receipt);
@@ -117,10 +123,16 @@ impl ReceiptProof {
             return Err(Error::Malformed("format"));
         }
         let receipt = r.array::<RECEIPT_BYTES>("receipt")?;
+        if receipt[0] != RECEIPT_VERSION {
+            return Err(Error::Malformed("receipt version"));
+        }
         let index = r.u32("index")?;
         let leaf_count = r.u32("bmt_leaf_count")?;
         let siblings = digests(&mut r, BMT_MAX_SIBLINGS)?;
         let header_len = bounded(r.u16("header_len")? as usize, HEADER_MAX, "header")?;
+        if header_len < HEADER_PREFIX {
+            return Err(Error::Malformed("header_len"));
+        }
         let header = r.take(header_len, "header")?.to_vec();
         Header::decode(&header).map_err(|_| Error::Malformed("header"))?;
         let anchor = match r.u8("anchor_kind")? {
@@ -145,10 +157,13 @@ impl ReceiptProof {
         })
     }
 
-    /// H1 against `anchor`, a header the wallet accepted through E4.
+    /// H1 against `anchor`, a header the wallet accepted through E4, for the block at `height`
+    /// the wallet asked about: a valid proof for any other block is refused.
     pub fn verify(&self, anchor: &Header, height: u64) -> Result<Verified, Error> {
-        let _ = height;
         let header = Header::decode(&self.header).map_err(|_| Error::Malformed("header"))?;
+        if header.height != height {
+            return Err(Error::Block);
+        }
         match &self.anchor {
             Anchor::Itself => {
                 if header.digest != anchor.digest {
