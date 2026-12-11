@@ -17,6 +17,9 @@ use rand::{RngExt as _, SeedableRng, rngs::StdRng};
 pub const VOTE: u64 = 0;
 pub const CERTIFICATE: u64 = 1;
 pub const RESOLVER: u64 = 2;
+/// The coded runs' marshal channels (PR 5c): block backfill and shards.
+pub const BACKFILL: u64 = 3;
+pub const SHARDS: u64 = 4;
 
 /// Per-peer message quota on each channel; far above what Simplex sends.
 pub const QUOTA: Quota = Quota::per_second(NZU32!(1_024));
@@ -40,10 +43,21 @@ pub async fn start(
     outsiders: &[ValidatorKey],
 ) -> Oracle<ValidatorKey, deterministic::Context> {
     let n = u32::try_from(peers.len()).expect("small committee");
+    let max_size = max_message_size([max_payload_size::<Scheme, Sha256Digest>(n)]);
+    start_sized(context, peers, outsiders, max_size).await
+}
+
+/// As `start`, admitting messages of up to `max_size` bytes.
+pub async fn start_sized(
+    context: &deterministic::Context,
+    peers: &[ValidatorKey],
+    outsiders: &[ValidatorKey],
+    max_size: u32,
+) -> Oracle<ValidatorKey, deterministic::Context> {
     let (network, oracle) = Network::new_with_split_peers(
         context.child("network"),
         simulated::Config {
-            max_size: max_message_size([max_payload_size::<Scheme, Sha256Digest>(n)]),
+            max_size,
             max_peers_per_set: NZUsize!(peers.len() + outsiders.len()),
             disconnect_on_block: true,
             tracked_peer_sets: NZUsize!(1),
@@ -75,10 +89,14 @@ pub async fn register(
 /// directed link from `seed`; jitter (standard deviation) 10 ms; 50 Mbps up and 300 Mbps down.
 pub struct Home {
     pub seed: u64,
-    /// Extra jitter added to every link (T8).
-    pub extra_jitter: Duration,
+    /// Extra jitter (standard deviation) added to each directed link, in ms: drawn per link
+    /// from this inclusive range, from `seed` (T8: 100–200 ms). (0, 0) adds none.
+    pub extra_jitter_ms: (u64, u64),
     /// Messages delivered per thousand sent.
     pub delivered_per_mille: u64,
+    /// Copies lost per thousand and sent again after the link's retransmission timeout, as TCP
+    /// would (`coded/retransmit.rs`; coded runs only).
+    pub retransmit_per_mille: u64,
 }
 
 impl Home {
@@ -88,8 +106,46 @@ impl Home {
     pub fn healthy(seed: u64) -> Self {
         Self {
             seed,
-            extra_jitter: Duration::ZERO,
+            extra_jitter_ms: (0, 0),
             delivered_per_mille: 1000,
+            retransmit_per_mille: 0,
+        }
+    }
+
+    /// T8's faulty links: the home profile with 5% of messages dropped and 100–200 ms of extra
+    /// jitter per link.
+    pub fn lossy(seed: u64) -> Self {
+        Self {
+            seed,
+            extra_jitter_ms: (100, 200),
+            delivered_per_mille: 950,
+            retransmit_per_mille: 0,
+        }
+    }
+
+    /// T8's faulty links as TCP sees them: the same jitter, and the same 5% of messages lost,
+    /// but each lost copy sent again after the link's retransmission timeout, not dropped.
+    pub fn tcp_like(seed: u64) -> Self {
+        Self {
+            delivered_per_mille: 1000,
+            retransmit_per_mille: 50,
+            ..Self::lossy(seed)
+        }
+    }
+
+    /// T8's loss alone, to see which of its two faults costs what.
+    pub fn loss_only(seed: u64) -> Self {
+        Self {
+            extra_jitter_ms: (0, 0),
+            ..Self::lossy(seed)
+        }
+    }
+
+    /// T8's jitter alone.
+    pub fn jitter_only(seed: u64) -> Self {
+        Self {
+            delivered_per_mille: 1000,
+            ..Self::lossy(seed)
         }
     }
 
@@ -102,9 +158,11 @@ impl Home {
         } else {
             rng.random_range(45..=60)
         };
+        let (lo, hi) = self.extra_jitter_ms;
+        let extra = if hi > 0 { rng.random_range(lo..=hi) } else { 0 };
         Link {
             latency: Duration::from_millis(ms),
-            jitter: Duration::from_millis(10) + self.extra_jitter,
+            jitter: Duration::from_millis(10 + extra),
             success_rate: Probability::new(self.delivered_per_mille, 1000).expect("per mille"),
         }
     }

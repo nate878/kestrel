@@ -60,7 +60,7 @@ fn ledger_flags_exactly_d4() {
         ),
     ];
     for (name, votes, conflict) in cases {
-        let ledger = Ledger::default();
+        let ledger = Ledger::<D>::default();
         ledger.synced(0, a.payload);
         ledger.synced(0, b.payload);
         for vote in votes {
@@ -70,7 +70,7 @@ fn ledger_flags_exactly_d4() {
     }
 
     // V10: one subject with other signature bytes is the same vote, not a conflict.
-    let ledger = Ledger::default();
+    let ledger = Ledger::<D>::default();
     ledger.synced(0, a.payload);
     for kind in [notarize(&a), finalize(&a)] {
         ledger.release(0, bytes(kind.clone()));
@@ -88,7 +88,7 @@ fn ledger_observes_own_votes_only() {
     let v = Validators::equal(4);
     let a = forge::proposal(EPOCH, 3, 2, b"A");
     let b = forge::proposal(EPOCH, 3, 2, b"B");
-    let ledger = Ledger::default();
+    let ledger = Ledger::<D>::default();
     // Member 1's conflicting notarizes, seen by node 0: not node 0's votes.
     for p in [&a, &b] {
         ledger.observe(0, 0, &Activity::Notarize(forge::notarize(&v, 1, p)));
@@ -113,7 +113,7 @@ fn ledger_observes_own_votes_only() {
 fn ledger_flags_finalize_before_sync() {
     let v = Validators::equal(4);
     let a = forge::proposal(EPOCH, 3, 2, b"A");
-    let ledger = Ledger::default();
+    let ledger = Ledger::<D>::default();
     ledger.release(0, bytes(Vote::Finalize(forge::finalize(&v, 0, &a))));
     assert_eq!(ledger.unsynced_finalizes(), vec![(0, View::new(3))]);
     ledger.synced(0, a.payload);

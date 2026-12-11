@@ -79,7 +79,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
         let oracle = network::start(&context, &validators.keys, &[]).await;
         Home::healthy(seed).apply(&oracle, &validators.keys).await;
         let relay: node::Relay = Arc::new(relay::Relay::new());
-        let ledger = Ledger::default();
+        let ledger = Ledger::<D>::default();
         ledger.observe_relay(&relay);
         let spec = |index: usize, node: usize| node::Spec {
             validators: &validators,

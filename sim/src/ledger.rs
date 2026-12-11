@@ -19,18 +19,40 @@ use commonware_codec::{DecodeExt as _, Encode as _};
 use commonware_consensus::Viewable as _;
 use commonware_consensus::simplex::types::{Activity, Certificate, Vote};
 use commonware_consensus::types::{Epoch, Round, View};
+use commonware_cryptography::Digest;
 use commonware_cryptography::sha256::Digest as Sha256Digest;
 use commonware_runtime::IoBuf;
-use commonware_utils::channel::mpsc;
 use commonware_utils::sync::Mutex;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::finality::Finalized;
-use crate::network::{Channel, Receiver, Sender};
+use crate::network::Receiver;
 use crate::node::Relay;
 use crate::observer::Watched;
 
+/// The mock application's payload: a block digest.
 pub type D = Sha256Digest;
+
+/// A consensus payload, which names one block.
+pub trait Payload: Digest {
+    /// The digest of the block it names: the key of the M3 chain check.
+    fn block(&self) -> D;
+}
+
+/// The mock application's payload is the block digest itself.
+impl Payload for D {
+    fn block(&self) -> D {
+        *self
+    }
+}
+
+/// Whether `node`'s storage durably holds the block of `payload`, finalized in `view`, at this
+/// instant: B3's check on a stack whose block store the harness does not write (the coded
+/// stack, `coded/durable.rs`).
+pub type Durable<P> = Arc<dyn Fn(usize, View, &P) -> bool + Send + Sync>;
+
+/// Reads the parents of blocks learned since the last call: (block, (its view, its parent)).
+type ParentSource = Box<dyn FnMut() -> Vec<(D, (View, D))> + Send>;
 
 /// One signer's released votes in one view slot (chain, epoch, view). Proposals are kept as
 /// their canonical encoding, so two encodings of one subject are one entry.
@@ -50,48 +72,111 @@ pub struct Conflict {
     pub rule: &'static str,
 }
 
-#[derive(Default)]
-struct Inner {
+struct Inner<P: Digest> {
     slots: BTreeMap<(u32, Epoch, View), Slot>,
     conflicts: Vec<Conflict>,
     /// (node, view) of each finalize released before its block was synced.
     unsynced_finalizes: Vec<(usize, View)>,
     /// Payloads each node has synced to its block store.
-    synced: BTreeMap<usize, BTreeSet<D>>,
+    synced: BTreeMap<usize, BTreeSet<P>>,
     /// Payloads each node has started to certify (store, then sync).
-    certifying: BTreeMap<usize, BTreeSet<D>>,
+    certifying: BTreeMap<usize, BTreeSet<P>>,
     /// Per node, the blocks whose write has started (`writing`).
-    writing: BTreeMap<usize, BTreeSet<D>>,
+    writing: BTreeMap<usize, BTreeSet<P>>,
     /// Votes each watched node sent on its vote channel, by (node, view).
     released: BTreeMap<(usize, View), u64>,
     /// Own votes judged at any observation point, by (node, view).
     judged: BTreeMap<(usize, View), u64>,
     /// Every finalization each node reported, in order.
-    finalized: Vec<Finalized>,
+    finalized: Vec<Finalized<P>>,
     /// Every certificate each node's voter reported, in order: (node, certificate, whether it
     /// is a notarization reported as certified).
-    certificates: Vec<(usize, Certificate<Scheme, D>, bool)>,
+    certificates: Vec<(usize, Certificate<Scheme, P>, bool)>,
     /// Every equivocation report any node's engine made, valid or not: (node, kind).
     evidence: Vec<(usize, &'static str)>,
-    /// Each known block: (its view, its parent).
+    /// Each known block, by block digest: (its view, its parent).
     parents: BTreeMap<D, (View, D)>,
-    /// Every proposal the relay carried, not yet read into `parents`.
-    proposals: Option<mpsc::UnboundedReceiver<(D, Bytes)>>,
+    /// Where parents not yet read into `parents` come from (the mock relay).
+    proposals: Option<ParentSource>,
+    /// B3's probe of a node's storage, in place of `synced`, when set.
+    durable: Option<Durable<P>>,
 }
 
-/// Shared across every node of one run.
-#[derive(Clone, Default)]
-pub struct Ledger(Arc<Mutex<Inner>>);
+impl<P: Digest> Default for Inner<P> {
+    fn default() -> Self {
+        Self {
+            slots: BTreeMap::new(),
+            conflicts: Vec::new(),
+            unsynced_finalizes: Vec::new(),
+            synced: BTreeMap::new(),
+            certifying: BTreeMap::new(),
+            writing: BTreeMap::new(),
+            released: BTreeMap::new(),
+            judged: BTreeMap::new(),
+            finalized: Vec::new(),
+            certificates: Vec::new(),
+            evidence: Vec::new(),
+            parents: BTreeMap::new(),
+            proposals: None,
+            durable: None,
+        }
+    }
+}
 
-impl Ledger {
+/// Shared across every node of one run. `P` is the consensus payload: the mock application's
+/// block digest, or the coded stack's commitment.
+pub struct Ledger<P: Digest = D>(Arc<Mutex<Inner<P>>>);
+
+impl<P: Digest> Clone for Ledger<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P: Digest> Default for Ledger<P> {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Inner::default())))
+    }
+}
+
+impl Ledger<D> {
+    /// Reads every block the relay carries, to learn its parent (mock contents are
+    /// `(round, parent, nonce)`). The observer is a relay recipient no node uses.
+    pub fn observe_relay(&self, relay: &Relay) {
+        let observer = crate::committee::outsider(0x80);
+        let mut proposals = relay.register(observer);
+        self.0.lock().proposals = Some(Box::new(move || {
+            let mut learned = Vec::new();
+            while let Ok((digest, contents)) = proposals.try_recv() {
+                learned.push((digest, Self::parent_of(&contents)));
+            }
+            learned
+        }));
+    }
+
+    /// Records a block a scenario made itself and sent outside the relay's broadcast to all.
+    pub fn record_block(&self, digest: D, contents: &Bytes) {
+        self.record_parent(digest, Self::parent_of(contents));
+    }
+
+    fn parent_of(contents: &Bytes) -> (View, D) {
+        // Proposals the relay carries are made by the mock application or by scenarios, so
+        // they always decode; anything else would be a harness bug.
+        let (round, parent, _) =
+            <(Round, D, u64)>::decode(contents.clone()).expect("mock block contents");
+        (round.view(), parent)
+    }
+}
+
+impl<P: Digest> Ledger<P> {
     /// Wraps `node`'s vote sender so every vote is judged as the voter sends it (unless
     /// `judged` is false: the harness self-tests). Messages pass through unchanged.
-    pub fn watch(
+    pub fn watch<S>(
         &self,
         node: usize,
-        (sender, receiver): Channel,
+        (sender, receiver): (S, Receiver),
         judged: bool,
-    ) -> (Watched<Sender>, Receiver) {
+    ) -> (Watched<S, P>, Receiver) {
         let watched = Watched {
             inner: sender,
             ledger: self.clone(),
@@ -101,44 +186,27 @@ impl Ledger {
         (watched, receiver)
     }
 
-    /// Reads every block the relay carries, to learn its parent (mock contents are
-    /// `(round, parent, nonce)`). The observer is a relay recipient no node uses.
-    pub fn observe_relay(&self, relay: &Relay) {
-        let observer = crate::committee::outsider(0x80);
-        self.0.lock().proposals = Some(relay.register(observer));
-    }
-
-    /// Records a block a scenario made itself and sent outside the relay's broadcast to all.
-    pub fn record_block(&self, digest: D, contents: &Bytes) {
-        Self::learn(&mut self.0.lock(), digest, contents);
-    }
-
-    fn learn(inner: &mut Inner, digest: D, contents: &Bytes) {
-        // Proposals the relay carries are made by the mock application or by scenarios, so
-        // they always decode; anything else would be a harness bug.
-        let (round, parent, _) =
-            <(Round, D, u64)>::decode(contents.clone()).expect("mock block contents");
-        inner.parents.insert(digest, (round.view(), parent));
+    /// Records a block's view and parent, by block digest (the coded stack, as its leader
+    /// builds it).
+    pub fn record_parent(&self, block: D, parent: (View, D)) {
+        self.0.lock().parents.insert(block, parent);
     }
 
     /// Each known block: (its view, its parent).
     pub fn parents(&self) -> BTreeMap<D, (View, D)> {
         let mut inner = self.0.lock();
-        let mut received = Vec::new();
-        if let Some(proposals) = inner.proposals.as_mut() {
-            while let Ok(proposal) = proposals.try_recv() {
-                received.push(proposal);
-            }
-        }
-        for (digest, contents) in received {
-            Self::learn(&mut inner, digest, &contents);
-        }
+        let learned = inner
+            .proposals
+            .as_mut()
+            .map(|source| source())
+            .unwrap_or_default();
+        inner.parents.extend(learned);
         inner.parents.clone()
     }
 
     /// What `node`'s engine reported, as it reports it: its own votes (`me` is its signer
     /// index), its finalizations, and any equivocation evidence.
-    pub fn observe(&self, node: usize, me: u32, activity: &Activity<Scheme, D>) {
+    pub fn observe(&self, node: usize, me: u32, activity: &Activity<Scheme, P>) {
         let own = |signer: commonware_utils::Participant| signer.get() == me;
         match activity {
             Activity::Notarize(v) if own(v.attestation.signer) => {
@@ -173,7 +241,7 @@ impl Ledger {
         }
     }
 
-    fn certificate(&self, node: usize, certificate: Certificate<Scheme, D>, certified: bool) {
+    fn certificate(&self, node: usize, certificate: Certificate<Scheme, P>, certified: bool) {
         self.0
             .lock()
             .certificates
@@ -182,7 +250,7 @@ impl Ledger {
 
     /// Every certificate `node`'s voter reported, in order, with whether it is a notarization
     /// reported as certified.
-    pub fn certificates_of(&self, node: usize) -> Vec<(Certificate<Scheme, D>, bool)> {
+    pub fn certificates_of(&self, node: usize) -> Vec<(Certificate<Scheme, P>, bool)> {
         let inner = self.0.lock();
         inner
             .certificates
@@ -197,7 +265,7 @@ impl Ledger {
     }
 
     /// Every finalization each node reported.
-    pub fn finalized(&self) -> Vec<Finalized> {
+    pub fn finalized(&self) -> Vec<Finalized<P>> {
         self.0.lock().finalized.clone()
     }
 
@@ -207,7 +275,7 @@ impl Ledger {
     }
 
     /// Records that `node` has started to certify `payload`: to store, then sync, its block.
-    pub fn certifying(&self, node: usize, payload: D) {
+    pub fn certifying(&self, node: usize, payload: P) {
         self.0
             .lock()
             .certifying
@@ -217,7 +285,7 @@ impl Ledger {
     }
 
     /// The blocks `node` started to certify but has not synced.
-    pub fn unfinished_certifications(&self, node: usize) -> BTreeSet<D> {
+    pub fn unfinished_certifications(&self, node: usize) -> BTreeSet<P> {
         let inner = self.0.lock();
         let synced = inner.synced.get(&node).cloned().unwrap_or_default();
         inner
@@ -228,7 +296,7 @@ impl Ledger {
     }
 
     /// Records that `node` started writing the block `payload` to its block store.
-    pub fn writing(&self, node: usize, payload: D) {
+    pub fn writing(&self, node: usize, payload: P) {
         self.0
             .lock()
             .writing
@@ -238,7 +306,7 @@ impl Ledger {
     }
 
     /// The blocks `node` started to write but has not synced.
-    pub fn unfinished_writes(&self, node: usize) -> BTreeSet<D> {
+    pub fn unfinished_writes(&self, node: usize) -> BTreeSet<P> {
         let inner = self.0.lock();
         let synced = inner.synced.get(&node).cloned().unwrap_or_default();
         inner
@@ -249,12 +317,12 @@ impl Ledger {
     }
 
     /// The blocks `node` has synced.
-    pub fn synced_blocks(&self, node: usize) -> BTreeSet<D> {
+    pub fn synced_blocks(&self, node: usize) -> BTreeSet<P> {
         self.0.lock().synced.get(&node).cloned().unwrap_or_default()
     }
 
     /// Records that `node` has durably stored the block `payload`.
-    pub fn synced(&self, node: usize, payload: D) {
+    pub fn synced(&self, node: usize, payload: P) {
         self.0
             .lock()
             .synced
@@ -263,9 +331,14 @@ impl Ledger {
             .insert(payload);
     }
 
+    /// Judges B3 with `probe` of each node's storage at release, instead of `synced`.
+    pub fn set_durable(&self, probe: Durable<P>) {
+        self.0.lock().durable = Some(probe);
+    }
+
     /// Judges one vote `node` sent on its vote channel.
     pub fn release(&self, node: usize, message: IoBuf) {
-        let Ok(vote) = Vote::<Scheme, D>::decode(message) else {
+        let Ok(vote) = Vote::<Scheme, P>::decode(message) else {
             // Honest nodes only send votes that decode; anything else is a harness bug.
             self.0.lock().conflicts.push(Conflict {
                 signer: u32::MAX,
@@ -281,8 +354,14 @@ impl Ledger {
     }
 
     /// Judges one own vote of `node` at release: D4 against every vote its signer released
-    /// before, and B3 for a finalize.
-    fn record(&self, node: usize, vote: &Vote<Scheme, D>) {
+    /// before, and B3 for a finalize: by the probe, if one is set, else by `synced`.
+    fn record(&self, node: usize, vote: &Vote<Scheme, P>) {
+        // The probe reads storage, so it runs outside the lock.
+        let probe = self.0.lock().durable.clone();
+        let durable = match (vote, probe) {
+            (Vote::Finalize(v), Some(probe)) => Some(probe(node, v.view(), &v.proposal.payload)),
+            _ => None,
+        };
         let mut inner = self.0.lock();
         let (signer, round) = match vote {
             Vote::Notarize(v) => (v.attestation.signer, v.proposal.round),
@@ -291,10 +370,12 @@ impl Ledger {
         };
         *inner.judged.entry((node, round.view())).or_default() += 1;
         if let Vote::Finalize(v) = vote {
-            let synced = inner
-                .synced
-                .get(&node)
-                .is_some_and(|s| s.contains(&v.proposal.payload));
+            let synced = durable.unwrap_or_else(|| {
+                inner
+                    .synced
+                    .get(&node)
+                    .is_some_and(|s| s.contains(&v.proposal.payload))
+            });
             if !synced {
                 inner.unsynced_finalizes.push((node, round.view()));
             }

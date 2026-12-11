@@ -19,7 +19,7 @@ use kestrel_consensus::scheme::Scheme;
 use crate::committee::Validators;
 use crate::filter::Inbound;
 use crate::finality::chain_violation;
-use crate::ledger::{D, Ledger};
+use crate::ledger::{D, Ledger, Payload};
 use crate::network::{self, Home};
 use crate::node::{self, Node, Refusal, Relay, Reporter, Timeouts};
 
@@ -88,7 +88,7 @@ impl Sim {
         let oracle = network::start(&context, &validators.keys, outsiders).await;
         profile.apply(&oracle, &validators.keys).await;
         let n = validators.n();
-        let ledger = Ledger::default();
+        let ledger = Ledger::<D>::default();
         let relay: Relay = Arc::new(relay::Relay::new());
         ledger.observe_relay(&relay);
         Self {
@@ -284,9 +284,11 @@ impl Sim {
 
 /// The checks every scenario ends with (consensus spec "Checked in every scenario"), over the
 /// reporters of the honest nodes and the run's ledger; `honest` says which node IDs count.
-pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
-    reporters: impl IntoIterator<Item = &'a Reporter<L>>,
-    ledger: &Ledger,
+/// B3 judges each finalize at release against the node's synced block store: the mock
+/// application's (`node.rs`), or marshal's on the coded stack (`coded/durable.rs`).
+pub fn check_run<'a, L: elector::Config<Scheme> + 'a, P: Payload + 'a>(
+    reporters: impl IntoIterator<Item = &'a Reporter<L, P>>,
+    ledger: &Ledger<P>,
     honest: impl Fn(usize) -> bool,
     roots: &BTreeMap<D, View>,
 ) {
@@ -301,6 +303,7 @@ pub fn check_run<'a, L: elector::Config<Scheme> + 'a>(
         .finalized()
         .into_iter()
         .filter(|(node, _, _)| honest(*node))
+        .map(|(node, view, payload)| (node, view, payload.block()))
         .collect();
     assert!(
         !finalized.is_empty(),
