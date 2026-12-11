@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code. PRs 1 to 4 and 5a–5b are merged. PR 5c is in two stacked parts waiting for Codex and the owner: part 1 (`spike/s1-sim-coded`: the coded stack, T8, T10, T11 measurements) and part 2 (`spike/s1-sim-coded-2`: coded T5 block sync, T6's B2 run, T9). T7 waits for an owner decision on an epoch driver; T11's L3 recovery latency follows with it.
+**Next step:** S1 part 1 code. PRs 1 to 4 and 5a–5b are merged. PR 5c is in two stacked parts waiting for Codex and the owner: part 1 (`spike/s1-sim-coded`: the coded stack, T8, T10, T11 measurements) and part 2 (`spike/s1-sim-coded-2`: coded T5 block sync, T6's B2 run, T9; #22 is part 1). T7 waits for an owner decision on an epoch driver; T11's L3 recovery latency follows with it.
 
 ## Done
 
@@ -247,6 +247,11 @@
   With keys in every transaction, the 50 Mbps uplink dominates, through bursts rather than average load. Upload averages 23 Mbps at n = 13. In a control run, raising every uplink to 500 Mbps cut finality p50 from 1,079 ms to 186 ms.
 
   One validator powered off: CW's leader-skip policy, which nullifies an inactive leader's views early, is what keeps the bars. Without it, every view the dead member leads waits out the 1 s leader timeout. Only about half as many views fit in the window (610 against 1,311 at n = 7), and the payment p50 roughly doubles.
+
+- 2026-12-10: S1 PR 5c part 2 (`spike/s1-sim-coded-2`, stacked on part 1), simulation results:
+  - **T5 coded:** a member joining 30 s late synced 115 blocks through marshal in 11.3 s, and finalized a new block 3.3 s after joining.
+  - **T6's B2 run:** the unrebuildable notarized view was nullified and never finalized. With the drops off, the run fails, as it should.
+  - **T9:** at n = 7, a member limited to 5 Mbps each way falls behind at 300 payments/s: none of its 4 blocks finalized, it voted in 26 of 53 views, and its finalization reports lag up to about 26 s. The junk flood changes nothing; the member blocks the flooder. The other members' gaps stay within one timeout (1.65 s).
 
 ## Up next, in order
 
