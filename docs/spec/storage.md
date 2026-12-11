@@ -101,7 +101,9 @@ Testnet constants in the node crate, not configuration options; S4 tunes them an
 ### State (Q)
 
 Q1. **One instance, checked at open.** Every validator and public node holds state in exactly the instance above. At open the node compares the stored storage configuration ID with its own and refuses to start on a mismatch or a missing ID, before CW opens any database. Every value is checked against `1..=4,096` bytes before it is staged, and CW's codec configuration rejects any other length on read.
-- Proved by: unit tests `qmdb_config_pinned` (the ID changes when any root-relevant parameter changes, including the value bound, which leaves the genesis root unchanged), `config_id_mismatch_refuses_open`, `value_bound_on_write` and `value_bound_on_read`; vector `vectors/state-genesis-root.json` (a fixed genesis set → root).
+
+The ID is written last when state is created: after the genesis batch is committed. Creation refuses a data directory that already holds an ID, and a database that holds more than its initial commit (`NotFresh`: an earlier creation stopped part-way, and the operator wipes the directory). So a creation that stops at any point leaves no state that opens.
+- Proved by: unit tests `qmdb_config_pinned` (the ID changes when any root-relevant parameter changes, including the value bound, which leaves the genesis root unchanged), `config_id_mismatch_refuses_open`, `interrupted_create_never_opens`, `value_bound_on_write` and `value_bound_on_read`; vector `vectors/state-genesis-root.json` (a fixed genesis set → root).
 
 Q2. **One batch per block.** A block's state changes are one batch (wallet-trust S3): each touched key is staged once with its final value or a delete, then the batch is merkleized with the default `merkleize`. The header's `state_root` is scheme1 of that batch's canonical root.
 - Proved by: wallet-trust T9 (a)–(e); T9 (f): two translators and both the sequential and the parallel strategy give the same roots.
@@ -290,7 +292,7 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 
 | Rules | Tests |
 | --- | --- |
-| Q1 | `qmdb_config_pinned`, `config_id_mismatch_refuses_open`, `value_bound_on_write`, `value_bound_on_read`, `vectors/state-genesis-root.json` |
+| Q1 | `qmdb_config_pinned`, `config_id_mismatch_refuses_open`, `interrupted_create_never_opens`, `value_bound_on_write`, `value_bound_on_read`, `vectors/state-genesis-root.json` |
 | Q2 | wallet-trust T9 (a)–(e), T9 (f) (two translators, sequential and parallel) |
 | Q3–Q4 | `speculative_root_equals_applied_root`, `stale_sibling_batch_dropped`, `applied_root_matches_header`, `root_mismatch_halts` |
 | Q5 | wallet-trust `state-proof-*` vectors, including one key alone (cyclic span) |
@@ -347,3 +349,4 @@ None open. Resolved by the owner on 2026-12-10 (decision 0024):
   - Y2 handles genesis and initializes with b..X.height; Y3 backfills RT3's recent finalizations; Y4 never needs pruned data;
   - `inactive_peaks = 0` is scoped to history, and M3's citation is corrected;
   - Q7 adds the spawning rule (Commonware's runtime only, never `tokio::spawn`), also in `CLAUDE.md`.
+- 2026-12-11: Q1: the configuration ID is written after genesis commits, and creation refuses a database that is not fresh (`NotFresh`), so an interrupted creation never opens (owner, PR #27). The ID encodes the genesis row as its procedure, not the genesis set; the chain ID binds the set (owner).
