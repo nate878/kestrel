@@ -1,0 +1,25 @@
+{
+  "description": "Receipt BMT roots (storage spec R1): CW bmt over leaf digests H(\"KESTREL-RECEIPT\", receipt) in order; receipt i is 132 bytes, byte j = SHA-256(\"receipt\" || i as u64 BE)[j mod 32].",
+  "roots": [
+    {
+      "leaves": 0,
+      "root": "d4f280154cb1f1ecee668774e73759cdff911f869b36bb77a89b2e1d91166e63"
+    },
+    {
+      "leaves": 1,
+      "root": "2dfb42e5d21e858cc2d64036c89cec7fee93c6c58e76d8c4fe07576bee0c41c4"
+    },
+    {
+      "leaves": 2,
+      "root": "6dd172ede79ec56dcdb5bd4273dca5e9b804b91c9779c0eaef9c3326091fd18d"
+    },
+    {
+      "leaves": 3,
+      "root": "58233b1f1ca35135f4e7975005db8c5cbe35a84801883c310939757a679fc2e1"
+    },
+    {
+      "leaves": 1000,
+      "root": "e718ad9ca2061d5769c6e0aceb96f8f08d3b1423138735145c9d2ef6b1b652df"
+    }
+  ]
+}
