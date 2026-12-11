@@ -214,15 +214,15 @@ fn t9_flooded_slow_leader() {
 /// T9's "votes keep flowing (priority)", as its own check: every vote the slow member sends
 /// during the flood reaches every other honest member within one leader timeout.
 ///
-/// Missed in the simulation, so this test expects the failure: at 300 payments/s the member's
+/// Missed in the simulation, so the test is ignored (owner): at 300 payments/s the member's
 /// shard relays need about 7.6 Mbps of its 5 Mbps uplink, and its votes wait behind them, with
 /// or without the flood (CW's simulated network sends each link's messages in order): 5.5 s
 /// late at first, more as the queue grows, and from about 25 s into the flood not before the
 /// run ends.
 /// When block and shard traffic is paced below the uplink (S1 part 2, CW per-channel quotas)
-/// this stops failing; then drop `should_panic`.
+/// this should pass; then re-enable it.
 #[test]
-#[should_panic(expected = "the slow member's votes stopped flowing")]
+#[ignore = "known: slow validator's votes queue behind shard relays at 5 Mbps; re-enable when S1 part-2 shard pacing lands"]
 fn t9_votes_keep_flowing() {
     let flooded = slow_member(true);
     assert!(

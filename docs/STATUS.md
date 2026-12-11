@@ -264,7 +264,7 @@
     | idle healthy | 13 | 181/194/199 | – | 0.27 | 1,950 of 1,950 |
 
     The figures moved by at most 2 ms from those reported before: no healthy sample had been missing. Other 5-minute runs: T8 lossy 1,029/2,576/3,726 (n = 7) and 1,109/2,465/4,252 (n = 13), with 101 and 123 finality reports missing (members learning a block through a later finalization; no delivery missing); T8 TCP-like, lost copies resent after the link's timeout: 917/1,318/1,750 with payment p50 1,428 ms (n = 7) and 999/1,330/1,585 with 1,560 ms (n = 13), so dropping rather than delaying lost messages is what made T8's payment latency explode; cut and reconnected 285/314/642 and 332/418/776, payment p50 441 and 507 ms.
-  - **T9** is checked view by view: each slow-led view cost about 1.05–1.15 s (one timeout), with at most one nullify per member. "Votes keep flowing" is **missed**: the 5 Mbps member's votes reach peers 5–14 s late, and from about 25 s on not before the run ends, flood or not, because its shard relays (about 7.6 Mbps) fill its uplink. `t9_votes_keep_flowing` expects that failure until S1 part 2's pacing.
+  - **T9** is checked view by view: each slow-led view cost about 1.05–1.15 s (one timeout), with at most one nullify per member. "Votes keep flowing" is **missed**: the 5 Mbps member's votes reach peers 5–14 s late, and from about 25 s on not before the run ends, flood or not, because its shard relays (about 7.6 Mbps) fill its uplink. `t9_votes_keep_flowing` holds the check and is ignored as a known miss (owner) until S1 part 2's shard pacing.
   - **T6** names the dropped-relay run the availability proxy and checks it after the leader returns: the block is never finalized and only the leader voted finalize, but certification of the nullified view completes late at two members once the leader serves the block (B2 allows it). New runs: the control (relays on) and holder loss within f rebuild the block and finalize it everywhere. Holder loss beyond f is not run.
   - **T5** targets every block any member finalized before the join: 115 blocks in 8.0 s (11.25 s was reported in error), first new finalization 3.3 s after joining; the two overlap.
   - Also: upload per validator and channel; a shared close/tail/report path; `checked_add` and decode tests for the dummy block.
@@ -272,6 +272,7 @@
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
+   - **Known miss from PR 5c:** T9's "votes keep flowing". Re-enable the ignored `t9_votes_keep_flowing` when S1 part 2's shard pacing lands.
    - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
