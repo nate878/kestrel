@@ -64,7 +64,7 @@ fn b3_coded_kill_at_finalize_release_keeps_the_block() {
         // Certification and finalized ancestry agree across members (M3, B1–B3), and the
         // restarted member has stored every finalized block, the tripped one included.
         sim.check();
-        sim.check_repair(end);
+        sim.check_repair(end).await;
         let after = sim.meter.built_between(restarted, end);
         assert!(
             after
