@@ -31,3 +31,19 @@ G2–G3 apply each block's own batches in parent order. The boundary sync preced
 - Keep the provisional HeaderV1 prefix reader and crash hooks internal. Use marshal's durable delivery to supply catch-up and restart finality.
 
 **Test results.** `4392ebd` passed `cargo test -p kestrel-execution --locked` with 23 passed and 3 ignored. `7789aec` passed that command and `cargo nextest run -p kestrel-execution` with 38 passed and 3 ignored or skipped each. The dedicated crash filter passed all four tests, including the seven-stop scenario. I reran the tip after clearing temporary artifacts shared between the two builds. The historical red commits and mutation runs are **unverified** because the public PR history exposes only the implementation commits. The checkout is clean.
+
+---
+
+## Round 2: re-check of #28 and #29 after the fixes
+
+Reviewer: Claude (advisor), standing in because Codex's safety filter kept blocking the re-check. Ran the `kestrel-execution` tests; the simulation was covered by CI. Recorded on 2026-12-11 from the owner's summary. Both pull requests were then merged.
+
+- **Red-first commit:** `2f6727c` fails exactly the 14 named tests. The head passes 54.
+- **Replay bound:** the 99-block bound at restart is sound. The speculative cap counts WAL contents, so restart reads at most three windows of 32 + 1 blocks.
+- **Corruption mapping:** `Error::Corrupt` is mapped correctly on the current paths.
+
+Carried into later pull requests:
+
+- **PR 3 (proof serving):** a request for pruned or out-of-range data (CW `ElementPruned`, `RangeOutOfBounds`) gets a "not available" reply and never stops the node. The requested range is checked against the retained window before any proof is built.
+- **PR 4 (sync):** an error caused by peer-supplied data (for example `MissingNode` from missing or invalid pins in `init_sync`) means "reject the peer and try another", never `Error::Corrupt`. Sync errors are classified separately from local-store corruption, with tests.
+- **Small tests for PR 3:** unit tests for the corruption classifier (each variant gives the expected class); a boundary record with both `Metadata` copies damaged halts; a restart with exactly 99 retained WAL blocks succeeds.
