@@ -4,6 +4,7 @@ use super::*;
 use commonware_cryptography::Hasher as _;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use commonware_storage::merkle::Position;
 use serde_json::{Value as Json, json};
 
 type Ctx = deterministic::Context;
@@ -225,6 +226,26 @@ fn history_proof_unavailable_outside_window() {
         }
         assert!(hist.proof(LEAVES, LEAVES - 1).await.is_ok());
     });
+    // A leaf CW reports pruned or out of range while building is unavailable too; any other CW
+    // error is kept.
+    let at = |source| proof_error(source, 9, 3).to_string();
+    let unavailable = Error::Unavailable {
+        leaves: 9,
+        height: 3,
+    }
+    .to_string();
+    assert_eq!(
+        at(MerkleError::ElementPruned(Position::new(4))),
+        unavailable
+    );
+    assert_eq!(
+        at(MerkleError::RangeOutOfBounds(Location::new(9))),
+        unavailable
+    );
+    assert!(matches!(
+        proof_error(MerkleError::MissingNode(Position::new(4)), 9, 3),
+        Error::Merkle { .. }
+    ));
 }
 
 /// Reopening keeps every complete leaf: G4 relies on seeing a leaf past the boundary.

@@ -82,19 +82,116 @@ fn digests(r: &mut Reader<'_>, max: usize) -> Result<Vec<Digest>, Error> {
 impl ReceiptProof {
     /// The encoding, or [`Error::TooLarge`] past B1.
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
-        Err(Error::Malformed("unimplemented"))
+        let header_len = bounded(self.header.len(), HEADER_MAX, "header")?;
+        let mut out = Vec::with_capacity(RECEIPT_PROOF_MAX);
+        out.push(FORMAT);
+        out.extend_from_slice(&self.receipt);
+        out.extend_from_slice(&self.index.to_be_bytes());
+        out.extend_from_slice(&self.branch.leaf_count.to_be_bytes());
+        put_digests(&mut out, &self.branch.siblings, BMT_MAX_SIBLINGS)?;
+        out.extend_from_slice(&(header_len as u16).to_be_bytes());
+        out.extend_from_slice(&self.header);
+        match &self.anchor {
+            Anchor::Itself => out.push(ITSELF),
+            Anchor::History {
+                anchor_digest,
+                mmr_leaves,
+                digests,
+            } => {
+                out.push(HISTORY);
+                out.extend_from_slice(anchor_digest.as_ref());
+                out.extend_from_slice(&mmr_leaves.to_be_bytes());
+                put_digests(&mut out, digests, MMR_MAX_DIGESTS)?;
+            }
+        }
+        bounded(out.len(), RECEIPT_PROOF_MAX, "receipt proof")?;
+        Ok(out)
     }
 
     /// Decodes exactly, within B1: the whole input is bounded before any field is read, and the
     /// header must be a well-formed HeaderV1 prefix.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let _ = bytes;
-        Err(Error::Malformed("unimplemented"))
+        bounded(bytes.len(), RECEIPT_PROOF_MAX, "receipt proof")?;
+        let mut r = Reader::new(bytes);
+        if r.u8("format")? != FORMAT {
+            return Err(Error::Malformed("format"));
+        }
+        let receipt = r.array::<RECEIPT_BYTES>("receipt")?;
+        let index = r.u32("index")?;
+        let leaf_count = r.u32("bmt_leaf_count")?;
+        let siblings = digests(&mut r, BMT_MAX_SIBLINGS)?;
+        let header_len = bounded(r.u16("header_len")? as usize, HEADER_MAX, "header")?;
+        let header = r.take(header_len, "header")?.to_vec();
+        Header::decode(&header).map_err(|_| Error::Malformed("header"))?;
+        let anchor = match r.u8("anchor_kind")? {
+            ITSELF => Anchor::Itself,
+            HISTORY => Anchor::History {
+                anchor_digest: Digest::from(r.array::<32>("anchor_digest")?),
+                mmr_leaves: r.u64("mmr_leaves")?,
+                digests: digests(&mut r, MMR_MAX_DIGESTS)?,
+            },
+            _ => return Err(Error::Malformed("anchor_kind")),
+        };
+        r.finish()?;
+        Ok(Self {
+            receipt,
+            index,
+            branch: bmt::Proof {
+                leaf_count,
+                siblings,
+            },
+            header,
+            anchor,
+        })
     }
 
     /// H1 against `anchor`, a header the wallet accepted through E4.
     pub fn verify(&self, anchor: &Header) -> Result<Verified, Error> {
-        let _ = anchor;
-        Err(Error::Proof)
+        let header = Header::decode(&self.header).map_err(|_| Error::Malformed("header"))?;
+        match &self.anchor {
+            Anchor::Itself => {
+                if header.digest != anchor.digest {
+                    return Err(Error::Anchor);
+                }
+            }
+            Anchor::History {
+                anchor_digest,
+                mmr_leaves,
+                digests,
+            } => {
+                if *anchor_digest != anchor.digest
+                    || *mmr_leaves != anchor.height
+                    || header.height >= anchor.height
+                {
+                    return Err(Error::Anchor);
+                }
+                let proof = history::Proof {
+                    leaves: Location::new(*mmr_leaves),
+                    inactive_peaks: INACTIVE_PEAKS,
+                    digests: digests.clone(),
+                };
+                if !proof.verify_element_inclusion(
+                    &history::hasher(),
+                    Location::new(header.height),
+                    header.digest.as_ref(),
+                    &anchor.history_root,
+                ) {
+                    return Err(Error::Proof);
+                }
+            }
+        }
+        self.branch
+            .verify_element_inclusion::<Sha256>(
+                self.index,
+                &receipts::leaf(&self.receipt),
+                &header.receipts_root,
+            )
+            .map_err(|_| Error::Proof)?;
+        Ok(Verified {
+            receipt: self.receipt,
+            index: self.index,
+            height: header.height,
+            block: header.digest,
+        })
     }
 }

@@ -104,10 +104,21 @@ fn kind1_refusals() {
         moved.history_root = Digest::from(h("x", 2));
         assert_eq!(proof.verify(&moved), Err(Error::Proof));
 
-        // A kind-1 proof whose header is the anchor's own height is refused, not verified.
+        // A header at the anchor's own height is refused as not covered, before CW's verifier,
+        // even with `mmr_leaves` and the digest matching that anchor.
         let mut high = anchor;
         high.height = 6;
-        assert_eq!(proof.verify(&high), Err(Error::Anchor));
+        let mut p = proof.clone();
+        if let Anchor::History {
+            anchor_digest,
+            mmr_leaves,
+            ..
+        } = &mut p.anchor
+        {
+            *anchor_digest = high.digest;
+            *mmr_leaves = 6;
+        }
+        assert_eq!(p.verify(&high), Err(Error::Anchor));
 
         // Kind 0 is refused for a header that is not the anchor, even if it is in history.
         let mut p = proof.clone();
