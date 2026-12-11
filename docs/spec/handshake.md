@@ -1,7 +1,7 @@
 # Spec: validator handshake
 
-Status: draft (spike S3)
-Owner approval: pending
+Status: draft (spike S3), parked until Commonware's release (P1)
+Owner approval: decisions O-H1 to O-H4 taken on 2026-12-10 (decision 0023); spec review pending
 
 ## Purpose
 
@@ -134,8 +134,8 @@ S5. **Timestamps.** CW's window applies: a peer timestamp must lie in [now − m
 I1. **`ValidatorKey` verifier** (replaces consensus spec V8's "always false"). `Verifier::verify(namespace, msg, sig)` returns true only if the crypto spec's composite Verify (M3) accepts sig over M = `union_unique(namespace, msg)` under ctx(handshake, chain_id), where chain_id is the process chain (I3). SAKE calls it with an empty namespace and the 32-byte transcript summary (CW-main `cryptography/src/transcript.rs:473-484`). Every other input returns false: unset process chain, non-canonical signature, or a signature under any other role, chain or version.
 - Proved by: unit tests `identity_verify_handshake_role`, `identity_rejects_vote_role`, `identity_rejects_other_chain`, `identity_rejects_unset_chain` and `identity_rejects_stripped_half` (an ML-DSA-only and an Ed25519-only signature, each padded to 2,484 bytes, fail).
 
-I2. **Handshake signer.** `HandshakeSigner` implements CW's `Signer` with `PublicKey = ValidatorKey`. It holds the validator's consensus key and signs only under ctx(handshake, chain_id), never under `vote` (signer spec D2, R4). Its signing mode is decided by O-H1. `Signer::sign` cannot return an error (CW-main `cryptography/src/lib.rs:118-141`).
-- Proved by: unit tests `handshake_signer_only_handshake_role` and `handshake_signer_verifies_under_validator_key`.
+I2. **Handshake signer.** `HandshakeSigner` implements CW's `Signer` with `PublicKey = ValidatorKey`. It holds the validator's consensus key and signs only under ctx(handshake, chain_id), never under `vote` (signer spec D2, R4). Signing is deterministic (crypto spec M1, decision 0023), as CW's `Signer` contract requires (CW-main `cryptography/src/lib.rs:139-140`), so `Signer::sign` needs no randomness and cannot fail once the signer is built.
+- Proved by: unit tests `handshake_signer_only_handshake_role`, `handshake_signer_verifies_under_validator_key` and `handshake_signer_is_deterministic`; crypto spec `consensus_key_signing_is_deterministic`.
 
 I3. **Process chain.** `ValidatorKey` is decoded by CW with no configuration, so the chain ID it verifies under is process-wide. It is set once at node start-up, before the network starts. Setting it again to a different value is an error. Until it is set, I1 returns false, and `HandshakeSigner::new` returns an error. A node process serves one chain.
 - Proved by: unit tests `process_chain_set_once` and `identity_rejects_unset_chain`.
@@ -166,17 +166,16 @@ D3. **No plaintext.** No application byte is sent before the dialer's `Ack`, or 
 
 ### WSL2 (W)
 
-W1. **Works under WSL2.** The handshake and `lookup` are plain TCP on Linux, so a validator under WSL2 (decision 0008) runs the same code. Inbound links need WSL2's mirrored networking mode (`networkingMode=mirrored`, Windows 11 22H2 or later), which keeps the peer's source address. The default NAT mode's `netsh portproxy` rewrites the source address to the Windows host's, which fails `lookup`'s IP check (O-H4).
+W1. **Works under WSL2.** The handshake and `lookup` are plain TCP on Linux, so a validator under WSL2 (decision 0008) runs the same code. WSL2's mirrored networking mode (`networkingMode=mirrored`, Windows 11 22H2 or later) is a validator requirement (design, Hardware requirements; decision 0023): it keeps the peer's source address. The default NAT mode's `netsh portproxy` rewrites the source address to the Windows host's, which fails `lookup`'s IP check. `bypass_ip_check` stays off. The setup wizard refuses a WSL2 host not in mirrored mode (node spec).
 - Proved by: a manual two-machine run on a WSL2 host in S3's pass-bar run, recorded in the pull request.
 
-W2. **Clock.** WSL2's clock can fall behind after the Windows host sleeps. A clock outside S5's window fails every handshake with `InvalidTimestamp`. The setup wizard checks the clock offset (node spec).
+W2. **Clock.** WSL2's clock can fall behind after the Windows host sleeps. A clock outside S5's window fails every handshake with `InvalidTimestamp`. The setup wizard checks the clock offset at setup, and the node checks it again after the host sleeps and wakes (node spec; design, S5).
 - Proved by: unit test `stale_timestamp_rejected`; the WSL2 run in W1 includes a sleep and resume.
 
 ## Failure handling
 
 - **Malformed or oversized frame, bad signature, rejected KEM share, failed confirmation, timeout:** the connection is dropped (N3); nothing is stored, so there is nothing to corrupt.
 - **Process chain unset:** the network does not start (I3).
-- **Operating system generator failure while signing:** decided by O-H1.
 - **Resource exhaustion:** bounded by N2; the listener does no KEM work before a valid sig_D (N1).
 
 ## Security argument
@@ -207,17 +206,16 @@ Integration tests run two nodes over CW's deterministic runtime network where th
 
 ## Open questions
 
-- **O-H1 (owner): handshake signing mode.** Decision 0021 makes handshake signatures hedged, on the premise that Commonware does not constrain them. Since CW `8e977c3` (2026-12-09), CW's `Signer` contract says every signer must be deterministic (CW-main `cryptography/src/lib.rs:139-140`), and `Signer::sign` cannot fail, so hedged signing has no way to report a generator failure. Options:
-  - (a) Hedged, as 0021 says. This departs from CW's documented contract on a path that never re-signs one transcript, and a generator failure must abort the process.
-  - (b) Deterministic, superseding 0021 for `handshake` only. The same key already signs every vote deterministically, so hedging its handshakes adds little fault or side-channel protection for that key. Claude recommends (b).
-- **O-H2 (owner): before the release.** If no Commonware release contains #6030 and #6031 when this spec is approved, the options are:
-  - wait for the release (recommended);
-  - pin a `main` commit, which changes consensus spec F1's vendoring from a crates.io `.crate` to a git tree and needs `deny.toml` to allow that git source;
-  - backport #6030 as a local patch to `cryptography`, `stream` and `p2p`. Upstream that PR touches about 40 files, so this is not recommended.
-- **O-H3 (owner): new mechanisms to flag.** Kestrel adds `HybridKem` (about 100 lines, no new math) and the process-wide chain (I3). An upstream issue draft asks Commonware to ship `X25519MlKem768` in `commonware-cryptography-ml-kem`, since #5905 describes it but CW's combinator PR #5859 was closed. If upstream ships it, K1 becomes "use CW's". The design names RustCrypto `ml-kem` 0.3.x for ML-KEM; this spec uses CW's aws-lc-backed `MlKem768` instead, so the node links one ML-KEM implementation, the one Commonware ships (P3).
-- **O-H4 (owner): WSL2 networking.** Require mirrored mode (W1), or allow NAT mode with `lookup`'s `bypass_ip_check`, which weakens the address check for every peer of that node. Claude recommends requiring mirrored mode.
-- **O-H5 (watch): open upstream API change.** CW PR #6034 (open) replaces `stream::Sake` with `Sake<N>` and per-peer suites. If it ships in the release P1 picks, Kestrel still configures exactly one suite (D1), and the rules stay as written.
+Resolved by the owner on 2026-12-10 (decision 0023):
+- **O-H1:** deterministic handshake signatures, superseding decision 0021 for `handshake` only (I2).
+- **O-H2:** wait for the Commonware release with #6030 and #6031; no `main` pin, no backport (P1).
+- **O-H3:** accepted: the hybrid KEM on CW's traits (K1), with an upstream issue asking CW to ship it (CW issue #6169, filed 2026-12-10); the process-wide chain (I3); ML-KEM from CW's aws-lc crate (P3, crypto spec Scope).
+- **O-H4:** WSL2 mirrored networking required, the address check kept, and a clock check after sleep and wake (W1, W2).
+
+Still open:
+- **O-H5 (watch): upstream API change.** CW PR #6034 (open) replaces `stream::Sake` with `Sake<N>` and per-peer suites. If it ships in the release P1 picks, Kestrel still configures exactly one suite (D1) and the rules stay as written; only the construction site changes.
 
 ## Changelog
 
 - 2026-12-10: first draft (S3). Upstream check: CW `main` has SAKE generic over `Kem` (#6030) and ML-KEM (#6031), merged 2026-12-09 and not yet released; no hybrid KEM upstream.
+- 2026-12-10: owner decisions O-H1 to O-H4 (decision 0023): deterministic handshake signatures (I2), wait for the release (P1), the KEM, process chain and ML-KEM source accepted, WSL2 mirrored networking required (W1) and a clock check after sleep and wake (W2). Parked until the release.

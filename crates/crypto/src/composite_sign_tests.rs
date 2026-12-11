@@ -42,22 +42,21 @@ fn key_purpose_enforced() {
     }
 }
 
+/// `vote` and `handshake` sign deterministically (M1; decisions 0003 and 0023).
 #[test]
-fn vote_signing_is_deterministic() {
-    let k = key_for(&[0x45; PRIVATE_KEY_LEN], CompositeRole::Vote);
-    let c = ctx(CompositeRole::Vote);
-    let a = k.sign(&c, b"vote").unwrap();
-    assert_eq!(a, k.sign(&c, b"vote").unwrap());
-    assert_eq!(a, k.sign_deterministic(&c, b"vote").unwrap());
+fn consensus_key_signing_is_deterministic() {
+    for role in [CompositeRole::Vote, CompositeRole::Handshake] {
+        let k = key_for(&[0x45; PRIVATE_KEY_LEN], role);
+        let c = ctx(role);
+        let a = k.sign(&c, b"vote").unwrap();
+        assert_eq!(a, k.sign(&c, b"vote").unwrap(), "{role:?}");
+        assert_eq!(a, k.sign_deterministic(&c, b"vote").unwrap(), "{role:?}");
+    }
 }
 
 #[test]
 fn hedged_signatures_differ() {
-    for role in [
-        CompositeRole::Tx,
-        CompositeRole::PaymentRequest,
-        CompositeRole::Handshake,
-    ] {
+    for role in [CompositeRole::Tx, CompositeRole::PaymentRequest] {
         let k = key_for(&[0x46; PRIVATE_KEY_LEN], role);
         let c = ctx(role);
         let (a, b) = (k.sign(&c, b"pay").unwrap(), k.sign(&c, b"pay").unwrap());
@@ -120,11 +119,7 @@ impl getrandom::rand_core::TryCryptoRng for FailingRng {}
 /// fallback and no panic.
 #[test]
 fn os_randomness_failure_is_an_error() {
-    for role in [
-        CompositeRole::Tx,
-        CompositeRole::PaymentRequest,
-        CompositeRole::Handshake,
-    ] {
+    for role in [CompositeRole::Tx, CompositeRole::PaymentRequest] {
         let k = key_for(&[0x47; PRIVATE_KEY_LEN], role);
         let c = ctx(role);
         let r = k.sign_with(&c, b"pay", Some(&mut FailingRng));

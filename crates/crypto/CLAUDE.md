@@ -16,7 +16,7 @@ Spec: `docs/spec/crypto.md`. Everything here implements published standards exac
   - Upgrading a pinned verifier is a spec change: rerun the differential tests and the vectors.
   - Every acceptance rule has a published test vector.
 - **Key decoding.** Non-canonical and small-order Ed25519 keys are rejected on every decode, not only at registration.
-- **Signing.** ML-DSA is deterministic for `vote` (Commonware requires it) and hedged for every other role, with the OS generator (decision 0021). Ed25519 is RFC 8032 deterministic. Vectors use the test-only `sign_deterministic`.
+- **Signing.** ML-DSA is deterministic for `vote` and `handshake` (Commonware's `Signer` requires it; decisions 0003 and 0023) and hedged for `tx` and `payment-request`, with the OS generator (decision 0021). Ed25519 is RFC 8032 deterministic. Vectors use the test-only `sign_deterministic`.
 - **Key purposes.** Every signing key carries its purpose, and `sign` rejects a role outside it (spec C3). Reserved suites and roles have no constructor.
 - **Votes** sign Commonware's `union_unique(namespace ‖ kind suffix, subject)` under the `vote` context (spec C4).
 - **IDs** hash canonical messages, never signature bytes.

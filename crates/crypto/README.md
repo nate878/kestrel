@@ -22,7 +22,7 @@ Published vectors are in `vectors/` (spec V1). The differential tests against li
 - Every signature is the RFC 10073 MLDSA44-Ed25519-SHA512 composite. The context carries chain ID, protocol version and role, and both halves must verify.
 - One pinned verifier per scheme. No custom cryptography and no new math.
 - Verification decodes both halves and both public keys canonically. Small-order Ed25519 keys are rejected on every decode.
-- Ed25519 signing is deterministic (RFC 8032) and done by `ed25519-dalek`, which wipes its keys; `ed25519-consensus` is the only Ed25519 verifier. ML-DSA is deterministic for `vote` and hedged for every other role (decision 0021).
+- Ed25519 signing is deterministic (RFC 8032) and done by `ed25519-dalek`, which wipes its keys; `ed25519-consensus` is the only Ed25519 verifier. ML-DSA is deterministic for `vote` and `handshake` and hedged for `tx` and `payment-request` (decisions 0021 and 0023).
 - Every signing key carries its purpose, checked at signing (spec C3). Votes sign Commonware's per-kind `union_unique` message (spec C4).
 - A phrase over 512 bytes is rejected before anything is allocated (spec K1).
 - Transaction and vote IDs hash the canonical message, never signature bytes.
