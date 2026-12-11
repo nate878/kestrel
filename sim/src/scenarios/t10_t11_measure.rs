@@ -18,7 +18,7 @@ use commonware_runtime::{Clock as _, Runner as _};
 
 use crate::coded::app::Load;
 use crate::coded::block::PAYMENT_BYTES;
-use crate::coded::run::{Coded, Report, mbps};
+use crate::coded::run::{CHANNELS, Coded, Report, mbps};
 use crate::committee::Validators;
 use crate::harness::runner;
 use crate::meter::ms;
@@ -40,6 +40,9 @@ enum Fault {
     None,
     /// T8: 5% loss and 100–200 ms extra jitter on every link.
     Lossy,
+    /// T8 as TCP sees it: the same jitter, each lost copy resent after the link's
+    /// retransmission timeout instead of dropped (`coded/retransmit.rs`).
+    TcpLike,
     /// T8's loss alone, and its jitter alone: which of the two costs what.
     LossOnly,
     JitterOnly,
@@ -61,6 +64,7 @@ const CORE: &[Run] = &[
     ("loaded healthy", Load::LOADED, Fault::None),
     ("idle healthy", Load::IDLE, Fault::None),
     ("loaded lossy (T8)", Load::LOADED, Fault::Lossy),
+    ("loaded lossy, TCP-like (T8)", Load::LOADED, Fault::TcpLike),
     ("loaded 1/3 cut", Load::LOADED, Fault::Cut),
 ];
 
@@ -105,6 +109,7 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
     runner(seed, limit).start(|context| async move {
         let profile = match fault {
             Fault::Lossy => Home::lossy(seed),
+            Fault::TcpLike => Home::tcp_like(seed),
             Fault::LossOnly => Home::loss_only(seed),
             Fault::JitterOnly => Home::jitter_only(seed),
             Fault::None | Fault::Cut | Fault::Off { .. } => Home::healthy(seed),
@@ -140,9 +145,7 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
                 .await;
             let healed = ms(sim.context.current());
             sim.context.sleep(window - 2 * third).await;
-            let to = ms(sim.context.current());
-            sim.meter.close(sim.context.current());
-            sim.context.sleep(TAIL).await;
+            let report = sim.finish(from, TAIL).await;
             let after = sim.meter.built_between(healed, u64::MAX);
             for &i in &cut {
                 let first = after
@@ -151,19 +154,11 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
                     .min();
                 catch_up.push(first.map(|t| t - healed));
             }
-            sim.check();
-            return Measured {
-                report: sim.report(from, to),
-                catch_up,
-            };
+            return Measured { report, catch_up };
         }
         sim.context.sleep(window).await;
-        let to = ms(sim.context.current());
-        sim.meter.close(sim.context.current());
-        sim.context.sleep(TAIL).await;
-        sim.check();
         Measured {
-            report: sim.report(from, to),
+            report: sim.finish(from, TAIL).await,
             catch_up,
         }
     })
@@ -172,13 +167,20 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
 /// T10 and T11's failure conditions for a healthy run.
 fn assert_bars(name: &str, report: &Report) {
     assert!(report.final_blocks > 0, "{name}: nothing finalized");
-    let certificate = report
-        .channels
-        .iter()
-        .find(|(c, _)| *c == "certificate")
-        .map_or(0.0, |(_, r)| *r);
+    // Every finalized block is in every percentile, from every member.
     assert!(
-        certificate == 0.0,
+        report.complete(),
+        "{name}: samples missing: {} finality, {} delivery of {}",
+        report.missing_finality,
+        report.missing_delivery,
+        report.expected
+    );
+    let certificate = CHANNELS.iter().position(|(_, c)| *c == "certificate");
+    assert!(
+        report
+            .per_validator
+            .iter()
+            .all(|rates| certificate.is_some_and(|c| rates[c] == 0.0)),
         "{name}: certificate-channel bytes in a healthy run"
     );
     assert!(

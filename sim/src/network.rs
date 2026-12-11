@@ -94,6 +94,9 @@ pub struct Home {
     pub extra_jitter_ms: (u64, u64),
     /// Messages delivered per thousand sent.
     pub delivered_per_mille: u64,
+    /// Copies lost per thousand and sent again after the link's retransmission timeout, as TCP
+    /// would (`coded/retransmit.rs`; coded runs only).
+    pub retransmit_per_mille: u64,
 }
 
 impl Home {
@@ -105,6 +108,7 @@ impl Home {
             seed,
             extra_jitter_ms: (0, 0),
             delivered_per_mille: 1000,
+            retransmit_per_mille: 0,
         }
     }
 
@@ -115,6 +119,17 @@ impl Home {
             seed,
             extra_jitter_ms: (100, 200),
             delivered_per_mille: 950,
+            retransmit_per_mille: 0,
+        }
+    }
+
+    /// T8's faulty links as TCP sees them: the same jitter, and the same 5% of messages lost,
+    /// but each lost copy sent again after the link's retransmission timeout, not dropped.
+    pub fn tcp_like(seed: u64) -> Self {
+        Self {
+            delivered_per_mille: 1000,
+            retransmit_per_mille: 50,
+            ..Self::lossy(seed)
         }
     }
 

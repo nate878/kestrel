@@ -278,21 +278,19 @@ impl Sim {
             .enumerate()
             .filter(|(i, _)| honest(*i))
             .flat_map(|(_, r)| r);
-        check_run(reporters, &self.ledger, honest, &self.roots(), true);
+        check_run(reporters, &self.ledger, honest, &self.roots());
     }
 }
 
 /// The checks every scenario ends with (consensus spec "Checked in every scenario"), over the
 /// reporters of the honest nodes and the run's ledger; `honest` says which node IDs count.
-/// `b3` checks each finalize against the harness's block store; the coded runs pass false, as
-/// their blocks are stored by CW's marshal, whose durable gate `Marshaled` awaits before it
-/// answers verify or certify (`marshal/coding/marshaled.rs`).
+/// B3 judges each finalize at release against the node's synced block store: the mock
+/// application's (`node.rs`), or marshal's on the coded stack (`coded/durable.rs`).
 pub fn check_run<'a, L: elector::Config<Scheme> + 'a, P: Payload + 'a>(
     reporters: impl IntoIterator<Item = &'a Reporter<L, P>>,
     ledger: &Ledger<P>,
     honest: impl Fn(usize) -> bool,
     roots: &BTreeMap<D, View>,
-    b3: bool,
 ) {
     // Every vote and certificate an honest node's engine reported passes the scheme's checks
     // (V4, V5): CW's mock reporter re-verifies each one.
@@ -323,9 +321,6 @@ pub fn check_run<'a, L: elector::Config<Scheme> + 'a, P: Payload + 'a>(
     assert!(conflicts.is_empty(), "honest D4 conflicts: {conflicts:?}");
 
     // No finalize released before its block was synced (B3).
-    if !b3 {
-        return;
-    }
     let early: Vec<_> = ledger
         .unsynced_finalizes()
         .into_iter()

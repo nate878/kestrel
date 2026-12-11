@@ -46,6 +46,11 @@ impl Payload for D {
     }
 }
 
+/// Whether `node`'s storage durably holds the block of `payload`, finalized in `view`, at this
+/// instant: B3's check on a stack whose block store the harness does not write (the coded
+/// stack, `coded/durable.rs`).
+pub type Durable<P> = Arc<dyn Fn(usize, View, &P) -> bool + Send + Sync>;
+
 /// Reads the parents of blocks learned since the last call: (block, (its view, its parent)).
 type ParentSource = Box<dyn FnMut() -> Vec<(D, (View, D))> + Send>;
 
@@ -93,6 +98,8 @@ struct Inner<P: Digest> {
     parents: BTreeMap<D, (View, D)>,
     /// Where parents not yet read into `parents` come from (the mock relay).
     proposals: Option<ParentSource>,
+    /// B3's probe of a node's storage, in place of `synced`, when set.
+    durable: Option<Durable<P>>,
 }
 
 impl<P: Digest> Default for Inner<P> {
@@ -111,6 +118,7 @@ impl<P: Digest> Default for Inner<P> {
             evidence: Vec::new(),
             parents: BTreeMap::new(),
             proposals: None,
+            durable: None,
         }
     }
 }
@@ -323,6 +331,11 @@ impl<P: Digest> Ledger<P> {
             .insert(payload);
     }
 
+    /// Judges B3 with `probe` of each node's storage at release, instead of `synced`.
+    pub fn set_durable(&self, probe: Durable<P>) {
+        self.0.lock().durable = Some(probe);
+    }
+
     /// Judges one vote `node` sent on its vote channel.
     pub fn release(&self, node: usize, message: IoBuf) {
         let Ok(vote) = Vote::<Scheme, P>::decode(message) else {
@@ -341,8 +354,14 @@ impl<P: Digest> Ledger<P> {
     }
 
     /// Judges one own vote of `node` at release: D4 against every vote its signer released
-    /// before, and B3 for a finalize.
+    /// before, and B3 for a finalize: by the probe, if one is set, else by `synced`.
     fn record(&self, node: usize, vote: &Vote<Scheme, P>) {
+        // The probe reads storage, so it runs outside the lock.
+        let probe = self.0.lock().durable.clone();
+        let durable = match (vote, probe) {
+            (Vote::Finalize(v), Some(probe)) => Some(probe(node, v.view(), &v.proposal.payload)),
+            _ => None,
+        };
         let mut inner = self.0.lock();
         let (signer, round) = match vote {
             Vote::Notarize(v) => (v.attestation.signer, v.proposal.round),
@@ -351,10 +370,12 @@ impl<P: Digest> Ledger<P> {
         };
         *inner.judged.entry((node, round.view())).or_default() += 1;
         if let Vote::Finalize(v) = vote {
-            let synced = inner
-                .synced
-                .get(&node)
-                .is_some_and(|s| s.contains(&v.proposal.payload));
+            let synced = durable.unwrap_or_else(|| {
+                inner
+                    .synced
+                    .get(&node)
+                    .is_some_and(|s| s.contains(&v.proposal.payload))
+            });
             if !synced {
                 inner.unsynced_finalizes.push((node, round.view()));
             }

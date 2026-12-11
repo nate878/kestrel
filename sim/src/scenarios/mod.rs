@@ -1,5 +1,6 @@
 //! Scenarios, one file per spec test.
 
+mod coded_b3;
 mod coded_smoke;
 mod harness_selftest;
 mod healthy;

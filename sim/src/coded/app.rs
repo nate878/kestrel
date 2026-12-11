@@ -21,7 +21,7 @@ use futures::StreamExt as _;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::coded::block::{
-    Commit, Ctx, MAX_PAYMENT_BYTES, MAX_PAYMENTS, PAYMENT_BYTES, PAYMENT_WITH_KEYS_BYTES, PayBlock,
+    Commit, Ctx, MAX_PAYMENTS, PAYMENT_BYTES, PAYMENT_WITH_KEYS_BYTES, PayBlock,
 };
 use crate::ledger::Ledger;
 use crate::meter::{Built, Meter, ms};
@@ -124,11 +124,7 @@ impl Application<deterministic::Context> for PayApp {
         let (Some(block), Some(parent)) = (ancestry.next().await, ancestry.next().await) else {
             return false;
         };
-        let (block, parent) = (block.inner(), parent.inner());
-        block.payments <= MAX_PAYMENTS
-            && block.payment_bytes <= MAX_PAYMENT_BYTES
-            && block.cumulative == parent.cumulative + u64::from(block.payments)
-            && block.timestamp >= parent.timestamp
+        block.inner().extends(parent.inner())
     }
 }
 
