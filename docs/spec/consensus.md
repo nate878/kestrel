@@ -486,7 +486,7 @@ Simulated numbers come from T10 and T11 and are recorded in the pull request and
 
 ## S1 part 2 (real home PCs, not started)
 
-Run later, on the owner's machines and people: 7 then 13 validators on Linux and on Windows under WSL2 across North America and Europe, with the same faults as T3, T6, T8 and T9, plus wallet restore and vote priority on a saturated home uplink. Its pass bars are the design's (p50 block finality ≤ 0.35 s, p99 ≤ 1 s, payment p50 ≤ 0.5 s, upload ≤ 25 Mbps at 300 payments/s). It needs its own runbook.
+Run later, on the owner's machines and people: 7 then 13 validators on Linux and on Windows under WSL2 across North America and Europe, with the same faults as T3, T6, T8 and T9, plus wallet restore and vote priority on a saturated home uplink: block and shard traffic paced below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link. Its pass bars are the design's (p50 block finality ≤ 0.35 s, p99 ≤ 1 s, payment p50 ≤ 0.5 s, upload ≤ 25 Mbps at 300 payments/s). It needs its own runbook.
 
 ## Upstream issue drafts (Commonware)
 
@@ -571,6 +571,7 @@ Would you accept a change that moves the proof types and their `verify` function
   - the application answers every handoff request with `Handoff::Wait`, so there is no pipelined handoff (CW `simplex/mod.rs:278-300`).
 
   The unit test `engine_config_is_pinned` checks this. Changing it needs a spec update, the model's re-scoping and owner approval. *Tuned from T8–T11*, as local settings rather than consensus rules: the leader, certification and retry timeouts, the skip policy and the idle heartbeat.
+  - *S1 PR 5c finding (simulation):* the leader waits out the idle heartbeat before it proposes, so the leader timeout must exceed it. The idle runs used a 2 s heartbeat with a 3 s leader timeout and a 3.5 s certification timeout; the loaded runs kept 1 s and 1.5 s.
 
 ## Changelog
 
@@ -597,3 +598,4 @@ Would you accept a change that moves the proof types and their `verify` function
 - 2026-12-10: Codex round 2 on S1 PR 5a: own votes are judged at the voter's send, which follows its batcher enqueue with no await between.
 - 2026-12-10: S1 PR 5b: Patch 5 (H1–H3), the test-only L3 hooks: the L3-off switch and the logs that tie each counted reply to the certificate the voter left its view by. The L3 recovery checks state how each of T3–T6 keeps its node behind, that the reply is matched byte for byte, and the L3-off window; certification is refused by answering `false`. T5, T6 and T17 name their pull-request lengths; T5's B4 and T6's B2 wait for PR 5c; T17 samples the resolver's open fetches (at most one).
 - 2026-12-10: Codex review of S1 PR 5b (`prompts/reviews/s1-pr5b-sim-l3-codex-findings.md`) and owner decisions: Patch 5 approved, renamed "test-only simulation hooks" and extended to H1–H5. Its hooks are inert outside `kestrel_test::capture` and its logs capped. H2's ordered trace ties each exit to the reply that caused it, replacing byte matching. H4 counts open stalled asks for T17. H5 adds crash points for T6. The L3-off check reads view transitions from the first stall. T3 states its 2 s grace period and compares nodes one by one; T4 requires the recipients' notarization and finalization over views 5–104; T6 crashes at every point and checks finality while the victim is down; T17 requires a fresh stall every cut.
+- 2026-12-10: S1 PR 5c part 1: the coded runs (CW's coding marshal, shard engine and `Marshaled` under Simplex, with dummy payloads of 2.6 KB per payment at 300 payments/s) and T8, T10 and T11 on them at n = 7 and 13. On coded runs B3 is evidenced by `Marshaled`'s durable gate rather than the harness's block store. O-C6 records that the idle heartbeat needs a longer leader timeout. Not run: T10's comparison with unpatched CW broadcasts (one vendored build), and T11's L3 recovery latency (with T5/T6 restart times), which follow with T7. Also measured on request: one validator powered off with CW's leader-skip policy on and off, and upload with every transaction carrying its sender's keys (3,950 bytes against the design's 2,600; keys travel only in an account's first outgoing transaction). Part 2 of S1 adds pacing block and shard traffic below the measured uplink with per-channel quotas, measured on a saturated home link.

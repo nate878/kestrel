@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code. PRs 1 to 4 are merged. The simulation suite (PR 5) is split in three: 5a (harness and safety tests, #20) is merged; 5b (T3–T6 and T17 with the L3 recovery checks and Patch 5's test-only hooks, branch `spike/s1-sim-recovery`, #21) has Codex's fixes applied and waits for the owner; 5c (T7–T11, finality and upload at 7 and 13 validators) follows.
+**Next step:** S1 part 1 code. PRs 1 to 4 and 5a–5b are merged. PR 5c is in two stacked parts waiting for Codex and the owner: part 1 (`spike/s1-sim-coded`: the coded stack, T8, T10, T11 measurements) and part 2 (`spike/s1-sim-coded-2`: coded T5 block sync, T6's B2 run, T9). T7 waits for an owner decision on an epoch driver; T11's L3 recovery latency follows with it.
 
 ## Done
 
@@ -222,11 +222,37 @@
   - Commonware's suite on the vendored source (F2) passed by hand: 1340 tests, the three new Patch 5 tests included.
   - The nightly lengths passed again by hand: T5 at 5 minutes; T6 at 30 (41 kills, every crash point hit, 11 after a block write started and before its sync); T17 at 30 (at most one open stalled ask; exits credited to both notarization and nullification replies).
 
+- 2026-12-10: S1 PR 5c part 1 (`spike/s1-sim-coded`): the coded stack in the sim. Commonware's coding marshal, shard engine and `Marshaled` run under Simplex with dummy-payload blocks (300 payments/s of 2.6 KB; blocks every 250 ms loaded, 2 s idle; nothing executed). The ledger and checks are payload-generic, so coded runs keep M3, D4 and V4/V5. Bytes and timestamps are measured from outside the engine. Simulation results (CW deterministic runtime, home profile, no CPU time charged; host i5-13600K, Fedora 45, Linux 7.3.6; 5-minute windows):
+
+  | Run | n | finality p50/p95/p99 ms | payment proxy p50 ms | upload max Mbps | bars |
+  | --- | --- | --- | --- | --- | --- |
+  | loaded healthy | 7 | 287/307/315 | 415 | 13.62 | met |
+  | loaded healthy | 13 | 334/350/357 | 475 | 16.95 | met |
+  | idle healthy | 7 / 13 | 173/191/197 / 181/194/199 | – | 0.14 / 0.27 | met |
+  | T8 lossy (5% loss, 100–200 ms jitter) | 7 | 1,050/3,250/4,272 | 39,579 | 10.84 | missed |
+  | T8 lossy | 13 | 1,108/2,939/4,250 | 44,433 | 12.53 | missed |
+  | 1/3 of stake cut 100 s, reconnected | 7 | 286/315/482 | 437 | 14.99 | met |
+  | 1/3 of stake cut 100 s, reconnected | 13 | 332/414/783 | 506 | 18.58 | payment p50 missed by 6 ms |
+  | one validator off, skip on | 7 | 300/333/360 | 439 | 13.62 | met |
+  | one validator off, skip on | 13 | 349/389/431 | 507 | 16.86 | payment p50 missed by 7 ms |
+  | one validator off, skip off | 7 | 404/679/691 | 926 | 12.98 | missed |
+  | one validator off, skip off | 13 | 394/778/788 | 812 | 16.10 | missed |
+  | loaded, keys in every transaction (3,950 B) | 7 | 493/520/534 | 716 | 19.64 | missed (finality, payment) |
+  | loaded, keys in every transaction (3,950 B) | 13 | 1,078/1,093/1,098 | 5,648 | 22.83 | missed |
+
+  Under T8, message loss dominates. The simulated network drops whole messages and never retransmits them. Loss alone: 265 of 344 views finalized at n = 7. Jitter alone: every view finalized, with finality p50 about 0.8 s. With loss, the chain finalizes about 200 payments/s against 300 offered, so the backlog and the payment latency grow for the whole run. Shards are about 90% of upload.
+
+  Transaction wire size: 2,600 bytes, the design's plain transfer. An account's sender keys travel only in its first outgoing transaction (about 1.35 KB extra), so the rows above carry no keys, and the "keys in every transaction" rows (3,950 bytes) are the worst case.
+
+  With keys in every transaction, the 50 Mbps uplink dominates, through bursts rather than average load. Upload averages 23 Mbps at n = 13. In a control run, raising every uplink to 500 Mbps cut finality p50 from 1,079 ms to 186 ms.
+
+  One validator powered off: CW's leader-skip policy, which nullifies an inactive leader's views early, is what keeps the bars. Without it, every view the dead member leads waits out the 1 s leader timeout. Only about half as many views fit in the window (610 against 1,311 at n = 7), and the payment p50 roughly doubles.
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
-   - **PR 5c:** T7–T11: epochs, loss and jitter, the flooded leader, and finality p50/p95/p99 and upload per validator at 7 and 13 validators, healthy and with 5% loss and 100–200 ms jitter, at 300 payments/s, labelled as simulation results with the machine recorded. Measurements use Commonware's real coded block spreading with realistically sized dummy payloads, not the mock application (owner). With marshal and coded blocks in, T5 gains B4 and T6 gains B2's shard-holder kills; T11 reports the L3 recovery latency of T3–T6.
-2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec).
+   - **PR 5c part 3:** T7 (three epochs; needs an epoch driver, owner decision), T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and the Codex fixes for parts 1 and 2.
+2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
 ## Open findings

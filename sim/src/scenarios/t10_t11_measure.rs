@@ -17,6 +17,7 @@ use std::time::Duration;
 use commonware_runtime::{Clock as _, Runner as _};
 
 use crate::coded::app::Load;
+use crate::coded::block::PAYMENT_BYTES;
 use crate::coded::run::{Coded, Report, mbps};
 use crate::committee::Validators;
 use crate::harness::runner;
@@ -45,7 +46,52 @@ enum Fault {
     /// One-third of the stake (f of 3f + 1 equal members) cut off for the middle third of the
     /// window, then reconnected.
     Cut,
+    /// One validator powered off for the whole window (killed as it opens), with CW's
+    /// leader-skip policy on (`Timeouts::HOME.skip`) or off.
+    Off {
+        skip: bool,
+    },
 }
+
+/// One measured run: its name, load and fault.
+type Run = (&'static str, Load, Fault);
+
+/// The runs T10 and T11 require.
+const CORE: &[Run] = &[
+    ("loaded healthy", Load::LOADED, Fault::None),
+    ("idle healthy", Load::IDLE, Fault::None),
+    ("loaded lossy (T8)", Load::LOADED, Fault::Lossy),
+    ("loaded 1/3 cut", Load::LOADED, Fault::Cut),
+];
+
+/// Upload with every payment carrying its sender's keys, and finality with one validator
+/// powered off, skip policy on and off (owner request for PR 5c).
+const EXTRA: &[Run] = &[
+    (
+        "loaded healthy, keys every tx",
+        Load::LOADED_WITH_KEYS,
+        Fault::None,
+    ),
+    (
+        "loaded 1 off, skip on",
+        Load::LOADED,
+        Fault::Off { skip: true },
+    ),
+    (
+        "loaded 1 off, skip off",
+        Load::LOADED,
+        Fault::Off { skip: false },
+    ),
+];
+
+/// T8's loss alone and its jitter alone: which of the two costs what.
+const SPLIT: &[Run] = &[
+    ("loaded loss only", Load::LOADED, Fault::LossOnly),
+    ("loaded jitter only", Load::LOADED, Fault::JitterOnly),
+];
+
+/// The member a powered-off run turns off.
+const OFF: usize = 1;
 
 struct Measured {
     report: Report,
@@ -61,9 +107,12 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
             Fault::Lossy => Home::lossy(seed),
             Fault::LossOnly => Home::loss_only(seed),
             Fault::JitterOnly => Home::jitter_only(seed),
-            Fault::None | Fault::Cut => Home::healthy(seed),
+            Fault::None | Fault::Cut | Fault::Off { .. } => Home::healthy(seed),
         };
         let mut sim = Coded::new(context, Validators::equal(n), profile, load).await;
+        if let Fault::Off { skip: false } = fault {
+            sim.timeouts.skip = None;
+        }
         if load.interval > Timeouts::HOME.leader {
             // The idle leader waits out `interval` before it proposes, so its view's leader
             // timeout must outlast it (O-C6: local timeouts are tuned from T8–T11).
@@ -72,6 +121,9 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
         }
         sim.start_all().await;
         sim.context.sleep(WARM_UP).await;
+        if let Fault::Off { .. } = fault {
+            sim.kill(OFF).await;
+        }
         sim.meter.open(sim.context.current());
         let from = ms(sim.context.current());
         let mut catch_up = Vec::new();
@@ -142,27 +194,19 @@ fn assert_bars(name: &str, report: &Report) {
     );
 }
 
-/// Every run at `n` validators. With `split`, also the loss-only and jitter-only runs, which
-/// split T8's cost between its two faults.
-fn run_all(n: usize, window: Duration, split: bool) {
+/// Every run of `sets` at `n` validators.
+fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
     let mut lines = Vec::new();
     {
-        for (name, load, fault) in [
-            ("loaded healthy", Load::LOADED, Fault::None),
-            ("idle healthy", Load::IDLE, Fault::None),
-            ("loaded lossy (T8)", Load::LOADED, Fault::Lossy),
-            ("loaded loss only", Load::LOADED, Fault::LossOnly),
-            ("loaded jitter only", Load::LOADED, Fault::JitterOnly),
-            ("loaded 1/3 cut", Load::LOADED, Fault::Cut),
-        ] {
-            if !split && matches!(fault, Fault::LossOnly | Fault::JitterOnly) {
-                continue;
-            }
+        for &(name, load, fault) in sets.iter().copied().flatten() {
             let seed = 0x5c10 + n as u64;
             let measured = measure(seed, n, load, fault, window);
             let report = &measured.report;
             let name = format!("n={n} {name}");
-            println!("{name}\n{report}");
+            println!(
+                "{name} ({} bytes per payment)\n{report}",
+                load.payment_bytes
+            );
             if !measured.catch_up.is_empty() {
                 println!(
                     "  cut members' catch-up after reconnection (ms): {:?}",
@@ -171,7 +215,8 @@ fn run_all(n: usize, window: Duration, split: bool) {
             }
             // T8: progress continues on every link profile.
             assert!(report.final_blocks > 0, "{name}: nothing finalized");
-            if let Fault::None = fault {
+            // The bars are the design's, for its 2.6 KB transfers on healthy links.
+            if matches!(fault, Fault::None) && load.payment_bytes == PAYMENT_BYTES {
                 assert_bars(&name, report);
             }
             if let Fault::Cut = fault {
@@ -203,23 +248,36 @@ fn run_all(n: usize, window: Duration, split: bool) {
 /// Pull-request length: a 20 s window per run.
 #[test]
 fn t10_t11_n7() {
-    run_all(7, Duration::from_secs(20), false);
+    run_all(7, Duration::from_secs(20), &[CORE, EXTRA]);
 }
 
 #[test]
 fn t10_t11_n13() {
-    run_all(13, Duration::from_secs(20), false);
+    run_all(13, Duration::from_secs(20), &[CORE]);
 }
 
-/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, 5 minutes per run.
+/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, 5 minutes per run,
+/// every run at both sizes.
 #[test]
 #[ignore = "long simulation: nightly"]
 fn t10_t11_n7_long() {
-    run_all(7, Duration::from_secs(300), true);
+    run_all(7, Duration::from_secs(300), &[CORE, SPLIT]);
 }
 
 #[test]
 #[ignore = "long simulation: nightly"]
 fn t10_t11_n13_long() {
-    run_all(13, Duration::from_secs(300), true);
+    run_all(13, Duration::from_secs(300), &[CORE, SPLIT]);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_extra_n7_long() {
+    run_all(7, Duration::from_secs(300), &[EXTRA]);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_extra_n13_long() {
+    run_all(13, Duration::from_secs(300), &[EXTRA]);
 }
