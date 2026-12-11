@@ -2676,6 +2676,7 @@ dependencies = [
  "futures",
  "kestrel-consensus",
  "kestrel-crypto",
+ "kestrel-execution",
  "rand 0.10.5",
  "tracing",
 ]

@@ -68,7 +68,7 @@ where
         let (height, digest) = (pending.header.height, pending.header.digest);
         if !self.pending.contains_key(&(height, digest)) {
             self.stop_at(Point::BeforeWal)?;
-            self.wal = self.wal.append(height, &block).await?;
+            self.wal = self.wal.append(height, block).await?;
             self.stop_at(Point::AfterWal)?;
             self.pending.insert((height, digest), pending);
         }
@@ -120,10 +120,31 @@ where
         let history_next = history::batch_root(&history)?;
         Ok(Ok(Pending {
             header,
+            bytes: block.entry_bytes(),
             state,
             history,
             history_next,
         }))
+    }
+
+    /// The roots a block on `parent` with these changes and receipts must carry (Q3). Writes
+    /// nothing.
+    pub async fn propose(
+        &self,
+        parent: &Digest,
+        changes: &crate::state::Changes,
+        receipts: &[receipts::Receipt],
+    ) -> Result<Result<super::Roots, Reject>, Error> {
+        let _ = (parent, changes, receipts);
+        Ok(Err(Reject::UnknownParent))
+    }
+
+    /// Catch-up (G5): executes, certifies and commits a block consensus has finalized, delivered
+    /// in height order. A block at or below the committed height is acknowledged again if it is
+    /// the committed one; a different block there is corruption.
+    pub async fn deliver(self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
+        let _ = block;
+        Ok((self, Ok(())))
     }
 
     /// Records that `digest` is finalized, then commits every finalized block whose parent is

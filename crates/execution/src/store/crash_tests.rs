@@ -62,27 +62,20 @@ fn crash_between_wal_qmdb_mmr_publish() {
         deterministic::Runner::from(checkpoint).start(|ctx| async move {
             let blocks = build(&ctx, "ref2", &linear(6)).await;
             let d3 = digest(&blocks[3]);
-            // Consensus re-delivers block 3's finalization, except where it never happened.
-            let finalized = if matches!(point, Point::BeforeWal | Point::AfterWal) {
-                BTreeSet::new()
+            // Consensus finalized block 3 in every case.
+            let finalized = BTreeMap::from([(3, d3)]);
+            let (store, unresolved) =
+                TestStore::open(ctx.child("open"), &layout("node"), &finalized)
+                    .await
+                    .unwrap();
+            let store = if point == Point::BeforeWal {
+                // Never certified here: the WAL does not hold it, so the caller must deliver it.
+                assert_eq!(unresolved, finalized);
+                assert_at(&store, &blocks, 2);
+                deliver(store, &blocks[3]).await
             } else {
-                BTreeSet::from([d3])
-            };
-            let store = TestStore::open(ctx.child("open"), &layout("node"), &finalized)
-                .await
-                .unwrap();
-            let store = match point {
-                // Never certified: the block is lost and certified again.
-                Point::BeforeWal => {
-                    assert_at(&store, &blocks, 2);
-                    extend(store, &blocks[3..4]).await
-                }
-                // Certified and in the WAL: replayed, then finalized.
-                Point::AfterWal => {
-                    assert_at(&store, &blocks, 2);
-                    finalize(store, &blocks[3]).await
-                }
-                _ => store,
+                assert!(unresolved.is_empty(), "{point:?}");
+                store
             };
             assert_at(&store, &blocks, 3);
             let store = extend(store, &blocks[4..6]).await;
@@ -99,13 +92,13 @@ fn crash_between_store_syncs_restarts() {
     let checkpoint = crash_at(Point::AfterHistory);
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
         let blocks = build(&ctx, "ref2", &linear(6)).await;
-        let store = TestStore::open(ctx.child("open"), &layout("node"), &BTreeSet::new())
+        let (store, _) = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new())
             .await
             .unwrap();
         assert_at(&store, &blocks, 3);
         drop(store);
         // And again: a restart of a recovered store is a no-op.
-        let store = TestStore::open(ctx.child("open2"), &layout("node"), &BTreeSet::new())
+        let (store, _) = TestStore::open(ctx.child("open2"), &layout("node"), &BTreeMap::new())
             .await
             .unwrap();
         assert_at(&store, &blocks, 3);
@@ -135,7 +128,7 @@ fn restart_halts_on_stores_off_the_boundary() {
             tamper(&mut record);
             drop(boundary.put(record).await.unwrap());
             let opened =
-                TestStore::open(ctx.child("open"), &layout("node"), &BTreeSet::new()).await;
+                TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new()).await;
             assert!(matches!(opened, Err(Error::Corrupt(_))), "{what}");
         });
     }
@@ -163,7 +156,7 @@ fn create_refuses_existing_storage() {
             Err(Error::BadGenesis(Reject::StateRoot))
         ));
         assert!(
-            TestStore::open(ctx.child("d"), &layout("bad"), &BTreeSet::new())
+            TestStore::open(ctx.child("d"), &layout("bad"), &BTreeMap::new())
                 .await
                 .is_err()
         );

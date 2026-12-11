@@ -63,6 +63,7 @@ where
         let history_batch = history.stage(None, &header.digest);
         let pending = Pending {
             header,
+            bytes: genesis.entry_bytes(),
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
@@ -70,20 +71,23 @@ where
 
         let config = context.child("config_write");
         let mut store = Self::assemble(state, history, boundary, wal, header);
-        store.wal = store.wal.append(0, &genesis).await?;
+        store.wal = store.wal.append(0, genesis).await?;
         store = store.commit(pending).await?;
         State::record_id(config, layout).await?;
         Ok(store)
     }
 
     /// Reopens storage after any stop (G4): recovers both stores to the boundary record, replays
-    /// the WAL's certified blocks above it, commits those in `finalized` (from consensus) in
-    /// parent order, and only then publishes.
+    /// the WAL's certified blocks above it, commits those consensus reports `finalized` (by
+    /// height) in parent order, and only then publishes. Returns the finalized blocks the WAL
+    /// does not hold: the caller delivers them (G5).
     pub async fn open(
         context: E,
         layout: &Layout<T, S>,
-        finalized: &BTreeSet<Digest>,
-    ) -> Result<Self, Error> {
+        finalized: &BTreeMap<u64, Digest>,
+    ) -> Result<(Self, BTreeMap<u64, Digest>), Error> {
+        let finalized: BTreeSet<Digest> = finalized.values().copied().collect();
+        let finalized = &finalized;
         let prefix = &layout.prefix;
         // Checks the configuration ID before any database opens (Q1). QMDB rewinds to its last
         // committed batch.
@@ -175,7 +179,7 @@ where
         let known: BTreeSet<Digest> = store.pending.keys().map(|(_, d)| *d).collect();
         store.finalized = finalized.intersection(&known).copied().collect();
         // 4. Publish: the handle exists only once `open` returns.
-        store.advance().await
+        Ok((store.advance().await?, BTreeMap::new()))
     }
 
     fn assemble(
@@ -193,6 +197,7 @@ where
             applied,
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
+            pending_bytes: 0,
             finalized: BTreeSet::new(),
             #[cfg(test)]
             hooks: Default::default(),

@@ -139,10 +139,10 @@ impl<E: commonware_storage::Context> Wal<E> {
     }
 
     /// Appends `block` at `height` and syncs it (G1 step 3).
-    pub(super) async fn append(self, height: u64, block: &Block) -> Result<Self, Error> {
+    pub(super) async fn append(self, height: u64, block: Block) -> Result<Self, Error> {
         let (journal, _, _) = self
             .journal
-            .append(height, &block.entry())
+            .append(height, &block.into_entry())
             .await
             .map_err(wal_err("append to the write-ahead log"))?;
         let journal = journal

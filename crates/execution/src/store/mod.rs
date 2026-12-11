@@ -8,11 +8,17 @@
 //! stores to the boundary before replaying the WAL and publishing (G4).
 
 mod block;
+#[cfg(test)]
+mod bounds_tests;
+#[cfg(test)]
+mod catchup_tests;
 mod commit;
 #[cfg(test)]
 mod crash_tests;
 mod disk;
 mod recover;
+#[cfg(test)]
+mod restart_tests;
 #[cfg(test)]
 mod tests;
 
@@ -31,7 +37,8 @@ use std::{
 };
 
 pub use block::{
-    Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_RECEIPTS, block_digest,
+    BLOCK_BYTES, Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_ENTRY_BYTES,
+    MAX_PENDING_BLOCKS, MAX_PENDING_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, block_digest,
 };
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
@@ -47,6 +54,10 @@ pub enum Reject {
     Height,
     TooManyChanges(usize),
     TooManyReceipts(usize),
+    /// The block's WAL entry exceeds `MAX_ENTRY_BYTES`.
+    TooLarge(usize),
+    /// Certified, unfinalized blocks already fill `MAX_PENDING_BLOCKS` or `MAX_PENDING_BYTES`.
+    TooManyPending,
     /// A state value outside the bounds (Q1).
     Changes(state::Error),
     StateRoot,
@@ -132,9 +143,21 @@ impl Published {
     }
 }
 
+/// The roots a block built on a given parent must carry (Q3: a proposer computes them from
+/// batches staged on its parent's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Roots {
+    pub height: u64,
+    pub state_root: Digest,
+    pub receipts_root: Digest,
+    pub history_root: Digest,
+}
+
 /// A certified, unfinalized block: its staged batches and the history the next block must see.
 struct Pending<S: Strategy> {
     header: Header,
+    /// Its WAL entry's size, counted against `MAX_PENDING_BYTES`.
+    bytes: usize,
     state: state::Batch<S>,
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).
@@ -160,6 +183,10 @@ pub(crate) struct Hooks {
     pub stop: Option<Point>,
     /// G2 expects a wrong canonical state root, as a CW bug would produce (Q4).
     pub wrong_root: bool,
+    /// G2 expects a wrong history root after the append (M2).
+    pub wrong_history_root: bool,
+    /// Runs once when the store reaches this point, without stopping it (fault injection).
+    pub fault: Option<(Point, Box<dyn Fn() + Send + Sync>)>,
 }
 
 /// One node's durable chain storage.
@@ -178,6 +205,8 @@ where
     published: Published,
     /// Certified, unfinalized blocks by (height, digest).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
+    /// The sum of `Pending::bytes`.
+    pending_bytes: usize,
     /// Finalized blocks not yet committed.
     finalized: BTreeSet<Digest>,
     #[cfg(test)]
@@ -204,11 +233,24 @@ where
         &self.history
     }
 
+    /// The certified, unfinalized blocks, by (height, digest).
+    #[cfg(test)]
+    pub(crate) fn pending_blocks(&self) -> Vec<(u64, Digest)> {
+        self.pending.keys().copied().collect()
+    }
+
     /// Stops here if a crash test asked to.
     fn stop_at(&self, point: Point) -> Result<(), Error> {
         #[cfg(test)]
-        if self.hooks.stop == Some(point) {
-            return Err(Error::Stopped(point));
+        {
+            if let Some((at, fault)) = &self.hooks.fault
+                && *at == point
+            {
+                fault();
+            }
+            if self.hooks.stop == Some(point) {
+                return Err(Error::Stopped(point));
+            }
         }
         let _ = point;
         Ok(())

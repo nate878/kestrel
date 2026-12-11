@@ -34,6 +34,8 @@ futures = "0.3.34"
 # kestrel-crypto refuses it in release builds.
 kestrel-consensus = { path = "../crates/consensus", features = ["test-hedged-vote"] }
 kestrel-crypto = { path = "../crates/crypto" }
+# Storage spec G5: members execute finalized blocks through the store (`coded/exec.rs`).
+kestrel-execution = { path = "../crates/execution" }
 rand = { version = "0.10.2", default-features = false, features = ["std_rng"] }
 # Captures the peer blocks CW logs, with their reasons (V10).
 tracing = "0.1.44"

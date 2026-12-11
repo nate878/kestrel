@@ -22,17 +22,17 @@ pub(super) fn layout(prefix: &str) -> Layout<EightCap, Sequential> {
     }
 }
 
-fn h(label: &str, i: u64) -> [u8; 32] {
+pub(super) fn h(label: &str, i: u64) -> [u8; 32] {
     Sha256::hash(&[label.as_bytes(), &i.to_be_bytes()]).0
 }
 
-fn key(i: u64) -> Key {
+pub(super) fn key(i: u64) -> Key {
     Key::new(h("account", i))
 }
 
 /// Seed `s`'s changes: two balance updates, a new account and, for linear seeds from 3 on, a
 /// delete of the account seed s − 3 added. Fork seeds (≥ 1,000) delete nothing.
-fn changes(s: u64) -> Changes {
+pub(super) fn changes(s: u64) -> Changes {
     let mut c = Changes::new();
     c.insert(key(s % 4), Some(h("balance", 1_000 + s).to_vec()));
     c.insert(key((s + 1) % 4), Some(h("balance", 2_000 + s).to_vec()));
@@ -52,14 +52,15 @@ fn block_receipts(s: u64) -> Vec<Receipt> {
         .collect()
 }
 
-/// A HeaderV1 prefix with the given roots; the other fields are fixed per height.
+/// A HeaderV1 prefix with the given roots, padded with zeros to `len` bytes; the other fields
+/// are fixed per height.
 pub(super) fn header_bytes(
     height: u64,
     parent: &Digest,
-    receipts_root: &Digest,
-    state_root: &Digest,
-    history_root: &Digest,
+    roots: (&Digest, &Digest, &Digest),
+    len: usize,
 ) -> Vec<u8> {
+    let (receipts_root, state_root, history_root) = roots;
     let mut b = vec![0x01];
     b.extend_from_slice(&h("chain", 0));
     b.extend_from_slice(&height.to_be_bytes());
@@ -72,14 +73,42 @@ pub(super) fn header_bytes(
     b.extend_from_slice(&history_root.0);
     b.extend_from_slice(&[0; 32]);
     assert_eq!(b.len(), HEADER_PREFIX);
+    b.resize(len, 0);
     b
 }
 
+/// One block for [`build_custom`]: its parent's index, contents and header length.
+pub(super) struct Spec {
+    pub parent: usize,
+    pub changes: Changes,
+    pub receipts: Vec<Receipt>,
+    pub header_len: usize,
+}
+
+impl Spec {
+    pub fn seeded(parent: usize, seed: u64) -> Self {
+        Self {
+            parent,
+            changes: changes(seed),
+            receipts: block_receipts(seed),
+            header_len: HEADER_PREFIX,
+        }
+    }
+}
+
 /// Builds a tree of blocks with correct roots: `specs[i] = (parent index, seed)`; entry 0 is
-/// genesis. Roots come from a separate reference State and History under prefix `reference`.
+/// genesis. Roots come from a separate reference State and History under prefix `label`.
 pub(super) async fn build(ctx: &Ctx, label: &'static str, specs: &[(usize, u64)]) -> Vec<Block> {
+    let specs = specs.iter().map(|&(p, s)| Spec::seeded(p, s)).collect();
+    build_custom(ctx, label, specs).await
+}
+
+/// As [`build`], with any contents; `specs[0]` is genesis (its parent is ignored).
+pub(super) async fn build_custom(ctx: &Ctx, label: &'static str, specs: Vec<Spec>) -> Vec<Block> {
     let l = layout(label);
-    let state = State::create(ctx.child("ref_state"), &l, &changes(0))
+    let mut specs = specs.into_iter();
+    let genesis_spec = specs.next().unwrap();
+    let state = State::create(ctx.child("ref_state"), &l, &genesis_spec.changes)
         .await
         .unwrap();
     let history = History::init(ctx.child("ref_history"), label, Sequential, None)
@@ -89,39 +118,45 @@ pub(super) async fn build(ctx: &Ctx, label: &'static str, specs: &[(usize, u64)]
         header: header_bytes(
             0,
             &Digest::from([0; 32]),
-            &receipts::root(&[]),
-            &scheme1(&state.root()),
-            &history.root().unwrap(),
+            (
+                &receipts::root(&genesis_spec.receipts),
+                &scheme1(&state.root()),
+                &history.root().unwrap(),
+            ),
+            genesis_spec.header_len,
         ),
-        changes: changes(0),
-        receipts: Vec::new(),
+        changes: genesis_spec.changes,
+        receipts: genesis_spec.receipts,
     };
     let mut state_batches = vec![None];
     let mut history_batches = vec![history.stage(None, &block_digest(&genesis.header))];
     let mut heights = vec![0];
     let mut blocks = vec![genesis];
-    for &(p, s) in &specs[1..] {
+    for spec in specs {
+        let p = spec.parent;
         let sb = state
-            .stage(state_batches[p].as_ref(), &changes(s))
+            .stage(state_batches[p].as_ref(), &spec.changes)
             .await
             .unwrap();
         let (leaves, history_root) = batch_root(&history_batches[p]).unwrap();
         assert_eq!(leaves, heights[p] + 1);
-        let rs = block_receipts(s);
         let header = header_bytes(
             heights[p] + 1,
             &block_digest(&blocks[p].header),
-            &receipts::root(&rs),
-            &scheme1(&sb.root()),
-            &history_root,
+            (
+                &receipts::root(&spec.receipts),
+                &scheme1(&sb.root()),
+                &history_root,
+            ),
+            spec.header_len,
         );
         history_batches.push(history.stage(Some(&history_batches[p]), &block_digest(&header)));
         state_batches.push(Some(sb));
         heights.push(heights[p] + 1);
         blocks.push(Block {
             header,
-            changes: changes(s),
-            receipts: rs,
+            changes: spec.changes,
+            receipts: spec.receipts,
         });
     }
     blocks
@@ -159,6 +194,14 @@ pub(super) async fn finalize(store: TestStore, b: &Block) -> TestStore {
     store
 }
 
+/// Delivers a finalized block (G5) and expects it committed.
+pub(super) async fn deliver(store: TestStore, b: &Block) -> TestStore {
+    let (store, verdict) = store.deliver(b.clone()).await.unwrap();
+    assert!(verdict.is_ok());
+    assert_eq!(store.published().tip().header, header(b));
+    store
+}
+
 /// Certifies and finalizes `blocks` in order.
 pub(super) async fn extend(mut store: TestStore, blocks: &[Block]) -> TestStore {
     for b in blocks {
@@ -172,7 +215,7 @@ pub(super) fn tip_height(store: &TestStore) -> u64 {
     store.published().tip().header.height
 }
 
-fn run<F, Fut>(f: F) -> Fut::Output
+pub(super) fn run<F, Fut>(f: F) -> Fut::Output
 where
     F: FnOnce(Ctx) -> Fut,
     Fut: Future,
@@ -454,7 +497,7 @@ fn wal_keeps_only_what_restart_needs() {
         let store = extend(store, &blocks[1..6]).await;
         assert_eq!(store.wal.oldest(), Some(4));
         drop(store);
-        let store = TestStore::open(ctx.child("open"), &layout("node"), &BTreeSet::new())
+        let (store, _) = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new())
             .await
             .unwrap();
         assert_eq!(tip_height(&store), 5);

@@ -5,6 +5,7 @@ mod coded_recovery;
 mod coded_smoke;
 mod harness_selftest;
 mod healthy;
+mod s4_catch_up;
 mod t01_twins;
 mod t02_skewed;
 mod t03_cut;
