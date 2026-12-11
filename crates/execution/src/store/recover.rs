@@ -48,13 +48,8 @@ where
     pub async fn create(context: E, layout: &Layout<T, S>, genesis: Block) -> Result<Self, Error> {
         let prefix = &layout.prefix;
         let state = State::fresh(context.child("state"), layout).await?;
-        let history = History::init(
-            context.child("history"),
-            prefix,
-            layout.strategy.clone(),
-            None,
-        )
-        .await?;
+        let history =
+            History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
         let boundary = BoundaryStore::init(context.child("boundary"), prefix).await?;
         let (wal, _) = Wal::init(context.child("wal"), prefix, 0, 0).await?;
         if history.leaves() != 0 || boundary.get().is_some() || !wal.is_empty() {
@@ -128,13 +123,8 @@ where
         // 1. The history MMR, opened whole: a complete leaf past h + 1, which no G2 step writes,
         // is seen rather than truncated away. Commonware recovers a torn tail to the last
         // complete leaf, so h's leaf is either there or re-appended.
-        let mut history = History::init(
-            context.child("history"),
-            prefix,
-            layout.strategy.clone(),
-            None,
-        )
-        .await?;
+        let mut history =
+            History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
         if history.leaves() == h {
             let batch = history.stage(None, &record.digest);
             history = history.apply(&batch).await?;

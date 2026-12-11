@@ -90,7 +90,7 @@ async fn genesis(context: deterministic::Context) -> Block {
     let state = State::create(context.child("state"), &l, &changes)
         .await
         .expect("genesis state");
-    let history = History::init(context.child("history"), &l.prefix, Sequential, None)
+    let history = History::init(context.child("history"), &l.prefix, Sequential)
         .await
         .expect("genesis history");
     let empty = history.root().expect("empty history root");

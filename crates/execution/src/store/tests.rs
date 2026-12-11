@@ -111,7 +111,7 @@ pub(super) async fn build_custom(ctx: &Ctx, label: &'static str, specs: Vec<Spec
     let state = State::create(ctx.child("ref_state"), &l, &genesis_spec.changes)
         .await
         .unwrap();
-    let history = History::init(ctx.child("ref_history"), label, Sequential, None)
+    let history = History::init(ctx.child("ref_history"), label, Sequential)
         .await
         .unwrap();
     let genesis = Block {

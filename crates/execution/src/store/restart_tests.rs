@@ -36,7 +36,7 @@ fn restart_halts_on_history_ahead_of_boundary() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(3)).await;
         drop(committed(&ctx, &blocks, 2).await);
-        let history = History::init(ctx.child("extra"), "node", Sequential, None)
+        let history = History::init(ctx.child("extra"), "node", Sequential)
             .await
             .unwrap();
         let batch = history.stage(None, &digest(&blocks[3]));
