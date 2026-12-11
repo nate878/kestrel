@@ -164,8 +164,9 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
     })
 }
 
-/// T10 and T11's failure conditions for a healthy run.
-fn assert_bars(name: &str, report: &Report) {
+/// T10 and T11's failure conditions for a healthy run. The payment bar applies only to a loaded
+/// one; everywhere else payment latency is reported, not enforced (owner, 2026-12-11).
+fn assert_bars(name: &str, report: &Report, load: Load) {
     assert!(report.final_blocks > 0, "{name}: nothing finalized");
     // Every finalized block is in every percentile, from every member.
     assert!(
@@ -194,6 +195,13 @@ fn assert_bars(name: &str, report: &Report) {
         report.finality.p50,
         report.finality.p99
     );
+    if load.rate > 0 {
+        assert!(
+            report.payment.p50 <= PAYMENT_P50_MS,
+            "{name}: payment p50 {} ms over {PAYMENT_P50_MS} ms",
+            report.payment.p50
+        );
+    }
 }
 
 /// Every run of `sets` at `n` validators.
@@ -219,7 +227,7 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             assert!(report.final_blocks > 0, "{name}: nothing finalized");
             // The bars are the design's, for its 2.6 KB transfers on healthy links.
             if matches!(fault, Fault::None) && load.payment_bytes == PAYMENT_BYTES {
-                assert_bars(&name, report);
+                assert_bars(&name, report, load);
             }
             if let Fault::Cut = fault {
                 assert!(
