@@ -135,7 +135,7 @@ Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch vari
 The proofs are Commonware's `current::ordered` codec encodings (CW `storage/src/qmdb/current/ordered/proof.rs:46-52`, `75-80`, `127-137`, `167-190`), not QMDB's disk layout.
 
 **Scheme 1** (decision 0014): `state_root = H("KESTREL-STATE", scheme u16 ‖ qmdb_root)`, where `qmdb_root` is the root of a QMDB `current::ordered` database with:
-- the MMR family, SHA-256 and `Bagging::ForwardFold`;
+- the MMR family and SHA-256, with QMDB's own root bagging (`BackwardFold`, fixed by QMDB: CW `storage/src/qmdb/mod.rs:252-258`; storage spec);
 - 32-byte bitmap chunks;
 - key = the 32-byte account hash;
 - value = the execution spec's account encoding;
@@ -151,14 +151,14 @@ S4 confirms these parameters, and root equivalence (T9), before approval. A QMDB
 | 1 | 32 | `tx_id`: the transaction's message hash, never its signature bytes |
 | 33 | 1 | `status`: 0 applied, otherwise a failure code |
 | 34 | 2 | `tx_type` |
-| 36 | 24 | `sender` |
-| 60 | 8 | `sender_nonce` |
-| 68 | 8 | `fee_paid` |
-| 76 | 24 | `recipient`; zero if none |
-| 100 | 8 | `amount`; zero if none |
-| 108 | 8 | `reference`; zero if none |
+| 36 | 32 | `sender`: the 32-byte address hash |
+| 68 | 8 | `sender_nonce` |
+| 76 | 8 | `fee_paid` |
+| 84 | 32 | `recipient`; zero if none |
+| 116 | 8 | `amount`; zero if none |
+| 124 | 8 | `reference`; zero if none |
 
-116 bytes. Leaf digest `H("KESTREL-RECEIPT", receipt)`.
+132 bytes. Leaf digest `H("KESTREL-RECEIPT", receipt)`.
 
 `receipts_root` is the Commonware BMT root over the leaf digests in transaction order, `H(leaf_count ‖ tree_root)` with position-hashed leaves (CW `storage/src/bmt/mod.rs:1-15`, `104-113`). An empty block uses the BMT root of zero leaves (CW `bmt/mod.rs:116-121`).
 
@@ -167,7 +167,7 @@ S4 confirms these parameters, and root equivalence (T9), before approval. A QMDB
 | Field | Size |
 | --- | --- |
 | `format = 0x01` | 1 |
-| `receipt` | 116 |
+| `receipt` | 132 |
 | `index u32` | 4 |
 | `bmt_leaf_count u32` ‖ `n u8` (≤ 32, the BMT's `MAX_LEVELS`, CW `bmt/mod.rs:59-62`) ‖ n × 32 siblings | 5 + 32n |
 | `header_len u16` ‖ `header` | 2 + ≤ 1,024 |
@@ -612,3 +612,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - the Windows wallet under WSL2 (0019);
   - tests T8–T11, from Codex's missing-tests list (verbatim review saved in round 1).
 - 2026-12-09: the state proof's `account` and the QMDB key grow to 32 bytes (owner's address decision, crypto spec and decision 0021); later offsets shift by 8. The checkpoint-key fingerprint is the crypto spec's key fingerprint.
+- 2026-12-10: S4 corrections (storage spec): scheme 1 uses QMDB's own root bagging, `BackwardFold`, not `ForwardFold` (QMDB does not let it be set); the provisional receipt's `sender` and `recipient` grow to 32 bytes (decision 0021), so a receipt is 132 bytes. The QMDB instance, history MMR, receipt BMT, proof serving and sync are fixed in `docs/spec/storage.md`.
