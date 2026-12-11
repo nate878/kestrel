@@ -1,0 +1,29 @@
+{
+  "description": "History MMR roots (storage spec M1): Standard<Sha256> with ForwardFold bagging, inactive_peaks 0, leaf i = SHA-256(\"block\" || i as u64 BE). The header at height h carries the root over h leaves.",
+  "roots": [
+    {
+      "leaves": 0,
+      "root": "01d448afd928065458cf670b60f5a594d735af0172c8d67f22a81680132681ca"
+    },
+    {
+      "leaves": 1,
+      "root": "a7c41b3fa0d58dd2b1b4fef63ebfc953e9337653348d6c2a3d5ca584992c52c6"
+    },
+    {
+      "leaves": 2,
+      "root": "ae83e3cbfb283ede6c7cb051810b2e08cda2ef2a4db49f5c39ae498981fe1b3f"
+    },
+    {
+      "leaves": 3,
+      "root": "718c787a3063b9cc72a6c5586d931b21080353f03b74545e0c45cfab12747cc5"
+    },
+    {
+      "leaves": 7,
+      "root": "ec23f3e21997248e07c304c5e3389d3ec041c700447dedacd6224a391b23c922"
+    },
+    {
+      "leaves": 64,
+      "root": "eb4692dd90a784cc78bb0bef5f707b3de81b38412f275920d83286bfa40f6ab0"
+    }
+  ]
+}
