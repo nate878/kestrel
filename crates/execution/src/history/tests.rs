@@ -21,12 +21,12 @@ fn hex(d: &Digest) -> String {
     d.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-async fn open(ctx: &Ctx, label: &'static str, max_leaves: Option<u64>) -> Hist {
-    open_at(ctx, label, "node", max_leaves).await
+async fn open(ctx: &Ctx, label: &'static str) -> Hist {
+    open_at(ctx, label, "node").await
 }
 
-async fn open_at(ctx: &Ctx, label: &'static str, prefix: &str, max_leaves: Option<u64>) -> Hist {
-    History::init(ctx.child(label), prefix, Sequential, max_leaves)
+async fn open_at(ctx: &Ctx, label: &'static str, prefix: &str) -> Hist {
+    History::init(ctx.child(label), prefix, Sequential)
         .await
         .unwrap()
 }
@@ -55,7 +55,7 @@ where
 // ---- M1: the root ----
 
 async fn roots_at(ctx: &Ctx, sizes: &[u64]) -> Vec<Digest> {
-    let mut hist = open(ctx, "vector", None).await;
+    let mut hist = open(ctx, "vector").await;
     let mut roots = Vec::new();
     for &n in sizes {
         let from = hist.leaves();
@@ -84,7 +84,7 @@ fn history_root_vector() {
         let stored: Json = serde_json::from_str(&std::fs::read_to_string(VECTOR).unwrap()).unwrap();
         assert_eq!(stored, history_vector(&roots));
         // Genesis carries the root of no leaves.
-        let empty = open_at(&ctx, "empty", "empty", None).await;
+        let empty = open_at(&ctx, "empty", "empty").await;
         assert_eq!(empty.root().unwrap(), roots[0]);
     });
 }
@@ -107,7 +107,7 @@ fn regenerate_vectors() {
 #[test]
 fn history_speculative_equals_applied() {
     run(|ctx| async move {
-        let mut hist = append(open(&ctx, "a", None).await, 0, 5).await;
+        let mut hist = append(open(&ctx, "a").await, 0, 5).await;
         let mut staged: Vec<Batch<Sequential>> = Vec::new();
         for i in 5..9 {
             let batch = hist.stage(staged.last(), &block(i));
@@ -121,7 +121,7 @@ fn history_speculative_equals_applied() {
             assert_eq!((hist.leaves(), hist.root().unwrap()), (*leaves, *root));
         }
         drop(hist);
-        let hist = open(&ctx, "b", None).await;
+        let hist = open(&ctx, "b").await;
         assert_eq!((hist.leaves(), hist.root().unwrap()), expected[3]);
     });
 }
@@ -134,7 +134,7 @@ fn history_prune_keeps_root_and_proofs() {
     const LEAVES: u64 = 5_000;
     const KEEP: u64 = 4_500;
     run(|ctx| async move {
-        let hist = append(open(&ctx, "a", None).await, 0, LEAVES).await;
+        let hist = append(open(&ctx, "a").await, 0, LEAVES).await;
         let root = hist.root().unwrap();
         let hist = hist.prune(KEEP).await.unwrap();
         assert_eq!(hist.root().unwrap(), root);
@@ -151,7 +151,7 @@ fn history_prune_keeps_root_and_proofs() {
             })
         ));
         drop(hist);
-        let hist = append(open(&ctx, "b", None).await, LEAVES, LEAVES + 1).await;
+        let hist = append(open(&ctx, "b").await, LEAVES, LEAVES + 1).await;
         let proof = hist.proof(LEAVES, KEEP).await.unwrap();
         assert!(verifies(&proof, KEEP, &root));
     });
@@ -164,7 +164,7 @@ fn history_prune_keeps_root_and_proofs() {
 #[test]
 fn history_proof_at_anchor_size() {
     run(|ctx| async move {
-        let hist = append(open(&ctx, "a", None).await, 0, 40).await;
+        let hist = append(open(&ctx, "a").await, 0, 40).await;
         let anchor_root = hist.root().unwrap();
         let hist = append(hist, 40, 64).await;
         let later_root = hist.root().unwrap();
@@ -184,20 +184,14 @@ fn history_proof_at_anchor_size() {
     });
 }
 
-/// `init` with `max_leaves` discards a suffix durably (used by G4).
+/// Reopening keeps every complete leaf: G4 relies on seeing a leaf past the boundary.
 #[test]
-fn history_init_at_most_discards_suffix() {
+fn history_init_keeps_every_complete_leaf() {
     run(|ctx| async move {
-        let hist = append(open(&ctx, "a", None).await, 0, 10).await;
-        let root_at_8 = {
-            let small = append(open_at(&ctx, "other", "other", None).await, 0, 8).await;
-            small.root().unwrap()
-        };
+        let hist = append(open(&ctx, "a").await, 0, 10).await;
+        let root = hist.root().unwrap();
         drop(hist);
-        let hist = open(&ctx, "b", Some(8)).await;
-        assert_eq!((hist.leaves(), hist.root().unwrap()), (8, root_at_8));
-        drop(hist);
-        let hist = open(&ctx, "c", None).await;
-        assert_eq!(hist.leaves(), 8);
+        let hist = open(&ctx, "b").await;
+        assert_eq!((hist.leaves(), hist.root().unwrap()), (10, root));
     });
 }

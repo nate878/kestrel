@@ -14,7 +14,7 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `PINNED` and `StorageParams::id`: the root-relevant parameters and the ID derived from them.
 
 `history` (storage spec M1–M4):
-- `History::init(context, prefix, strategy, max_leaves)` opens the persisted history MMR; with `max_leaves` it durably discards any longer suffix (G4).
+- `History::init(context, prefix, strategy)` opens the persisted history MMR, keeping every complete leaf (G4 checks the count).
 - `History::stage(parent, block_digest)` merkleizes one leaf on a staged parent or on the applied MMR; `batch_root` gives its leaf count and root. `History::apply` applies one staged batch and syncs it.
 - `History::root`, `leaves`, `prune(below)` (keeps the root and every retained proof) and `proof(leaves, height)`, built at an anchor's size (M4).
 - `hasher()` and `INACTIVE_PEAKS`: `Standard<Sha256>` with `ForwardFold`, `inactive_peaks = 0`.

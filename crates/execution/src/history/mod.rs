@@ -76,20 +76,16 @@ pub struct History<E: commonware_storage::Context, S: Strategy> {
 }
 
 impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
-    /// Opens the history MMR, creating it empty if absent. With `max_leaves`, recovers at most
-    /// that many leaves and durably discards the rest (G4).
-    pub async fn init(
-        context: E,
-        prefix: &str,
-        strategy: S,
-        max_leaves: Option<u64>,
-    ) -> Result<Self, Error> {
-        let context = context.child("history");
-        let cfg = config(prefix, strategy);
-        let mmr = match max_leaves {
-            None => full::Merkle::init(context, &hasher(), cfg).await,
-            Some(n) => full::Merkle::init_at_most(context, &hasher(), cfg, Location::new(n)).await,
-        }
+    /// Opens the history MMR, creating it empty if absent. Commonware recovers a torn tail to
+    /// the last complete leaf and keeps every complete leaf, so G4 sees a leaf past the boundary
+    /// instead of losing it.
+    pub async fn init(context: E, prefix: &str, strategy: S) -> Result<Self, Error> {
+        let mmr = full::Merkle::init(
+            context.child("history"),
+            &hasher(),
+            config(prefix, strategy),
+        )
+        .await
         .map_err(merkle_err("open the history MMR"))?;
         Ok(Self { mmr })
     }
