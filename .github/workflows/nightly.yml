@@ -20,11 +20,32 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-fuzz
+      # The installed cargo-fuzz is a musl build and defaults to its own host triple, where the
+      # sanitizers cannot link; every command names the gnu target. Building every target first
+      # fails the job loudly if any one does not build, and each run must report libFuzzer's
+      # "Done N runs" with N > 0, so a target that never fuzzes fails too. Inputs may reach
+      # 16,456 bytes, the largest B1 bound (a state proof), above libFuzzer's 4,096 default.
+      - name: Build every target
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
       - name: Run every target for 10 minutes
         working-directory: fuzz
         run: |
-          for t in $(cargo +nightly fuzz list); do
-            cargo +nightly fuzz run "$t" -- -max_total_time=600
+          set -euo pipefail
+          targets=$(cargo +nightly fuzz list)
+          test -n "$targets"
+          for t in $targets; do
+            echo "::group::$t"
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" -- -max_total_time=600 -max_len=16456 2>&1 | tee "run-$t.log"
+            echo "::endgroup::"
+            runs=$(grep -oE 'Done [0-9]+ runs' "run-$t.log" | tail -1 | grep -oE '[0-9]+' || true)
+            if [ -z "$runs" ] || [ "$runs" -eq 0 ]; then
+              echo "::error::$t did not fuzz"
+              exit 1
+            fi
+            echo "$t: $runs runs"
           done
 
   crypto-differential:

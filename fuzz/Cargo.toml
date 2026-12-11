@@ -13,6 +13,8 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 kestrel-crypto = { path = "../crates/crypto" }
 kestrel-consensus = { path = "../crates/consensus" }
+kestrel-execution = { path = "../crates/execution" }
+kestrel-wallet = { path = "../crates/wallet" }
 commonware-codec = "=2026.11.0"
 commonware-consensus = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
@@ -41,6 +43,20 @@ bench = false
 [[bin]]
 name = "consensus_vote_decode"
 path = "fuzz_targets/consensus_vote_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_state_proof"
+path = "fuzz_targets/fuzz_state_proof.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_receipt_proof"
+path = "fuzz_targets/fuzz_receipt_proof.rs"
 test = false
 doc = false
 bench = false

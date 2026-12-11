@@ -2491,6 +2491,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kestrel-execution"
+version = "0.1.0"
+dependencies = [
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+]
+
+[[package]]
 name = "kestrel-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -2499,7 +2511,19 @@ dependencies = [
  "commonware-cryptography",
  "kestrel-consensus",
  "kestrel-crypto",
+ "kestrel-execution",
+ "kestrel-wallet",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "kestrel-wallet"
+version = "0.1.0"
+dependencies = [
+ "commonware-codec",
+ "commonware-cryptography",
+ "commonware-storage",
+ "kestrel-execution",
 ]
 
 [[package]]
