@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code. PRs 1 to 4 and 5a–5b are merged. PR 5c is in two stacked parts waiting for Codex and the owner: part 1 (`spike/s1-sim-coded`: the coded stack, T8, T10, T11 measurements) and part 2 (`spike/s1-sim-coded-2`: coded T5 block sync, T6's B2 run, T9; #22 is part 1). T7 waits for an owner decision on an epoch driver; T11's L3 recovery latency follows with it.
+**Next step:** S1 part 1 code. PRs 1 to 4 and 5a–5b are merged. PR 5c is in two stacked parts, Codex fixes applied, waiting for the owner's merge: part 1 (#22, `spike/s1-sim-coded`: the coded stack, T8, T10, T11 measurements) and part 2 (#23, `spike/s1-sim-coded-2`: coded T5 block sync, T6's B2 runs, T9). T7 is deferred to the node's own epoch driver (M1/M3).
 
 ## Done
 
@@ -252,11 +252,27 @@
   - **T5 coded:** a member joining 30 s late synced 115 blocks through marshal in 11.3 s, and finalized a new block 3.3 s after joining.
   - **T6's B2 run:** the unrebuildable notarized view was nullified and never finalized. With the drops off, the run fails, as it should.
   - **T9:** at n = 7, a member limited to 5 Mbps each way falls behind at 300 payments/s: none of its 4 blocks finalized, it voted in 26 of 53 views, and its finalization reports lag up to about 26 s. The junk flood changes nothing; the member blocks the flooder. The other members' gaps stay within one timeout (1.65 s).
+- 2026-12-10: Codex review of PR 5c, "approve with fixes" (`prompts/reviews/s1-pr5c-sim-coded-codex-findings.md`), applied without a further round. Owner decisions: the speed bars apply to healthy runs only (under loss and jitter, safety and resumption, latency reported); a TCP-like loss row; no simulation-only epoch driver for T7; leader skip on by default; the idle 3 s leader timeout stays under O-C6.
+  - **B3 on the coded stack** is now checked at every finalize release, against the runtime's durable bytes of marshal's caches, and by a coded signer killed inside the send of its finalize whose reopened caches hold the block. Archive repair is checked separately, waiting up to 120 s for lagging members.
+  - **Corrected healthy numbers** (5-minute windows, every finalized block reported and stored at every member):
+
+    | Run | n | finality p50/p95/p99 ms | payment p50 ms | upload max Mbps | samples |
+    | --- | --- | --- | --- | --- | --- |
+    | loaded healthy | 7 | 286/307/315 | 415 | 13.62 | 8,393 of 8,393 |
+    | loaded healthy | 13 | 334/351/359 | 476 | 16.95 | 14,001 of 14,001 |
+    | idle healthy | 7 | 173/191/197 | – | 0.14 | 1,050 of 1,050 |
+    | idle healthy | 13 | 181/194/199 | – | 0.27 | 1,950 of 1,950 |
+
+    The figures moved by at most 2 ms from those reported before: no healthy sample had been missing. Other 5-minute runs: T8 lossy 1,029/2,576/3,726 (n = 7) and 1,109/2,465/4,252 (n = 13), with 101 and 123 finality reports missing (members learning a block through a later finalization; no delivery missing); T8 TCP-like, lost copies resent after the link's timeout: 917/1,318/1,750 with payment p50 1,428 ms (n = 7) and 999/1,330/1,585 with 1,560 ms (n = 13), so dropping rather than delaying lost messages is what made T8's payment latency explode; cut and reconnected 285/314/642 and 332/418/776, payment p50 441 and 507 ms.
+  - **T9** is checked view by view: each slow-led view cost about 1.05–1.15 s (one timeout), with at most one nullify per member. "Votes keep flowing" is **missed**: the 5 Mbps member's votes reach peers 5–14 s late, and from about 25 s on not before the run ends, flood or not, because its shard relays (about 7.6 Mbps) fill its uplink. `t9_votes_keep_flowing` expects that failure until S1 part 2's pacing.
+  - **T6** names the dropped-relay run the availability proxy and checks it after the leader returns: the block is never finalized and only the leader voted finalize, but certification of the nullified view completes late at two members once the leader serves the block (B2 allows it). New runs: the control (relays on) and holder loss within f rebuild the block and finalize it everywhere. Holder loss beyond f is not run.
+  - **T5** targets every block any member finalized before the join: 115 blocks in 8.0 s (11.25 s was reported in error), first new finalization 3.3 s after joining; the two overlap.
+  - Also: upload per validator and channel; a shared close/tail/report path; `checked_add` and decode tests for the dummy block.
 
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
-   - **PR 5c part 3:** T7 (three epochs; needs an epoch driver, owner decision), T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and the Codex fixes for parts 1 and 2.
+   - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10).
 3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
 
