@@ -135,7 +135,7 @@ Commonware's encoding (CW `simplex/types.rs:1591-1616`): `Proposal` = epoch vari
 The proofs are Commonware's `current::ordered` codec encodings (CW `storage/src/qmdb/current/ordered/proof.rs:46-52`, `75-80`, `127-137`, `167-190`), not QMDB's disk layout.
 
 **Scheme 1** (decision 0014): `state_root = H("KESTREL-STATE", scheme u16 ‖ qmdb_root)`, where `qmdb_root` is the root of a QMDB `current::ordered` database with:
-- the MMR family, SHA-256 and `Bagging::ForwardFold`;
+- the MMR family and SHA-256, with QMDB's own root bagging (`BackwardFold`, fixed by QMDB: CW `storage/src/qmdb/mod.rs:252-258`; storage spec);
 - 32-byte bitmap chunks;
 - key = the 32-byte account hash;
 - value = the execution spec's account encoding;
@@ -151,14 +151,14 @@ S4 confirms these parameters, and root equivalence (T9), before approval. A QMDB
 | 1 | 32 | `tx_id`: the transaction's message hash, never its signature bytes |
 | 33 | 1 | `status`: 0 applied, otherwise a failure code |
 | 34 | 2 | `tx_type` |
-| 36 | 24 | `sender` |
-| 60 | 8 | `sender_nonce` |
-| 68 | 8 | `fee_paid` |
-| 76 | 24 | `recipient`; zero if none |
-| 100 | 8 | `amount`; zero if none |
-| 108 | 8 | `reference`; zero if none |
+| 36 | 32 | `sender`: the 32-byte address hash |
+| 68 | 8 | `sender_nonce` |
+| 76 | 8 | `fee_paid` |
+| 84 | 32 | `recipient`; zero if none |
+| 116 | 8 | `amount`; zero if none |
+| 124 | 8 | `reference`; zero if none |
 
-116 bytes. Leaf digest `H("KESTREL-RECEIPT", receipt)`.
+132 bytes. Leaf digest `H("KESTREL-RECEIPT", receipt)`.
 
 `receipts_root` is the Commonware BMT root over the leaf digests in transaction order, `H(leaf_count ‖ tree_root)` with position-hashed leaves (CW `storage/src/bmt/mod.rs:1-15`, `104-113`). An empty block uses the BMT root of zero leaves (CW `bmt/mod.rs:116-121`).
 
@@ -167,7 +167,7 @@ S4 confirms these parameters, and root equivalence (T9), before approval. A QMDB
 | Field | Size |
 | --- | --- |
 | `format = 0x01` | 1 |
-| `receipt` | 116 |
+| `receipt` | 132 |
 | `index u32` | 4 |
 | `bmt_leaf_count u32` ‖ `n u8` (≤ 32, the BMT's `MAX_LEVELS`, CW `bmt/mod.rs:59-62`) ‖ n × 32 siblings | 5 + 32n |
 | `header_len u16` ‖ `header` | 2 + ≤ 1,024 |
@@ -480,6 +480,7 @@ B1. **Decode bounds**, checked before allocating:
 | MMR branch | ≤ 122 digests, matching `merkle::Proof::max_encode_size(122)` (CW `merkle/proof.rs:128-134`, `1253-1256`) |
 | State proof body | ≤ 16,384 bytes, decoded with at most 122 digests and a value of at most 4,096 bytes |
 | Receipt proof | ≤ 8,192 bytes |
+| Proof request frame (wallet to node) | ≤ 128 bytes; a node drops a larger frame before decoding it (storage spec P2) |
 
 - Proved by: fuzz targets `fuzz_wallet_header`, `fuzz_committee_record`, `fuzz_finalization`, `fuzz_state_proof`, `fuzz_receipt_proof`, `fuzz_checkpoint`, `fuzz_trust_update`; test `oversized_inputs_rejected_early`.
 
@@ -550,12 +551,12 @@ Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 o
 
 ## Test plan (spike S4)
 
-S4 builds the formats on Commonware's deterministic runtime in `sim/`, with 7 and 20 validators, epochs compressed in time, and a public node. Byte counts are taken at the wallet's socket. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
+S4 builds the formats on Commonware's deterministic runtime in `sim/`, with live consensus at 7 and 19 validators (consensus spec W1 admits only n = 3f + 1), epochs compressed in time, and a public node. The 20-validator byte targets are measured with signed wallet fixtures: a 20-member committee signs the headers, finalizations and handoffs the wallet verifies, with no live consensus (storage spec). Byte counts are taken at the wallet's socket. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
 
 | Test | What it does | Pass bar | Rules |
 | --- | --- | --- | --- |
-| T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators | C2–C4, E1–E5, S1, S2 |
-| T2 Old receipt after pruning | Payment at day 0; certificates pruned after 1 hour; at day 6, a phrase-only restore fetches the receipt | Kind-1 proof verifies against the newest header; no node still holds the old block's finalization | H1, RT1–RT6 |
+| T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators (signed fixtures), also reported at 7 and 19 live | C2–C4, E1–E5, S1, S2 |
+| T2 Old receipt after pruning | Payment at day 0; certificates pruned after 1 hour; at day 6, a phrase-only restore fetches the receipt | Kind-1 proof verifies against the newest header; after one hour no node still holds the old block's original signatures or its non-terminal finalization (both asserted) | H1, RT1–RT6 |
 | T3 Forged handoff | Terminal bundles with: wrong committee digest; weight Q − 1; a duplicate signer; a signer outside the committee; another chain's ID; another epoch in the round; another header's digest in the payload; an unsorted, duplicate-key or zero-weight committee; a wrong activation height; a non-terminal header carrying `next_committee`; a header whose epoch is not ⌊height / L⌋; a terminal header without `next_committee`; a committee carried at a height other than last(e); then non-monotonic anchors: a lower height, the same height with another digest, and a higher height with a timestamp not above the anchor's | Every case rejected (the same-height case raises the alarm); committed state unchanged | E1–E4, C5, B1 |
 | T4 Stale and conflicting checkpoints | (a) older than the window; (b) below the stored checkpoint; (c) two for one epoch with different digests; (d) one conflicting with a held terminal anchor; (e) signed by a revoked key; (f) case c where the conflicting one is lower than the stored checkpoint; (g) a newer checkpoint while the anchor is usable; (h) the anchor is usable, every node withholds the next handoff bundle, and a valid newer checkpoint is served | a, b, e refused; c, d, f alarm; g stored, not adopted; h anchor kept, C4's message, nothing shown verified | C2–C5, A3, A4 |
 | T5 Trust updates | Every A3 condition; R's revocation then a B update; suspension of an R-rooted anchor on a forged chain higher than the real one, then recovery through a B-installed checkpoint; a binary-rooted anchor kept; a newer generation; a binary pinning a revoked key; a revocation that persists across a wallet restart, a replacement by an older-generation binary, and a chain reset | As A3–A6, X1; the revocation is never undone | A3–A6, X1, W3 |
@@ -612,3 +613,6 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - the Windows wallet under WSL2 (0019);
   - tests T8–T11, from Codex's missing-tests list (verbatim review saved in round 1).
 - 2026-12-09: the state proof's `account` and the QMDB key grow to 32 bytes (owner's address decision, crypto spec and decision 0021); later offsets shift by 8. The checkpoint-key fingerprint is the crypto spec's key fingerprint.
+- 2026-12-10: S4 corrections (storage spec): scheme 1 uses QMDB's own root bagging, `BackwardFold`, not `ForwardFold` (QMDB does not let it be set); the provisional receipt's `sender` and `recipient` grow to 32 bytes (decision 0021), so a receipt is 132 bytes. The QMDB instance, history MMR, receipt BMT, proof serving and sync are fixed in `docs/spec/storage.md`.
+- 2026-12-10: Codex round 1 on the storage spec: S4 runs live consensus at 7 and 19 validators, keeping the 20-validator byte targets with signed wallet fixtures; T2 asserts that the original signatures and the old non-terminal finalization are gone after one hour.
+- 2026-12-10: B1 gains the proof request frame bound, at most 128 bytes (storage spec P2, Codex round 2).

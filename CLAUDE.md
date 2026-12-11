@@ -71,6 +71,7 @@ The full suite, fuzzing and long simulations run in CI. Do not rerun the full su
 - No trait or abstraction until there are two real implementations.
 - Errors carry context.
 - No `unwrap`, `expect` or `panic!` on any path reachable from network or disk input.
+- Spawn every task through Commonware's runtime (`Spawner`), never `tokio::spawn` directly, so that a task panic stops the process (storage spec Q7).
 - No configuration option without a user who needs it.
 - Each crate's README lists what it owns, its public interface and its invariants, and changes together with the code.
 
