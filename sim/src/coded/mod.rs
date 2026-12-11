@@ -11,6 +11,7 @@ pub mod gate;
 pub mod node;
 pub mod retransmit;
 pub mod run;
+pub mod votes;
 
 pub mod store;
 

@@ -19,6 +19,7 @@ use crate::coded::app::Load;
 use crate::coded::block::Commit;
 use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
+use crate::coded::votes::Votes;
 use crate::coded::{Variant, durable};
 use crate::committee::Validators;
 use crate::harness::check_run;
@@ -26,6 +27,9 @@ use crate::ledger::{D, Ledger};
 use crate::meter::{Meter, ms, percentile};
 use crate::network::{self, BACKFILL, CERTIFICATE, Home, RESOLVER, SHARDS, VOTE};
 use crate::node::Timeouts;
+
+/// How long `check_repair` waits for lagging members to store what they missed.
+const REPAIR: Duration = Duration::from_secs(120);
 
 pub const CHANNELS: [(u64, &str); 5] = [
     (VOTE, "vote"),
@@ -55,6 +59,7 @@ pub struct Coded {
     pub start: u64,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
+    pub votes: Votes,
     pub nodes: Vec<Option<CodedNode>>,
     pub reporters: Vec<Vec<CodedReporter>>,
     /// Each member's send filter, kept across restarts.
@@ -106,6 +111,7 @@ impl Coded {
             }
         };
         ledger.set_durable(Arc::new(probe));
+        let votes = Votes::new(context.child("votes"), validators.keys.clone());
         Self {
             context,
             oracle,
@@ -116,6 +122,7 @@ impl Coded {
             start,
             meter: Meter::default(),
             ledger,
+            votes,
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
@@ -138,6 +145,7 @@ impl Coded {
                 ledger: self.ledger.clone(),
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
+                votes: self.votes.clone(),
             },
         )
         .await;
@@ -188,14 +196,29 @@ impl Coded {
         self.meter.close(self.context.current());
         self.context.sleep(tail).await;
         self.check();
-        self.check_repair(to);
+        self.check_repair(to).await;
         self.report(from, to)
     }
 
     /// Archive repair, apart from B3: every live member, lagging ones included, has had every
     /// block finalized anywhere and built before `until` (ms) delivered by marshal, which
-    /// delivers a finalized block only once it is stored.
-    pub fn check_repair(&self, until: u64) {
+    /// delivers a finalized block only once it is stored. Waits up to `REPAIR` for members
+    /// still catching up, then asserts.
+    pub async fn check_repair(&self, until: u64) {
+        let mut waited = Duration::ZERO;
+        while !self.unrepaired(until).is_empty() && waited < REPAIR {
+            self.context.sleep(Duration::from_millis(100)).await;
+            waited += Duration::from_millis(100);
+        }
+        let missing = self.unrepaired(until);
+        assert!(
+            missing.is_empty(),
+            "finalized blocks never stored, (member, views): {missing:?}"
+        );
+    }
+
+    /// Per live member, the views of finalized blocks built before `until` it has not stored.
+    fn unrepaired(&self, until: u64) -> Vec<(usize, Vec<u64>)> {
         let finalized: BTreeSet<D> = self
             .ledger
             .finalized()
@@ -203,21 +226,19 @@ impl Coded {
             .map(|(_, _, payload)| payload.block())
             .collect();
         let built = self.meter.built_between(0, until);
-        for (i, node) in self.nodes.iter().enumerate() {
-            if node.is_none() {
-                continue;
-            }
-            let missing: Vec<u64> = built
-                .iter()
-                .filter(|(block, _)| finalized.contains(block))
-                .filter(|(block, _)| self.meter.delivered_at(i, block).is_none())
-                .map(|(_, b)| b.view)
-                .collect();
-            assert!(
-                missing.is_empty(),
-                "member {i} never stored finalized blocks of views {missing:?}"
-            );
-        }
+        (0..self.nodes.len())
+            .filter(|&i| self.nodes[i].is_some())
+            .map(|i| {
+                let views = built
+                    .iter()
+                    .filter(|(block, _)| finalized.contains(block))
+                    .filter(|(block, _)| self.meter.delivered_at(i, block).is_none())
+                    .map(|(_, b)| b.view)
+                    .collect::<Vec<_>>();
+                (i, views)
+            })
+            .filter(|(_, views)| !views.is_empty())
+            .collect()
     }
 
     /// The checks every scenario ends with (`harness::check_run`), every node honest.
