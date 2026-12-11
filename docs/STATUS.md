@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S4 PR 3, proof serving (branch `s4/proofs`). S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released). S1 part 1 is done.
+**Next step:** Codex reviews S4 PR 3a (`s4/proof-formats`; prompt `prompts/reviews/s4-pr3a-proof-formats-codex.md`), then the owner. Before PR 3b, the owner decides where retained headers and receipts live (see Up next, item 4). S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released). S1 part 1 is done.
 
 ## Done
 
@@ -297,6 +297,14 @@
   - PR 4: errors caused by peer-supplied data (such as `MissingNode` from bad pins in `init_sync`) reject the peer and retry another, never `Error::Corrupt`; sync errors are classified apart from local-store corruption, with tests.
   - Commonware check: #6030/#6031 merged upstream on 2026-12-09, not yet released (latest v2026.11.0).
 
+- 2026-12-11: S4 PR 3a, proof formats (branch `s4/proof-formats`), red tests first (commit `966a7f0`: 15 fail against stubs):
+  - `kestrel-wallet::proof`: `StateProof` (S1) and `ReceiptProof` (H1, kinds 0 and 1) in wallet-trust's byte layouts, decoded exactly within B1 (the whole input bounded first), with `encode` refusing anything past B1 so a node can check a response's size (P3). Vectors `crates/wallet/vectors/state-proof-*.json` (wallet-trust's S1 list plus Q5's one-key case) and `receipt-proof-*.json`, generated from `kestrel-execution`'s stores; expected outcomes set by construction.
+  - `History::proof` checks the retained window before building and answers CW's `ElementPruned` and `RangeOutOfBounds` `Unavailable` (`expired`, "not available"), never corruption (P4).
+  - Tests carried from PR 2's round 2: the corruption classifier per variant, a boundary record with both `Metadata` copies damaged halts, restart reads exactly 99 WAL blocks and halts at 100.
+  - Each guard was removed once and its test went red (20 guards).
+  - Flagged: `kestrel-wallet` depends on `kestrel-execution` for the HeaderV1 reader, the receipt leaf and scheme 1, the single copy until the protocol spec (owner ruling 2); `state::Encoding` is now public.
+  - Commonware check: #6030/#6031 merged upstream on 2026-12-09, not yet released (latest v2026.11.0).
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
@@ -304,7 +312,7 @@
    - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10). Measure peaks, not only averages (owner, 2026-12-10): per-validator upload per second (peak and p99), the leader's burst size per proposal, how long votes queue behind shards, and how long the uplink stays saturated. M6 (batch spreading) stays unless that evidence says otherwise.
 3. Spike S3 (handshake), **parked until Commonware releases #6030 and #6031** (check each session: `gh release list -R commonwarexyz/monorepo`). Then the Codex spec review of the handshake spec (`prompts/reviews/handshake-spec-codex.md`), the pin bump (its own PR, owner approval: re-vendor consensus, move the simulation's imports to `simplex::marshal`), then the code PRs. Watch CW #6034 (O-H5) and #6169 (hybrid KEM upstream).
-4. Spike S4 (storage and wallet proofs), in five owner-merged PRs: (1) state, merged; (2) history MMR, receipt BMT, the boundary record and G1–G5, with crash tests, merged; (3) proof serving with ingress and job limits, plus the wallet's state-proof format and `state-proof-*` vectors (P5's self-check needs the wallet verifier); (4) sync Y1–Y4 with T9 (c) and T13; (5) the pass-bar measurements. Codex prompts for 2–4.
+4. Spike S4 (storage and wallet proofs), in five owner-merged PRs: (1) state, merged; (2) history MMR, receipt BMT, the boundary record and G1–G5, with crash tests, merged; (3) proof serving, split in three: (3a) the wallet's proof formats, verifiers and vectors, in review; (3b) store-side proof inputs at the published tip, retention of headers and receipts, inputs pinned across pruning (P4) and the anchor-during-commit test, **waiting on the owner's choice of where retained headers and receipts live** (the WAL keeps only h − 1 and up; CW's prunable archive keyed by height, written in G2, is the likely minimal option, a storage-format change); (3c) the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6); (4) sync Y1–Y4 with T9 (c) and T13; (5) the pass-bar measurements. Codex prompts for 2–4.
 5. Spike S5, as listed in the design's Build plan.
 6. **M1, node wiring of catch-up:** `kestrel-node`'s marshal `Update::Block` handler calls `Store::deliver` for each finalized block and acknowledges only after it returns, and feeds marshal's finalizations to `Store::open` on restart (storage spec G4, G5); when peers have pruned the blocks it needs, the node syncs state through Y1–Y4 instead.
 7. **Header reader:** move the HeaderV1-prefix reader from `kestrel-execution` (`store/block.rs`) into `kestrel-protocol` as the single copy, once the protocol spec defines the header (owner, 2026-12-11).
