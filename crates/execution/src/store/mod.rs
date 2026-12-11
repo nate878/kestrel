@@ -1,0 +1,216 @@
+//! Certification, commit and publication of blocks across the state QMDB, the history MMR, the
+//! boundary record and the write-ahead log (storage spec G1–G4, Q4, M2).
+//!
+//! A block is certified only once it is executed (its state batch staged on its parent's, its
+//! history leaf staged and its receipt tree built), every header root is checked, and it is
+//! synced to the WAL (G1). A finalized block is committed in parent order behind the boundary
+//! record (G2) and published only after both stores commit (G3). [`Store::open`] recovers both
+//! stores to the boundary before replaying the WAL and publishing (G4).
+
+mod block;
+mod commit;
+#[cfg(test)]
+mod crash_tests;
+mod disk;
+mod recover;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    history::{self, History},
+    state::{self, State},
+};
+use commonware_cryptography::sha256::Digest;
+use commonware_parallel::Strategy;
+use commonware_runtime::Spawner;
+use commonware_storage::translator::OrderedTranslator;
+use commonware_utils::sync::RwLock;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+pub use block::{
+    Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_RECEIPTS, block_digest,
+};
+pub use disk::Boundary;
+use disk::{BoundaryStore, Wal};
+
+/// Why a block's certification answers failure (G1). Nothing is written.
+#[derive(Debug)]
+pub enum Reject {
+    HeaderLength(usize),
+    HeaderVersion(u8),
+    /// The parent is neither the applied tip nor a certified, unfinalized block.
+    UnknownParent,
+    /// The height is not the parent's plus one.
+    Height,
+    TooManyChanges(usize),
+    TooManyReceipts(usize),
+    /// A state value outside the bounds (Q1).
+    Changes(state::Error),
+    StateRoot,
+    ReceiptsRoot,
+    /// The MMR with the unfinalized ancestors staged does not hold `height` leaves with root
+    /// `history_root` (M2).
+    HistoryRoot,
+    /// `finalize` named a block this store has not certified, or one made stale by a sibling.
+    NotCertified,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    State(state::Error),
+    History(history::Error),
+    Metadata {
+        op: &'static str,
+        source: commonware_storage::metadata::Error,
+    },
+    Wal {
+        op: &'static str,
+        source: commonware_storage::journal::Error,
+    },
+    /// `create` found a data directory that is not empty.
+    NotFresh,
+    /// `create` was given a genesis block that fails certification.
+    BadGenesis(Reject),
+    /// The stores disagree with the boundary record or the WAL: the node halts (Q4, G4).
+    Corrupt(String),
+    /// A test stopped the store at this point, as a crash would.
+    #[cfg(test)]
+    Stopped(Point),
+}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::State(e) => write!(f, "{e}"),
+            Self::History(e) => write!(f, "{e}"),
+            Self::Metadata { op, source } => write!(f, "{op}: {source}"),
+            Self::Wal { op, source } => write!(f, "{op}: {source}"),
+            Self::NotFresh => write!(f, "the data directory is not empty; wipe it"),
+            Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
+            Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
+            #[cfg(test)]
+            Self::Stopped(p) => write!(f, "stopped at {p:?}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<state::Error> for Error {
+    fn from(e: state::Error) -> Self {
+        Self::State(e)
+    }
+}
+
+impl From<history::Error> for Error {
+    fn from(e: history::Error) -> Self {
+        Self::History(e)
+    }
+}
+
+/// The published tip: the block every reader and proof treats as current (G3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tip {
+    pub header: Header,
+}
+
+/// A reader's handle on the published tip. It moves only after both stores commit, and never
+/// backward (G3).
+#[derive(Clone)]
+pub struct Published(Arc<RwLock<Tip>>);
+
+impl Published {
+    pub fn tip(&self) -> Tip {
+        *self.0.read()
+    }
+
+    fn set(&self, tip: Tip) {
+        *self.0.write() = tip;
+    }
+}
+
+/// A certified, unfinalized block: its staged batches and the history the next block must see.
+struct Pending<S: Strategy> {
+    header: Header,
+    state: state::Batch<S>,
+    history: history::Batch<S>,
+    /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).
+    history_next: (u64, Digest),
+}
+
+/// The points a crash test stops at: before and after G1 step 3 and each of G2 steps 1–4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Point {
+    BeforeWal,
+    AfterWal,
+    BeforeBoundary,
+    AfterBoundary,
+    AfterHistory,
+    AfterState,
+    AfterPublish,
+}
+
+/// Test-only faults.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Hooks {
+    pub stop: Option<Point>,
+    /// G2 expects a wrong canonical state root, as a CW bug would produce (Q4).
+    pub wrong_root: bool,
+}
+
+/// One node's durable chain storage.
+pub struct Store<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    state: State<E, T, S>,
+    history: History<E, S>,
+    boundary: BoundaryStore<E>,
+    wal: Wal<E>,
+    /// The committed block; equal to the published tip outside `commit`.
+    applied: Header,
+    published: Published,
+    /// Certified, unfinalized blocks by (height, digest).
+    pending: BTreeMap<(u64, Digest), Pending<S>>,
+    /// Finalized blocks not yet committed.
+    finalized: BTreeSet<Digest>,
+    #[cfg(test)]
+    pub(crate) hooks: Hooks,
+}
+
+impl<E, T, S> Store<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// A handle on the published tip.
+    pub fn published(&self) -> Published {
+        self.published.clone()
+    }
+
+    /// The committed state; proofs are built against it only at the published tip (Q6).
+    pub fn state(&self) -> &State<E, T, S> {
+        &self.state
+    }
+
+    pub fn history(&self) -> &History<E, S> {
+        &self.history
+    }
+
+    /// Stops here if a crash test asked to.
+    fn stop_at(&self, point: Point) -> Result<(), Error> {
+        #[cfg(test)]
+        if self.hooks.stop == Some(point) {
+            return Err(Error::Stopped(point));
+        }
+        let _ = point;
+        Ok(())
+    }
+}

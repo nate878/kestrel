@@ -3,3 +3,4 @@
 pub mod history;
 pub mod receipts;
 pub mod state;
+pub mod store;
