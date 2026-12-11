@@ -23,7 +23,7 @@ Every Kestrel node and wallet must accept and reject exactly the same signatures
 
 **Does not cover (owned elsewhere):**
 - the bytes inside each signed message: the transaction body (protocol spec), the vote subject and Simplex namespace (consensus spec, Patch 2), the handshake transcript (handshake spec, S3), the rotation authorization (signer spec), checkpoints and trust updates (wallet-trust spec);
-- the X25519 + ML-KEM-768 handshake (S3);
+- the X25519 + ML-KEM-768 handshake (S3): the handshake spec. ML-KEM-768 is Commonware's `MlKem768` (`commonware-cryptography-ml-kem`, backed by aws-lc-sys), and X25519 is Commonware's `X25519` (`x25519-dalek`); no other implementation of either is linked into a node (handshake spec P3, decision 0023);
 - phrase generation from OS entropy, and how the owner's keys R, B and C are generated (wallet and release-tooling specs);
 - how the chain checks an account's keys against its address (protocol and execution specs).
 
@@ -72,7 +72,7 @@ Its length is 43 + role_len.
 | --- | --- | --- | --- | --- | --- | --- |
 | `tx` | `0x0001` | Account spending | The chain | 45 | hedged | M2 |
 | `vote` | `0x0001` | Validator consensus | The chain | 47 | deterministic | M1 |
-| `handshake` | `0x0001` | Validator consensus | The chain | 52 | hedged | S3 |
+| `handshake` | `0x0001` | Validator consensus | The chain | 52 | deterministic | S3 |
 | `payment-request` | `0x0001` | Account spending | The chain | 58 | hedged | M2 |
 | `authority-rotate` | `0x0101` | Validator authority | The chain | 59 | deterministic | M3 |
 | `checkpoint` | `0x0101` | Checkpoint key C | The chain | 53 | deterministic | M3 |
@@ -161,14 +161,14 @@ C4. **Vote kinds.** A vote's message M is exactly what Commonware's `Signer::sig
 M1. **Sign.** `Sign(sk, ctx, M)` follows RFC 10073 §3.2 exactly:
 - M' = Prefix ‖ Label ‖ u8(len(ctx)) ‖ ctx ‖ SHA-512(M);
 - ML-DSA-44 key pair = `KeyGen_internal(ξ)`; σ1 = ML-DSA-44 `Sign(sk, M', ctx = Label)`:
-  - for `vote`, the deterministic variant, rnd = {0}^32 (FIPS 204 §3.4), because Commonware requires deterministic vote signatures (CW `consensus/src/simplex/config.rs:158-160`; decision 0003);
-  - for every other role, the FIPS 204 default hedged variant, rnd = 32 fresh bytes from the operating system's generator. If the generator fails, signing returns an error: no signature, no deterministic fallback and no panic (decision 0021);
+  - for `vote` and `handshake`, the deterministic variant, rnd = {0}^32 (FIPS 204 §3.4), because Commonware requires deterministic vote signatures (CW `consensus/src/simplex/config.rs:158-160`; decision 0003) and, from the release the handshake spec's P1 names, deterministic signing from every `Signer` (decision 0023);
+  - for `tx` and `payment-request`, the FIPS 204 default hedged variant, rnd = 32 fresh bytes from the operating system's generator. If the generator fails, signing returns an error: no signature, no deterministic fallback and no panic (decision 0021);
 - σ2 = Ed25519 `Sign(seed, M')` (RFC 8032, deterministic), computed by `ed25519-dalek`. `ed25519-dalek` only signs; `ed25519-consensus` is the only Ed25519 verifier;
 - signature = σ1 ‖ σ2.
-- Proved by: unit test `composite::m_prime_matches_rfc_sample` (the RFC's M' construction sample, with its label); vector `vectors/rfc10073-mldsa44-ed25519.json` (our public key from the RFC's private key equals the RFC's public key); unit test `dalek_signatures_match_ed25519_consensus` (byte-identical Ed25519 signatures from both crates over random keys and messages); unit test `os_randomness_failure_is_an_error` (a failing generator gives an error for `tx`, `payment-request` and `handshake`).
+- Proved by: unit test `composite::m_prime_matches_rfc_sample` (the RFC's M' construction sample, with its label); vector `vectors/rfc10073-mldsa44-ed25519.json` (our public key from the RFC's private key equals the RFC's public key); unit test `dalek_signatures_match_ed25519_consensus` (byte-identical Ed25519 signatures from both crates over random keys and messages); unit test `os_randomness_failure_is_an_error` (a failing generator gives an error for `tx` and `payment-request`).
 
 M2. **Reproducibility.** A `vote` signature is a pure function of key, context and message. A hedged signature is not: two signatures of one message differ, and both verify. Published vectors for every role are made with a test-only deterministic entry point, so they stay reproducible; verification does not depend on how σ1 was made.
-- Proved by: vector `vectors/composite-deterministic.json` (each entry is re-signed through the deterministic entry point and compared with the stored bytes); unit tests `vote_signing_is_deterministic` and `hedged_signatures_differ`.
+- Proved by: vector `vectors/composite-deterministic.json` (each entry is re-signed through the deterministic entry point and compared with the stored bytes); unit tests `consensus_key_signing_is_deterministic` (`vote`, `handshake`) and `hedged_signatures_differ` (`tx`, `payment-request`).
 - Test fixture: the cargo feature `test-hedged-vote` adds `CompositeSigningKey::sign_hedged_for_test`, hedged signing under any role the key allows, `vote` included, with a caller-supplied generator. It exists so the simulation can send two valid signatures over one vote subject (consensus spec V10). Only `kestrel-sim`'s dev-dependency enables it, through `kestrel-consensus`'s feature of the same name, and a build without debug assertions (a release build) that enables it fails to compile. It changes no signing path that exists without it.
 
 M3. **Verify.** `Verify(pk, ctx, M, sig)` accepts only if all of these hold, in order:
@@ -315,7 +315,7 @@ WSL2 runs the Linux build.
 - **No malleable identity.** IDs hash (ctx, M) and never the signature (I1), and two encodings of one subject are never evidence (signer spec D4). Hedged signatures are therefore harmless to IDs.
 - **Both halves.** The composite holds while either ML-DSA-44 or Ed25519 holds (RFC 10073 §9). It is EUF-CMA but not SUF-CMA (§9.2.2), which I1 makes harmless.
 - **Separation.** The context binds chain ID, version and role into both halves (C1, C2). The label passed to ML-DSA stops a split-off ML-DSA half from verifying as plain ML-DSA (§9.2.3). Commonware's per-kind namespaces keep the three vote kinds apart (C4). Key purposes stop a key from signing another purpose's roles (C3).
-- **Hedged where possible.** Wallet and handshake signatures use fresh randomness, which protects them against the fault and side-channel attacks that deterministic ML-DSA invites (FIPS 204 §3.4). Votes stay deterministic only because Commonware requires it.
+- **Hedged where possible.** Wallet signatures (`tx`, `payment-request`) use fresh randomness, which protects them against the fault and side-channel attacks that deterministic ML-DSA invites (FIPS 204 §3.4). The consensus key's signatures (`vote`, `handshake`) stay deterministic because Commonware requires it; that key already signed every vote deterministically, so hedging its handshakes would add little (decision 0023).
 - **Addresses.** 256-bit address hashes (A3) commit to both public keys and the recovery key's fingerprint.
 - **Assumptions.** The pinned crates implement FIPS 204, FIPS 205, RFC 8032 and ZIP-215 correctly; the deterministic ML-DSA variant is acceptable for votes on home machines (decision 0003, signer spec AR5); the operating system's generator is sound; none of the RustCrypto crates has an independent audit yet (design, Cryptography).
 
@@ -325,7 +325,7 @@ WSL2 runs the Linux build.
 | --- | --- |
 | C1–C3 | `context::layout_matches_spec`, `context_separation`, `vectors/context-separation.json`, `reserved_suite_and_role_rejected`, `key_purpose_enforced` |
 | C4 | `vote_kind_separation` |
-| M1–M3 | `composite::m_prime_matches_rfc_sample`, `vectors/rfc10073-mldsa44-ed25519.json`, `vectors/composite-deterministic.json`, `dalek_signatures_match_ed25519_consensus`, `os_randomness_failure_is_an_error`, `vote_signing_is_deterministic`, `hedged_signatures_differ`, D1 |
+| M1–M3 | `composite::m_prime_matches_rfc_sample`, `vectors/rfc10073-mldsa44-ed25519.json`, `vectors/composite-deterministic.json`, `dalek_signatures_match_ed25519_consensus`, `os_randomness_failure_is_an_error`, `consensus_key_signing_is_deterministic`, `hedged_signatures_differ`, D1 |
 | N1–N4 | `vectors/noncanonical-reject.json`, `mldsa_pk_reencodes`, `vectors/acvp-mldsa44-sigver.json` |
 | N5 | `reference_acceptance_matrix` (`vectors/ed25519-torsion.json`), `noncanonical_rejected_by_references` |
 | I1 | `id::ignores_signature`, `binds_role_and_chain`, `vote_kind_separation`, `vectors/ids.json` |
@@ -339,7 +339,7 @@ WSL2 runs the Linux build.
 ## Open questions
 
 None open. Resolved by the owner on 2026-12-09:
-1. Transactions use hedged ML-DSA, the FIPS 204 default; votes stay deterministic because Commonware requires it (M1). Claude applied the same reading to `payment-request` and `handshake`, the other roles Commonware does not constrain.
+1. Transactions use hedged ML-DSA, the FIPS 204 default; votes stay deterministic because Commonware requires it (M1). Claude applied the same reading to `payment-request` and `handshake`, the other roles Commonware does not constrain. Superseded for `handshake` on 2026-12-10 by decision 0023: deterministic.
 2. Kestrel keeps ZIP-215 torsion acceptance, with no extra check on R or A (N5).
 3. Addresses use a 32-byte hash, `k1` + type character + Bech32m (A1–A3).
 4. No stack scrubbing: compiler copies are an accepted risk (Z1).
@@ -361,3 +361,4 @@ None open. Resolved by the owner on 2026-12-09:
   - addresses specified (A1–A3), with 32-byte hashes;
   - cross-platform vectors (V2).
 - 2026-12-10: M2 names the test-only `test-hedged-vote` feature (S1 PR 5a, consensus spec V10; owner-requested after Codex's review of #20).
+- 2026-12-10: decision 0023: `handshake` signs deterministically (M1, role table, security argument); ML-KEM-768 and X25519 named as Commonware's (Scope). Code: `CompositeSigningKey::sign` hedges only `tx` and `payment-request`; test `consensus_key_signing_is_deterministic` replaces `vote_signing_is_deterministic`.

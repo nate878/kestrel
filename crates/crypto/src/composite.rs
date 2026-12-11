@@ -1,6 +1,7 @@
 //! The RFC 10073 MLDSA44-Ed25519-SHA512 composite, suite `0x0001` (spec M1–M3, N1–N4).
 //!
-//! ML-DSA signing is deterministic for votes and hedged for every other role (decision 0021).
+//! ML-DSA signing is deterministic for `vote` and `handshake`, and hedged for `tx` and
+//! `payment-request` (decisions 0021 and 0023).
 //! Ed25519 signs with `ed25519-dalek`, which wipes its keys on drop (Z1). Verification decodes
 //! every field canonically, then requires both halves to verify. The pinned verifiers are RustCrypto
 //! `ml-dsa` for ML-DSA-44 and `ed25519-consensus` (ZIP-215) for Ed25519.
@@ -106,9 +107,13 @@ impl CompositeSigningKey {
         self.public.clone()
     }
 
-    /// RFC 10073 §3.2 Sign (M1): deterministic ML-DSA for `vote`, hedged for every other role.
+    /// RFC 10073 §3.2 Sign (M1): deterministic ML-DSA for the consensus key's roles (`vote`,
+    /// `handshake`), hedged for the account roles (`tx`, `payment-request`).
     pub fn sign(&self, ctx: &CompositeContext, msg: &[u8]) -> Result<[u8; SIGNATURE_LEN], Error> {
-        let hedged = ctx.role() != CompositeRole::Vote;
+        let hedged = matches!(
+            ctx.role(),
+            CompositeRole::Tx | CompositeRole::PaymentRequest
+        );
         self.sign_with(ctx, msg, hedged.then_some(&mut getrandom::SysRng))
     }
 

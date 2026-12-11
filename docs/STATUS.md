@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** S1 part 1 code. PRs 1 to 4 and 5a–5b are merged. PR 5c is in two stacked parts, Codex fixes applied, waiting for the owner's merge: part 1 (#22, `spike/s1-sim-coded`: the coded stack, T8, T10, T11 measurements) and part 2 (#23, `spike/s1-sim-coded-2`: coded T5 block sync, T6's B2 runs, T9). T7 is deferred to the node's own epoch driver (M1/M3).
+**Next step:** S4 (storage and wallet proofs) spec, then stop for review. S3 (handshake) is parked: the spec and decision 0023 are on `spec/s3-handshake` (#24), waiting for Codex spec review and the owner's merge, and the code waits for the first Commonware release containing #6030 and #6031 (handshake spec P1). S1 part 1 is done.
 
 ## Done
 
@@ -268,6 +268,9 @@
   - **T6** names the dropped-relay run the availability proxy and checks it after the leader returns: the block is never finalized and only the leader voted finalize, but certification of the nullified view completes late at two members once the leader serves the block (B2 allows it). New runs: the control (relays on) and holder loss within f rebuild the block and finalize it everywhere. Holder loss beyond f is not run.
   - **T5** targets every block any member finalized before the join: 115 blocks in 8.0 s (11.25 s was reported in error), first new finalization 3.3 s after joining; the two overlap.
   - Also: upload per validator and channel; a shared close/tail/report path; `checked_add` and decode tests for the dummy block.
+- 2026-12-10: S1 part 1 closed: #22 and #23 merged by the owner.
+- 2026-12-10: S3 owner decisions (decision 0023): deterministic handshake signatures, superseding 0021 for `handshake` only (code changed with it: `CompositeSigningKey::sign` hedges only `tx` and `payment-request`); wait for Commonware's release; the hybrid KEM on Commonware's traits (upstream ask: CW issue #6169), the once-per-process chain ID and ML-KEM from Commonware's aws-lc crate accepted; WSL2 mirrored networking required (Windows 11 22H2 or later) and a clock check after sleep and wake. S3 parked until the release.
+- 2026-12-10: S3 handshake spec drafted (branch `spec/s3-handshake`). Upstream check: Commonware `main` merged SAKE generic over a `Kem` trait (#6030) and an aws-lc-backed ML-KEM crate (#6031) on 2026-12-09, both unreleased. No hybrid KEM upstream (combinator PR #5859 closed; issue #5905 describes ML-KEM-768 ‖ X25519). The spec adopts them with no Commonware patch: Kestrel adds a `Kem` (X25519MLKEM768), `ValidatorKey`'s verifier and a handshake signer. Patches 0003–0005 apply cleanly to `main` at `e8bfa4c`. Found: Commonware's `Signer` contract became "signing must be deterministic" on 2026-12-09, against decision 0021's hedged handshake (O-H1).
 
 ## Up next, in order
 
@@ -275,7 +278,10 @@
    - **Known miss from PR 5c:** T9's "votes keep flowing". Re-enable the ignored `t9_votes_keep_flowing` when S1 part 2's shard pacing lands, and remove its exclusion from the nightly run (`.github/workflows/nightly.yml`).
    - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10).
-3. Spikes S3, S4 and S5, as listed in the design's Build plan. S4 tests every wallet-trust format, including the parts built later.
+3. Spike S3 (handshake), **parked until Commonware releases #6030 and #6031** (check each session: `gh release list -R commonwarexyz/monorepo`). Then the Codex spec review of #24 if not done, the pin bump (its own PR, owner approval: re-vendor consensus, move the simulation's imports to `simplex::marshal`), then the code PRs. Watch CW #6034 (O-H5) and #6169 (hybrid KEM upstream).
+4. Spike S4 (storage and wallet proofs): spec first, in progress. S4 tests every wallet-trust format, including the parts built later.
+5. Spike S5, as listed in the design's Build plan.
+6. **M1: real end-to-end characterization** (owner, 2026-12-10). The simulation charged no CPU time, so its latencies are network-only. Run real nodes with real crypto, execution, storage and transport, including first-time senders carrying their keys (3,950-byte transactions). Measure CPU per core and memory (peak and steady) per validator next to finality and upload, at n = 7 and 13, against the 4-core / 8 GB / 50 Mbps targets.
 
 ## Open findings
 
