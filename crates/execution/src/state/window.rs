@@ -35,12 +35,38 @@ struct Returned {
 impl Returned {
     /// The end of the contiguous run returned from the base.
     fn prefix(&self) -> u64 {
-        todo!("red: state sync")
+        let base = self.base.unwrap_or(self.start);
+        match self.ranges.range(..=base).next_back() {
+            Some((_, &(end, _))) if end > base => end,
+            _ => base,
+        }
     }
 
     /// Adds a returned batch, merged with any range it overlaps or touches.
     fn add(&mut self, start: u64, end: u64, bytes: usize) {
-        todo!("red: state sync")
+        let (mut first, mut last, mut total) = (start, end, bytes);
+        let touching: Vec<u64> = self
+            .ranges
+            .range(..=end)
+            .rev()
+            .take_while(|(_, (e, _))| *e >= start)
+            .map(|(&s, _)| s)
+            .collect();
+        for key in touching {
+            if let Some((e, b)) = self.ranges.remove(&key) {
+                first = first.min(key);
+                last = last.max(e);
+                total = total.saturating_add(b);
+            }
+        }
+        self.ranges.insert(first, (last, total));
+        let prefix = self.prefix();
+        let (ops, bytes) = self
+            .ranges
+            .range(prefix.saturating_add(1)..)
+            .fold((0u64, 0usize), |(o, b), (s, (e, n))| (o + (e - s), b + n));
+        self.peak_ops = self.peak_ops.max(ops);
+        self.peak_bytes = self.peak_bytes.max(bytes);
     }
 }
 
@@ -59,16 +85,31 @@ where
 {
     /// A window over `peer` for a sync whose range starts at `start`.
     pub(crate) fn new(context: E, peer: Arc<S>, start: u64) -> Self {
-        todo!("red: state sync")
+        let (prefix, _) = watch::channel(start);
+        Self {
+            context,
+            peer,
+            returned: Mutex::new(Returned {
+                start,
+                base: None,
+                ranges: BTreeMap::new(),
+                peak_ops: 0,
+                peak_bytes: 0,
+            }),
+            prefix,
+            failures: AtomicU32::new(0),
+        }
     }
 
     /// The most operations and bytes held past the prefix so far.
     pub(crate) fn peak(&self) -> (u64, usize) {
-        todo!("red: state sync")
+        let returned = self.lock();
+        (returned.peak_ops, returned.peak_bytes)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Returned> {
-        todo!("red: state sync")
+        // A poisoned lock means a panic elsewhere already stops the process (spawned tasks).
+        self.returned.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Asks the peer, within the per-request timeout; a failure spends one of the peer's
@@ -77,24 +118,60 @@ where
         &self,
         request: Request<Family>,
     ) -> Result<Response<Family, Op, Digest>, Reject> {
-        todo!("red: state sync")
+        loop {
+            let peer = self.peer.clone();
+            let served = self
+                .context
+                .timeout(REQUEST_TIMEOUT, async move { peer.serve(request).await })
+                .await;
+            let why = match served {
+                // The peer's own feedback is dropped: one invalid response ends the attempt.
+                Ok(Ok((response, _))) => return checked(response),
+                Ok(Err(e)) => format!("the peer failed a request: {e}"),
+                Err(_) => "the peer timed out".to_string(),
+            };
+            if self.failures.fetch_add(1, Ordering::Relaxed) >= RETRIES_PER_PEER {
+                return Err(Reject::Source(why));
+            }
+        }
     }
 
     /// Notes an operations request: the engine's tip is at or below it.
     fn requested(&self, request: &Request<Family>) {
-        todo!("red: state sync")
+        if let Request::Operations { start, .. } = request {
+            let mut returned = self.lock();
+            returned.base = Some(returned.base.map_or(**start, |b| b.min(**start)));
+            let prefix = returned.prefix();
+            drop(returned);
+            self.prefix.send_replace(prefix);
+        }
     }
 
     /// Records a batch the engine now holds and moves the contiguous prefix.
     fn record(&self, start: u64, response: &Response<Family, Op, Digest>) {
-        todo!("red: state sync")
+        let (len, bytes) = match response {
+            Response::Operations { operations, .. } => (
+                operations.len() as u64,
+                operations.iter().map(|op| op.encode_size()).sum(),
+            ),
+            Response::Boundary { op, .. } => (1, op.encode_size()),
+        };
+        let mut returned = self.lock();
+        returned.add(start, start.saturating_add(len), bytes);
+        let prefix = returned.prefix();
+        drop(returned);
+        self.prefix.send_replace(prefix);
     }
 }
 
 /// A response over the Limits table's per-response bound is the peer's fault.
 fn checked(response: Response<Family, Op, Digest>) -> Result<Response<Family, Op, Digest>, Reject> {
-        todo!("red: state sync")
+    let max = source::max_response_size::<Family, Digest>(FETCH_BATCH as usize, OP_MAX);
+    if response.encode_size() > max {
+        return Err(Reject::Response("over the per-response bound"));
     }
+    Ok(response)
+}
 
 /// Why the window ends a request: the peer is to be dropped.
 #[derive(Debug)]
@@ -102,7 +179,7 @@ pub(crate) struct Dropped(pub(crate) Reject);
 
 impl core::fmt::Display for Dropped {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        todo!("red: state sync")
+        write!(f, "{:?}", self.0)
     }
 }
 
@@ -119,6 +196,18 @@ where
     type Error = Dropped;
 
     async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
-        todo!("red: state sync")
+        let start = *request.start();
+        self.requested(&request);
+        let mut prefix = self.prefix.subscribe();
+        // Held until the prefix is within the window. The engine's request at its own tip is
+        // never held, so the prefix keeps moving (Y1.3).
+        while start > prefix.borrow_and_update().saturating_add(WINDOW) {
+            if prefix.changed().await.is_err() {
+                return Err(Dropped(Reject::Source("the window closed".into())));
+            }
+        }
+        let response = self.fetch(request).await.map_err(Dropped)?;
+        self.record(start, &response);
+        Ok((response, None))
     }
 }

@@ -2,7 +2,7 @@
 
 Owns the ledger, staking, fees and the canonical state root over Commonware QMDB.
 
-**Specs:** `docs/spec/storage.md` (Q1–Q6, state scheme 1; M1–M4 history; R1–R3 receipts and retained blocks; G1–G5 certification, commit, publication, restart and catch-up); `docs/spec/wallet-trust.md` (S1–S3); `docs/spec/execution.md` (not written yet).
+**Specs:** `docs/spec/storage.md` (Q1–Q6, state scheme 1; M1–M4 history; R1–R3 receipts and retained blocks; G1–G5 certification, commit, publication, restart and catch-up; Y1 state sync); `docs/spec/wallet-trust.md` (S1–S3); `docs/spec/execution.md` (not written yet).
 
 ## Public interface
 
@@ -11,6 +11,11 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `State::stage(parent, changes)` merkleizes one block's `Changes` (each key once, final value or delete) on its parent's batch, or on the applied state. Values outside 1..=4,096 bytes are refused.
 - `State::apply(batch)` applies and durably commits one finalized batch; a stale sibling's batch is refused and changes nothing.
 - `State::root`, `scheme1(root)` (the header's `state_root`), `prove_present`, `prove_absent` (both Commonware forms), `prune`.
+- `State::sync(context, layout, state_root, peers)` is Y1. It takes each `Peer { offer, source }` in turn, up to `PEERS_MAX` (8):
+  - **Checks:** `Offer { root, ops_root, witness, range }` is checked against the header's `state_root` (scheme 1 and the witness), along with the range's alignment (`CHUNK_OPS`) and the last commit at e − 1.
+  - **Replay:** CW's Current sync replays through a window that holds requests more than `WINDOW` (8,192) operations past the contiguous prefix returned to the engine, with a 10 s per-request timeout, `RETRIES_PER_PEER` (3) retries and a per-response bound.
+  - **Install:** the database is installed only if its canonical root is r. The configuration ID is recorded last, so an interrupted sync resumes by calling it again.
+  - **Result:** the state and each dropped peer's `Reject`. `SyncError::Failed` lists the reasons once every peer has been dropped. A peer's fault is never corruption.
 - `PINNED` and `StorageParams::id`: the root-relevant parameters and the ID derived from them.
 
 `history` (storage spec M1–M4):

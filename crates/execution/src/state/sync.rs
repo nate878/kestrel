@@ -97,7 +97,7 @@ pub enum SyncError {
 
 impl From<Error> for SyncError {
     fn from(e: Error) -> Self {
-        todo!("red: state sync")
+        Self::State(e)
     }
 }
 
@@ -120,7 +120,18 @@ where
     where
         P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
     {
-        todo!("red: state sync")
+        config::require_no_id(context.child("config"), config_partition(&layout.prefix)).await?;
+        let mut dropped = Vec::new();
+        for peer in peers.into_iter().take(PEERS_MAX) {
+            match attempt(context.child("attempt"), layout, state_root, peer).await {
+                Ok(db) => {
+                    Self::record_id(context.child("config_write"), layout).await?;
+                    return Ok((Self { db }, dropped));
+                }
+                Err(reject) => dropped.push(reject),
+            }
+        }
+        Err(SyncError::Failed(dropped))
     }
 }
 
@@ -137,14 +148,28 @@ where
     S: Strategy,
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
-        todo!("red: state sync")
-    }
+    let Peer { offer, source } = peer;
+    check_offer(&offer, state_root)?;
+    let window = Window::new(context.child("window"), source, offer.range.start);
+    last_commit(&window, &offer).await?;
+    let db = replay(context, layout, &offer, window).await?.0;
+    install(db, &offer.root).await
+}
 
 /// Y1.1 and Y1.2's alignment: r is the header's, o is r's, and [s, e) is non-empty and starts
 /// on a chunk.
 pub(crate) fn check_offer(offer: &Offer, state_root: &Digest) -> Result<(), Reject> {
-        todo!("red: state sync")
+    if scheme1(&offer.root) != *state_root {
+        return Err(Reject::RootNotInHeader);
     }
+    if !offer.witness.verify::<Sha256>(&offer.ops_root, &offer.root) {
+        return Err(Reject::BadWitness);
+    }
+    if offer.range.is_empty() || !offer.range.start.is_multiple_of(CHUNK_OPS) {
+        return Err(Reject::BadRange);
+    }
+    Ok(())
+}
 
 /// Y1.2: the operation at e − 1, proved against o at exactly e leaves, is a commit whose floor
 /// is in [s, e), so every active operation lies in [s, e).
@@ -155,13 +180,40 @@ pub(crate) async fn last_commit<E: Clock, P>(
 where
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
-        todo!("red: state sync")
+    let Range { start, end } = offer.range;
+    let request = Request::Operations {
+        size: Location::new(end),
+        start: Location::new(end - 1),
+        max_ops: NZU64!(1),
+    };
+    let Response::Operations { proof, operations } = window.fetch(request).await? else {
+        return Err(Reject::LastCommit("not an operations response"));
+    };
+    if *proof.leaves != end {
+        return Err(Reject::LastCommit("the proof's leaf count is not e"));
     }
+    let [op] = operations.as_slice() else {
+        return Err(Reject::LastCommit("not exactly one operation"));
+    };
+    if !proof.verify::<Sha256, Op>(Location::new(end - 1), [op], &offer.ops_root) {
+        return Err(Reject::LastCommit("the proof does not verify against o"));
+    }
+    check_floor(op, start, end)
+}
 
 /// The last operation is a commit with s ≤ floor < e.
 pub(crate) fn check_floor(op: &Op, start: u64, end: u64) -> Result<(), Reject> {
-        todo!("red: state sync")
+    let Operation::Commit(_, floor) = op else {
+        return Err(Reject::LastCommit("not a commit"));
+    };
+    if **floor < start {
+        return Err(Reject::LastCommit("the floor is below s"));
     }
+    if **floor >= end {
+        return Err(Reject::LastCommit("the floor is at or past e"));
+    }
+    Ok(())
+}
 
 /// Y1.3: CW's Current sync to (o, [s, e)) through the window. Returns the database and the
 /// most operations and bytes the window held past its prefix.
@@ -177,8 +229,34 @@ where
     S: Strategy,
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
-        todo!("red: state sync")
-    }
+    let range =
+        NonEmptyRange::new(Location::new(offer.range.start)..Location::new(offer.range.end))
+            .map_err(|_| Reject::BadRange)?;
+    let window = Arc::new(window);
+    let config = sync::Config {
+        context: context.child("sync"),
+        source: window.clone(),
+        target: Target {
+            root: offer.ops_root,
+            range,
+        },
+        max_outstanding_requests: NZUsize!(OUTSTANDING),
+        fetch_batch_size: NZU64!(FETCH_BATCH),
+        apply_batch_size: NZU64!(FETCH_BATCH),
+        db_config: qmdb_config(layout, value_codec()),
+        update_rx: None,
+        finish_rx: None,
+        reached_target_tx: None,
+    };
+    let db: Db<E, T, S> = sync::sync(config).await.map_err(|e| match e {
+        sync::Error::Source(dropped) => dropped.0,
+        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
+            Reject::Response("refused by CW's engine")
+        }
+        e => Reject::Engine(e.to_string()),
+    })?;
+    Ok((db, window.peak()))
+}
 
 /// Y1.4: the rebuilt database is installed only if its canonical root is r; otherwise it is
 /// discarded.
@@ -188,5 +266,10 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-        todo!("red: state sync")
+    if db.root() == *root {
+        return Ok(db);
     }
+    // Nothing of it is kept; a failure to remove it surfaces when the next attempt reuses it.
+    let _ = db.destroy().await;
+    Err(Reject::RootMismatch)
+}
