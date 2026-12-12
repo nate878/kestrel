@@ -129,15 +129,51 @@ fn in_ram(dir: &Path) -> bool {
     String::from_utf8_lossy(&output.stdout).trim() == "tmpfs"
 }
 
-/// Pages Linux has swapped out since boot (`/proc/vmstat` `pswpout`). tmpfs pages can be
-/// swapped, so a run in RAM counts only if this does not move.
-fn swapped_out() -> u64 {
+/// Pages Linux has swapped in and out since boot (`/proc/vmstat` `pswpin`, `pswpout`). tmpfs
+/// pages can be swapped, so a run in RAM counts only if neither moves. zswap can swap a page
+/// without moving them, so each phase also checks that every file is wholly resident.
+fn swap_events() -> (u64, u64) {
     let vmstat = std::fs::read_to_string("/proc/vmstat").expect("read /proc/vmstat");
-    vmstat
+    let count = |name: &str| {
+        vmstat
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .expect("a vmstat counter")
+    };
+    (count("pswpin"), count("pswpout"))
+}
+
+/// Whether swap is configured (`/proc/swaps` lists a device).
+fn swap_on() -> bool {
+    let swaps = std::fs::read_to_string("/proc/swaps").expect("read /proc/swaps");
+    swaps.lines().count() > 1
+}
+
+/// In RAM, fails unless every byte of every file under `dir` is in the page cache: a tmpfs page
+/// that was swapped out, to a device or to zswap, is not.
+fn assert_resident(dir: &Path, when: &str) {
+    if !in_ram(dir) {
+        return;
+    }
+    let paths = paths(dir);
+    let output = Command::new("fincore")
+        .args(["--bytes", "--noheadings", "--output", "RES,SIZE"])
+        .args(&paths)
+        .output()
+        .expect("run fincore");
+    assert!(output.status.success(), "fincore failed");
+    let short: u64 = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .find_map(|l| l.strip_prefix("pswpout "))
-        .and_then(|v| v.trim().parse().ok())
-        .expect("pswpout")
+        .map(|l| {
+            let mut v = l
+                .split_whitespace()
+                .map(|x| x.parse::<u64>().expect("bytes"));
+            let (res, size) = (v.next().expect("RES"), v.next().expect("SIZE"));
+            size.saturating_sub(res)
+        })
+        .sum();
+    assert_eq!(short, 0, "{short} bytes of the state not resident {when}");
 }
 
 /// Syncs each file and asks Linux to drop it from the page cache (GNU dd's `nocache`, which is
@@ -401,7 +437,7 @@ async fn ordinary(mut state: MeasuredState) -> (MeasuredState, u64) {
 #[test]
 #[ignore = "S4 measurement; run by hand with TMPDIR on tmpfs (storage spec, Measurements S4 reports)"]
 fn measure_state_at_a_million_accounts() {
-    let swapped = swapped_out();
+    let swaps = swap_events();
     let dir = TempDir::new(PREFIX);
     let built = dir.runner().start(|ctx| async move {
         let start = Instant::now();
@@ -443,12 +479,12 @@ fn measure_state_at_a_million_accounts() {
     );
     child(&dir.0, "batch", "");
     if in_ram(&dir.0) {
-        assert_eq!(
-            swapped_out(),
-            swapped,
-            "Linux swapped pages out during a run in RAM"
+        assert_eq!(swap_events(), swaps, "Linux swapped during a run in RAM");
+        println!(
+            "Swap {}: pswpin and pswpout did not move, and every file was wholly resident at the \
+             start and end of each phase",
+            if swap_on() { "on" } else { "off" }
         );
-        println!("No page was swapped out during the run");
     }
 }
 
@@ -461,6 +497,8 @@ fn million_child() {
     };
     let phase = std::env::var(PHASE_VAR).expect("a phase");
     let label = std::env::var(LABEL_VAR).expect("a label");
+    let check = dir.clone();
+    assert_resident(&check, "as the phase starts");
     let runner = tokio::Runner::new(tokio::Config::new().with_storage_directory(dir.clone()));
     runner.start(|ctx| async move {
         match phase.as_str() {
@@ -470,4 +508,5 @@ fn million_child() {
             other => unreachable!("no phase {other}"),
         }
     });
+    assert_resident(&check, "as the phase ends");
 }

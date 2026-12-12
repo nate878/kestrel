@@ -81,7 +81,7 @@ A CW `archive::prunable::Archive` (CW `storage/src/archive/prunable/mod.rs`): in
 
 ### Limits
 
-Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4 keeps every value. Its measurements cover serial state-proof builds only (Measurements S4 reports). Queueing, receipt jobs, the self-check, framing and concurrent commits are M1's to measure with the whole node.
+Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4 keeps every value. S4's proof-timing measurements cover serial state-proof builds (Measurements S4 reports). Queueing, receipt jobs, the self-check, framing and concurrent commits are M1's to measure with the whole node.
 
 | Limit | Value |
 | --- | --- |
