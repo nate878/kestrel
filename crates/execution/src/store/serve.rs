@@ -53,8 +53,19 @@ where
 {
     /// The inputs of a state proof for `account` at the published tip (P1).
     pub async fn state_inputs(&self, account: &Key) -> Result<StateInputs, Error> {
-        let _ = account;
-        Err(Error::Corrupt("not built yet".into()))
+        let anchor = self.anchor().await?;
+        let evidence = match self.state.get(account).await? {
+            Some(_) => {
+                let (proof, value) = self.state.prove_present(account).await?;
+                StateEvidence::Present(proof, value)
+            }
+            None => StateEvidence::Absent(self.state.prove_absent(account).await?),
+        };
+        Ok(StateInputs {
+            anchor,
+            qmdb_root: self.state.root(),
+            evidence,
+        })
     }
 
     /// The inputs of a receipt proof for the block at `height`, anchored at the published tip
@@ -63,7 +74,42 @@ where
         &self,
         height: u64,
     ) -> Result<Result<ReceiptInputs, Expired>, Error> {
-        let _ = height;
-        Ok(Err(Expired))
+        let tip = self.applied.height;
+        if height > tip {
+            return Ok(Err(Expired));
+        }
+        let Some(block) = self.archive.get(height).await? else {
+            if self.archive.floor().is_some_and(|f| height >= f) {
+                return Err(Error::Corrupt(format!(
+                    "the retained-block archive does not hold block {height}, between its floor and the tip"
+                )));
+            }
+            return Ok(Err(Expired));
+        };
+        let history = if height == tip {
+            None
+        } else {
+            match self.history.proof(tip, height).await {
+                Ok(proof) => Some(proof),
+                Err(history::Error::Unavailable { .. }) => return Ok(Err(Expired)),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        Ok(Ok(ReceiptInputs {
+            anchor: self.anchor().await?,
+            block,
+            history,
+        }))
+    }
+
+    /// The published tip's header bytes. The archive always holds the tip (R3).
+    async fn anchor(&self) -> Result<Vec<u8>, Error> {
+        let tip = self.applied.height;
+        match self.archive.get(tip).await? {
+            Some(block) => Ok(block.header),
+            None => Err(Error::Corrupt(format!(
+                "the retained-block archive does not hold the tip, block {tip}"
+            ))),
+        }
     }
 }
