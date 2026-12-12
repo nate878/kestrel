@@ -103,7 +103,7 @@ Testnet constants in the node crate (the sync limits in the execution crate's `s
 | Headers or receipts per backfill response | 256 blocks |
 | Handover span X.height − b + 1, and the retention window (`SPAN_MAX`, Y5 step 8, R3; owner, 2026-12-12) | at most 4,194,304 = 2²² blocks; requested heap below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span, beyond Y1's buffers and the state's index |
 | Retained-block archive section (node-local; owner, 2026-12-12) | 65,536 = 2¹⁶ heights, a divisor of M2's pruning period P (R3), so a prune at a period start removes whole sections. Under the retention cap (R3), once each period's prune has run, the archive spans at most 68 sections in M2, two files each, besides its two metadata partitions |
-| History journal blob and state log section (node-local; owner, 2026-12-12) | 65,536 = 2¹⁶ MMR nodes, or operations, per file. The history holds about two nodes per retained block: about 140 blobs under the retention cap, about 82 at RT1's 7 days at the 250 ms target. The state log's sections grow with its retained operations, not with blocks: 39 (78 files) at 10⁶ accounts once pruned, but the store does not prune them yet (F5). Tests use 4,096 nodes per history blob and 4,096 operations per state log section, as they use 4-height archive sections, so pruning across files is exercised |
+| History journal blob and state log section (node-local; owner, 2026-12-12) | 65,536 = 2¹⁶ MMR nodes, or operations, per file. The history holds about two nodes per retained block: about 140 blobs under the retention cap, about 82 at RT1's 7 days at the 250 ms target. The state log's sections grow with its retained operations, not with blocks: after each period's prune at most 3n + 1 operations past the floor for n active keys, plus one section (Q8); 39 sections (78 files) at 10⁶ accounts. Tests use 4,096 nodes per history blob and 4,096 operations per state log section, as they use 4-height archive sections, so pruning across files is exercised |
 | Block contents (G1; provisional, O-S4) | header 249–1,024 bytes; at most `MAX_RECEIPTS` = the block byte limit ÷ the smallest transaction receipts (1 MiB ÷ 2,600 = 403); at most 3 × `MAX_RECEIPTS` + 256 = 1,465 state changes, values 1–4,096 bytes; a WAL entry of at most twice the block byte limit (2 MiB) |
 | Speculative blocks (G1) | the WAL holds at most 32 blocks, and at most 16 × the entry limit (32 MiB), above the committed height; a block past either is refused certification until a commit. A finalized block delivered under G5 is never refused for them |
 | WAL blocks read at restart (G4) | at most 3 × (32 + 1) from the boundary's parent up; more is corruption. One block is held whole at a time |
@@ -142,6 +142,9 @@ Only a CW writer bug, or tampering that passes the checksums, reaches them. Kest
 
 Codex confirmed at `2a4fd93` that a CW-spawned task panic then ends the process with status 101, while a raw Tokio task panic exits 0 (CW `runtime/src/tokio/runtime.rs:480-507`).
 - Proved by: integration test `proof_task_panic_exits_process` (a test-only hook panics inside a proof job; the node process exits with status 101, and no later request is answered); review against the `CLAUDE.md` code rule on spawning.
+
+Q8. **State pruning (F5; owner, 2026-12-12).** When `prune_retained` prunes for a new period (R3), it first prunes the state to QMDB's inactivity floor (CW `qmdb/current/db.rs` `prune`), then the archive and the history. A prune stopped part-way is completed by the next call. Right after it, the state log holds at most 3n + 1 operations past its floor for n active keys (CW `qmdb/floor.rs` `Proportional`), plus one section, and a restart replays only that (decision 0031).
+- Proved by: unit test `state_log_bounded_across_periods` (the bound after each period's prune; the log's start moves only when the archive's floor does; the store reopens at the same root); sim measurement M-4 (open time at 10⁶ accounts).
 
 ### Certification, commit and publication (G)
 
@@ -301,8 +304,8 @@ Y5. **Handover** (decisions 0027, 0029). With X verified and b = `retention(b, X
 Y6. **Serving a sync** (S4 PR 4d). A member serves Y1's state operations, Y2's pins and Y3's retained headers and receipts from its committed stores, read under the store's shared lock (`Shared`, P1). Finalizations, the wire frames, the request queue and a serving deadline are M1's, as P2–P3 are for proofs.
 1. `Store::sync_offer` gives the published tip's header and the offer at it, read together: r, o, w and [s, e), from the state's sync boundary to its operation count.
    - Proved by: `served_offer_syncs_while_the_member_commits`.
-2. A store is a CW sync `Source` over its committed database. A request names its size, so it stays serviceable after later commits while the commit at size − 1, the requested operations, their proof nodes and the pins at s are held; the store does not prune its state yet.
-   - Proved by: `served_offer_syncs_while_the_member_commits`, `pruned_offer_syncs_while_the_member_commits` (s > 0), T13.
+2. A store is a CW sync `Source` over its committed database. A request names its size, so it stays serviceable after later commits while the commit at size − 1, the requested operations, their proof nodes and the pins at s are held. Once a period's prune (Q8) removes them, the request is refused, and the syncing node tries another peer (Y1).
+   - Proved by: `served_offer_syncs_while_the_member_commits`, `pruned_offer_syncs_while_the_member_commits` (s > 0), `served_request_refused_after_state_prune`, T13.
 3. A reply holds at most `FETCH_BATCH` (1,024) operations, each operations request being cut to it, or one operation and the pins at s (at most 64), so one read under the lock is bounded whatever a peer asks.
    - Proved by: `served_batches_are_capped`.
 4. Pins are `History::pins(b)`; backfill responses are `Store::retained` blocks, newest first.
@@ -370,6 +373,7 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 | Q3–Q4 | `speculative_root_equals_applied_root`, `stale_sibling_batch_dropped`, `applied_root_matches_header`, `root_mismatch_halts` |
 | Q5 | wallet-trust `state-proof-*` vectors, including one key alone (cyclic span) |
 | Q7, P6 | `proof_task_panic_exits_process` |
+| Q8 | `state_log_bounded_across_periods`; M-4 |
 | G1–G5 | `certify_waits_for_execution_and_wal_sync`, `certify_rejects_and_writes_nothing`, `rejected_blocks_leave_nothing_durable`, `wal_entries_round_trip_at_codec_limits`, `oversized_blocks_refused`, `speculative_blocks_capped`, `speculative_bytes_capped`, `apply_in_parent_order`, `never_apply_descendant_batch`, `readers_stay_on_published_view`, `tip_published_after_commit`, `wal_keeps_only_what_restart_needs`, `wrong_applied_history_root_halts`, `crash_between_wal_qmdb_mmr_publish`, `crash_between_store_syncs_restarts`, `torn_writes_inside_syncs_restart`, `restart_halts_on_stores_off_the_boundary`, `restart_halts_on_history_ahead_of_boundary`, `restart_halts_on_missing_wal_parent`, `restart_sorts_stale_forks_and_finalizations`, `restart_before_pruning_resumes_it`, `malformed_wal_frame_is_corrupt`, `boundary_record_with_both_copies_damaged_halts`, `restart_reads_up_to_the_replay_bound`, the corruption classifier's variant tests, `restart_rewrites_missing_archive_entry`, `restart_halts_on_archive_ahead_of_boundary`, `restart_halts_on_wrong_archive_entry`, `restart_halts_on_archive_hole`, `pre_archive_directory_refused`, `deliver_commits_in_height_order_and_is_idempotent`, `deliver_after_crash_before_ack`; sim `s4_offline_member_catches_up`; T6's kill-at-release run with real S4 execution |
 | M1–M4 | `vectors/history-root.json`, `history_checked_before_append`, `history_count_and_root_after_append`, `history_speculative_equals_applied`, `history_prune_keeps_root_and_proofs`, `history_proof_at_anchor_size`, `history_proof_unavailable_outside_window` |
 | R1–R3 | `vectors/receipts-root.json`, wallet-trust `receipt-proof-*`, `archive_holds_every_committed_block`, `archive_pruned_at_retention_boundary`, `archive_pruned_at_a_section_start_tip` |
@@ -405,6 +409,7 @@ Resolved by the owner on 2026-12-10 (decision 0024):
 
 ## Changelog
 
+- 2026-12-12 (F5; owner decision 2026-12-12): Q8, the store prunes its state to QMDB's inactivity floor once per period, first in `prune_retained`. Y6 refuses a request a prune passed (decision 0031).
 - 2026-12-12 (S4 PR 5; owner decisions 2026-12-12): the measurements S4 reports are tests in `sim/src/measure/`. T1's bytes come from signed fixtures at 7, 19 and 20 members, and live T1 moves to M3. QMDB's resident memory at 10⁶ accounts joins them, and 10⁷ accounts leaves them (decision 0030). The state log's growth and open time are measured for F5.
 - 2026-12-10: first draft (S4). Pinned-CW findings: QMDB root bagging is `BackwardFold` and fixed; Current proves only against the present root (Q6); `exclusion_proof` panics on an inconsistent log. Wallet-trust corrected for bagging and the receipt's account width.
 - 2026-12-10: owner decisions O-S1 to O-S3 (decision 0024).
