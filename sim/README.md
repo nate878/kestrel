@@ -26,6 +26,10 @@ The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a de
 - `capture.rs`: panics (file and message), recorded per thread under one process-wide hook, and the peer blocks CW logs with their reasons and source sites.
 - `forge.rs`: proposals, votes and certificates signed as any member, and artifacts planted in a member's voter journal.
 - `scenarios/`: one file per spec test.
+- `measure/`: S4's measurements (storage spec, Measurements S4 reports; decision 0030). They are ignored tests, run by hand on the benchmark machine, never in CI or the nightly run, and are not simulations. They use CW's tokio runtime over real files under `TMPDIR`.
+  - `state.rs`: state proof sizes in both record shapes. At 10⁶ accounts it also measures resident memory, disk use, proof build time and the state log's growth, with each restart in a child process.
+  - `t1.rs`: T1's bytes from signed, verified fixtures.
+  - `receipt.rs`: the kind-1 receipt proof at 7 days.
 
 ## Scenarios
 

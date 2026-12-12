@@ -81,7 +81,7 @@ A CW `archive::prunable::Archive` (CW `storage/src/archive/prunable/mod.rs`): in
 
 ### Limits
 
-Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options; S4 tunes them and reports the values.
+Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4's measurements keep every value. At 10⁶ accounts a state proof takes at most 1.4 ms from a cold page cache, so two jobs drain a full queue well inside the deadline. M1 rechecks them with the whole node.
 
 | Limit | Value |
 | --- | --- |
@@ -103,7 +103,7 @@ Testnet constants in the node crate (the sync limits in the execution crate's `s
 | Headers or receipts per backfill response | 256 blocks |
 | Handover span X.height − b + 1, and the retention window (`SPAN_MAX`, Y5 step 8, R3; owner, 2026-12-12) | at most 4,194,304 = 2²² blocks; requested heap below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span, beyond Y1's buffers and the state's index |
 | Retained-block archive section (node-local; owner, 2026-12-12) | 65,536 = 2¹⁶ heights, a divisor of M2's pruning period P (R3), so a prune at a period start removes whole sections. Under the retention cap (R3), once each period's prune has run, the archive spans at most 68 sections in M2, two files each, besides its two metadata partitions |
-| History journal blob and state log section (node-local; owner, 2026-12-12) | 65,536 = 2¹⁶ MMR nodes, or operations, per file. The history holds about two nodes per retained block: about 140 blobs under the retention cap, about 82 at RT1's 7 days at the 250 ms target. The state log's sections grow with its retained operations, not with blocks. Tests use 4,096 nodes per history blob and 4,096 operations per state log section, as they use 4-height archive sections, so pruning across files is exercised |
+| History journal blob and state log section (node-local; owner, 2026-12-12) | 65,536 = 2¹⁶ MMR nodes, or operations, per file. The history holds about two nodes per retained block: about 140 blobs under the retention cap, about 82 at RT1's 7 days at the 250 ms target. The state log's sections grow with its retained operations, not with blocks: 39 (78 files) at 10⁶ accounts once pruned, but the store does not prune them yet (F5). Tests use 4,096 nodes per history blob and 4,096 operations per state log section, as they use 4-height archive sections, so pruning across files is exercised |
 | Block contents (G1; provisional, O-S4) | header 249–1,024 bytes; at most `MAX_RECEIPTS` = the block byte limit ÷ the smallest transaction receipts (1 MiB ÷ 2,600 = 403); at most 3 × `MAX_RECEIPTS` + 256 = 1,465 state changes, values 1–4,096 bytes; a WAL entry of at most twice the block byte limit (2 MiB) |
 | Speculative blocks (G1) | the WAL holds at most 32 blocks, and at most 16 × the entry limit (32 MiB), above the committed height; a block past either is refused certification until a commit. A finalized block delivered under G5 is never refused for them |
 | WAL blocks read at restart (G4) | at most 3 × (32 + 1) from the boundary's parent up; more is corruption. One block is held whole at a time |
@@ -384,13 +384,13 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 Pass bar: the store's tip, state root, history root and leaf count are X's at the serving member, and its blocks are every member's b … X, nothing below b, so no refused peer's data were installed.
 
 **Measurements S4 reports** (decision 0030). Ignored tests in `sim/src/measure/`, run by hand on the benchmark machine, never in CI or the nightly run. Their results replace wallet-trust's estimates in its Sizes table and fix the Limits table. Keys stored apart: each account holds a balance leaf and a key record; in the leaf: one record of both.
-1. State proof sizes, present and absent, at 10⁴, 10⁶ and 10⁷ accounts in both shapes; the wallet verifies every proof.
-   - Proved by: `measure_state_proof_sizes`, `measure_state_proof_sizes_at_ten_million`.
+1. State proof sizes, present and absent, at 10⁴ and 10⁶ accounts in both shapes; the wallet verifies every proof. 10⁷ is not measured: no pass bar needs it (owner, 2026-12-12).
+   - Proved by: `measure_state_proof_sizes`.
 2. T1's bytes at 7, 19 and 20 members from signed fixtures, under 1 MB at 20. Live T1, with epoch changes and handoff verification, is M3's (owner, 2026-12-12).
    - Proved by: `measure_t1_fixture_bytes`.
 3. The kind-1 receipt proof of the oldest block of RT1's 7 days at 250 ms, which the wallet verifies.
    - Proved by: `measure_kind1_receipt_proof`.
-4. At 10⁶ accounts, keys stored apart, on the benchmark drive (rested, as the drive note requires): resident memory at a restart, while proving and while applying a full block (owner, 2026-12-12); QMDB's disk use; proof build time from a cold and a warm page cache.
+4. At 10⁶ accounts, keys stored apart, on the benchmark drive (rested, as the drive note requires): resident memory at a restart, while proving and while applying a full block (owner, 2026-12-12); QMDB's disk use; proof build time from a cold and a warm page cache; the state log's growth per balance update; and a restart's open time as built and after pruning (F5).
    - Proved by: `measure_state_at_a_million_accounts`.
 5. The Limits table's final values.
 
@@ -405,7 +405,7 @@ Resolved by the owner on 2026-12-10 (decision 0024):
 
 ## Changelog
 
-- 2026-12-12 (S4 PR 5; owner decisions 2026-12-12): the measurements S4 reports are tests in `sim/src/measure/`. T1's bytes come from signed fixtures at 7, 19 and 20 members, and live T1 moves to M3. QMDB's resident memory at 10⁶ accounts joins them (decision 0030).
+- 2026-12-12 (S4 PR 5; owner decisions 2026-12-12): the measurements S4 reports are tests in `sim/src/measure/`. T1's bytes come from signed fixtures at 7, 19 and 20 members, and live T1 moves to M3. QMDB's resident memory at 10⁶ accounts joins them, and 10⁷ accounts leaves them (decision 0030). The state log's growth and open time are measured for F5.
 - 2026-12-10: first draft (S4). Pinned-CW findings: QMDB root bagging is `BackwardFold` and fixed; Current proves only against the present root (Q6); `exclusion_proof` panics on an inconsistent log. Wallet-trust corrected for bagging and the receipt's account width.
 - 2026-12-10: owner decisions O-S1 to O-S3 (decision 0024).
 - 2026-12-10: revised after Codex round 1, which rejected the draft (`prompts/reviews/storage-spec-codex-findings.md`):

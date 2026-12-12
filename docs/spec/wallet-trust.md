@@ -599,20 +599,20 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 
 ## Sizes
 
-Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 of 20). A full set of signers is the maximum. State proofs are estimates for 1 million accounts that S4 replaces with measurements.
+Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 of 20). A full set of signers is the maximum. Rows marked measured are S4's (storage spec, Measurements S4 reports): state proofs are the largest of 1,000 at 10⁶ accounts, and every measured proof verified. The rest follow from the layouts.
 
 | Item | 7 validators | 20 validators |
 | --- | --- | --- |
 | Committee record (validator set on the device) | 9.5 KB | 27.1 KB |
-| Finalization (quorum, maximum) | 12.5 KB, 17.5 KB | 34.9 KB, 49.8 KB |
+| Finalization (quorum, measured; maximum) | 12,539 B; 17.5 KB | 34,897 B; 49.8 KB |
 | Latest header with its finalization | 12.8 KB | 35.1 KB |
-| Catching up one epoch (about one day): terminal header, finalization, committee | 22.3 KB | 62.2 KB |
-| Balance or absence proof (keys stored apart from the balance leaf, as proposed to the execution spec; with keys in the leaf) | ≈ 1.7 KB; ≈ 3.1 KB | same |
+| Catching up one epoch (about one day): terminal header, finalization, committee (measured) | 22,285 B | 62,245 B |
+| Balance or absence proof at 10⁶ accounts, measured (keys stored apart from the balance leaf, as proposed to the execution spec; with keys in the leaf) | balance 983 B, absence 2,390 B; balance 2,358 B, absence 2,389 B | same |
 | Recent receipt proof, kind 0 (plus the anchor bundle unless held) | ≈ 0.6 KB | same |
-| Old receipt proof, kind 1, 7 days at 4 blocks/s (≈ 43 MMR digests) | ≈ 2.0 KB | same |
-| Saved proof | 0.6–2.0 KB | same |
+| Old receipt proof, kind 1, of the oldest block of 7 days at 4 blocks/s (measured) | 1,459 B (28 MMR digests); at most 1,907 B (42) for an anchor below 2²² blocks | same |
+| Saved proof | 0.6–1.9 KB | same |
 | Checkpoint; trust update | 7.9 KB; ≤ 7.9 KB | same |
-| S4 balance from a 6-day-old checkpoint: checkpoint, its header and committee, 7 catch-up bundles, latest header and finalization, proof | ≈ 0.19 MB | ≈ 0.51 MB |
+| S4 balance from a 6-day-old checkpoint: checkpoint, its header and committee, 7 catch-up bundles, latest header and finalization, proof (measured from signed fixtures; an absence adds 1.4 KB) | 187,439 B (19 members: 476,415 B) | 507,119 B |
 
 ## Test plan (spike S4)
 
