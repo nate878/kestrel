@@ -37,12 +37,18 @@ pub struct StorageParams {
     pub retained_blocks: &'static str,
     /// The WAL entry's layout (storage spec O-S4): an older log refuses to open.
     pub wal_entry: &'static str,
-    /// The sizes that place data on disk: node-local, but a directory read with other sizes
-    /// is misread. Heights per archive section, nodes per history journal blob, operations
-    /// per state log section.
+    /// What places data on disk: node-local, but a directory read with other values is
+    /// misread. Heights per archive section, nodes per history journal blob, operations per
+    /// state log section; the page size of each paged journal (CW writes a checksum after
+    /// every page): the WAL's and archive index's, the history's and the state log's; and the
+    /// compression.
     pub archive_section: u64,
     pub history_blob: u64,
     pub state_section: u64,
+    pub store_page: u64,
+    pub history_page: u64,
+    pub state_page: u64,
+    pub compression: &'static str,
     pub commonware: &'static str,
 }
 
@@ -69,6 +75,10 @@ pub const PINNED: StorageParams = StorageParams {
     archive_section: crate::store::PRODUCTION_SECTION,
     history_blob: crate::history::ITEMS_PER_BLOB,
     state_section: super::ITEMS_PER_SECTION,
+    store_page: crate::store::PAGE_SIZE as u64,
+    history_page: crate::history::PAGE_SIZE as u64,
+    state_page: super::PAGE_SIZE as u64,
+    compression: "none",
     commonware: "2026.11.0 2a4fd93",
 };
 

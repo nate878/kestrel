@@ -91,8 +91,16 @@ fn archive_pruned_at_retention_boundary() {
         let store = store.prune_retained(6).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
         assert_holds(&store, &blocks, 0..=10).await;
-        // A boundary past the tip prunes only below the tip's period: the tip stays.
-        let store = store.prune_retained(100).await.unwrap().0;
+        // A boundary past the tip prunes only below the tip's period: the tip stays. It is
+        // reported as given, not capped.
+        let (store, kept) = store.prune_retained(100).await.unwrap();
+        assert_eq!(
+            kept,
+            Retention {
+                b: 100,
+                capped: false
+            }
+        );
         assert_eq!(store.retained_from(), Some(8));
         assert_holds(&store, &blocks, 8..=10).await;
         // A lower boundary later never lowers the durable floor: the reopen below would

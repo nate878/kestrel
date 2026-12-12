@@ -70,6 +70,7 @@ pub use block::{
     MAX_PENDING_BLOCKS, MAX_PENDING_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, block_digest,
 };
 pub use disk::Boundary;
+pub(crate) use disk::PAGE_SIZE;
 use disk::{BoundaryStore, Wal};
 pub use handover::{Backfilled, Finished, Handover, SPAN_MAX};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};

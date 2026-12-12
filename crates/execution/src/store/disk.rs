@@ -94,7 +94,7 @@ impl<E: commonware_storage::Context> BoundaryStore<E> {
 }
 
 /// Node-local tuning.
-pub(super) const PAGE_SIZE: u16 = 4_096;
+pub(crate) const PAGE_SIZE: u16 = 4_096;
 pub(super) const PAGE_CACHE_PAGES: usize = 256;
 pub(super) const IO_BUFFER: usize = 1 << 16;
 
