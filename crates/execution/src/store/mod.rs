@@ -315,6 +315,8 @@ pub(crate) struct Hooks {
     pub fault: Option<(Point, Box<dyn Fn() + Send + Sync>)>,
     /// R3's retention cap, smaller than [`SPAN_MAX`] so a test can reach it.
     pub retain_max: Option<u64>,
+    /// How many times `prune_retained` pruned the state (Q8).
+    pub state_prunes: u64,
 }
 
 /// One node's durable chain storage.
@@ -386,6 +388,10 @@ where
             && self.archive.first().is_none_or(|first| start <= first);
         if !archive_done || self.history.oldest() < start {
             self.state = self.state.prune().await?;
+            #[cfg(test)]
+            {
+                self.hooks.state_prunes += 1;
+            }
         }
         if !archive_done {
             self.archive = self.archive.prune(start).await?;

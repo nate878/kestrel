@@ -398,7 +398,14 @@ where
         *bounds.start..*bounds.end
     }
 
-    /// Prunes the operation log as far as QMDB allows; roots and tip proofs are unchanged.
+    /// QMDB's sync boundary: its inactivity floor rounded down to a bitmap chunk (tests only).
+    #[cfg(test)]
+    pub(crate) fn boundary(&self) -> u64 {
+        *self.db.sync_boundary()
+    }
+
+    /// Prunes the operation log to QMDB's sync boundary, its inactivity floor rounded down to a
+    /// bitmap chunk; roots and tip proofs are unchanged.
     pub async fn prune(self) -> Result<Self, Error> {
         let boundary = self.db.sync_boundary();
         let db = self.db.prune(boundary).await.map_err(qmdb("prune state"))?;

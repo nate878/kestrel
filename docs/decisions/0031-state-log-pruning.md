@@ -8,7 +8,7 @@ S4's measurements found that the store never prunes QMDB's state log (F5). It gr
 
 ## Decision
 Owner, 2026-12-12: use QMDB's own pruning, on the existing schedule, with no new mechanism.
-- `prune_retained` prunes the state to QMDB's sync boundary, its inactivity floor, whenever it prunes the archive or history for a new period.
+- `prune_retained` prunes the state to QMDB's sync boundary whenever it prunes the archive or history for a new period. The boundary is the inactivity floor rounded down to a 256-operation bitmap chunk, and the log is then pruned to the start of the section holding it.
 - The state goes first. So a prune stopped part-way is completed by the next call, which prunes the state again.
 - A historical sync request whose operations a prune removed is refused, and the syncing node tries another peer (Y1).
 
@@ -17,6 +17,6 @@ Owner, 2026-12-12: use QMDB's own pruning, on the existing schedule, with no new
 - A separate pruning marker for the state: a new mechanism, and the state-first order already completes a stopped prune.
 
 ## Consequences
-- Right after each prune, the log holds the live state's operations, plus QMDB's boundary chunks and at most one section; a restart opens only that.
+- Right after each prune, the log holds at most 3n + 1 operations past the floor for n active keys, including inactive operations `Proportional` leaves above the floor, plus less than one section from the rounding. A restart opens only that.
 - Between prunes, the log still grows by one period's operations. At the simulation's sustained 300 payments a second, that is about 36 GB per 2¹⁸-height period. At the community's expected load it is far less. A shorter period, or pruning on a byte threshold, would change this, and would need the owner.
 - A node syncing to an older X may lose a peer to the period's prune and retry.
