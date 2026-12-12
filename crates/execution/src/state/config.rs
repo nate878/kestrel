@@ -179,6 +179,10 @@ fn bytes(id: &FixedBytes<32>) -> [u8; 32] {
 
 type IdStore<E> = Metadata<E, U64, FixedBytes<32>>;
 
+/// Opens the configuration partition. If it holds a key, it first syncs twice: CW's `init`
+/// adopts the newer valid copy and rewrites it whole at the next sync, so both copies then hold
+/// what is returned, and a copy a stop between two syncs left behind never outlives this read
+/// (Q1, decision 0029). An empty partition is not written.
 async fn id_store<E: commonware_storage::Context>(
     context: E,
     partition: String,
@@ -187,12 +191,21 @@ async fn id_store<E: commonware_storage::Context>(
         partition,
         codec_config: (),
     };
-    IdStore::init(context, cfg)
+    let store = IdStore::init(context, cfg)
         .await
-        .map_err(|e| Error::Metadata {
+        .map_err(|source| Error::Metadata {
             op: "open the storage configuration ID",
-            source: e,
-        })
+            source,
+        })?;
+    if store.get(&CONFIG_ID_KEY).is_none() && store.get(&STAGING_KEY).is_none() {
+        return Ok(store);
+    }
+    let rewrite = |source| Error::Metadata {
+        op: "rewrite both copies of the storage configuration ID",
+        source,
+    };
+    let store = store.sync().await.map_err(rewrite)?;
+    store.sync().await.map_err(rewrite)
 }
 
 /// Refuses a data directory that already holds an ID, or a handover's staging marker (Q1).

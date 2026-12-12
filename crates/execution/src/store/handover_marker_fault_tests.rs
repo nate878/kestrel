@@ -75,7 +75,8 @@ fn retry_completes_a_marker_in_one_copy() {
             assert!(matches!(stop, Err(Error::HandoverStopped(Step::Boundary))));
             damage(&ctx, "node-state-config", Some(&[copy])).await;
             let resumed = hand_over(&ctx, &chain, X, B, None, "b").await;
-            let (store, responses) = resumed.unwrap_or_else(|e| panic!("{copy:?}: {e:?}"));
+            assert!(resumed.is_ok(), "{copy:?}: {:?}", resumed.as_ref().err());
+            let (store, responses) = resumed.unwrap();
             assert_eq!(responses, 0, "{copy:?}");
             assert_handed_over(&ctx, store, &chain, X, B).await;
         });
