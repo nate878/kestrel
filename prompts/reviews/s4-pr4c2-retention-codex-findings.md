@@ -159,3 +159,29 @@ Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `1e9d6c0`, in diff m
   - Y4's young chain is now exactly the case where R3's b at X is 0: genesis inside the window and X.height below `SPAN_MAX`.
   - The code already agreed. `retention(0, SPAN_MAX)` is 1, capped, and `retention(0, SPAN_MAX - 1)` is 0 (`retention_capped_at_span_max`). `begin` refuses the span over the cap (`handover_refuses_a_span_over_the_cap`).
 - **Low, STATUS F3's M3 estimate: fixed.** It now says the bound is derived from L once L is fixed.
+
+## Round 6
+
+Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at the round-5 responses, in diff mode over `1e9d6c0..HEAD`. The review, verbatim:
+
+> **Verdict — approve with fixes.**
+>
+> The round-five changes resolve Y4’s cap-boundary bug and remove F3’s incorrect M3 estimate. Given that no node runs yet, a documented pre-upgrade wipe is sufficient for this PR, and the staging marker can remain an owner decision.
+>
+> The R3 cap and report, tip-parent clamp, 65,536-height sections, and G4 floor check match the implementation and test assertions. I independently reproduced the 35-field configuration ID. I did not run the Rust suite in the read-only sandbox.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | Y5 step 2, `handover.rs:118` | The wipe is described as recovery after an open failure. An older staged archive can also open and be reused. | There is no staging ID. CW v2026.11.0 checks each record’s section mapping, and heights 0–1,023 map to section 0 under both layouts. | Require a wipe of unfinished staging **before** retrying across a format change. |
+> | Low | Y4 | The parenthetical excludes a valid zero-boundary case. | At height 1, R3 keeps genesis as the tip’s parent even if genesis has aged out. | Use effective R3 `b == 0` as the sole condition. |
+> | Low | R3, STATUS F3 | The M2 annual pin estimate reads as a bound. | Pruning cadence is measured in heights. Faster blocks can cross more than 480 periods per year. | Qualify the estimate with the 250 ms target. |
+> | Low | `crates/execution/README.md:71` | The stated physical retention limit omits pruning slack. | The cap test retains 17 heights with a logical cap of 16. | Apply `SPAN_MAX` to the logical window and sync span, and refer to R3 for physical retention. |
+
+### Responses
+
+All four applied; each is a wording fix.
+
+- **Medium, the wipe described as recovery after a failure:** Y5 step 2 now requires the operator to wipe an unfinished handover *before* a binary with another configuration ID retries it. The leftovers may fail to open, or may open and be reused. STATUS's M2 operator note says the same. The staging marker remains an owner question.
+- **Low, Y4's parenthetical:** Y4's young chain is exactly the case where R3's b at X is 0.
+- **Low, the pin estimate:** about 480 a year at the 250 ms target, more if blocks come faster, in R3 and F3.
+- **Low, the README's limit:** `SPAN_MAX` applies to the retention rule and the sync span; physical retention is R3's, up to one pruning period more.
