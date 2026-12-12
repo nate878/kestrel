@@ -178,7 +178,7 @@ const ITEMS_PER_SECTION: u64 = PRODUCTION_ITEMS_PER_SECTION;
 /// Tests use 4,096, like the archive's small test section, so QMDB's pruning and a resumed
 /// sync's reuse of sealed sections are exercised without hundreds of thousands of operations.
 #[cfg(test)]
-const ITEMS_PER_SECTION: u64 = 4_096;
+pub(crate) const ITEMS_PER_SECTION: u64 = 4_096;
 
 /// Node-local storage tuning; none of it changes a root.
 const PAGE_SIZE: u16 = 4_096;
@@ -389,6 +389,13 @@ where
             .exclusion_proof(key)
             .await
             .map_err(qmdb("build an absence proof"))
+    }
+
+    /// The operations the log holds: from the oldest retained up to the tip (tests only).
+    #[cfg(test)]
+    pub(crate) fn retained(&self) -> core::ops::Range<u64> {
+        let bounds = self.db.bounds();
+        *bounds.start..*bounds.end
     }
 
     /// Prunes the operation log as far as QMDB allows; roots and tip proofs are unchanged.
