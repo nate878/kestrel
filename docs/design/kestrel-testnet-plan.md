@@ -206,7 +206,7 @@ Accounts are simple balances with a nonce; every transaction is bound to one cha
 
 **Account state.** Balance, nonce and the stored public keys with the recovery fingerprint. They travel once, in the account's first outgoing transaction (about 1.35 KB extra); the chain checks that they hash to the address, and from then on uses the keys in state, including for payment requests. The wallet also saves a non-secret recovery descriptor (the original public keys, suite and fingerprint), so an account that has only ever received can still be recovered with the recovery key alone. State is roughly 1.5 KB per active account.
 
-**Transaction format.** Version byte, chain ID, type, sender, nonce, a recent block reference, maximum fee per byte, tip, payload, then the authorization: suite label and composite signature (about 2,484 bytes). The recent block reference works as on Solana: a payment names the hash of a recent finalized block and is valid only while that block's certified time is less than 10 minutes old, so a payment can never be dated into the future or outlive its window. Block times come from proposers: each must be later than its parent's, a voter rejects a proposal more than 1 s ahead of or 10 s behind its own clock during live voting, and historical replay checks only parent ordering. Validators keep their clocks within 500 ms (the wizard checks NTP), and a voter whose clock jumps stops voting until it is back in range. A plain transfer is about 2.6 KB.
+**Transaction format.** Version byte, chain ID, type, sender, nonce, a recent block reference, maximum fee per byte, tip, payload, then the authorization: suite label and composite signature (about 2,484 bytes). The recent block reference works as on Solana: a payment names the hash of a recent finalized block and is valid only while that block's certified time is less than 10 minutes old, so a payment can never be dated into the future or outlive its window. Block times come from proposers: each must be later than its parent's, during live voting a voter leaves pending, never rejects, a proposal more than 1 s ahead of or 10 s behind its own clock, and historical replay checks only parent ordering. Validators keep their clocks within 500 ms (the wizard checks NTP), and a voter whose clock jumps pauses the votes that depend on its clock for 60 s (decision 0033). A plain transfer is about 2.6 KB.
 
 **Launch transaction types**
 
@@ -281,7 +281,7 @@ A validator keeps current state, an hour of signed blocks, a week of payments wi
 | Data | Kept for | Size (estimate) |
 | --- | --- | --- |
 | Account state | While the account exists | \~1.5 KB per account |
-| Certified blocks with signatures | Written to the write-ahead log before state is published; kept 1 hour for peers catching up | \~2.6 KB per payment; \~2.9 GB at a sustained 300/s |
+| Certified blocks with signatures | Durable in marshal's cache before the finalize vote; a finalized block reaches the write-ahead log before state is published (decision 0034); kept 72,000 heights, at least 1 hour, for peers catching up | \~2.6 KB per payment; \~2.9 GB at a sustained 300/s |
 | Finalized payments, signatures stripped | 7 days; older history only on optional archive nodes | \~150 bytes per payment; \~27 GB at a sustained 300/s |
 | Finality certificates | 1 hour, except each epoch's terminal certificate and periodic checkpoints, kept forever with a compact header chain for proving old receipts | \~35 KB each at 20 validators |
 | Epoch handoff records | Forever | \~63 KB per day at 20 validators, about 23 MB a year |
@@ -290,17 +290,17 @@ A validator keeps current state, an hour of signed blocks, a week of payments wi
 
 **State storage.** Commonware QMDB holds account state. Kestrel defines its own canonical state root, independent of QMDB's disk layout, because QMDB's v2026.11.0 re-encoding changed every root, genesis included. Spike S4 confirms that the pinned version supports state proofs at the newest finalized header, of an account's balance and of an account's absence, and historical receipt proofs through `history_root`. QMDB does not prove state against older roots, and the wallet does not need it: older payments are proved by receipts (storage spec Q6).
 
-**Sync after pruning.** A new or wiped validator never replays signatures. It follows terminal epoch headers from the release-pinned checkpoint to a recent finalized header, downloads a snapshot of state, checks the snapshot against that header's state root, then fetches the finalized blocks after it, each checked against its certificate. The same path rebuilds a validator after disk loss.
+**Sync after pruning.** A new or wiped validator never replays signatures. It follows terminal epoch headers from the release-pinned checkpoint to a recent finalized header, downloads a snapshot of state, checks the snapshot against that header's state root, then fetches the finalized blocks after it, each checked against a finality certificate directly or through its certified descendants. The same path rebuilds a validator after disk loss.
 
 **Disk wear.** At a sustained 300 payments/s with 20 validators, signed blocks write about 67 GB a day, slim payment bodies about 4 GB and finality certificates about 12 GB: about 83 GB a day, about 30 TB a year before amplification, which a 300 TB-rated consumer SSD absorbs for about a decade. At friend-scale traffic it is a rounding error; S1 measures real host writes. Original signatures are not kept after the first hour: certificates prove history, and optional archive nodes keep the signatures for anyone who wants to recheck them.
 
 **Crash safety**
 
 - Every stored record carries a checksum; corruption stops the node and is never treated as missing data.
-- A block, its state changes and its receipts commit atomically, and a certified block reaches the write-ahead log before state is published or the next height starts.
+- A block, its state changes and its receipts commit atomically. A certified block is durable in marshal's cache before its finalize vote is released, and reaches the write-ahead log before state is published (decision 0034).
 - The signer journal is flushed before any vote signature is released.
 - When the disk is nearly full, the node stops cleanly before anything is half-written.
-- On restart, the node re-verifies its last committed block against its certificate, fetches what it missed from peers and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and on Windows under WSL2.
+- On restart, the node checks its stores against its storage boundary record, lets marshal deliver what it missed and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and on Windows under WSL2.
 
 ## Performance and hardware requirements
 
@@ -364,7 +364,7 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 
 1. The signer journal is flushed before any vote signature is released; signing floors only move forward.
 2. A validator finalizes only a complete block it has executed, validated and stored durably; notarize votes follow Commonware's coded verification, and cached or partial data never substitutes for execution.
-3. A certified block reaches the write-ahead log before state publication, receipts or the next height.
+3. A certified block is durable in Commonware marshal's cache before its finalize vote is released, and reaches the write-ahead log before state publication or receipts (decision 0034).
 4. Every quorum is more than two-thirds of stake; every threshold in the stake-weighting spec has a written safety argument.
 5. Every signature binds chain ID, version, role and algorithm label; both halves of a hybrid must verify.
 6. Validator links are always encrypted and authenticated with post-quantum key exchange.
