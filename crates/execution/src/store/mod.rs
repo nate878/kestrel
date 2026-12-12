@@ -107,8 +107,10 @@ pub fn retention(b: u64, tip: u64) -> Retention {
 fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
     // tip + 1 − cap, without overflowing at the largest tip.
     let lowest = tip.saturating_sub(cap.saturating_sub(1));
+    // The tip's parent is always kept, so a syncing node's range b … X − 1 is never empty (Y2).
+    let parent = tip.saturating_sub(1);
     Retention {
-        b: b.max(lowest),
+        b: b.max(lowest).min(parent),
         capped: b < lowest,
     }
 }
@@ -348,8 +350,8 @@ where
         self.archive.first()
     }
 
-    /// Prunes below s, the multiple of [`PRUNE_PERIOD`] at or below min(`b`, the published
-    /// tip), once per period: the archive (its durable floor raised to s first) and then the
+    /// Prunes below s, the multiple of [`PRUNE_PERIOD`] at or below `b` as [`retention`] gives
+    /// it at the published tip (at most the tip's parent), once per period: the archive (its durable floor raised to s first) and then the
     /// history MMR, each only if it still holds data below s. So every block from s up is kept,
     /// a prune interrupted between them is completed, and CW's persisted MMR pins grow by one
     /// entry per period (R3, M3, F3). The node supplies `b` from its retention rule; it is first
@@ -357,7 +359,7 @@ where
     /// it was, for the node's alarm.
     pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
         let retention = capped_at(b, self.applied.height, self.retain_max());
-        let start = retention.b.min(self.applied.height) / PRUNE_PERIOD * PRUNE_PERIOD;
+        let start = retention.b / PRUNE_PERIOD * PRUNE_PERIOD;
         let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
             && self.archive.first().is_none_or(|first| start <= first);
         if !archive_done {

@@ -130,7 +130,7 @@ impl<E: commonware_storage::Context> Wal<E> {
     ) -> Result<(Self, Replay), Error> {
         let cfg = JournalConfig {
             partition: partition(prefix),
-            compression: None,
+            compression: crate::state::COMPRESSION,
             codec_config: entry_cfg(),
             page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
             write_buffer: NZUsize!(IO_BUFFER),

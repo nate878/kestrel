@@ -9,6 +9,10 @@ use super::{CHUNK_BYTES, Error, KEY_BYTES, VALUE_MAX, VALUE_MIN};
 /// Domain tag of the storage configuration ID (storage spec, QMDB instance).
 const CONFIG_ID_TAG: &[u8] = b"KESTREL-STORAGE-CONFIG";
 
+/// CW's compression for every store that offers it (the state log, the archive's values and
+/// the WAL): none. Whether it is on is in the ID, since CW requires it to stay fixed.
+pub(crate) const COMPRESSION: Option<u8> = None;
+
 /// The Metadata key holding the ID in the node's config partition.
 const CONFIG_ID_KEY: U64 = U64::new(0);
 
@@ -85,7 +89,7 @@ pub const PINNED: StorageParams = StorageParams {
     store_page: crate::store::PAGE_SIZE as u64,
     history_page: crate::history::PAGE_SIZE as u64,
     state_page: super::PAGE_SIZE as u64,
-    compressed: false,
+    compressed: COMPRESSION.is_some(),
     header_min: crate::store::HEADER_PREFIX,
     header_max: crate::store::HEADER_MAX,
     max_receipts: crate::store::MAX_RECEIPTS,
@@ -98,7 +102,7 @@ impl StorageParams {
     /// big-endian length and its bytes; numbers as u64 big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 24] = [
+        let fields: [&[u8]; 29] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -122,6 +126,11 @@ impl StorageParams {
             &self.store_page.to_be_bytes(),
             &self.history_page.to_be_bytes(),
             &self.state_page.to_be_bytes(),
+            &[u8::from(self.compressed)],
+            &numbers(self.header_min),
+            &numbers(self.header_max),
+            &numbers(self.max_receipts),
+            &numbers(self.max_changes),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();

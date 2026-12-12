@@ -79,7 +79,7 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             key_partition: format!("{prefix}-archive-keys"),
             key_page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
             value_partition: format!("{prefix}-archive-values"),
-            compression: None,
+            compression: crate::state::COMPRESSION,
             codec_config: (header_cfg(), receipts_cfg()),
             items_per_section: items_per_section(),
             key_write_buffer: NZUsize!(IO_BUFFER),

@@ -42,6 +42,7 @@ use commonware_storage::{
 };
 use commonware_utils::{NZU16, NZU64, NZUsize, sequence::FixedBytes};
 
+pub(crate) use config::COMPRESSION;
 pub use config::{PINNED, StorageParams};
 pub use sync::{
     BUFFERED_BYTES_MAX, BUFFERED_OPS_MAX, CHUNK_OPS, FETCH_BATCH, OP_MAX, OUTSTANDING, Offer, Op,
@@ -183,7 +184,7 @@ fn qmdb_config<T: OrderedTranslator, S: Strategy>(
         log: LogConfig {
             partition: format!("{p}-state-log"),
             items_per_section: NZU64!(ITEMS_PER_SECTION),
-            compression: None,
+            compression: COMPRESSION,
             codec_config: ((), value_cfg),
             page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
             write_buffer: NZUsize!(IO_BUFFER),
