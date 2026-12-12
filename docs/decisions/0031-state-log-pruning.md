@@ -4,7 +4,7 @@ Date: 2026-12-12
 Status: accepted
 
 ## Context
-S4's measurements found that the store never prunes QMDB's state log (F5). It grows by about 912 bytes per balance update, and a restart replays all of it. QMDB already prunes to its inactivity floor (CW `qmdb/current/db.rs` `prune`). Its `Proportional` floor policy keeps at most 3n + 1 operations past the floor for n active keys (CW `qmdb/floor.rs`). The store already prunes the archive and history at most once per pruning period, which bounds CW's persisted pins (F3).
+S4's measurements found that the store never prunes QMDB's state log (F5). It grows by about 911 bytes per balance update, counted over the state log's own files, and a restart opens all of it. QMDB already prunes to its inactivity floor (CW `qmdb/current/db.rs` `prune`). Its `Proportional` floor policy keeps at most 3n + 1 operations past the floor for n active keys (CW `qmdb/floor.rs`). The store already prunes the archive and history at most once per pruning period, which bounds CW's persisted pins (F3).
 
 ## Decision
 Owner, 2026-12-12: use QMDB's own pruning, on the existing schedule, with no new mechanism.
@@ -17,6 +17,6 @@ Owner, 2026-12-12: use QMDB's own pruning, on the existing schedule, with no new
 - A separate pruning marker for the state: a new mechanism, and the state-first order already completes a stopped prune.
 
 ## Consequences
-- Right after each prune, the log holds the live state's operations plus at most one section; a restart replays only that.
+- Right after each prune, the log holds the live state's operations, plus QMDB's boundary chunks and at most one section; a restart opens only that.
 - Between prunes, the log still grows by one period's operations. At the simulation's sustained 300 payments a second, that is about 36 GB per 2¹⁸-height period. At the community's expected load it is far less. A shorter period, or pruning on a byte threshold, would change this, and would need the owner.
 - A node syncing to an older X may lose a peer to the period's prune and retry.
