@@ -1,7 +1,7 @@
 //! G4: a crash before and after every store step restarts cleanly, and stores off the boundary
 //! halt the node. A crash is the end of a deterministic run: its unsynced writes are lost.
 
-use super::{disk::BoundaryStore, tests::*, *};
+use super::{archive_tests::assert_archive, disk::BoundaryStore, tests::*, *};
 use crate::state::scheme1;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
@@ -79,8 +79,10 @@ fn crash_between_wal_qmdb_mmr_publish() {
                 store
             };
             assert_at(&store, &blocks, 3);
+            assert_archive(&store, &blocks, 3).await;
             let store = extend(store, &blocks[4..6]).await;
             assert_at(&store, &blocks, 5);
+            assert_archive(&store, &blocks, 5).await;
         });
     }
 }

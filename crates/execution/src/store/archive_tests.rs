@@ -2,7 +2,13 @@
 //! retention boundary, and is checked and repaired on restart.
 
 use super::{archive::BlockArchive, tests::*, *};
-use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use crate::state::{self, PINNED};
+use commonware_runtime::{Runner as _, Storage as _, Supervisor as _, deterministic};
+use commonware_storage::metadata::{Config as MetadataConfig, Metadata};
+use commonware_utils::sequence::{FixedBytes, U64};
+
+/// The storage configuration ID of the layout before the retained-block archive (S4 PR 3a).
+const PRE_ARCHIVE_ID: &str = "a20312d77261cef7fbaf30b890227d6c7e595273406c1c0cb6e51a08414954c4";
 
 fn retained(b: &Block) -> Retained {
     Retained {
@@ -19,6 +25,14 @@ async fn assert_holds(store: &TestStore, blocks: &[Block], heights: std::ops::Ra
             "block {h}"
         );
     }
+}
+
+/// The archive holds exactly blocks from its floor through `tip`, and nothing above.
+pub(super) async fn assert_archive(store: &TestStore, blocks: &[Block], tip: u64) {
+    let from = store.retained_from().unwrap_or(0);
+    assert_holds(store, blocks, from..=tip).await;
+    assert_eq!(store.archive.last(), Some(tip));
+    assert_eq!(store.retained(tip + 1).await.unwrap(), None);
 }
 
 async fn open_node(ctx: &Ctx, label: &'static str) -> Result<TestStore, Error> {
@@ -56,6 +70,8 @@ fn archive_holds_every_committed_block() {
         let store = certify(store, &blocks[6]).await;
         assert_holds(&store, &blocks, 0..=5).await;
         assert_eq!(store.retained(6).await.unwrap(), None);
+        // A lookup outside the retained range is nothing, not an error.
+        assert_eq!(store.retained(1_000).await.unwrap(), None);
         drop(store);
         let store = open_node(&ctx, "open").await.unwrap();
         assert_holds(&store, &blocks, 0..=5).await;
@@ -127,26 +143,109 @@ fn restart_halts_on_archive_ahead_of_boundary() {
     });
 }
 
-/// An archive entry at the boundary other than the committed block (under either digest) is
-/// corruption.
+/// An archive entry at the boundary other than the committed block, under either digest, or
+/// the committed block's own bytes under another digest, is corruption.
 #[test]
 fn restart_halts_on_wrong_archive_entry() {
-    for under_own_digest in [false, true] {
-        deterministic::Runner::from(crash_before_archive()).start(|ctx| async move {
+    // (block whose digest is the key, block whose bytes are the value)
+    for (key, value) in [(4, 4), (3, 4), (4, 3)] {
+        deterministic::Runner::from(crash_before_archive()).start(move |ctx| async move {
             let blocks = build(&ctx, "ref2", &linear(4)).await;
-            let key = if under_own_digest {
-                digest(&blocks[3])
-            } else {
-                digest(&blocks[4])
-            };
             let archive = BlockArchive::init(ctx.child("tamper"), "node")
                 .await
                 .unwrap();
-            drop(archive.put(3, key, &retained(&blocks[4])).await.unwrap());
+            drop(
+                archive
+                    .put(3, digest(&blocks[key]), &retained(&blocks[value]))
+                    .await
+                    .unwrap(),
+            );
             assert!(
                 matches!(open_node(&ctx, "open").await, Err(Error::Corrupt(_))),
-                "{under_own_digest}"
+                "key {key}, value {value}"
             );
         });
     }
+}
+
+/// A hole below the boundary is corruption, even though the boundary's own entry is intact.
+/// Commonware reports a lost section that has a validation marker, so the markers go too: what
+/// is left is what a truncation in an unmarked section leaves, which only the floor-to-h check
+/// sees.
+#[test]
+fn restart_halts_on_archive_hole() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(9)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        drop(extend(store, &blocks[1..10]).await);
+        // Heights 4–7 are the second section of four.
+        for partition in ["node-archive-keys", "node-archive-values"] {
+            ctx.remove(partition, Some(&4u64.to_be_bytes()))
+                .await
+                .unwrap();
+        }
+        ctx.remove("node-archive-sections", None).await.unwrap();
+        let r = open_node(&ctx, "open").await;
+        assert!(
+            matches!(&r, Err(Error::Corrupt(why)) if why.contains("hole")),
+            "{:?}",
+            r.err()
+        );
+    });
+}
+
+/// A data directory created before the archive has the old configuration ID: it refuses to
+/// open, before any database opens, and is recreated rather than backfilled.
+#[test]
+fn pre_archive_directory_refused() {
+    let old: [u8; 32] =
+        std::array::from_fn(|i| u8::from_str_radix(&PRE_ARCHIVE_ID[2 * i..2 * i + 2], 16).unwrap());
+    assert_ne!(PINNED.id(), old);
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        drop(extend(store, &blocks[1..3]).await);
+        let cfg = MetadataConfig {
+            partition: "node-state-config".into(),
+            codec_config: (),
+        };
+        let ids = Metadata::<_, U64, FixedBytes<32>>::init(ctx.child("old_id"), cfg)
+            .await
+            .unwrap();
+        drop(
+            ids.put_sync(U64::new(0), FixedBytes::new(old))
+                .await
+                .unwrap(),
+        );
+        assert!(matches!(
+            open_node(&ctx, "open").await,
+            Err(Error::State(state::Error::ConfigIdMismatch { .. }))
+        ));
+    });
+}
+
+/// b past a tip that starts a section: only the tip's section is kept, and the store reopens
+/// (its floor is the tip) and extends.
+#[test]
+fn archive_pruned_at_a_section_start_tip() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(10)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        let store = extend(store, &blocks[1..9]).await;
+        let store = store.prune_retained(100).await.unwrap();
+        assert_eq!(store.retained_from(), Some(8));
+        assert_eq!(store.retained(7).await.unwrap(), None);
+        assert_archive(&store, &blocks, 8).await;
+        drop(store);
+        let store = open_node(&ctx, "open").await.unwrap();
+        assert_archive(&store, &blocks, 8).await;
+        let store = extend(store, &blocks[9..11]).await;
+        assert_archive(&store, &blocks, 10).await;
+    });
 }

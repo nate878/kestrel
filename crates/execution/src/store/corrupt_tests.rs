@@ -55,6 +55,7 @@ fn journal_variants() {
         },
         JournalError::Runtime(runtime_corrupt()),
         JournalError::Metadata(MetadataError::Corruption("why".into())),
+        JournalError::InvalidBlobName("x".into()),
     ] {
         assert!(corrupt::journal(&e), "{e}");
     }
@@ -85,6 +86,8 @@ fn archive_variants() {
     for e in [
         ArchiveError::RecordCorrupted,
         ArchiveError::Journal(JournalError::ChecksumMismatch(1, 2)),
+        ArchiveError::Journal(JournalError::InvalidBlobName("x".into())),
+        ArchiveError::Journal(JournalError::Runtime(RuntimeError::BlobInsufficientLength)),
         ArchiveError::Metadata(MetadataError::Corruption("why".into())),
     ] {
         assert!(corrupt::archive(&e), "{e}");
