@@ -7,7 +7,7 @@ Each file is a `git diff`-style patch (paths `a/src/...`, `b/src/...`, relative 
 | `0003-local-certificates.patch` | Patch 3: local certificates and the stalled-view fetch | L1–L5 |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4: stop on conflicting own votes at replay | R1–R3 |
 | `0005-test-only-l3-hooks.patch` | Patch 5: the simulation's test-only hooks (L3-off switch, ordered trace, open stalled asks, crash points), compiled only into Commonware's tests and debug builds with `mocks`, inert outside `kestrel_test::capture`, logs capped | H1–H5 |
-| `0006-skipped-verified-write-fails.patch` | Patch 6: a verify-stage write that stores nothing reports not durable | D1 |
+| `0006-skipped-verified-write-fails.patch` | Patch 6: a verified or notarized block write that stores nothing reports not durable | D1 |
 
 `0003` arrived with S1 PR 3, `0004` with PR 4, `0005` with PR 5b and `0006` with M1 PR 0.
 

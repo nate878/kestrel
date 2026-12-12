@@ -6,7 +6,9 @@ use crate::{
 use commonware_codec::{CodecShared, Read};
 use commonware_cryptography::{Digestible, certificate::Scheme};
 use commonware_macros::boxed;
-use commonware_runtime::{Clock, Error, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef};
+use commonware_runtime::{
+    Clock, Error, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef,
+};
 use commonware_storage::{
     archive::{self, Archive as _, Identifier, MultiArchive as _, prunable},
     metadata::{self, Metadata},
@@ -140,6 +142,10 @@ where
 
     /// A map from epoch to its cache
     caches: BTreeMap<Epoch, Cache<R, V, S>>,
+
+    /// Kestrel Patch 6: the round the view-indexed archives were last pruned to. A block write
+    /// below it stores nothing and reports not durable.
+    view_floor: Round,
 }
 
 impl<R, V, S> Manager<R, V, S>
@@ -175,6 +181,7 @@ where
             block_codec_config,
             metadata,
             caches: BTreeMap::new(),
+            view_floor: Round::default(),
         }
     }
 
@@ -377,14 +384,17 @@ where
     /// at this view is not duplicated, and the covering handle reports the
     /// durability of its existing write.
     ///
-    /// Kestrel Patch 6: a write that stores nothing, because the view is below the prune floor
-    /// or the epoch is pruned, reports not durable (`Error::Aborted`) instead of durable.
+    /// Kestrel Patch 6: a write below the view floor, or in a pruned epoch, stores nothing and
+    /// reports not durable (`Error::Aborted`) instead of durable.
     pub(crate) async fn put_verified(
         mut self,
         round: Round,
         digest: <V::Block as Digestible>::Digest,
         block: &V::Block,
     ) -> (Self, Handle<()>) {
+        if round < self.view_floor {
+            return (self, Handle::ready(Err(Error::Aborted)));
+        }
         let view = round.view().get();
         let handle;
         (self, handle) = self
@@ -396,7 +406,7 @@ where
                     Ok(exists) => exists,
                     Err(e) => panic!("failed to check verified blocks: {e}"),
                 };
-                let mut handle;
+                let handle;
                 if exists {
                     (cache.verified_blocks, handle) = Self::handle_start_result(
                         cache.verified_blocks.start_sync().await,
@@ -411,16 +421,14 @@ where
                         .await;
                     (cache.verified_blocks, handle) =
                         Self::handle_start_result(result, round, "verified");
-                    match cache.verified_blocks.has_at(view, &digest).await {
-                        Ok(true) => {}
-                        Ok(false) => handle = Handle::ready(Err(Error::Aborted)),
-                        Err(e) => panic!("failed to check verified blocks: {e}"),
-                    }
                 }
                 (cache, handle)
             })
             .await;
-        (self, handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))))
+        (
+            self,
+            handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))),
+        )
     }
 
     /// Add a block to the height-indexed certified archive, whether or not the block is certified.
@@ -466,12 +474,18 @@ where
     }
 
     /// Add a notarized block to the prunable archive and start syncing it.
+    ///
+    /// Kestrel Patch 6: as for [`Self::put_verified`], a write that stores nothing reports not
+    /// durable.
     pub(crate) async fn put_notarized(
         mut self,
         round: Round,
         digest: <V::Block as Digestible>::Digest,
         block: &V::Block,
     ) -> (Self, Handle<()>) {
+        if round < self.view_floor {
+            return (self, Handle::ready(Err(Error::Aborted)));
+        }
         let view = round.view().get();
         let handle;
         (self, handle) = self
@@ -487,7 +501,10 @@ where
                 (cache, handle)
             })
             .await;
-        (self, handle.unwrap_or_else(|| Handle::ready(Ok(()))))
+        (
+            self,
+            handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))),
+        )
     }
 
     /// Returns a handle covering every write accepted by the round's verified-block
@@ -713,6 +730,7 @@ where
     /// Every epoch below the round's epoch is destroyed. The round's epoch is pruned in whole
     /// sections, so entries just below the round's view, in the section that holds it, can remain.
     pub(crate) async fn prune_by_view(mut self, round: Round) -> Self {
+        self.view_floor = self.view_floor.max(round);
         // Remove and close prunable archives from older epochs
         let new_floor = round.epoch();
         let old_epochs: Vec<Epoch> = self

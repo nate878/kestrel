@@ -1,78 +1,151 @@
-Kestrel Patch 6: a skipped verified write fails.
+Kestrel Patch 6: a skipped block write fails.
 Spec: docs/spec/consensus.md, rule D1; decision 0034; upstream issue draft 5.
 
-D1. Cache::put_verified stores nothing for a verify-stage candidate whose view is below the
-    prune floor (the prunable archive ignores the put) or whose epoch is pruned (with_epoch
-    returns None). As pinned, both return a handle that reports durable, so coded marshal's
-    finalize gate (valid and durable) could resolve on a block that was never stored. The
-    handle now resolves to Error::Aborted, which Durable::durable maps to false: the gate
-    stays unresolved and nothing panics. Durable::durable's debug line still says "runtime
-    shutdown before sync completed" for this case.
+D1. The cache manager's put_verified and put_notarized store nothing for a block whose round
+    is below the view floor marshal last pruned to (the prunable archive ignores the put) or
+    whose epoch is pruned (with_epoch returns None). As pinned, both returned a handle that
+    reports durable, so coded marshal's finalize gate (valid and durable), and certification
+    recovery through Mailbox::certified, could resolve on a block that was never stored. The
+    manager now records the round it last pruned to (view_floor), and both writes below it, or
+    in a pruned epoch, return a handle that resolves to Error::Aborted, which Durable::durable
+    maps to false without panicking. After a restart the floor starts at zero, as the archive's
+    own prune floor does. Durable::durable's debug line names both causes.
 
 New test: marshal::standard::tests::test_put_verified_below_floor_not_durable.
 
 No upstream test is adapted or excepted.
 
 diff --git a/src/marshal/core/cache.rs b/src/marshal/core/cache.rs
-index 863186d..58caa57 100644
+index 863186d..e356629 100644
 --- a/src/marshal/core/cache.rs
 +++ b/src/marshal/core/cache.rs
-@@ -6,7 +6,7 @@ use crate::{
+@@ -6,7 +6,9 @@ use crate::{
  use commonware_codec::{CodecShared, Read};
  use commonware_cryptography::{Digestible, certificate::Scheme};
  use commonware_macros::boxed;
 -use commonware_runtime::{Clock, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef};
-+use commonware_runtime::{Clock, Error, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef};
++use commonware_runtime::{
++    Clock, Error, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef,
++};
  use commonware_storage::{
      archive::{self, Archive as _, Identifier, MultiArchive as _, prunable},
      metadata::{self, Metadata},
-@@ -376,6 +376,9 @@ where
+@@ -140,6 +142,10 @@ where
+ 
+     /// A map from epoch to its cache
+     caches: BTreeMap<Epoch, Cache<R, V, S>>,
++
++    /// Kestrel Patch 6: the round the view-indexed archives were last pruned to. A block write
++    /// below it stores nothing and reports not durable.
++    view_floor: Round,
+ }
+ 
+ impl<R, V, S> Manager<R, V, S>
+@@ -175,6 +181,7 @@ where
+             block_codec_config,
+             metadata,
+             caches: BTreeMap::new(),
++            view_floor: Round::default(),
+         }
+     }
+ 
+@@ -376,12 +383,18 @@ where
      /// returned handle vouches only for the old one. A digest already stored
      /// at this view is not duplicated, and the covering handle reports the
      /// durability of its existing write.
 +    ///
-+    /// Kestrel Patch 6: a write that stores nothing, because the view is below the prune floor
-+    /// or the epoch is pruned, reports not durable (`Error::Aborted`) instead of durable.
++    /// Kestrel Patch 6: a write below the view floor, or in a pruned epoch, stores nothing and
++    /// reports not durable (`Error::Aborted`) instead of durable.
      pub(crate) async fn put_verified(
          mut self,
          round: Round,
-@@ -393,7 +396,7 @@ where
-                     Ok(exists) => exists,
-                     Err(e) => panic!("failed to check verified blocks: {e}"),
-                 };
--                let handle;
-+                let mut handle;
-                 if exists {
-                     (cache.verified_blocks, handle) = Self::handle_start_result(
-                         cache.verified_blocks.start_sync().await,
-@@ -408,11 +411,16 @@ where
-                         .await;
-                     (cache.verified_blocks, handle) =
-                         Self::handle_start_result(result, round, "verified");
-+                    match cache.verified_blocks.has_at(view, &digest).await {
-+                        Ok(true) => {}
-+                        Ok(false) => handle = Handle::ready(Err(Error::Aborted)),
-+                        Err(e) => panic!("failed to check verified blocks: {e}"),
-+                    }
-                 }
+         digest: <V::Block as Digestible>::Digest,
+         block: &V::Block,
+     ) -> (Self, Handle<()>) {
++        if round < self.view_floor {
++            return (self, Handle::ready(Err(Error::Aborted)));
++        }
+         let view = round.view().get();
+         let handle;
+         (self, handle) = self
+@@ -412,7 +425,10 @@ where
                  (cache, handle)
              })
              .await;
 -        (self, handle.unwrap_or_else(|| Handle::ready(Ok(()))))
-+        (self, handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))))
++        (
++            self,
++            handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))),
++        )
      }
  
      /// Add a block to the height-indexed certified archive, whether or not the block is certified.
+@@ -458,12 +474,18 @@ where
+     }
+ 
+     /// Add a notarized block to the prunable archive and start syncing it.
++    ///
++    /// Kestrel Patch 6: as for [`Self::put_verified`], a write that stores nothing reports not
++    /// durable.
+     pub(crate) async fn put_notarized(
+         mut self,
+         round: Round,
+         digest: <V::Block as Digestible>::Digest,
+         block: &V::Block,
+     ) -> (Self, Handle<()>) {
++        if round < self.view_floor {
++            return (self, Handle::ready(Err(Error::Aborted)));
++        }
+         let view = round.view().get();
+         let handle;
+         (self, handle) = self
+@@ -479,7 +501,10 @@ where
+                 (cache, handle)
+             })
+             .await;
+-        (self, handle.unwrap_or_else(|| Handle::ready(Ok(()))))
++        (
++            self,
++            handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))),
++        )
+     }
+ 
+     /// Returns a handle covering every write accepted by the round's verified-block
+@@ -705,6 +730,7 @@ where
+     /// Every epoch below the round's epoch is destroyed. The round's epoch is pruned in whole
+     /// sections, so entries just below the round's view, in the section that holds it, can remain.
+     pub(crate) async fn prune_by_view(mut self, round: Round) -> Self {
++        self.view_floor = self.view_floor.max(round);
+         // Remove and close prunable archives from older epochs
+         let new_floor = round.epoch();
+         let old_epochs: Vec<Epoch> = self
+diff --git a/src/marshal/core/durability.rs b/src/marshal/core/durability.rs
+index 3ebdf1d..bb0d875 100644
+--- a/src/marshal/core/durability.rs
++++ b/src/marshal/core/durability.rs
+@@ -37,7 +37,10 @@ impl Durable for Handle<()> {
+         match self.await {
+             Ok(()) => true,
+             Err(Error::Closed | Error::Aborted) => {
+-                debug!(name, "runtime shutdown before sync completed");
++                debug!(
++                    name,
++                    "not durable: runtime shutdown, or a write skipped below the prune floor"
++                );
+                 false
+             }
+             Err(e) => panic!("failed to sync {name} at {round}: {e}"),
 diff --git a/src/marshal/standard/mod.rs b/src/marshal/standard/mod.rs
-index 1056b37..27e4978 100644
+index 1056b37..d0ba87e 100644
 --- a/src/marshal/standard/mod.rs
 +++ b/src/marshal/standard/mod.rs
-@@ -2564,6 +2564,53 @@ mod tests {
+@@ -2564,6 +2564,93 @@ mod tests {
          assert!(interrupted >= partitions.len() as u64, "{interrupted}");
      }
  
-+    // Kestrel Patch 6: a verify-stage write that stores nothing, below the view prune floor or
-+    // in a pruned epoch, reports not durable, so the finalize gate cannot resolve on it.
++    // Kestrel Patch 6: a block write that stores nothing, below the view floor or in a pruned
++    // epoch, reports not durable, so neither the finalize gate nor certification recovery can
++    // resolve on it. A write at the floor is stored.
 +    #[test_traced("WARN")]
 +    fn test_put_verified_below_floor_not_durable() {
 +        let executor = deterministic::Runner::timed(Duration::from_secs(10));
@@ -87,34 +160,73 @@ index 1056b37..27e4978 100644
 +            };
 +            let epoch = Epoch::new(1);
 +            let block = |seed: &[u8], height: u64| {
-+                ready(make_raw_block(Sha256::hash(&[seed]), Height::new(height), 100))
++                ready(make_raw_block(
++                    Sha256::hash(&[seed]),
++                    Height::new(height),
++                    100,
++                ))
 +            };
-+            let mgr = cache::Manager::<_, Standard<B>, S>::init(context.child("cache"), cfg, ())
-+                .await;
++            let aborted = |r: Result<(), commonware_runtime::Error>| {
++                matches!(r, Err(commonware_runtime::Error::Aborted))
++            };
++            let mut mgr =
++                cache::Manager::<_, Standard<B>, S>::init(context.child("cache"), cfg, ()).await;
 +
-+            // Control: a write at a retained view is stored and durable.
-+            let kept = block(b"kept", 50);
-+            let (mgr, handle) = mgr
-+                .put_verified(Round::new(epoch, View::new(50)), kept.digest(), &kept)
++            // Before any prune, both writes are stored and durable.
++            let (a, b) = (block(b"a", 50), block(b"b", 51));
++            let handle;
++            (mgr, handle) = mgr
++                .put_verified(Round::new(epoch, View::new(50)), a.digest(), &a)
 +                .await;
-+            assert!(handle.await.is_ok(), "a stored write must report durable");
-+
-+            // Below the view floor: nothing is stored, and the write is not durable.
-+            let mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
-+            let low = block(b"low", 10);
-+            let (mgr, handle) = mgr
-+                .put_verified(Round::new(epoch, View::new(10)), low.digest(), &low)
++            assert!(handle.await.is_ok());
++            let handle;
++            (mgr, handle) = mgr
++                .put_notarized(Round::new(epoch, View::new(51)), b.digest(), &b)
 +                .await;
-+            assert!(matches!(handle.await, Err(commonware_runtime::Error::Aborted)));
-+            assert!(!mgr.has_verified(Round::new(epoch, View::new(10)), &low.digest()).await);
++            assert!(handle.await.is_ok());
 +
-+            // A pruned epoch: nothing is stored, and the write is not durable.
-+            let mgr = mgr.prune_by_view(Round::new(Epoch::new(2), View::zero())).await;
++            // Prune to view 40: a write at 40 is stored, a write at 39 stores nothing and is not
++            // durable, for both writes.
++            mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
++            let (at, below) = (block(b"at", 40), block(b"below", 39));
++            let handle;
++            (mgr, handle) = mgr
++                .put_verified(Round::new(epoch, View::new(40)), at.digest(), &at)
++                .await;
++            assert!(handle.await.is_ok());
++            assert!(
++                mgr.has_verified(Round::new(epoch, View::new(40)), &at.digest())
++                    .await
++            );
++            let handle;
++            (mgr, handle) = mgr
++                .put_verified(Round::new(epoch, View::new(39)), below.digest(), &below)
++                .await;
++            assert!(aborted(handle.await));
++            assert!(
++                !mgr.has_verified(Round::new(epoch, View::new(39)), &below.digest())
++                    .await
++            );
++            let handle;
++            (mgr, handle) = mgr
++                .put_notarized(Round::new(epoch, View::new(39)), below.digest(), &below)
++                .await;
++            assert!(aborted(handle.await));
++
++            // A pruned epoch: both writes store nothing and are not durable.
++            mgr = mgr
++                .prune_by_view(Round::new(Epoch::new(2), View::zero()))
++                .await;
 +            let late = block(b"late", 60);
-+            let (_mgr, handle) = mgr
++            let handle;
++            (mgr, handle) = mgr
 +                .put_verified(Round::new(epoch, View::new(60)), late.digest(), &late)
 +                .await;
-+            assert!(matches!(handle.await, Err(commonware_runtime::Error::Aborted)));
++            assert!(aborted(handle.await));
++            let (_mgr, handle) = mgr
++                .put_notarized(Round::new(epoch, View::new(60)), late.digest(), &late)
++                .await;
++            assert!(aborted(handle.await));
 +        });
 +    }
 +

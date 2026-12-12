@@ -2564,8 +2564,9 @@ mod tests {
         assert!(interrupted >= partitions.len() as u64, "{interrupted}");
     }
 
-    // Kestrel Patch 6: a verify-stage write that stores nothing, below the view prune floor or
-    // in a pruned epoch, reports not durable, so the finalize gate cannot resolve on it.
+    // Kestrel Patch 6: a block write that stores nothing, below the view floor or in a pruned
+    // epoch, reports not durable, so neither the finalize gate nor certification recovery can
+    // resolve on it. A write at the floor is stored.
     #[test_traced("WARN")]
     fn test_put_verified_below_floor_not_durable() {
         let executor = deterministic::Runner::timed(Duration::from_secs(10));
@@ -2580,34 +2581,73 @@ mod tests {
             };
             let epoch = Epoch::new(1);
             let block = |seed: &[u8], height: u64| {
-                ready(make_raw_block(Sha256::hash(&[seed]), Height::new(height), 100))
+                ready(make_raw_block(
+                    Sha256::hash(&[seed]),
+                    Height::new(height),
+                    100,
+                ))
             };
-            let mgr = cache::Manager::<_, Standard<B>, S>::init(context.child("cache"), cfg, ())
-                .await;
+            let aborted = |r: Result<(), commonware_runtime::Error>| {
+                matches!(r, Err(commonware_runtime::Error::Aborted))
+            };
+            let mut mgr =
+                cache::Manager::<_, Standard<B>, S>::init(context.child("cache"), cfg, ()).await;
 
-            // Control: a write at a retained view is stored and durable.
-            let kept = block(b"kept", 50);
-            let (mgr, handle) = mgr
-                .put_verified(Round::new(epoch, View::new(50)), kept.digest(), &kept)
+            // Before any prune, both writes are stored and durable.
+            let (a, b) = (block(b"a", 50), block(b"b", 51));
+            let handle;
+            (mgr, handle) = mgr
+                .put_verified(Round::new(epoch, View::new(50)), a.digest(), &a)
                 .await;
-            assert!(handle.await.is_ok(), "a stored write must report durable");
-
-            // Below the view floor: nothing is stored, and the write is not durable.
-            let mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
-            let low = block(b"low", 10);
-            let (mgr, handle) = mgr
-                .put_verified(Round::new(epoch, View::new(10)), low.digest(), &low)
+            assert!(handle.await.is_ok());
+            let handle;
+            (mgr, handle) = mgr
+                .put_notarized(Round::new(epoch, View::new(51)), b.digest(), &b)
                 .await;
-            assert!(matches!(handle.await, Err(commonware_runtime::Error::Aborted)));
-            assert!(!mgr.has_verified(Round::new(epoch, View::new(10)), &low.digest()).await);
+            assert!(handle.await.is_ok());
 
-            // A pruned epoch: nothing is stored, and the write is not durable.
-            let mgr = mgr.prune_by_view(Round::new(Epoch::new(2), View::zero())).await;
+            // Prune to view 40: a write at 40 is stored, a write at 39 stores nothing and is not
+            // durable, for both writes.
+            mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
+            let (at, below) = (block(b"at", 40), block(b"below", 39));
+            let handle;
+            (mgr, handle) = mgr
+                .put_verified(Round::new(epoch, View::new(40)), at.digest(), &at)
+                .await;
+            assert!(handle.await.is_ok());
+            assert!(
+                mgr.has_verified(Round::new(epoch, View::new(40)), &at.digest())
+                    .await
+            );
+            let handle;
+            (mgr, handle) = mgr
+                .put_verified(Round::new(epoch, View::new(39)), below.digest(), &below)
+                .await;
+            assert!(aborted(handle.await));
+            assert!(
+                !mgr.has_verified(Round::new(epoch, View::new(39)), &below.digest())
+                    .await
+            );
+            let handle;
+            (mgr, handle) = mgr
+                .put_notarized(Round::new(epoch, View::new(39)), below.digest(), &below)
+                .await;
+            assert!(aborted(handle.await));
+
+            // A pruned epoch: both writes store nothing and are not durable.
+            mgr = mgr
+                .prune_by_view(Round::new(Epoch::new(2), View::zero()))
+                .await;
             let late = block(b"late", 60);
-            let (_mgr, handle) = mgr
+            let handle;
+            (mgr, handle) = mgr
                 .put_verified(Round::new(epoch, View::new(60)), late.digest(), &late)
                 .await;
-            assert!(matches!(handle.await, Err(commonware_runtime::Error::Aborted)));
+            assert!(aborted(handle.await));
+            let (_mgr, handle) = mgr
+                .put_notarized(Round::new(epoch, View::new(60)), late.digest(), &late)
+                .await;
+            assert!(aborted(handle.await));
         });
     }
 

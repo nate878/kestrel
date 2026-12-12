@@ -37,7 +37,10 @@ impl Durable for Handle<()> {
         match self.await {
             Ok(()) => true,
             Err(Error::Closed | Error::Aborted) => {
-                debug!(name, "runtime shutdown before sync completed");
+                debug!(
+                    name,
+                    "not durable: runtime shutdown, or a write skipped below the prune floor"
+                );
                 false
             }
             Err(e) => panic!("failed to sync {name} at {round}: {e}"),
