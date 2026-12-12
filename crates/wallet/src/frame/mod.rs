@@ -38,7 +38,7 @@ pub const REPLY_LARGEST: usize = 6
     + PROOF_MAX
     + 1
     + 2
-    + kestrel_execution::store::HEADER_MAX
+    + kestrel_protocol::header::HEADER_MAX
     + 1
     + 4
     + COMMITTEE_RECORD_MAX

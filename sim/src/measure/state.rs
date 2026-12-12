@@ -3,7 +3,8 @@
 
 use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_runtime::Runner as _;
-use kestrel_execution::state::{Key, scheme1};
+use kestrel_execution::state::Key;
+use kestrel_protocol::state::scheme1;
 use kestrel_wallet::proof::{Body, StateProof};
 
 use super::{MeasuredState, Shape, TempDir, absent, account, build};

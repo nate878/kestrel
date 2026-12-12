@@ -57,6 +57,30 @@ jobs:
         run: rustup toolchain install
       - run: scripts/vendor-check.sh
 
+  protocol_has_no_storage:
+    # Protocol spec P6: kestrel-protocol uses no Commonware runtime, and commonware-storage
+    # only without its `std` feature (the BMT).
+    name: protocol_has_no_storage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - run: |
+          set -euo pipefail
+          deps=$(cargo tree -p kestrel-protocol -e normal --prefix none --locked)
+          grep -q '^kestrel-protocol ' <<<"$deps"
+          if grep -E '^commonware-runtime ' <<<"$deps"; then
+            echo "::error::kestrel-protocol depends on commonware-runtime (protocol P6)"; exit 1
+          fi
+          storage=$(cargo tree -p kestrel-protocol -e features -i commonware-storage --locked)
+          grep -q '^commonware-storage ' <<<"$storage"
+          if grep -F 'commonware-storage feature "std"' <<<"$storage"; then
+            echo "::error::kestrel-protocol enables commonware-storage's std feature (protocol P6)"; exit 1
+          fi
+
   vendor-upstream-tests:
     # Consensus spec F2: Commonware's consensus test suite on the vendored, patched source.
     name: vendor-upstream-tests

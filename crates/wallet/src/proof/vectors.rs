@@ -7,10 +7,8 @@ use super::fixtures::*;
 use super::{Anchor, Body, Error, ReceiptProof, StateProof};
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
-use kestrel_execution::{
-    state::{Key, scheme1},
-    store::Header,
-};
+use kestrel_execution::state::Key;
+use kestrel_protocol::{header::Header, state::scheme1};
 use serde_json::{Value as Json, json};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors");
@@ -201,7 +199,7 @@ async fn receipt_vectors(ctx: Ctx) -> Vec<(&'static str, Json)> {
     let (k1, a1) = kind1(ctx.child("k1"), "v_kind1", 6, 1, 13).await;
     let a1_bytes = header(
         13,
-        &kestrel_execution::receipts::root(&[]),
+        &kestrel_protocol::receipts::root(&[]),
         &a1.history_root,
         a1_len(),
     );
@@ -301,7 +299,7 @@ async fn receipt_vectors(ctx: Ctx) -> Vec<(&'static str, Json)> {
 
 /// The anchor at 13 in [`kind1`] is a bare HeaderV1 prefix.
 fn a1_len() -> usize {
-    kestrel_execution::store::HEADER_PREFIX
+    kestrel_protocol::header::HEADER_PREFIX
 }
 
 fn check_receipt(v: &Json) -> Json {

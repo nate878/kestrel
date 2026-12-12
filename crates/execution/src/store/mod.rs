@@ -71,15 +71,19 @@ use archive::BlockArchive;
 pub(crate) use archive::PRODUCTION_SECTION;
 pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
-pub(crate) use block::HEADER_VERSION;
+pub(crate) use block::decode_header;
 pub use block::{
-    BLOCK_BYTES, Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_ENTRY_BYTES,
-    MAX_PENDING_BLOCKS, MAX_PENDING_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, block_digest,
+    BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_PENDING_BLOCKS, MAX_PENDING_BYTES,
+    MAX_RECEIPTS, SMALLEST_TX_BYTES,
 };
+// The protocol crate owns the HeaderV1 reader (protocol P6); the store uses it under this path.
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
 pub(crate) use disk::{MAX_REPLAY_BLOCKS, PAGE_SIZE};
 pub use handover::{Backfilled, Finished, Handover, SPAN_MAX};
+pub(crate) use kestrel_protocol::header::{
+    HEADER_MAX, HEADER_PREFIX, HEADER_VERSION, Header, block_digest,
+};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
 /// Retention pruning moves only to a multiple of this many heights, so it runs at most once per

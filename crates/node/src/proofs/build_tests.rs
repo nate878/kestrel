@@ -1,7 +1,7 @@
 //! P3, P5: replies built from copied inputs are bounded and checked before they are sent.
 
 use super::{tests::*, *};
-use kestrel_execution::store::HEADER_MAX;
+use kestrel_protocol::header::HEADER_MAX;
 use kestrel_wallet::proof::{BODY_MAX, HEAD_BYTES, RECEIPT_PROOF_MAX};
 
 /// Inputs altered after they are read fail the node's own check, so nothing is built: a

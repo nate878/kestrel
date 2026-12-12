@@ -129,8 +129,8 @@ P5. A genesis is canonical only with:
 - a genesis block with no transactions.
 - Proved by: vector `vectors/protocol-genesis.json` (a valid genesis with 512 accounts, its `chain_id`, genesis header, coding commitment and a valid first child; one rejection per item).
 
-P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them, and the crate depends on no storage.
-- Proved by: review; `cargo tree -p kestrel-protocol` lists no Commonware storage or runtime crate (CI check `protocol_has_no_storage`).
+P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them. The crate depends on no `commonware-runtime`, and on no `std` feature of `commonware-storage`, whose BMT it uses.
+- Proved by: review; CI check `protocol_has_no_storage` (`cargo tree -p kestrel-protocol`).
 
 ## Failure handling
 
@@ -163,3 +163,4 @@ Each rule names its proving tests.
 
 - 2026-12-12: first draft for M1 (decision 0033).
 - 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).
+- 2026-12-12: P6 allows `commonware-storage` without its `std` feature, for Commonware's BMT (owner, M1 PR 1 plan D-1).

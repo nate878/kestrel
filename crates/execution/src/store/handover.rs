@@ -8,7 +8,7 @@ use super::{
     Boundary, Error, Header, Retained, Store,
     archive::BlockArchive,
     backfill::{Backfill, BackfillReject},
-    block::block_digest,
+    block_digest, decode_header,
     disk::{BoundaryStore, Wal},
 };
 use crate::{
@@ -404,7 +404,7 @@ async fn held_run<E: commonware_storage::Context>(
         .get(k)
         .await?
         .ok_or_else(|| corrupt(format!("the retained-block archive lost block {k}")))?;
-    let header = Header::decode(&lowest.header)
+    let header = decode_header(&lowest.header)
         .map_err(|r| corrupt(format!("retained block {k} does not decode: {r:?}")))?;
     Ok(Some(Backfill::resume(
         (k > b).then(|| (k - 1, header.parent)),

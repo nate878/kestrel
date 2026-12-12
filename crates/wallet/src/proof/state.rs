@@ -15,9 +15,9 @@ use super::{Error, FORMAT, Reader, bounded};
 use commonware_codec::{Copying, Decode as _, Encode as _, RangeCfg};
 use commonware_cryptography::{Sha256, sha256::Digest};
 use kestrel_execution::state::{
-    AbsentProof, Encoding, KEY_BYTES, Key, PresentProof, SCHEME_1, VALUE_MAX, VALUE_MIN, Value,
-    scheme1,
+    AbsentProof, Encoding, KEY_BYTES, Key, PresentProof, VALUE_MAX, VALUE_MIN, Value,
 };
+use kestrel_protocol::state::{SCHEME_1, scheme1};
 
 /// The fixed part before the body.
 pub const HEAD_BYTES: usize = 72;

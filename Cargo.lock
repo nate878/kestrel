@@ -2642,6 +2642,7 @@ dependencies = [
  "commonware-runtime",
  "commonware-storage",
  "commonware-utils",
+ "kestrel-protocol",
  "serde_json",
 ]
 
@@ -2654,6 +2655,7 @@ dependencies = [
  "commonware-storage",
  "commonware-utils",
  "kestrel-execution",
+ "kestrel-protocol",
  "kestrel-wallet",
  "tracing",
 ]
@@ -2661,6 +2663,11 @@ dependencies = [
 [[package]]
 name = "kestrel-protocol"
 version = "0.1.0"
+dependencies = [
+ "commonware-cryptography",
+ "commonware-storage",
+ "serde_json",
+]
 
 [[package]]
 name = "kestrel-signer"
@@ -2687,6 +2694,7 @@ dependencies = [
  "kestrel-crypto",
  "kestrel-execution",
  "kestrel-node",
+ "kestrel-protocol",
  "kestrel-wallet",
  "rand 0.10.5",
  "tracing",
@@ -2703,6 +2711,7 @@ dependencies = [
  "commonware-storage",
  "commonware-utils",
  "kestrel-execution",
+ "kestrel-protocol",
  "serde_json",
 ]
 

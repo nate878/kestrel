@@ -6,9 +6,9 @@ use super::receipt::{BMT_MAX_SIBLINGS, MMR_MAX_DIGESTS, RECEIPT_PROOF_MAX};
 use super::{Anchor, Error, ReceiptProof};
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_runtime::Supervisor as _;
-use kestrel_execution::{
+use kestrel_protocol::{
+    header::{HEADER_MAX, HEADER_PREFIX, Header},
     receipts,
-    store::{HEADER_MAX, HEADER_PREFIX, Header},
 };
 
 fn round_trip(proof: &ReceiptProof) -> ReceiptProof {

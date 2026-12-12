@@ -2500,6 +2500,7 @@ dependencies = [
  "commonware-runtime",
  "commonware-storage",
  "commonware-utils",
+ "kestrel-protocol",
 ]
 
 [[package]]
@@ -2512,8 +2513,17 @@ dependencies = [
  "kestrel-consensus",
  "kestrel-crypto",
  "kestrel-execution",
+ "kestrel-protocol",
  "kestrel-wallet",
  "libfuzzer-sys",
+]
+
+[[package]]
+name = "kestrel-protocol"
+version = "0.1.0"
+dependencies = [
+ "commonware-cryptography",
+ "commonware-storage",
 ]
 
 [[package]]
@@ -2524,6 +2534,7 @@ dependencies = [
  "commonware-cryptography",
  "commonware-storage",
  "kestrel-execution",
+ "kestrel-protocol",
 ]
 
 [[package]]

@@ -3,7 +3,7 @@
 
 use super::{tests::*, *};
 use commonware_runtime::{Spawner as _, Supervisor as _};
-use kestrel_execution::store::{Header, block_digest};
+use kestrel_protocol::header::{Header, block_digest};
 use kestrel_wallet::{
     frame::{self, AnchorRef, Answer, Bundle, Digest, Kind, Outstanding, Query, Status},
     proof::ReceiptProof,

@@ -5,7 +5,7 @@
 use super::{Bundle, Query, Reply, Request, Status};
 use crate::proof::{Error, ReceiptProof, StateProof};
 use commonware_cryptography::sha256::Digest;
-use kestrel_execution::store::Header;
+use kestrel_protocol::header::Header;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The requests one command has outstanding, by peer and `id`. A reply retires its request,

@@ -14,11 +14,12 @@ use commonware_runtime::{Clock as _, Runner as _, Spawner as _, Supervisor as _,
 use commonware_storage::qmdb::sync::{Request, Response, Source, source};
 use commonware_utils::sync::{AsyncRwLock, Mutex};
 use kestrel_execution::history::SyncReject;
-use kestrel_execution::state::{Family, Key, Offer, Op, Peer, Reject, scheme1};
+use kestrel_execution::state::{Family, Key, Offer, Op, Peer, Reject};
 use kestrel_execution::store::{
-    BackfillReject, Backfilled, Finished, Handover, Header, Retained, retention,
+    BackfillReject, Backfilled, Finished, Handover, Retained, retention,
 };
 use kestrel_node::proofs::{Reply, Request as Query, Service};
+use kestrel_protocol::{header::Header, state::scheme1};
 use kestrel_wallet::proof::{Anchor, ReceiptProof, StateProof};
 
 use crate::coded::app::Load;

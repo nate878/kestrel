@@ -82,7 +82,7 @@ fn young_chain(span: u64, full: u64, pins_at: u64) -> (Vec<Retained>, Vec<Digest
     let mut parent = zero;
     for height in 0..span - 1 {
         let retained = block(height, &parent, &zero);
-        parent = block::block_digest(&retained.header);
+        parent = block_digest(&retained.header);
         digests.push(parent);
         blocks.push(retained);
     }

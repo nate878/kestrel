@@ -14,6 +14,7 @@ libfuzzer-sys = "0.4"
 kestrel-crypto = { path = "../crates/crypto" }
 kestrel-consensus = { path = "../crates/consensus" }
 kestrel-execution = { path = "../crates/execution" }
+kestrel-protocol = { path = "../crates/protocol" }
 kestrel-wallet = { path = "../crates/wallet" }
 commonware-codec = "=2026.11.0"
 commonware-consensus = "=2026.11.0"

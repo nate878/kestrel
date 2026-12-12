@@ -5,6 +5,7 @@ use super::{
     archive::BlockArchive,
     block::Kind,
     commit::{check_roots, check_size, reject_changes},
+    decode_header,
     disk::{BoundaryStore, Wal},
 };
 use crate::{
@@ -27,7 +28,7 @@ fn corrupt(what: impl Into<String>) -> Error {
 
 /// The header of the WAL block in section `section`, which must be at that height.
 fn decode_at(section: u64, bytes: &[u8]) -> Result<Header, Error> {
-    let header = Header::decode(bytes)
+    let header = decode_header(bytes)
         .map_err(|r| corrupt(format!("WAL block in section {section}: {r:?}")))?;
     if header.height != section {
         return Err(corrupt(format!(
@@ -63,7 +64,7 @@ where
             return Err(Error::NotFresh);
         }
 
-        let header = Header::decode(&genesis.header).map_err(Error::BadGenesis)?;
+        let header = decode_header(&genesis.header).map_err(Error::BadGenesis)?;
         check_size(&genesis).map_err(Error::BadGenesis)?;
         if header.height != 0 || header.parent != Digest::from([0; 32]) {
             return Err(Error::BadGenesis(Reject::Height));

@@ -4,7 +4,7 @@
 //! have that header's `receipts_root`. A response is accepted whole or not at all, and any
 //! failure is the peer's: it is dropped and another tried, never corruption.
 
-use super::{Header, MAX_RECEIPTS, Retained};
+use super::{Header, MAX_RECEIPTS, Retained, decode_header};
 use crate::receipts;
 use commonware_cryptography::sha256::Digest;
 
@@ -80,7 +80,7 @@ impl Backfill {
         let mut next = self.next;
         let mut accepted = Vec::with_capacity(blocks.len());
         for block in blocks {
-            let header = Header::decode(&block.header)
+            let header = decode_header(&block.header)
                 .map_err(|r| BackfillReject::Header(format!("{r:?}")))?;
             let Some((height, digest)) = next else {
                 return Err(BackfillReject::BelowFloor {

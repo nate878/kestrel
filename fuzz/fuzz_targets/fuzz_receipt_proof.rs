@@ -4,7 +4,7 @@
 //! `anchor_digest` and `mmr_leaves`, so Commonware's BMT and MMR verifiers see arbitrary input.
 #![no_main]
 
-use kestrel_execution::store::Header;
+use kestrel_protocol::header::Header;
 use kestrel_wallet::proof::{Anchor, ReceiptProof};
 use libfuzzer_sys::fuzz_target;
 
