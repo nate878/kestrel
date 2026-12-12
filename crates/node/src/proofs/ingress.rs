@@ -17,7 +17,7 @@ pub struct Ingress<E: Clock> {
     jobs: mpsc::Sender<Job>,
     published: Published,
     /// Set when a proof fails its own check: every request is then answered `busy` (P5).
-    disabled: Arc<AtomicBool>,
+    pub(super) disabled: Arc<AtomicBool>,
 }
 
 impl<E: Clock + Supervisor> Ingress<E> {

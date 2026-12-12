@@ -7,7 +7,7 @@ use commonware_runtime::Supervisor as _;
 use commonware_storage::translator::EightCap;
 use kestrel_execution::{
     receipts::Receipt,
-    state::Value,
+    state::{Key, Value},
     store::{Block, Header, Published, testing::*},
 };
 use kestrel_wallet::proof::{ReceiptProof, StateProof};

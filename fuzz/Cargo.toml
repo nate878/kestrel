@@ -68,3 +68,17 @@ commonware-consensus = { path = "../vendor/commonware-consensus" }
 # Standalone workspace: excluded from the main one.
 [workspace]
 members = ["."]
+
+[[bin]]
+name = "fuzz_proof_request"
+path = "fuzz_targets/fuzz_proof_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_proof_reply"
+path = "fuzz_targets/fuzz_proof_reply.rs"
+test = false
+doc = false
+bench = false
