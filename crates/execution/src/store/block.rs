@@ -104,6 +104,9 @@ pub struct Header {
     pub receipts_root: Digest,
     pub state_root: Digest,
     pub history_root: Digest,
+    /// Non-zero exactly at genesis and at a terminal header: the hash of the committee record
+    /// it commits to (wallet-trust, Header fields).
+    pub next_committee: Digest,
     /// `H("KESTREL-BLOCK", header bytes)`.
     pub digest: Digest,
 }
@@ -130,6 +133,7 @@ impl Header {
             receipts_root: digest_at(121),
             state_root: digest_at(153),
             history_root: digest_at(185),
+            next_committee: digest_at(217),
             digest: block_digest(bytes),
         })
     }

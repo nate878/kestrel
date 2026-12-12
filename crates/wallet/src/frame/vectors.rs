@@ -1,13 +1,15 @@
 //! The published vectors `vectors/proof-frames.json` (wallet-trust, Proof request and reply):
 //! each request kind, the dropped and `invalid` requests of P2, each status, a bundle present
 //! and omitted, and a terminal anchor with its committee record. The proofs are the node's
-//! own (from the proof fixtures); the finalizations and committee records are placeholders
-//! of the right shape, since these vectors are for the frame layer only (E4 has its own).
+//! own (from the proof fixtures), and each verifies against the anchor it is sent with or
+//! names. The finalizations and committee records are placeholders of the right shape: these
+//! vectors are for the frame layer only (E4 has its own).
 
 use super::*;
 use crate::proof::fixtures::*;
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
+use kestrel_execution::store::Header;
 use serde_json::{Value as Json, json};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/proof-frames.json");
@@ -80,19 +82,38 @@ fn check_reply(frame: &[u8], kind: Kind) -> Json {
     json!({ "id": reply.id, "status": status })
 }
 
-fn terminal_header() -> Vec<u8> {
-    let mut header = header(12, &Digest::from([1; 32]), &Digest::from([2; 32]), 249);
-    header[217..249].copy_from_slice(&[0xc0; 32]);
-    header
+/// HeaderV1 offsets of `state_root` and `next_committee`.
+const STATE_ROOT_AT: usize = 153;
+const NEXT_COMMITTEE_AT: usize = 217;
+
+/// A state proof for account 2, and a header whose `state_root` commits to it.
+fn state_with_anchor() -> (Vec<u8>, Vec<u8>) {
+    let (proof, state_root) =
+        run(|ctx| async move { state_proof(ctx.child("s"), "frames", &[1, 2, 3], 2).await });
+    let mut anchor = header(12, &Digest::from([1; 32]), &Digest::from([2; 32]), 249);
+    anchor[STATE_ROOT_AT..STATE_ROOT_AT + 32].copy_from_slice(&state_root.0);
+    let checked = Header::decode(&anchor).unwrap();
+    let bytes = proof.encode().unwrap();
+    assert!(proof.verify(&checked.state_root, &key(2)).is_ok());
+    (bytes, anchor)
+}
+
+/// A kind-0 proof of receipt 1 of block 12, a terminal header: it is its own anchor.
+fn terminal_receipt() -> (Vec<u8>, Vec<u8>) {
+    let (mut proof, _) = kind0(12, 1);
+    proof.header[NEXT_COMMITTEE_AT..NEXT_COMMITTEE_AT + 32].copy_from_slice(&[0xc0; 32]);
+    let anchor = Header::decode(&proof.header).unwrap();
+    assert!(proof.verify(&anchor, 12, 1).is_ok());
+    (proof.encode().unwrap(), proof.header)
 }
 
 fn generate() -> Vec<Json> {
     let (receipt, anchor) = kind0(9, 1);
+    // The omitted bundle's proof verifies against the anchor the request names.
+    assert!(receipt.verify(&anchor, 9, 1).is_ok());
     let receipt = receipt.encode().unwrap();
-    let state = run(|ctx| async move {
-        let (proof, _) = state_proof(ctx.child("s"), "frames", &[1, 2, 3], 2).await;
-        proof.encode().unwrap()
-    });
+    let (state, state_anchor) = state_with_anchor();
+    let (terminal, terminal_anchor) = terminal_receipt();
     let named = anchor.digest;
     let state_request = Request {
         id: 1,
@@ -142,7 +163,7 @@ fn generate() -> Vec<Json> {
                 1,
                 Status::Proof {
                     proof: state,
-                    bundle: Some(bundle(terminal_header()[..249].to_vec(), None)),
+                    bundle: Some(bundle(state_anchor, None)),
                 },
             ),
         ),
@@ -152,7 +173,7 @@ fn generate() -> Vec<Json> {
             reply(
                 2,
                 Status::Proof {
-                    proof: receipt.clone(),
+                    proof: receipt,
                     bundle: None,
                 },
             ),
@@ -163,8 +184,8 @@ fn generate() -> Vec<Json> {
             reply(
                 2,
                 Status::Proof {
-                    proof: receipt,
-                    bundle: Some(bundle(terminal_header(), Some(vec![0xc1; 19 + 1_354 * 4]))),
+                    proof: terminal,
+                    bundle: Some(bundle(terminal_anchor, Some(vec![0xc1; 19 + 1_354 * 4]))),
                 },
             ),
         ),

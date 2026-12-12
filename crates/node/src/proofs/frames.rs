@@ -139,6 +139,12 @@ impl<E: Clock + Supervisor> Ingress<E> {
     }
 }
 
+/// Whether `header` is a terminal header, whose bundle carries the committee record it hands
+/// over to (E3): it commits to a next committee, and is not genesis, which the wallet pins.
+pub(super) fn terminal(header: &Header) -> bool {
+    header.height > 0 && header.next_committee.0 != [0; 32]
+}
+
 fn status(reply: Reply) -> Status {
     match reply {
         Reply::Invalid => Status::Invalid,

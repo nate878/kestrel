@@ -300,6 +300,14 @@ fn duplicate_and_late_replies_dropped() {
     pending.expire(&2, 2);
     let late = status(2, Status::Invalid).encode(Kind::Receipt).unwrap();
     assert_eq!(pending.receive(&2, &late), Received::Dropped);
+    // Neither an answered nor a timed-out `id` is reused, to any peer.
+    for (peer, id) in [(1u8, 1), (2, 2), (3, 1)] {
+        assert!(
+            pending
+                .send(peer, receipt_request(id, digest(0), 4, 0))
+                .is_none()
+        );
+    }
     // A malformed reply still retires its request.
     assert!(
         pending

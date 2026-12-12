@@ -8,6 +8,7 @@ use kestrel_wallet::{
     frame::{self, AnchorRef, Answer, Bundle, Digest, Kind, Outstanding, Query, Status},
     proof::ReceiptProof,
 };
+use std::sync::atomic::Ordering;
 
 fn request(id: u32, held: Digest, query: Query) -> frame::Request {
     frame::Request { id, held, query }
@@ -17,14 +18,21 @@ fn receipt(height: u64, index: u32) -> Query {
     Query::Receipt { height, index }
 }
 
+/// The test chain's anchors are not terminal: no committee record.
 fn certified(header: &Header) -> Certified {
     Certified {
         finalization: header.digest.0.repeat(3),
-        committee: header
-            .height
-            .is_multiple_of(2)
-            .then(|| vec![0xc1; 19 + 1_354 * 4]),
+        committee: None,
     }
+}
+
+/// Queues `bytes` and awaits its job's answer.
+async fn queued(ingress: &Ingress<Ctx>, bytes: &[u8]) -> (Pending, Reply) {
+    let Received::Queued(mut pending) = ingress.receive(bytes, 0) else {
+        unreachable!("queued")
+    };
+    let reply = pending.answer().await.unwrap();
+    (pending, reply)
 }
 
 /// The 6-byte answer `ingress` gives a frame at once.
@@ -102,7 +110,7 @@ fn invalid_request_rejected_before_queue() {
 
 /// The bundle is left out only when the request named the anchor this proof uses; the
 /// wallet then takes the reply only as that anchor. Otherwise it is always sent, with its
-/// committee record when the caller has one (a terminal anchor).
+/// committee record exactly when the anchor is terminal.
 #[test]
 fn bundle_omitted_only_for_named_anchor() {
     run(|ctx| async move {
@@ -153,8 +161,7 @@ fn bundle_omitted_only_for_named_anchor() {
     });
 }
 
-/// Statuses pass through with the request's `id`, and once serving is disabled every reply
-/// is `busy`.
+/// Statuses pass through with the request's own `id`.
 #[test]
 fn status_replies_keep_their_id() {
     run(|ctx| async move {
@@ -162,19 +169,70 @@ fn status_replies_keep_their_id() {
         let store = shared(&ctx, &blocks, 6).await;
         let (service, ingress) = service(&ctx, &store).await;
         let _running = ctx.child("service").spawn(|_| service.run());
-        let past = request(11, Digest::from([0; 32]), receipt(6, 99)).encode();
-        let Received::Queued(mut pending) = ingress.receive(&past, 0) else {
-            unreachable!("queued")
+        for id in [11, 12] {
+            let past = request(id, Digest::from([0; 32]), receipt(6, 99)).encode();
+            let (pending, reply) = queued(&ingress, &past).await;
+            assert_eq!(reply, Reply::Invalid);
+            let bytes = ingress.reply_frame(pending, reply, certified).unwrap();
+            let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
+            assert_eq!((decoded.id, decoded.status), (id, Status::Invalid));
+        }
+    });
+}
+
+/// Serving disabled while a reply is assembled (here, during its anchor's lookup) turns the
+/// proof into `busy`: the flag is checked again just before sending (P5).
+#[test]
+fn disabled_during_assembly_answers_busy() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let (service, ingress) = service(&ctx, &store).await;
+        let _running = ctx.child("service").spawn(|_| service.run());
+        let bytes = request(5, Digest::from([0; 32]), receipt(6, 0)).encode();
+        let (pending, reply) = queued(&ingress, &bytes).await;
+        assert!(matches!(reply, Reply::Proof { .. }));
+        let disabling = |header: &Header| {
+            ingress.disabled.store(true, Ordering::Release);
+            certified(header)
         };
-        let reply = pending.answer().await.unwrap();
-        assert_eq!(reply, Reply::Invalid);
-        let past = request(12, Digest::from([0; 32]), receipt(6, 99)).encode();
-        let Received::Queued(pending) = ingress.receive(&past, 0) else {
-            unreachable!("queued")
-        };
-        let bytes = ingress.reply_frame(pending, reply, certified).unwrap();
+        let bytes = ingress.reply_frame(pending, reply, disabling).unwrap();
         let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
-        assert_eq!((decoded.id, decoded.status), (12, Status::Invalid));
+        assert_eq!((decoded.id, decoded.status), (5, Status::Busy));
+    });
+}
+
+/// A terminal anchor's bundle must carry its committee record, and any other anchor's must
+/// not; a mismatch is the node's own inconsistency: nothing is sent and serving is disabled
+/// (P5). Genesis commits to a committee but is not terminal: the wallet pins it.
+#[test]
+fn committee_record_only_for_terminal_anchor() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let tip = published(&store).await.tip().header;
+        let next = Digest::from([0xc0; 32]);
+        assert!(!frames::terminal(&tip));
+        assert!(frames::terminal(&Header {
+            next_committee: next,
+            ..tip
+        }));
+        assert!(!frames::terminal(&Header {
+            height: 0,
+            next_committee: next,
+            ..tip
+        }));
+        let (service, ingress) = service(&ctx, &store).await;
+        let _running = ctx.child("service").spawn(|_| service.run());
+        let bytes = request(1, Digest::from([0; 32]), receipt(6, 0)).encode();
+        let (pending, reply) = queued(&ingress, &bytes).await;
+        let with_record = |header: &Header| Certified {
+            committee: Some(vec![0xc1; 19 + 1_354 * 4]),
+            ..certified(header)
+        };
+        assert_eq!(ingress.reply_frame(pending, reply, with_record), None);
+        let answer = answered(ingress.receive(&bytes, 0));
+        assert_eq!(answer.status, Status::Busy);
     });
 }
 
