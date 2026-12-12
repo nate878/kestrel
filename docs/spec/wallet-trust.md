@@ -174,11 +174,11 @@ S4 confirms these parameters, and root equivalence (T9), before approval. A QMDB
 | `anchor_kind u8`: 0 = the header is itself an anchor; 1 = through history | 1 |
 | kind 1 only: `anchor_digest [32]` ‖ `mmr_leaves u64` ‖ `m u8` (≤ 122) ‖ m × 32 digests | 41 + 32m |
 
-A served receipt proof comes with an **anchor bundle** (`header_len u16 ‖ header ‖ finalization`) unless the wallet already holds that anchor. A **saved proof** is the receipt proof alone. Its anchor is stored as an object (W1).
+A served receipt proof comes with an **anchor bundle** (the anchor header, its finalization and, for a terminal header, its committee record; Proof request and reply) unless the request named that anchor as held. A **saved proof** is the receipt proof alone. Its anchor is stored as an object (W1).
 
 ### Proof request and reply (frames; draft, owner approval pending)
 
-A wallet asks a node for one proof per request frame, on the node's proof channel (CW authenticated p2p, handshake spec S3), and the node answers the sending peer with one reply frame (storage spec P2–P5). Integers are big-endian. Decoding is exact: no trailing bytes, no unknown values.
+A wallet asks a node for one proof per request frame, on the node's proof channel (CW authenticated p2p, handshake spec S3). The node answers the sending peer with one reply frame (storage spec P2–P5). Integers are big-endian. Decoding is exact: no trailing bytes and no unknown values.
 
 **Request** (wallet to node; at most 128 bytes, B1):
 
@@ -186,18 +186,22 @@ A wallet asks a node for one proof per request frame, on the node's proof channe
 | --- | --- |
 | `version = 0x01` | 1 |
 | `id u32`, chosen by the wallet and echoed in the reply | 4 |
-| `held [32]`: the digest of the newest anchor the wallet already holds, or 32 zero bytes | 32 |
+| `held [32]`: the digest of the anchor the wallet asks the node to use without resending it, or 32 zero bytes for none | 32 |
 | `kind u8`: 0 state proof, 1 receipt proof | 1 |
 | kind 0: `account [32]` | 32 |
 | kind 1: `height u64` ‖ `index u32` | 12 |
 
-A request is exactly 70 bytes (kind 0) or 50 bytes (kind 1). The node:
-- drops, unanswered, a frame shorter than 5 bytes or whose version is not 0x01, since it cannot answer it;
-- answers `invalid` for any other malformed frame, with its `id`;
-- answers `expired` for a receipt height outside [b, tip], before any lookup (storage P2);
-- answers `invalid` from inside the job for an `index` at or past the block's receipt count.
+A request is exactly 70 bytes (kind 0) or 50 bytes (kind 1). The node's answers:
 
-**Reply** (node to wallet):
+| Request | Answer |
+| --- | --- |
+| A frame shorter than 5 bytes, or whose version is not 0x01 | Dropped unanswered: there is no `id` to answer with |
+| Any other malformed frame (a wrong length for its kind, or an unknown kind) | `invalid`, with its `id`, before any lookup (storage P2) |
+| A receipt height outside [b, tip] | `expired`, before any lookup (storage P2) |
+| An `index` at or past the block's receipt count | `invalid`, from inside the job |
+| A block pruned after admission | `expired`, from inside the job (storage P4) |
+
+**Reply** (node to wallet; at most `REPLY_MAX` = 524,288 bytes, B1):
 
 | Field | Size |
 | --- | --- |
@@ -205,20 +209,36 @@ A request is exactly 70 bytes (kind 0) or 50 bytes (kind 1). The node:
 | `id u32`: the request's | 4 |
 | `status u8`: 0 proof, 1 invalid, 2 expired, 3 busy | 1 |
 | status 0 only: `proof_len u32` ‖ proof: a state proof (kind 0, at most 72 + 16,384 bytes) or a receipt proof (kind 1, at most 8,192 bytes), as the request asked | 4 + ≤ 16,456 |
-| status 0 only: `bundle u8`: 0 omitted, 1 present ‖ when present, the anchor bundle (`header_len u16` ‖ header ‖ finalization, to the end of the frame) | 1 + ≤ 2 + 1,024 + the finalization bound |
+| status 0 only: `bundle u8`: 0 omitted, 1 present | 1 |
+| bundle present: `header_len u16` ‖ the anchor header | 2 + ≤ 1,024 |
+| bundle present: `committee u8`: 1 when the anchor is a terminal header, else 0 ‖ when 1, `committee_len u32` ‖ the committee record it hands over to (E3) | 1 + 4 + ≤ 19 + 1,354 × 127 |
+| bundle present: the anchor's finalization, to the end of the frame | ≤ `Finalization::max_encode_size(127)` = 130 + 8 + 16 + 5 + 2,484 × 127 = 315,627 |
 
 - **Statuses 1–3:** a reply with status 1–3 is exactly 6 bytes.
-- **Anchor:** the proof's anchor is the node's published tip. For a kind-0 receipt proof, that is the proved block's own header.
-- **Bundle:** the node omits the bundle exactly when `held` equals the tip's digest. The wallet then uses its held anchor.
-- **Wallet checks:**
-  - a reply whose `id` matches no outstanding request is dropped and counts against the budget (B2);
-  - a proof of the other kind, or an omitted bundle the wallet did not ask to omit, means the node is wrong, and the wallet tries the next node (P1);
-  - `busy` and `expired` also move to the next node.
+- **The cap.** `REPLY_MAX` is one fixed bound (owner, 2026-12-12). It is the largest reply for the largest committee (127 members, consensus spec) with the largest proof, 505,102 bytes, rounded up to 512 KiB.
+- **Network message limit.** CW's network message limit is a single setting, so it must be at least the largest message of any kind: consensus, block spreading, sync and proof replies.
+- **Anchor.** The proof's anchor is the header the job copied at the node's published tip (storage P4). For a kind-0 receipt proof, that is the proved block's own header.
+- **Bundle omission.** The node leaves the bundle out only when the request's nonzero `held` equals the digest of the anchor that proof uses. Otherwise it always sends the bundle.
+- **Committee record.** A terminal anchor's bundle carries its committee record, because E4 step 4 requires it. An anchor in an epoch past the wallet's k is reached through catch-up first (E5).
+- **Wallet checks, before anything is shown:**
+  1. **Size.** The reply's total size is at most `REPLY_MAX`, checked before any decoding. Each length field is checked against its bound before its bytes are read. The finalization's remainder is checked against `Finalization::max_encode_size` for the verifying committee before the certificate is decoded.
+  2. **Matching.** A reply is matched to an outstanding request by the authenticated peer it came from and its `id`. A reply for no outstanding (peer, `id`) is dropped: another peer's, a duplicate, or one arriving after its request completed or timed out. Its bytes still count against the budget (B2). An `id` is not reused within a command.
+  3. **The proof must answer exactly what was asked** (owner, 2026-12-12):
+     - a state proof must be for the requested account (S1);
+     - a receipt proof must be for the requested height and receipt index (`ReceiptProof::verify(anchor, height, index)`, H1).
+
+     A proof of the other kind, or for another account, block or index, is rejected.
+  4. **Omitted bundle.** It is accepted only if the request named a nonzero `held`. The proof is then verified against that anchor, which must still be the wallet's accepted and usable anchor (E4, E6). Otherwise the reply is rejected.
+  5. **Present bundle.** Its header and finalization (and committee record, when terminal) go through E4 like any candidate anchor before the proof is verified against it.
+  6. **Rejections.** A rejected reply, `invalid`, `busy` and `expired` end the attempt with this node, and the wallet tries the next one (P1, B2).
 - Proved by:
-  - vectors `vectors/proof-frames.json` (each request kind, each status, a bundle present and omitted);
-  - fuzz targets `fuzz_proof_request` (the node's decoder) and `fuzz_proof_reply` (the wallet's);
-  - `kestrel-node` tests `invalid_request_rejected_before_queue` and `bundle_omitted_for_held_anchor`;
-  - `kestrel-wallet` tests `reply_for_unknown_id_dropped` and `reply_of_other_kind_rejected`.
+  - vectors `vectors/proof-frames.json`: each request kind, each status, a bundle present and omitted, and a terminal anchor with its committee record;
+  - fuzz targets `fuzz_proof_request` (the node's decoder) and `fuzz_proof_reply` (the wallet's), each checking that decoding and re-encoding give the same bytes;
+  - `kestrel-node` tests `invalid_request_rejected_before_queue`, `short_or_foreign_frame_dropped` and `bundle_omitted_only_for_named_anchor`;
+  - `kestrel-wallet` tests:
+    - `receipt_proof_for_other_index_rejected`, `state_proof_for_other_account_rejected` and `reply_of_other_kind_rejected`;
+    - `reply_from_other_peer_or_unknown_id_dropped` and `duplicate_and_late_replies_dropped`;
+    - `omitted_bundle_needs_named_usable_anchor` and `reply_over_cap_rejected_before_decoding`.
 
 ### Checkpoint
 
@@ -525,7 +545,7 @@ B1. **Decode bounds**, checked before allocating:
 | State proof body | ≤ 16,384 bytes, decoded with at most 122 digests and a value of at most 4,096 bytes |
 | Receipt proof | ≤ 8,192 bytes |
 | Proof request frame (wallet to node) | ≤ 128 bytes; a node drops a larger frame before decoding it (storage spec P2) |
-| Proof reply frame (node to wallet) | ≤ 6 + 4 + 16,456 + 1 + 2 + 1,024 + the finalization bound for the verifying committee; checked before allocating |
+| Proof reply frame (node to wallet) | ≤ `REPLY_MAX` = 524,288 bytes, one fixed bound, checked on the whole frame before decoding. CW's network message limit is at least the largest message of any kind |
 
 - Proved by: fuzz targets `fuzz_wallet_header`, `fuzz_committee_record`, `fuzz_finalization`, `fuzz_state_proof`, `fuzz_receipt_proof`, `fuzz_checkpoint`, `fuzz_trust_update`; test `oversized_inputs_rejected_early`.
 
@@ -663,3 +683,11 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
 - 2026-12-10: B1 gains the proof request frame bound, at most 128 bytes (storage spec P2, Codex round 2).
 - 2026-12-11: build order (decision 0025, owner): checkpoint adoption and trust updates with revocation (A3–A6) ship together in M3, both gated on C0 and F2; the release-key tooling for trust updates moves to M3; M4 keeps signed releases and coordinated restart.
 - 2026-12-11: proof request and reply frames (draft, decision 0026): one request per frame with a wallet-chosen `id` and the digest of the anchor the wallet holds; a reply carrying `ok`, `invalid`, `expired` or `busy`, and for `ok` the proof and the anchor bundle unless the wallet holds that anchor. B1 gains the reply bound.
+- 2026-12-12 (owner, Codex round 1 on the frames):
+  - the wallet matches each reply to its request exactly: account, or height and receipt index, with the index check in `ReceiptProof::verify`;
+  - one fixed reply cap, `REPLY_MAX` = 512 KiB, for 127 members and the largest proof, checked before decoding;
+  - CW's network message limit is at least the largest message of any kind;
+  - the bundle is omitted only for the anchor the request named; otherwise the wallet rejects the reply;
+  - replies are matched by peer and `id`, and duplicates and late replies are dropped;
+  - P2's drops and `invalid` answers are stated exactly;
+  - a terminal anchor's bundle carries its committee record.
