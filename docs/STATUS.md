@@ -376,6 +376,7 @@
   - **Wallet:** `kestrel-wallet::frame` holds the request and reply codecs. Requests are exactly 70 or 50 bytes. A frame with no `id` to answer is dropped, and any other malformed frame is answered `invalid`. Replies have one fixed cap, `REPLY_MAX` = 512 KiB, checked before anything is read; each length field is checked against its bound before its bytes are read. `Outstanding` matches each reply to its request by peer and `id`, then by account, or by height and receipt index, and drops duplicate and late replies.
   - **Node:** `Ingress::receive` decodes request frames at ingress (P2). `Ingress::reply_frame` leaves the bundle out only for the anchor the request named. A reply over its bound disables proof serving (P5).
   - **Vectors and fuzzing:** vectors are in `vectors/proof-frames.json`. Fuzz targets `fuzz_proof_request` and `fuzz_proof_reply` ran clean locally, about 18 million and 15 million inputs.
+  - **Codex round 1** (`prompts/reviews/s4-pr3e-proof-frames-codex-findings.md`) found one High: the disabled flag was checked before the anchor lookup and encoding. It is now checked just before sending, per the owner's #36 decision. Two Mediums and a Low were also applied: the committee record is sent exactly for a terminal anchor, the vectors pair each proof with its own anchor, and the status test was fixed. All four were applied test-first.
 
 ## Up next, in order
 

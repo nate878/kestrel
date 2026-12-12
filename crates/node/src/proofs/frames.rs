@@ -74,8 +74,9 @@ impl<E: Clock + Supervisor> Ingress<E> {
 
     /// The frame answering `pending` with its job's `reply`. The bundle is left out only when
     /// the request named the anchor this proof uses; otherwise `certified` gives its
-    /// finalization and committee record. `None` sends nothing: a reply over its bound
-    /// disables proof serving like a failed self-check (P5).
+    /// finalization and committee record, which must be present exactly for a terminal
+    /// anchor. `None` sends nothing: a reply over its bound, or a committee record that does
+    /// not match the anchor, disables proof serving like a failed self-check (P5).
     pub fn reply_frame(
         &self,
         pending: Pending,
@@ -84,12 +85,6 @@ impl<E: Clock + Supervisor> Ingress<E> {
     ) -> Option<Vec<u8>> {
         let request = pending.request;
         let (id, kind) = (request.id, request.query.kind());
-        // Checked again just before sending, without a lock (P5).
-        let reply = if self.disabled.load(Ordering::Acquire) {
-            Reply::Busy
-        } else {
-            reply
-        };
         let Reply::Proof { anchor, proof } = reply else {
             return self.encode(
                 frame::Reply {
@@ -106,6 +101,15 @@ impl<E: Clock + Supervisor> Ingress<E> {
                     finalization,
                     committee,
                 } = certified(&header);
+                if committee.is_some() != terminal(&header) {
+                    return self.refuse(format!(
+                        "the anchor at height {} is {}a terminal header, and its bundle {} a \
+                         committee record",
+                        header.height,
+                        if terminal(&header) { "" } else { "not " },
+                        if committee.is_some() { "has" } else { "lacks" },
+                    ));
+                }
                 Some(Bundle {
                     header: anchor,
                     committee,
@@ -115,7 +119,19 @@ impl<E: Clock + Supervisor> Ingress<E> {
             Err(e) => return self.refuse(format!("decode the anchor header: {e:?}")),
         };
         let status = Status::Proof { proof, bundle };
-        self.encode(frame::Reply { id, status }, kind)
+        let bytes = self.encode(frame::Reply { id, status }, kind)?;
+        // Checked again just before sending, without a lock (P5): another job may have
+        // disabled serving while this reply was assembled.
+        if self.disabled.load(Ordering::Acquire) {
+            return self.encode(
+                frame::Reply {
+                    id,
+                    status: Status::Busy,
+                },
+                kind,
+            );
+        }
+        Some(bytes)
     }
 
     /// The reply's bytes, refused if it is over a bound of B1.
