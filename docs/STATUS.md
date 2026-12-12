@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner reviews PR 4c2 (retention capped at `SPAN_MAX`, 65,536-height archive sections, the on-disk sizes in the configuration ID; owner decisions of 2026-12-12). T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). Then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** the owner reviews PR 4c2 (#43: retention capped at `SPAN_MAX`, 65,536-height archive sections, the on-disk sizes in the configuration ID; owner decisions of 2026-12-12). T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). Then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
