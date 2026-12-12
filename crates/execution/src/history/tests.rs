@@ -7,14 +7,14 @@ use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use commonware_storage::merkle::Position;
 use serde_json::{Value as Json, json};
 
-type Ctx = deterministic::Context;
-type Hist = History<Ctx, Sequential>;
+pub(super) type Ctx = deterministic::Context;
+pub(super) type Hist = History<Ctx, Sequential>;
 
 const VECTOR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/history-root.json");
 const VECTOR_SIZES: [u64; 6] = [0, 1, 2, 3, 7, 64];
 
 /// The block digest of height `i` in these tests.
-fn block(i: u64) -> Digest {
+pub(super) fn block(i: u64) -> Digest {
     Sha256::hash(&[b"block".as_slice(), &i.to_be_bytes()])
 }
 
@@ -26,14 +26,14 @@ async fn open(ctx: &Ctx, label: &'static str) -> Hist {
     open_at(ctx, label, "node").await
 }
 
-async fn open_at(ctx: &Ctx, label: &'static str, prefix: &str) -> Hist {
+pub(super) async fn open_at(ctx: &Ctx, label: &'static str, prefix: &str) -> Hist {
     History::init(ctx.child(label), prefix, Sequential)
         .await
         .unwrap()
 }
 
 /// Appends blocks `from..to`, one applied batch each, as G2 does.
-async fn append(mut hist: Hist, from: u64, to: u64) -> Hist {
+pub(super) async fn append(mut hist: Hist, from: u64, to: u64) -> Hist {
     for i in from..to {
         let batch = hist.stage(None, &block(i));
         hist = hist.apply(&batch).await.unwrap();
@@ -41,11 +41,11 @@ async fn append(mut hist: Hist, from: u64, to: u64) -> Hist {
     hist
 }
 
-fn verifies(proof: &Proof, height: u64, root: &Digest) -> bool {
+pub(super) fn verifies(proof: &Proof, height: u64, root: &Digest) -> bool {
     proof.verify_element_inclusion(&hasher(), Location::new(height), &block(height), root)
 }
 
-fn run<F, Fut>(f: F) -> Fut::Output
+pub(super) fn run<F, Fut>(f: F) -> Fut::Output
 where
     F: FnOnce(Ctx) -> Fut,
     Fut: Future,

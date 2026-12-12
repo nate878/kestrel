@@ -1,0 +1,153 @@
+//! Tests for storage spec Y2: the history MMR synced from a peer's pins.
+
+use super::{sync::*, tests::*, *};
+use commonware_parallel::Sequential;
+use commonware_runtime::Supervisor as _;
+use commonware_utils::Probability;
+
+/// A peer's history over blocks 0 … n − 1, pruned below `pruned`.
+async fn peer(ctx: &Ctx, prefix: &str, n: u64, pruned: u64) -> Hist {
+    let hist = append(open_at(ctx, "peer", prefix).await, 0, n).await;
+    if pruned > 0 {
+        hist.prune(pruned).await.unwrap()
+    } else {
+        hist
+    }
+}
+
+fn target(hist: &Hist) -> Target {
+    Target {
+        height: hist.leaves(),
+        history_root: hist.root().unwrap(),
+    }
+}
+
+async fn sync(
+    ctx: &Ctx,
+    prefix: &str,
+    target: Target,
+    b: u64,
+    pins: Vec<Digest>,
+) -> Result<Hist, SyncFailure> {
+    let digests = (b..target.height).map(block);
+    History::sync(
+        ctx.child("sync"),
+        prefix,
+        Sequential,
+        target,
+        b,
+        pins,
+        digests,
+    )
+    .await
+}
+
+/// Y2.1: at genesis the MMR is empty, with no pins; pins or another root are the peer's fault.
+#[test]
+fn history_sync_genesis_empty() {
+    run(|ctx| async move {
+        let empty = open_at(&ctx, "empty", "empty").await;
+        let genesis = target(&empty);
+        assert_eq!(genesis.height, 0);
+        let synced = sync(&ctx, "synced", genesis, 0, vec![]).await.unwrap();
+        assert_eq!(synced.leaves(), 0);
+        assert_eq!(synced.root().unwrap(), genesis.history_root);
+        assert!(matches!(
+            sync(&ctx, "pins", genesis, 0, vec![block(0)]).await,
+            Err(SyncFailure::Peer(SyncReject::Pins))
+        ));
+        let wrong = Target {
+            history_root: block(1),
+            ..genesis
+        };
+        assert!(matches!(
+            sync(&ctx, "root", wrong, 0, vec![]).await,
+            Err(SyncFailure::Peer(SyncReject::Root))
+        ));
+    });
+}
+
+/// Y2.2–Y2.3: pins at b from a peer, pruned there or not, and the retained suffix's digests
+/// give X's leaf count and root, and every leaf from b on has a proof (RT2).
+#[test]
+fn history_sync_appends_retained_suffix() {
+    run(|ctx| async move {
+        for (n, b, pruned) in [(40, 24, 24), (40, 24, 0), (40, 0, 0), (33, 32, 32)] {
+            let case = format!("{n}-{b}-{pruned}");
+            let peer = peer(&ctx, &format!("peer-{case}"), n, pruned).await;
+            let x = target(&peer);
+            let pins = peer.pins(b).await.unwrap();
+            let synced = sync(&ctx, &format!("synced-{case}"), x, b, pins)
+                .await
+                .unwrap();
+            assert_eq!(target(&synced), x);
+            assert_eq!(synced.oldest(), b);
+            for height in [b, n - 1] {
+                let proof = synced.proof(n, height).await.unwrap();
+                assert!(verifies(&proof, height, &x.history_root));
+            }
+        }
+    });
+}
+
+/// Y2.3: a wrong pin, or a wrong number of them, drops the peer and is never corruption; the
+/// MMR is discarded, so an honest peer's pins then sync into the same directory.
+#[test]
+fn history_sync_rejects_bad_pins() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        assert!(pins.len() > 1);
+        let mut wrong = pins.clone();
+        wrong[0] = block(99);
+        let short = pins[1..].to_vec();
+        let mut long = pins.clone();
+        long.push(block(99));
+        for (bad, why) in [
+            (wrong, SyncReject::Root),
+            (short, SyncReject::Pins),
+            (long, SyncReject::Pins),
+        ] {
+            match sync(&ctx, "synced", x, 24, bad).await {
+                Err(SyncFailure::Peer(reject)) => assert_eq!(reject, why),
+                other => panic!("{why:?}: {:?}", other.map(|h| h.leaves())),
+            }
+        }
+        let synced = sync(&ctx, "synced", x, 24, pins).await.unwrap();
+        assert_eq!(target(&synced), x);
+    });
+}
+
+/// Leaves a sync already holds are reused, not appended again: a repeated sync into the same
+/// directory succeeds.
+#[test]
+fn history_sync_reuses_held_leaves() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        let first = sync(&ctx, "synced", x, 24, pins.clone()).await.unwrap();
+        drop(first);
+        let again = sync(&ctx, "synced", x, 24, pins).await.unwrap();
+        assert_eq!(target(&again), x);
+    });
+}
+
+/// A local storage failure is the node's: it is not blamed on the peer.
+#[test]
+fn history_sync_local_error_is_not_the_peers() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        ctx.storage_fault_config().write().sync_rate = Some(Probability::new(1, 1).unwrap());
+        let result = sync(&ctx, "synced", x, 24, pins).await;
+        *ctx.storage_fault_config().write() = Default::default();
+        assert!(
+            matches!(result, Err(SyncFailure::Local(_))),
+            "{:?}",
+            result.err()
+        );
+    });
+}
