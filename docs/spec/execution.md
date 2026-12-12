@@ -113,6 +113,7 @@ F2. The parameters come from genesis (proposed values: O-E1). The rate is fixed,
 
 BV1. A block is valid only if:
 - its header has version 1, this chain's `chain_id`, height one above its parent's, epoch ⌊height / L⌋, a `timestamp_ms` at least 50 ms after its parent's, the parent's digest and a zero `next_committee`;
+- its header's `context_digest` equals `H("KESTREL-CONTEXT", context bytes)`, on every path that executes a block;
 - its context's round is in this epoch, its leader is the pinned elector's leader for that round and a committee member, and its parent commitment names the header's parent;
 - it holds at most `MAX_TXS` transactions and `BLOCK_MAX` bytes;
 - every transaction is valid (V);
@@ -145,7 +146,8 @@ AP3. Every finalized block from marshal goes to `Store::deliver` (storage G5), w
 - Proved by: sim scenario `m1_catch_up`.
 
 AP4. A watcher sleeps 1 s at a time on the runtime's timer, which is monotonic under Tokio and simulated under the deterministic runtime, and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep, the node abstains for 60 s of the timer: `verify` stays pending and `propose` returns nothing. Then it resumes. The design's "stops voting until it is back in range" becomes a fixed pause, so a forward jump on every node at once cannot halt the chain.
-- **What the pause gates:** the pause gates what BV2 gates: `verify`, and so the finalize vote on any block not yet verified, and proposals. A vote on a block verified before the jump was judged with the good clock and goes out unchanged.
+- **What the pause gates:** the pause gates what BV2 gates: `verify`, and so the finalize vote on any block not yet verified, and proposals. A vote on a block verified before the jump was judged with the good clock and goes out unchanged. Coded notarize votes attest shards, not time, so they continue. This narrows the design's "stops voting" to the votes the clock informs (decision 0033). Stopping every vote would need a Commonware patch.
+- **A late wake:** a timer wake more than 1 s late looks like a forward jump and also pauses the node. A node stalled that long should not vote on clock-judged blocks either.
 - **A backward step on every node:** proposals then wait until the clocks pass the last block's time (BP1), because block time never goes back.
 - Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward and finality resumes after the pause; every clock steps 1 minute back and finality resumes once the clocks pass the last block's time).
 
@@ -197,8 +199,14 @@ Each rule names its proving tests.
 
 - **O-E1 (owner, economics):** proposed values: 1 KSTL = 10⁹ base units; `fee_per_byte` = 1,000; `sig_fee` = 100,000; `creation_fee` = 30,000,000, about 10 transfers' fees. A plain transfer then costs 2,762,000 base units, about 0.0028 KSTL.
 - **O-E3 (owner, storage format; blocks M1's pull request 2):** the WAL's speculative bound can halt the chain. Storage G1 caps the WAL at 32 certified blocks above the committed height, and every verified proposal is certified (AP1, AP2), notarized or not. If 32 proposals at one height time out before one finalizes, as in a long partition, every honest WAL is full. After the partition heals, no node can verify a new proposal, and no block can finalize to free space. The WAL is a Commonware journal pruned by height, so it cannot drop one entry.
-  - **(a) Recommended:** count the bound per height instead: at most 4 entries at any one height and 32 heights. A fifth certified block at a height replaces that height's oldest entry that is not an ancestor of it, by rewriting the height's section. This is safe because B3 needs durability only when the finalize vote leaves. A replaced block that later finalizes comes back through marshal and G5, which certify it without the bound.
+  - **Any fix must:**
+    - never drop an entry whose finalize vote may still leave (Commonware journals the vote after the gate resolves, `simplex/actors/voter/actor.rs:730`);
+    - never drop a parent of a retained entry (G4 treats a missing WAL parent as corruption);
+    - stay crash-safe while it reclaims;
+    - bound bytes and replay together, with an argument that the chain progresses.
+  - **(a) Reclaim by consensus's retirement boundary:** drop an entry only once its view is below the view of a finalization or nullification this node holds, and it has no retained descendant. This needs the application to track views per entry. Codex round 4 showed that a per-height replacement without this boundary is unsafe.
   - **(b) Certify only notarized blocks:** write the WAL from Commonware's `certify` rather than from `verify`. Coded marshal does not tell the application which call it is serving (`marshaled.rs:339`), so this needs a Commonware patch.
+  - **No recommendation yet:** the design is open, and PR 2 waits for it.
 - **O-E2 (owner):** which milestone deletes accounts that have been empty for a day (design, Account lifecycle). M1 never deletes.
 
 ## Changelog

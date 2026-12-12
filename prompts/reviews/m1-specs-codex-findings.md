@@ -136,3 +136,62 @@ The earlier fixes hold for live leader binding, opaque context in the protocol c
 | 6 | Medium | Sync bootstrap gap; one delivery path; sync limits; split proofs from sync | **Fixed.** Retention is by height: 72,000 kept, and a syncing node's b at X is X.height − 12,000, inside every serving peer's floor. Every finalized block goes through `Store::deliver`. C3 sets sync serving's queue and deadline. State sync gets its own PR 8 (ten PRs). |
 | 7 | Medium | The genesis coding commitment; the devnet restart directory | **Fixed.** The genesis commitment follows the simulation's precomputation (`sim/src/coded/node.rs:48-64`), pinned in the vector with a first child and a 512-account genesis. `devnet.sh n dir` initializes only a new `dir`. |
 | — | Simplify | One retention rule, one delivery path, shorter changelogs | **Applied.** |
+
+## Round 4 (commit 1c0a496), verbatim
+
+## Verdict: Reject
+
+The normal proposer path now reaches G1 before returning, but O-E3’s proposed WAL eviction can break durability at finalize release or leave an unreplayable WAL. D2 can also mistake a lost provisioning marker for permission to reuse a consensus key.
+
+**Arithmetic:** A transfer is **2,662 bytes**, or **4,040** with first-send keys. A key record is **1,379 bytes**. `MAX_TXS` is **392** with the embedded context and framing. Even the shortest non-genesis context makes 393 transfers take 1,049,474 bytes. **393 is the receipt cap**, including the tip receipt. The plain fee is **2,762,000 base units (0.002762 KSTL)**, and the creation fee is **10.86×** that.
+
+## Findings
+
+| Severity | Spec and rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | Execution AP1–AP3, O-E3; storage G1/G4 | Per-height replacement can evict a block after certification succeeds but before its finalize vote leaves, or evict a parent of a retained descendant. G5 cannot repair either guarantee retroactively. The 32-height and byte bounds also need a progress argument. | `simplex/actors/voter/actor.rs:730` journals the vote after readiness. G4 treats missing WAL parents as corruption. | Require a crash-safe retirement boundary that protects pending vote releases and retained ancestry. Specify the byte and replay bounds together and keep PR2 gated on the decision. |
+| High | Network D2; signer K1/K3 | A missing `provisioned` record authorizes wiping stores and reprovisioning with the configured key. Marker loss after voting can therefore bypass K1. K1 also runs without voting when both signer fields are absent. | D2 branches on marker absence alone. `Store::create` writes the configuration ID last. | Restrict destructive retries to an unpublished init staging directory. Starting an installed directory with missing or damaged metadata must fail closed. |
+| High | Network C1–C2; 0033 PRs 6–7 | The simulation path still accepts peer input into unbounded queues. Post-dequeue checks and the real-transport test do not enforce the hard bound there. | Pinned `simulated/network.rs:1414–1443` uses unbounded inbox and channel queues. Authenticated transport’s mailbox bound applies to a different path. | Bound simulated ingress before enqueue in PR6 and test saturation there. Scope the 320 MiB claim to channel payloads and measure process memory separately. |
+| Medium | Protocol P4; execution BV1/AP2 | The exact-body claim needs an explicit check of the **header’s** `context_digest`. Embedded-context equality during recovery is a self-check. | `validation.rs:103–108` checks the **coding commitment’s** context hash. `marshaled.rs:516–602` passes the embedded context back to the app. Live notarization already binds the real context at the commitment layer. | Require P4’s header-context check in every execution path. State the live notarization invariant recovery relies on and test it end to end. |
+| Medium | Execution BV2/AP4/BP1 | The draft’s pause still permits shard-only notarization and already-ready finalize votes, contrary to the design’s stop-voting rule. The watcher also mistakes a late timer wake for a forward clock step. | Consensus B1, coded `marshaled.rs:835–860`, and pinned Tokio `Clock::current`/`sleep`. | Gate vote release during abstention and compare clock movement with actual monotonic elapsed time. Keep execution and G4/G5 clock-free and carry O-C6’s idle heartbeat into BP1. |
+| Medium | Network C3; storage Y3–Y6; 0033 PR8 | The sync bootstrap is incomplete. `X − 12,000` needs a genesis clamp and an eligible serving peer. Frames, batch sizing and marshal’s restart anchor are underspecified. | A Y1 batch can contain 1,024 × 4,166 bytes before proofs, above C1’s 1 MiB reply cap. `marshal/core/mailbox.rs:1033–1045` defines `set_floor` and its prerequisites. | Specify target and peer selection, a saturating floor, bounded per-kind requests and batches, and installation of X’s verified marshal anchor before voting. Align STATUS and R3. |
+| Low | Network T2–T5; 0033 PRs 4, 6–7 | The per-sender cap leaves its counted set ambiguous. The byte-cap proof is unreachable through M1’s pool, and PR7’s “every channel” flood includes sync before PR8. | 10,000 × 4,040 bytes is below 64 MiB. C1 names eight channels. | Define which entries count and when a queued transaction gets rechecked. Stage the flood test by channel availability. |
+
+The earlier fixes hold for live leader selection through O-C6, message-only IDs, first-send ownership, nonce replay protection, ancestor-relative expiry, tip receipts and H5 reconciliation, the kind-1 WAL layout, genesis commitments, and the restart-directory argument. With checked arithmetic, supply falls by burned fees alone. G5 handles a crash after commit and before acknowledgement. The future PRs’ independent buildability is **unverified**.
+
+**O-N1 is real.** Pinned SAKE uses X25519 and V8’s identity verifier fails closed. The options cover waiting, changing both hard rules, and two ways to bring S3 into scope. With the hard rules fixed and S3 parked, keep PR9 and characterization gated. The backport and alternative upgrader’s feasibility is **unverified**.
+
+## Missing tests
+
+- Exhaust WAL capacity, heal, and crash during reclamation with a live descendant and a ready finalize vote.
+- Lose the provisioning marker after voting and verify that startup cannot recreate the journal.
+- Reject a mismatched header context digest and exercise wrong-round recovery against a real notarization.
+- Exercise a late timer wake and a clock jump with ready notarize and finalize gates.
+- Saturate simulated ingress, retry a transaction dropped at capacity, and sync a maximum-size reply at the serving floor.
+
+## Anything to simplify
+
+- Use one authoritative retention rule and distinguish the sync bootstrap floor from the steady-state retention floor.
+- Derive the pool’s effective byte bound from the transfer cap or state that 64 MiB is a secondary ceiling.
+## Round 4 responses
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | O-E3's per-height replacement can evict an entry whose finalize vote is still pending, or a parent of a retained entry | **Accepted; O-E3 stays open for the owner, with no recommendation.** The recommendation is withdrawn. O-E3 now lists the four constraints any fix must meet and two candidate directions: reclaiming by consensus's retirement boundary, or a Commonware patch so that only notarized blocks are certified. PR 2 waits for it. |
+| 2 | High | A lost `provisioned` record allows wiping and reprovisioning a used key | **Fixed.** Provisioning moves into `kestrel devnet init`'s staging directory, before the rename. `kestrel node start` never creates or removes anything: missing or damaged stores or metadata stop it, and K1 applies on every start. |
+| 3 | High | The simulated network queues without bound | **Answered, scope stated.** The hard rule is about production input, which only arrives on the authenticated transport, and C2 bounds that path. Commonware's simulated network is a test harness. C2 now scopes the 320 MiB bound to channel payloads on the authenticated transport, and characterization measures process memory separately. Bounding the simulator's queues would mean patching Commonware's test network, which is a new mechanism. |
+| 4 | Medium | The header's `context_digest` check; recovery's self-check | **Fixed in part.** BV1 checks `context_digest` on every path that executes a block. Recovery's reliance on the live notarization invariant is stated in AP2. An end-to-end wrong-round test against a real notarization belongs to PR 6's `verify_verdicts` and scenarios. |
+| 5 | Medium | The pause lets notarize votes and ready finalize votes through; late timer wakes | **Answered and recorded as a design deviation.** Coded notarize votes attest shards, not time. AP4 narrows the design's "stops voting" to clock-judged votes, and decision 0033 records it; stopping every vote needs a Commonware patch. A wake more than 1 s late also pauses the node, which is accepted. It is listed for the owner. |
+| 6 | Medium | Sync bootstrap: the genesis clamp, peer selection, batch sizing, marshal's anchor | **Fixed in the plan.** The bootstrap floor is max(0, X.height − 12,000), separate from steady retention. PR 8 covers target and peer selection, Y1 batches split to fit 1 MiB, and marshal's `set_floor` at X before voting. |
+| 7 | Low | The per-sender cap's set; the unreachable byte cap; flood staging | **Applied.** The cap counts the pool plus the verification queue, and a transaction is rechecked when it leaves the queue. The count cap binds first in M1, so the byte-cap test lowers its cap. The flood scenario grows with the channels. |
+
+## Where the review stands
+
+Four rounds; the review stops here for the owner's decisions. Rounds 1–3 found Highs that were fixed in the specs. Round 4's Highs:
+- **WAL bound (O-E3):** an owner decision, with no safe design yet.
+- **Provisioning:** fixed.
+- **Simulated queues:** answered, with the scope stated.
+
+Before another round:
+- the owner settles O-E3, which changes execution AP1–AP3 and storage G1;
+- the owner settles O-N1 and the AP4 deviation.

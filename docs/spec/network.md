@@ -52,7 +52,8 @@ C1. Each Commonware component runs on its own channel, with the frame limit and 
 - Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
 C2. Every channel's burst is 1, so Commonware's authenticated transport queues at most `max_peers` frames for it (CW `p2p/src/authenticated/channels.rs:207-236`), each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
-- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); CI job `devnet_smoke` (a flooding peer on real transport leaves each validator's memory within the bound). Commonware's simulated network queues without bound (CW `p2p/src/simulated/network.rs:1414-1443`), so the simulation proves liveness under flooding, not the memory bound.
+- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); CI job `devnet_smoke` (a flooding peer on real transport leaves the channel queues within the bound; process memory is measured separately in characterization).
+- **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound (CW `p2p/src/simulated/network.rs:1414-1443`). There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
 
 C3. A sync server answers one request per peer at a time. A reply not sent within 5 s is dropped, and the requester asks another peer.
 - Proved by: unit test `sync_serving_bounded`.
@@ -76,7 +77,9 @@ T2. Before any signature check, a validator checks a transaction against its pub
 - repeats an envelope hash in its cache (an envelope enters the cache only once its transaction enters the verification queue, so a drop at capacity never blocks a retry);
 - names a `recent` block that the validator does not know or that is past its window (execution V2);
 - has a nonce outside [account nonce, account nonce + 64), computed with saturating arithmetic;
-- would give its sender more than 64 pending transactions.
+- would give its sender more than 64 transactions in the pool and the verification queue together.
+
+A queued transaction is checked again against the published tip's state when it leaves the verification queue.
 - Proved by: unit test `admission_before_verification` (one case per item, with no signature check run).
 
 T3. Up to 4,096 transactions wait for a signature check, at most 256 of them from any one peer, served fairly across peers. An arrival beyond either cap is dropped. Checks run under one budget for all peers, 2,000 a second.
@@ -85,8 +88,8 @@ T3. Up to 4,096 transactions wait for a signature check, at most 256 of them fro
 T4. The envelope cache and the verified-ID cache hold at most 100,000 entries each, for at most 10 minutes, and evict the oldest when full. A cached verified ID means a copy with other signature bytes neither evicts nor replaces the original.
 - Proved by: unit tests `caches_bounded` (each cache at its cap evicts the oldest), `invalid_copy_cannot_displace_valid`.
 
-T5. The pool holds at most 10,000 transactions and 64 MiB. A new transaction evicts the lowest tip per byte until both caps hold. If it would itself be evicted, it is refused. A transaction leaves the pool when a finalized block includes it, when its sender's nonce passes it, or when its `recent` block's window ends.
-- Proved by: unit test `pool_bounds_and_eviction` (the byte cap and the count cap each force eviction).
+T5. The pool holds at most 10,000 transactions and 64 MiB. In M1 the count cap binds first (10,000 × 4,040 bytes is under 64 MiB); the byte cap is a ceiling for later, larger types. A new transaction evicts the lowest tip per byte until both caps hold. If it would itself be evicted, it is refused. A transaction leaves the pool when a finalized block includes it, when its sender's nonce passes it, or when its `recent` block's window ends.
+- Proved by: unit test `pool_bounds_and_eviction` (the count cap forces eviction, and the byte cap does with a lowered test cap).
 
 T6. A peer over its rate is slowed by Commonware's rate limiter. A peer that sends a malformed frame on a consensus channel is blocked.
 - Proved by: sim scenario `m1_flooded_peer`.
@@ -97,14 +100,15 @@ D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus 
 - fresh random consensus keys for each validator, generated for this devnet and never derived from a published phrase (signer K5);
 - account keys from a fixed, published test phrase, so test balances are reproducible;
 - a genesis with test balances and L = 2⁶³;
-- one configuration per node, with its data directory and a loopback address.
+- one configuration per node, with its data directory and a loopback address;
+- each node's provisioned stores and signer record (D2).
 It writes into a temporary directory and renames it into place last, so an interrupted init leaves nothing usable. It refuses any non-loopback address.
 - Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_leaves_nothing`.
 
 D2. A node is provisioned once, then started any number of times.
-- **Provisioning,** while the data directory has no `provisioned` record: the node removes any partial stores or signer record, then creates the stores from genesis (`Store::create`), the signer record and the epoch-0 handoff (signer K0). It then writes and syncs the `provisioned` record, a Commonware `Metadata` partition holding the chain ID. Nothing has voted before that record exists, so starting again from scratch is safe.
-- **Every start after that:** the node opens the stores and checks their chain ID against the record, then applies signer K1 before the engine starts. So a lost signer record or journal retires the key (K1) and never looks like a fresh start. A damaged journal stops it (signer K2), and a retired key never votes.
-- Proved by: unit tests `start_refuses_other_genesis`, `provisioning_restarts_cleanly` (a crash inside and between each provisioning step); sim scenarios `retire_on_lost_signer_record_after_voting`, `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
+- **Provisioning** happens only inside `kestrel devnet init`'s staging directory (D1), before it is renamed into place. There, init creates each node's stores from genesis (`Store::create`), its signer record and its epoch-0 handoff (signer K0). An interrupted init leaves only the staging directory, which the next init removes. No node has run from it, so nothing has voted.
+- **`kestrel node start`** never creates or removes anything. It opens the stores, checks their chain ID against genesis, and applies signer K1 before the engine starts. Missing or damaged stores or metadata stop it, so a lost record can never look like a fresh start. A lost signer record or journal retires the key (K1). A damaged journal stops it (signer K2), and a retired key never votes.
+- Proved by: unit tests `start_refuses_other_genesis`, `start_never_creates` (an installed directory with any store or record missing stops the node), `interrupted_init_leaves_nothing`; sim scenarios `retire_on_lost_signer_record_after_voting`, `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
 
 D3. `scripts/devnet.sh n dir` runs `kestrel devnet init` only if `dir` does not exist, starts n `kestrel node start` processes from `dir` and the load client, and stops every process on exit. Run again with the same `dir`, it restarts the same devnet.
 - Proved by: CI job `devnet_smoke` (n = 4: transfers finalize within 60 s; one node is killed with kill -9 and restarted, and rejoins; the devnet stops and starts again, and resumes).
