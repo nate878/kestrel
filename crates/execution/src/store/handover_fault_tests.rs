@@ -77,8 +77,11 @@ fn torn(tear: Tear) -> deterministic::Checkpoint {
                 sync_state(&ctx, &chain, X, &mut handover, "a").await;
                 if let Tear::After(step) = tear {
                     let faults = ctx.storage_fault_config();
-                    handover.fault =
-                        Some((step, Box::new(move || torn_config(&mut faults.write()))));
+                    handover.hook = Some(Box::new(move |at| {
+                        if at == step {
+                            torn_config(&mut faults.write());
+                        }
+                    }));
                 }
                 let mut first = true;
                 while let Some(next) = handover.next() {

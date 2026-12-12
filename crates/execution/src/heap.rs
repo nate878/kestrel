@@ -1,6 +1,7 @@
-//! Test-only heap accounting for the whole process, for Y5's memory bound (storage spec). The
-//! counts cover every thread, so they are exact only when the process runs one test, as
-//! nextest's process-per-test mode does.
+//! Test-only accounting of requested heap bytes (the sizes asked of the allocator, not resident
+//! memory) for the whole process, for Y5's memory bound (storage spec). The counts cover every
+//! thread, so they are the test's own only when the process runs one test, as nextest's
+//! process-per-test mode does.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -65,9 +66,12 @@ pub(crate) fn live() -> isize {
     LIVE.load(Ordering::Relaxed)
 }
 
-/// Starts a new peak at the bytes held now.
+/// Starts a new peak at the bytes held now. A peak another thread records while this stores is
+/// recovered by reading the live count again; only an allocation made and freed within the
+/// reset itself can be missed.
 pub(crate) fn reset_peak() {
     PEAK.store(live(), Ordering::Relaxed);
+    PEAK.fetch_max(live(), Ordering::Relaxed);
 }
 
 /// The most heap bytes held since the last [`reset_peak`].

@@ -428,12 +428,21 @@
     - Medium (answered): b is R3's retention boundary from the runtime, so the archive and history hold no more than R3 keeps on every node. A cap in blocks would be a new limit, for the owner to decide.
     - Low: `HistorySync::append` applies any slice in MMR batches of at most 4,096.
   - **Codex round 3:** approved with two Low spec wording fixes, both applied: Y5.5 records the root Y1 verified, and the WAL failure row is scoped to G4's reads.
-  - **The handover's memory (owner, 2026-12-12):**
+  - **The handover's memory (owner, 2026-12-12; Codex round 4):**
     - **Where the blocks live:** headers and receipts are on disk in the archive, and the history's nodes on disk in its journal.
-    - **What grows with the span:** only CW's archive index, measured at about 31–42 bytes per block (CW documents 32–48 plus an 8-byte position).
-    - **What stays bounded:** one backfill response, one history chunk, the unsynced MMR nodes, the page caches and Y1's buffers.
-    - **The cap:** Y5 step 8 caps the span at `SPAN_MAX` = 2²² blocks, and the heap stays below 16 MiB + 64 bytes per block, under 300 MiB at the cap.
-    - **The test:** `handover_memory_is_bounded` measures this on Linux over real files with a test-only counting allocator, at spans of 131,072 and 393,216 blocks. Its peak-per-block check catches a finish that buffers every digest.
+    - **What grows with the span:**
+      - CW's archive index: 32–48 bytes per block, and 64 while its key table doubles;
+      - a cost per open file.
+    - **What stays bounded:** one backfill response, one history chunk, the unsynced MMR nodes and the page caches.
+    - **The bound (Y5 step 8):** requested heap below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span. It excludes Y1's buffers and the state's own index.
+    - **The cap:** the span is capped at `SPAN_MAX` = 2²² blocks, so the heap stays under 448 MiB.
+    - **The test:** `handover_memory_is_bounded` measures this on Linux over real files with a test-only counting allocator, phase by phase. It runs five cases:
+      - a span of 32,768 blocks;
+      - a span of 98,305 blocks, whose last block doubles CW's key table;
+      - full 403-receipt responses;
+      - a resumed run;
+      - a smaller retry after a larger attempt.
+      Every peak is at most 15 MB, against a bound of at least 67 MB. The index grows 54 bytes per block. A finish that buffers every digest fails the history check (87 bytes per block against 54).
 
 ## Up next, in order
 

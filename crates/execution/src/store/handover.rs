@@ -54,9 +54,9 @@ where
     state: Option<State<E, T, S>>,
     #[cfg(test)]
     pub(crate) stop: Option<Step>,
-    /// Runs when the handover reaches this step, without stopping it (fault injection).
+    /// Runs at every step, before any stop: fault injection and memory measurement.
     #[cfg(test)]
-    pub(crate) fault: Option<(Step, Box<dyn Fn() + Send + Sync>)>,
+    pub(crate) hook: Option<Box<dyn Fn(Step) + Send + Sync>>,
 }
 
 /// What one backfill response did.
@@ -139,7 +139,7 @@ where
             #[cfg(test)]
             stop: None,
             #[cfg(test)]
-            fault: None,
+            hook: None,
         })
     }
 
@@ -281,10 +281,8 @@ where
     fn stop_at(&self, step: Step) -> Result<(), Error> {
         #[cfg(test)]
         {
-            if let Some((at, fault)) = &self.fault
-                && *at == step
-            {
-                fault();
+            if let Some(hook) = &self.hook {
+                hook(step);
             }
             if self.stop == Some(step) {
                 return Err(Error::HandoverStopped(step));

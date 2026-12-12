@@ -135,3 +135,57 @@ Both are spec wording; no code changed.
 - **Low, Y5.5 promised a second root check: fixed.** Step 5 now records the canonical root of the state the handover synced, which Y1 verified against the offer and the rebuilt database before returning it. Round 2 dropped the second check from `finish`, since Y1 guarantees it.
 - **Low, the WAL failure row was broader than Y5.4: fixed.** The row now covers WAL entries G4 reads once the configuration ID exists. It adds that an unfinished handover's WAL, in a directory without the ID, is removed unread (Y5 step 4).
 - **The span:** Codex accepts R3 as the caller contract for this PR. The runtime must derive b from retention when it wires up the handover (PR 4d). A block-count ceiling stays an owner decision.
+
+## Round 4: the handover's memory bound
+
+Reviewer: Codex CLI, read-only, on `s4/sync-activate` at `050e4f0`, in diff mode over `28b41dc..HEAD`. This round reviewed the owner's memory-bound request: Y5 step 8, `SPAN_MAX`, and the measurement. The review, verbatim:
+
+> **Verdict: request changes.** The cap is appropriate and the inclusive check is correct, overflow-safe, and returns `Error::Handover` before storage access. The documented peak still needs a bound that covers production inputs and retries.
+>
+> | Severity | File or rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | High | Y5.8 | The peak can exceed the stated bound. | At 3,145,729 inserts, CW holds both key tables during rehash. Together with translated keys and positions, that is at least 192 MiB. For a span 256 blocks above the resize threshold, 255 pending blocks with 403 receipts each and ordinary power-of-two `Vec` capacity of 512 add 16.44 MiB, exceeding the allowance before section overhead. CW’s documented 32–48 B already includes positions. | Budget rehash overlap, response allocation capacity, and per-section costs. |
+> | Medium | `store/handover.rs:119`, Y5.8 | A retry can allocate against a previous span. | `Archive::init` rebuilds the old index before `held_run` rejects it. `History::sync_from` can also open old history before discarding it. History keeps per-blob state that grows with the span, including on G4 reopen. | Check or discard stale storage before opening it, or explicitly budget the previous attempt. Include history blob overhead and scope the QMDB exclusion through G4. |
+> | Medium | `store/handover_memory_tests.rs:29` | The two samples do not establish the claimed peak. | Both use empty receipts and aligned fresh runs. Table load varies discontinuously, and two whole-run peaks can come from different phases, hiding temporary growth. | Add a resize-boundary case with full responses and a resumed run. Measure backfill, history build, and reopen separately. |
+> | Low | `heap.rs:69` | Peak reset can lose a concurrent update. | Tokio workers and blocking threads share the allocator. The reset’s load/store can overwrite a higher peak. Realloc’s net delta correctly tracks live requested bytes, while a moving realloc can temporarily hold both allocations. | Synchronize reset and baseline capture. Describe the metric as requested heap. |
+>
+> Backfill and MMR batches stream. `held_through` queries CW’s interval map, and the handover writes one WAL entry and one boundary record. The allocator’s unsafe forwarding is sound. Nextest isolates the test and `TEST_SECTION` is test-only. F4’s roughly 5,200 archive files is reasonable at target cadence. The handover cap allows up to 8,194 archive files with section misalignment, plus history and QMDB. Tests were reviewed statically.
+
+### Responses
+
+All four were checked against CW's code and the measurements. The spec is `f58d375`; the code follows it.
+
+- **High, the peak can exceed the stated bound: confirmed, fixed by budgeting.**
+  - CW's `handles::Table` grows when an insert finds it three-quarters full, and holds its old and new slots during the rebuild (`commonware-utils` `handles.rs` `grow`, `rebuild`). That is up to 64 bytes per block for the index at that moment.
+  - A full backfill response is 256 × (1,024 header bytes + 403 receipts × 132 bytes), about 13.6 MB, or about 17 MB with Vec slack.
+  - My "32–48 plus 8" double-counted the position, as Codex said.
+  - Step 8 now budgets:
+    - the index at 64 bytes per block while the table doubles;
+    - a cost per open file, two per archive section and one per 4,096 history nodes;
+    - a full response;
+    - the page caches.
+  - The bound is now 64 MiB + 96 bytes per block, under 448 MiB at `SPAN_MAX`.
+  - **Measured:** the 98,305-block run's last block doubles the table, and the full-responses run uses two 403-receipt responses. Its response phase peaks at 15.0 MB.
+- **Medium, a retry allocates against the previous span: confirmed, budgeted.**
+  - `BlockArchive::init` rebuilds an earlier attempt's index before `held_run` decides, and the history's `init_sync` opens the earlier MMR before it is destroyed.
+  - Step 8 now counts the larger of this and an earlier attempt's span. Both are within `SPAN_MAX`, since `begin` refused anything larger.
+  - The history's per-file state is in the per-block budget.
+  - The exclusion of the state database's index (it grows with accounts, not the span) is now stated to hold through G4's open as well.
+  - **Measured:**
+    - "resumed" (a run stopped after its history, then begun again) peaks at 13.3 MB while opening its held index;
+    - "retry, smaller" (a 32,768-block retry after a 98,305-block attempt) peaks at 8.4 MB.
+- **Medium, two whole-run samples: fixed.**
+  - The test now measures each phase: begin and the state sync, each backfill response, the history, the leaf, the WAL entry, the boundary record, the ID, and G4's open. The handover's test hook now runs at every step.
+  - It has five runs:
+    1. a span of 32,768 blocks;
+    2. a span of 98,305 blocks, a table-doubling threshold;
+    3. full responses;
+    4. a resumed run;
+    5. a smaller retry after a larger attempt.
+  - Every phase's peak is checked against the bound for the larger span.
+  - The regression check compares the same phase across runs: the history phase's growth per block must not exceed the index's growth plus 8 bytes. It is 55 against 54.
+  - A finish that buffers every digest in an exactly sized Vec fails it (87 against 54).
+- **Low, the peak reset races other threads: fixed.**
+  - `reset_peak` now reads the live count again after storing, which recovers a peak recorded during the reset. Only an allocation made and freed within the reset itself can be missed.
+  - The module documents the metric as requested heap bytes, not resident memory.
+- **Confirmed by Codex, no change:** the cap's value, its inclusive check and error class; the streaming of backfill and history; the allocator's soundness; nextest isolation; `TEST_SECTION` being test-only; and F4's estimate.
