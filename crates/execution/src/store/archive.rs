@@ -23,7 +23,7 @@ use commonware_utils::{NZU16, NZU64, NZUsize, sequence::U64};
 
 /// Heights per archive section (storage spec, Limits). A divisor of the pruning period, so a
 /// prune at a period start removes whole sections (R3).
-pub(crate) const PRODUCTION_SECTION: u64 = 1_024;
+pub(crate) const PRODUCTION_SECTION: u64 = 1 << 16;
 #[cfg(not(test))]
 pub(super) const SECTION: u64 = PRODUCTION_SECTION;
 /// Tests use four, so pruning is exercised without thousands of blocks.

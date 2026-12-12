@@ -84,6 +84,7 @@ pub(crate) const PRUNE_PERIOD: u64 = PRODUCTION_PRUNE_PERIOD;
 #[cfg(test)]
 pub(crate) const PRUNE_PERIOD: u64 = 8;
 const _: () = assert!(PRUNE_PERIOD.is_multiple_of(archive::SECTION));
+const _: () = assert!(PRODUCTION_PRUNE_PERIOD.is_multiple_of(PRODUCTION_SECTION));
 
 /// What R3 keeps at a published tip: the lowest height `b`, the retention rule's raised so that
 /// b … tip is at most [`SPAN_MAX`] heights, and whether it was raised. A raised b means the
@@ -103,8 +104,12 @@ pub fn retention(b: u64, tip: u64) -> Retention {
 }
 
 fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
-    let _ = (tip, cap);
-    Retention { b, capped: false }
+    // tip + 1 − cap, without overflowing at the largest tip.
+    let lowest = tip.saturating_sub(cap.saturating_sub(1));
+    Retention {
+        b: b.max(lowest),
+        capped: b < lowest,
+    }
 }
 
 /// Why a block's certification answers failure (G1). Nothing is written.
@@ -351,7 +356,7 @@ where
     /// it was, for the node's alarm.
     pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
         let retention = capped_at(b, self.applied.height, self.retain_max());
-        let start = b.min(self.applied.height) / PRUNE_PERIOD * PRUNE_PERIOD;
+        let start = retention.b.min(self.applied.height) / PRUNE_PERIOD * PRUNE_PERIOD;
         let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
             && self.archive.first().is_none_or(|first| start <= first);
         if !archive_done {

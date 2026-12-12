@@ -77,7 +77,7 @@ impl StorageParams {
     /// big-endian length and its bytes; numbers as u64 big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 18] = [
+        let fields: [&[u8]; 21] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -95,6 +95,9 @@ impl StorageParams {
             &numbers(self.history_inactive_peaks),
             self.retained_blocks.as_bytes(),
             self.wal_entry.as_bytes(),
+            &self.archive_section.to_be_bytes(),
+            &self.history_blob.to_be_bytes(),
+            &self.state_section.to_be_bytes(),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();
