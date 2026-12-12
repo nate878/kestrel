@@ -20,7 +20,10 @@ fn receipt(height: u64, index: u32) -> Query {
 fn certified(header: &Header) -> Certified {
     Certified {
         finalization: header.digest.0.repeat(3),
-        committee: header.height.is_multiple_of(2).then(|| vec![0xc1; 19 + 1_354 * 4]),
+        committee: header
+            .height
+            .is_multiple_of(2)
+            .then(|| vec![0xc1; 19 + 1_354 * 4]),
     }
 }
 

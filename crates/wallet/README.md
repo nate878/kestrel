@@ -2,7 +2,7 @@
 
 Owns light-client verification, wallet keys and payment requests.
 
-**Spec:** `docs/spec/wallet-trust.md` (S1, H1, B1 so far); `docs/spec/storage.md` (Q5's absence forms).
+**Spec:** `docs/spec/wallet-trust.md` (S1, H1, B1, and Proof request and reply so far); `docs/spec/storage.md` (Q5's absence forms).
 
 ## Public interface
 
@@ -12,6 +12,13 @@ Owns light-client verification, wallet keys and payment requests.
 - `Error`: `TooLarge`, `Malformed`, `Scheme`, `Account`, `StateRoot`, `Anchor`, `Proof`, `Block`.
 
 Vectors: `vectors/state-proof-*.json` (S1: present, absent between neighbours, absent beside the only key, absent in an empty database, wrong scheme, wrong root, wrong key, tampered value) and `vectors/receipt-proof-*.json` (H1, each with the height asked for: kind 0, kind 1, another block than asked, wrong index, tampered receipt, wrong anchor, kind-1 `mmr_leaves` not the anchor's height, tampered MMR branch). They are generated from `kestrel-execution`'s own stores; `regenerate_vectors` rewrites them, only with a spec change.
+
+`frame` (wallet-trust, Proof request and reply), shared with the node:
+- `Request { id, held, query: Query::State { account } | Query::Receipt { height, index } }`. `encode` gives exactly 70 or 50 bytes. `decode` gives `RequestError::Dropped` for a frame with no `id` to answer (shorter than 5 bytes, or another version), and `RequestError::Invalid { id }` for any other malformed frame.
+- `Reply { id, status: Status::Proof { proof, bundle } | Invalid | Expired | Busy }`, with `Bundle { header, committee, finalization }`. `decode(frame, kind)` checks the whole frame against `REPLY_MAX` (524,288 bytes) first, then each length field against its bound (the proof by the kind asked for, a 249–1,024-byte header, `COMMITTEE_RECORD_MAX`, `FINALIZATION_MAX`) before reading its bytes. `encode` refuses the same. `REPLY_LARGEST` (505,102) is the derivation for 127 members and the largest proof.
+- `Outstanding<P>` holds a command's requests by peer and `id`. `send` refuses a reused `id`. `receive(peer, frame)` drops a frame over the cap, for another peer, for an unknown `id`, a duplicate or a late one (`expire`). Otherwise it retires the request and returns the `Answer` or a `Reject`: the proof must be of the kind asked, for the account, or the block and receipt index, asked. An omitted bundle is taken only for a request that named an anchor, as `AnchorRef::Held(digest)`; the caller verifies against it only while it is still its accepted, usable anchor. A sent bundle is `AnchorRef::Sent`, to go through E4.
+
+Frame vectors: `vectors/proof-frames.json` (each request kind; the dropped and `invalid` requests of P2; each status; a bundle present and omitted; a terminal anchor with its committee record; a reply one byte over the cap). `regenerate_frame_vectors` rewrites it, only with a spec change.
 
 ## Invariants
 

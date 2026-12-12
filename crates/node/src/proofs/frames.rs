@@ -33,7 +33,7 @@ impl Pending {
     /// The job's answer, for [`Ingress::reply_frame`]; `None` when nothing is to be sent
     /// (the proof failed the node's own check, P5) or the builders stopped.
     pub async fn answer(&mut self) -> Option<Reply> {
-        todo!("red: proof frames")
+        (&mut self.answer).await.ok()
     }
 }
 
@@ -48,12 +48,28 @@ pub struct Certified {
 impl<E: Clock + Supervisor> Ingress<E> {
     /// P2 on a frame: the bound and aggregate rate, exact decoding, then [`Ingress::admit`].
     pub fn receive(&self, bytes: &[u8], b: u64) -> Received {
-        todo!("red: proof frames")
+        if !self.admit_frame(bytes.len()) {
+            return Received::Dropped;
+        }
+        let request = match frame::Request::decode(bytes) {
+            Ok(request) => request,
+            Err(frame::RequestError::Dropped) => return Received::Dropped,
+            Err(frame::RequestError::Invalid { id }) => {
+                return self.answer(id, Status::Invalid, Kind::State);
+            }
+        };
+        match self.admit(request.query.clone(), b) {
+            Ok(answer) => Received::Queued(Pending { request, answer }),
+            Err(reply) => self.answer(request.id, status(reply), request.query.kind()),
+        }
     }
 
     /// An answer sent at once, before any lookup.
     fn answer(&self, id: u32, status: Status, kind: Kind) -> Received {
-        todo!("red: proof frames")
+        match self.encode(frame::Reply { id, status }, kind) {
+            Some(bytes) => Received::Answer(bytes),
+            None => Received::Dropped,
+        }
     }
 
     /// The frame answering `pending` with its job's `reply`. The bundle is left out only when
@@ -66,21 +82,67 @@ impl<E: Clock + Supervisor> Ingress<E> {
         reply: Reply,
         certified: impl FnOnce(&Header) -> Certified,
     ) -> Option<Vec<u8>> {
-        todo!("red: proof frames")
+        let request = pending.request;
+        let (id, kind) = (request.id, request.query.kind());
+        // Checked again just before sending, without a lock (P5).
+        let reply = if self.disabled.load(Ordering::Acquire) {
+            Reply::Busy
+        } else {
+            reply
+        };
+        let Reply::Proof { anchor, proof } = reply else {
+            return self.encode(
+                frame::Reply {
+                    id,
+                    status: status(reply),
+                },
+                kind,
+            );
+        };
+        let bundle = match Header::decode(&anchor) {
+            Ok(header) if request.named_anchor() == Some(&header.digest) => None,
+            Ok(header) => {
+                let Certified {
+                    finalization,
+                    committee,
+                } = certified(&header);
+                Some(Bundle {
+                    header: anchor,
+                    committee,
+                    finalization,
+                })
+            }
+            Err(e) => return self.refuse(format!("decode the anchor header: {e:?}")),
+        };
+        let status = Status::Proof { proof, bundle };
+        self.encode(frame::Reply { id, status }, kind)
     }
 
     /// The reply's bytes, refused if it is over a bound of B1.
     fn encode(&self, reply: frame::Reply, kind: Kind) -> Option<Vec<u8>> {
-        todo!("red: proof frames")
+        match reply.encode(kind) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => self.refuse(format!("encode a reply frame: {e}")),
+        }
     }
 
     /// A reply that cannot be sent as built: nothing is sent, and proof serving is disabled
     /// with an alarm; the node keeps validating (P5).
     fn refuse(&self, why: String) -> Option<Vec<u8>> {
-        todo!("red: proof frames")
+        self.disabled.store(true, Ordering::Release);
+        error!(
+            %why,
+            "ALARM: a proof reply failed the node's own check; proof serving is disabled on \
+             this node until it restarts, and it keeps validating"
+        );
+        None
     }
 }
 
 fn status(reply: Reply) -> Status {
-        todo!("red: proof frames")
+    match reply {
+        Reply::Invalid => Status::Invalid,
+        Reply::Expired => Status::Expired,
+        Reply::Busy | Reply::Proof { .. } => Status::Busy,
     }
+}

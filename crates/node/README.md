@@ -6,10 +6,12 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Public interface
 
-- `proofs` (storage spec P1–P6), over typed requests until the request and reply frames are specified:
+- `proofs` (storage spec P1–P6; wallet-trust, Proof request and reply):
   - `Service::new(context, store, published)` returns the service and its `Ingress`; `Service::run` runs two builder tasks until every ingress is dropped, or returns the first `Halt` (a store error while reading inputs).
   - `Ingress::admit_frame(len)` drops a frame over 128 bytes and holds all peers together to 200 frames a second (CW's rate limiter). `Ingress::admit(request, b)` answers `expired` for a receipt height outside [b, tip] and `busy` when the queue of 64 is full or proof serving is disabled; otherwise it queues the job and returns where its answer will arrive.
-  - `Request` (`State`, `Receipt`), `Reply` (`Proof { anchor, proof }`, `Invalid`, `Expired`, `Busy`), `Halt`, and `Shared`, the store behind an async read-write lock.
+  - `Ingress::receive(frame, b)` is P2 on a frame. A frame over the bound or the rate, shorter than 5 bytes or of another version is `Received::Dropped`. Any other malformed frame, and `expired` or `busy` at once, is `Received::Answer(frame)`. Otherwise the request is `Received::Queued(Pending)`.
+  - `Pending::answer()` awaits the job's `Reply`. `Ingress::reply_frame(pending, reply, certified)` turns it into the frame to send. It leaves the bundle out only when the request named the anchor this proof uses; otherwise `certified(&header)` gives the anchor's `Certified { finalization, committee }`, which the node's consensus side holds (M1 wiring). A reply over its bound sends nothing and disables proof serving (P5).
+  - `Request` (the wallet's `frame::Query`: `State`, `Receipt`), `Reply` (`Proof { anchor, proof }`, `Invalid`, `Expired`, `Busy`), `Halt`, and `Shared`, the store behind an async read-write lock.
 
 ## Invariants
 

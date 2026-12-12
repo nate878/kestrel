@@ -2,7 +2,7 @@
 //! A reply is taken only from the peer a request went to, for an `id` still outstanding, and
 //! only if its proof answers exactly what was asked.
 
-use super::{Bundle, Query, REPLY_MAX, Reply, Request, Status};
+use super::{Bundle, Query, Reply, Request, Status};
 use crate::proof::{Error, ReceiptProof, StateProof};
 use commonware_cryptography::sha256::Digest;
 use kestrel_execution::store::Header;
@@ -67,7 +67,10 @@ pub enum Received {
 
 impl<P: Ord + Clone> Default for Outstanding<P> {
     fn default() -> Self {
-        todo!("red: proof frames")
+        Self {
+            pending: BTreeMap::new(),
+            used: BTreeSet::new(),
+        }
     }
 }
 
@@ -75,21 +78,68 @@ impl<P: Ord + Clone> Outstanding<P> {
     /// Records `request` as sent to `peer` and returns its frame; `None` if its `id` was used
     /// before in this command.
     pub fn send(&mut self, peer: P, request: Request) -> Option<Vec<u8>> {
-        todo!("red: proof frames")
+        if !self.used.insert(request.id) {
+            return None;
+        }
+        let frame = request.encode();
+        self.pending.insert((peer, request.id), request);
+        Some(frame)
     }
 
     /// Retires a request that timed out; a reply arriving later is dropped.
     pub fn expire(&mut self, peer: &P, id: u32) {
-        todo!("red: proof frames")
+        self.pending.remove(&(peer.clone(), id));
     }
 
-    /// A frame from `peer`: its size is checked before anything is read.
+    /// A frame from `peer`. [`Reply::id`] checks its size before anything is read.
     pub fn receive(&mut self, peer: &P, frame: &[u8]) -> Received {
-        todo!("red: proof frames")
+        let Some(id) = Reply::id(frame) else {
+            return Received::Dropped;
+        };
+        let Some(request) = self.pending.remove(&(peer.clone(), id)) else {
+            return Received::Dropped;
+        };
+        let answer = answer(&request, frame);
+        Received::Answered(request, answer)
     }
 }
 
 /// The reply checked against exactly what `request` asked.
 fn answer(request: &Request, frame: &[u8]) -> Result<Answer, Reject> {
-        todo!("red: proof frames")
+    let reply = Reply::decode(frame, request.query.kind()).map_err(Reject::Malformed)?;
+    let (proof, bundle) = match reply.status {
+        Status::Invalid => return Ok(Answer::Invalid),
+        Status::Expired => return Ok(Answer::Expired),
+        Status::Busy => return Ok(Answer::Busy),
+        Status::Proof { proof, bundle } => (proof, bundle),
+    };
+    let anchor = match (bundle, request.named_anchor()) {
+        (Some(bundle), _) => AnchorRef::Sent(bundle),
+        (None, Some(held)) => AnchorRef::Held(*held),
+        (None, None) => return Err(Reject::UnnamedOmission),
+    };
+    match &request.query {
+        Query::State { account } => {
+            let proof = StateProof::decode(&proof).map_err(Reject::Malformed)?;
+            if &proof.account != account {
+                return Err(Reject::OtherAccount);
+            }
+            Ok(Answer::State {
+                proof: Box::new(proof),
+                anchor,
+            })
+        }
+        Query::Receipt { height, index } => {
+            let proof = ReceiptProof::decode(&proof).map_err(Reject::Malformed)?;
+            let header = Header::decode(&proof.header)
+                .map_err(|_| Reject::Malformed(Error::Malformed("header")))?;
+            if header.height != *height || proof.index != *index {
+                return Err(Reject::OtherReceipt);
+            }
+            Ok(Answer::Receipt {
+                proof: Box::new(proof),
+                anchor,
+            })
+        }
     }
+}
