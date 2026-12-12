@@ -327,3 +327,36 @@ Codex confirms that the acknowledgement ordering closes the finalize-vote race o
 | 3 | Medium | AP5's `true` for a committed candidate bypasses BV2 and the pause | **Fixed.** The committed result is reused, but `true` still waits for AP2's context check, BV2's window and AP4's pause. |
 | 4 | Medium | 0034's scopes | **Fixed.** Ancestry holds down to the finalized anchor. Depth is the height gap beyond the last finalization, plus local commit lag for rebuilds. Active rebuilds and whole-stack bounds have no established bound. |
 | 5 | Low | STATUS item 7, O-S4, the design's sync line | **Applied.** |
+
+## Round 9 (commit 8e0cf4e), verbatim
+
+## Verdict — Reject
+
+AP3 can block startup after a valid G5 commit. Marshal may deliver a repaired block without a finalization certificate at that height, but AP3 requires that exact certificate before starting Simplex. This leaves decision 0034’s restart argument incomplete.
+
+| Severity | Spec and rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | Execution AP3, 0034 constraint 1, B3 | Crash after committing a repaired ancestor of a later certified block. G4 recovers that ancestor as the tip, but marshal’s exact-height lookup can return `None` from both the archive and cache. Simplex cannot start as specified, so the acknowledgement gate cannot unblock catch-up. | [AP3](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/execution.md:145), [Gap repair](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/actor.rs:2440), [Lookup](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/actor.rs:2090) | Start from a verified, recoverable certificate covering marshal’s pruning floor, allowing a certified descendant whose ancestry includes the committed tip. Keep state application in G5. |
+| Medium | AP3, Y5, 0033 PR 8 | Handover lacks a durable ordering between making X openable and making its certificate available for startup. `set_floor` enqueues an asynchronous operation that can require fetching X’s full block. The new crash test starts after installation and misses this earlier gap. | [Y5](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/storage.md:282), [PR 8](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0033-m1-scope.md:48), [Floor API](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/mailbox.rs:1031) | Make X’s verified certificate recoverable before handover becomes openable. Specify how startup resumes an interrupted marshal installation before voting. |
+| Medium | AP5, 0034 constraint 4, network-input hard rule | The 32-entry cache caps retained states. AP5 separately holds one layer per fetched height during a rebuild, with no established resource bound. Channel limits do not bound this allocation. | [AP5](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/execution.md:156), [Hard rule](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/CLAUDE.md:32) | Specify bounded rebuild work and a catch-up path that preserves progress without restoring the certification refusal. |
+| Medium | Storage Y3, STATUS 6a, design clock line | Y3 still calls for a certificate at every recent height, and STATUS assumes one at the published tip. Both can encounter repaired ancestors. The design also says the voter rejects on clock skew, while BV2 keeps verification pending. | [Y3](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/storage.md:272), [STATUS](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/STATUS.md:566), [Design](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/design/kestrel-testnet-plan.md:209) | Carry certified ancestry through sync and define proof serving at certificate-bearing committed heights. Use BV2’s pending verdict in the design. |
+
+The ordinary acknowledgement ordering holds. The voter syncs and releases its finalize vote before reporting finalization. G1 plus marshal’s durability gate meets the execution and durability requirements at release on that path. G2 syncs the WAL before publication. Before the boundary record, G4 checks and removes the tail and G5 redelivers it. After the record, G4 completes the commit and G5 can acknowledge a matching duplicate within the four-slot window, subject to the startup blocker above.
+
+Decision 0034 establishes parent recovery for live ancestry down to its finalized anchor, crash-safe Kestrel WAL reclamation, a 4/6 MiB WAL payload bound, and at most one commit replay. The old WAL-cap deadlock is gone. The unfinalized height gap and local commit lag describe rebuild depth. Whole-stack bounds and whether a Commonware patch is needed are **unverified**.
+
+The genesis exception, concurrent catch-up, AP5 clock and context gates, and settled owner decisions agree across the specs, including both approvals with signer O1 open. I checked 0034 against the vendored source and pin metadata. Independent upstream comparison and Alto’s exact revision and dependency version are **unverified**.
+
+## Missing tests
+
+- Crash after committing a certificate-less repaired ancestor. Restart, verify B3 and drain the acknowledgement window without new finality.
+- Crash after Y5 makes X openable but before marshal durably installs its floor. Restart from the same verified anchor.
+- Rebuild deep ancestry with a lagging committed tip. Check peak memory and continued catch-up.
+## Round 9 responses
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | At restart, marshal may hold no certificate at the committed height (a repaired block) | **Fixed.** Simplex starts from the highest finalization marshal holds, searched down from its latest finalized block (`mailbox.rs:694-735`). That finalization is at or above the committed block, and covers a repaired block through its ancestry. If there is none above genesis, the node starts from genesis at height 0, and halts as corrupt otherwise. Scenario `m1_restart_after_repaired_commit`. |
+| 2 | Medium | The handover has no durable ordering between X being openable and its certificate being available | **Fixed.** Y5 step 4's kind-1 entry carries X's verified finalization. A start whose marshal anchor is below X installs the floor again from that entry, and waits for marshal to report X processed before Simplex starts. `m1_state_sync` crashes before and after the install. |
+| 3 | Medium | AP5's rebuild layers have no bound | **Fixed in part.** A node whose committed block is more than 64 heights below marshal's latest finalized block stays pending and catches up through G5 first. A rebuild is therefore bounded by the committee's unfinalized depth plus 64. That depth is decision 0034's residual. Bounding it would restore a certification refusal and its liveness risk, so it stays recorded as unbounded at the pin. |
+| 4 | Medium | Y3 and STATUS 6a assumed a certificate at every height; the design's clock line | **Fixed.** Y3 accepts a block covered by a descendant's finalization, while X must carry its own. Proofs anchor at the highest committed block with its own finalization. The design says the voter leaves a proposal pending rather than rejecting it. |
