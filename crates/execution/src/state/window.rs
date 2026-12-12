@@ -19,24 +19,29 @@ use std::{
     },
 };
 
-/// What the source has returned to the engine, as merged ranges `start -> (end, bytes)`, and
-/// the lowest operations request the engine has made. The engine asks for the next gap past
-/// its journal tip (CW `qmdb/sync/engine.rs:366-417`), so that lowest request is its tip when
-/// the sync started or resumed; the contiguous prefix is measured from there.
+/// What the source has returned to the engine, as merged ranges `start -> (end, bytes)`; the
+/// lowest operations request the engine has made; and the boundary request, while it is
+/// outstanding. The engine asks for the next gap past its journal tip (CW
+/// `qmdb/sync/engine.rs:366-417`), so that lowest request is its tip when the sync started or
+/// resumed; the contiguous prefix is measured from there. Until the boundary at s arrives the
+/// engine applies nothing, so the prefix is then s.
 struct Returned {
     start: u64,
     base: Option<u64>,
+    boundary: Option<u64>,
     ranges: BTreeMap<u64, (u64, usize)>,
 }
 
 impl Returned {
-    /// The end of the contiguous run returned from the base.
+    /// The end of the contiguous run returned from the base, or the boundary's start while it
+    /// is outstanding.
     fn prefix(&self) -> u64 {
         let base = self.base.unwrap_or(self.start);
-        match self.ranges.range(..=base).next_back() {
+        let returned = match self.ranges.range(..=base).next_back() {
             Some((_, &(end, _))) if end > base => end,
             _ => base,
-        }
+        };
+        self.boundary.map_or(returned, |start| start.min(returned))
     }
 
     /// Adds a returned batch, merged with any range it overlaps or touches.
@@ -82,6 +87,7 @@ where
             returned: Mutex::new(Returned {
                 start,
                 base: None,
+                boundary: None,
                 ranges: BTreeMap::new(),
             }),
             prefix,
@@ -108,7 +114,7 @@ where
                 .await;
             let why = match served {
                 // The peer's own feedback is dropped: one invalid response ends the attempt.
-                Ok(Ok((response, _))) => return checked(response),
+                Ok(Ok((response, _))) => return checked(&request, response),
                 Ok(Err(e)) => format!("the peer failed a request: {e}"),
                 Err(_) => "the peer timed out".to_string(),
             };
@@ -118,15 +124,19 @@ where
         }
     }
 
-    /// Notes an operations request: the engine's tip is at or below it.
+    /// Notes a request: the engine's tip is at or below an operations request, and nothing is
+    /// applied while the boundary request is outstanding.
     fn requested(&self, request: &Request<Family>) {
-        if let Request::Operations { start, .. } = request {
-            let mut returned = self.lock();
-            returned.base = Some(returned.base.map_or(**start, |b| b.min(**start)));
-            let prefix = returned.prefix();
-            drop(returned);
-            self.prefix.send_replace(prefix);
+        let mut returned = self.lock();
+        match request {
+            Request::Operations { start, .. } => {
+                returned.base = Some(returned.base.map_or(**start, |b| b.min(**start)));
+            }
+            Request::Boundary { start, .. } => returned.boundary = Some(**start),
         }
+        let prefix = returned.prefix();
+        drop(returned);
+        self.prefix.send_replace(prefix);
     }
 
     /// Records a batch the engine now holds and moves the contiguous prefix.
@@ -139,6 +149,9 @@ where
             Response::Boundary { op, .. } => (1, op.encode_size()),
         };
         let mut returned = self.lock();
+        if matches!(response, Response::Boundary { .. }) {
+            returned.boundary = None;
+        }
         returned.add(start, start.saturating_add(len), bytes);
         let prefix = returned.prefix();
         drop(returned);
@@ -146,8 +159,22 @@ where
     }
 }
 
-/// A response over the Limits table's per-response bound is the peer's fault.
-fn checked(response: Response<Family, Op, Digest>) -> Result<Response<Family, Op, Digest>, Reject> {
+/// A response of the wrong kind, longer than asked or over the Limits table's per-response
+/// bound is the peer's fault, and refused before it counts toward the prefix. CW's engine
+/// verifies the rest.
+fn checked(
+    request: &Request<Family>,
+    response: Response<Family, Op, Digest>,
+) -> Result<Response<Family, Op, Digest>, Reject> {
+    match (request, &response) {
+        (Request::Operations { max_ops, .. }, Response::Operations { operations, .. }) => {
+            if operations.len() as u64 > max_ops.get() {
+                return Err(Reject::Response("more operations than asked"));
+            }
+        }
+        (Request::Boundary { .. }, Response::Boundary { .. }) => {}
+        _ => return Err(Reject::Response("the wrong kind of response")),
+    }
     let max = source::max_response_size::<Family, Digest>(FETCH_BATCH as usize, OP_MAX);
     if response.encode_size() > max {
         return Err(Reject::Response("over the per-response bound"));

@@ -383,6 +383,10 @@
   - **What it does:** `State::sync` checks a peer's offer against the header: scheme 1, the witness, the range's alignment and the last commit. It then runs CW's sync through a fetch window, with per-request timeouts, 3 retries per peer, at most 8 peers and a per-response bound, and installs only on root equality.
   - **Spec correction, owner approval pending:** the test that interrupts a sync and resumes it stalled, because the window measured its prefix from s while a resumed engine starts past it. Y1.3 now measures from the engine's lowest request. New Y1.5 states the peer rules.
   - **Window check:** a greedy peer that holds the engine's tip and answers everything else at once with short batches is held to 8,192 buffered operations. Without the window it buffered 34,251, over the 12,288 cap.
+  - **Codex round 1:** one High and three Mediums, all fixed test-first.
+    - High: a peer holding back the boundary request let a fresh sync buffer 35,276 operations (measured at the peer). The prefix is now s while the boundary is outstanding.
+    - Mediums: `OP_MAX` now counts the update's next key; the window refuses wrong-kind and over-long responses before counting them; local storage errors and a failed cleanup stop the sync instead of dropping the peer; Y1.5 now says when verified operations are reused.
+    - The spec corrections join the pending Y1 approval.
 
 ## Up next, in order
 

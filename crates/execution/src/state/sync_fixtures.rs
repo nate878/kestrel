@@ -121,14 +121,22 @@ pub(super) struct Faulty {
     /// operations and bytes ever returned past the contiguous run from s: what a fresh sync
     /// has fetched but cannot yet apply.
     start: u64,
-    returned: Mutex<(BTreeMap<u64, (u64, usize)>, u64, usize)>,
+    returned: Mutex<Measured>,
+}
+
+/// What a faulty peer returned, and the most it ever held past the run from s.
+#[derive(Default)]
+struct Measured {
+    ranges: BTreeMap<u64, (u64, usize)>,
+    peak_ops: u64,
+    peak_bytes: usize,
 }
 
 impl Faulty {
     /// The most operations and bytes a fresh sync held fetched but unapplied.
     pub(super) fn peak(&self) -> (u64, usize) {
         let returned = self.returned.lock().unwrap();
-        (returned.1, returned.2)
+        (returned.peak_ops, returned.peak_bytes)
     }
 
     fn returned(&self, start: u64, response: &Served) {
@@ -140,9 +148,9 @@ impl Faulty {
             Served::Boundary { op, .. } => (1, op.encode_size()),
         };
         let mut returned = self.returned.lock().unwrap();
-        returned.0.insert(start, (start + len, bytes));
+        returned.ranges.insert(start, (start + len, bytes));
         let (mut prefix, mut ops, mut held) = (self.start, 0, 0);
-        for (&s, &(e, b)) in &returned.0 {
+        for (&s, &(e, b)) in &returned.ranges {
             if s <= prefix {
                 prefix = prefix.max(e);
             } else {
@@ -150,8 +158,8 @@ impl Faulty {
                 held += b;
             }
         }
-        returned.1 = returned.1.max(ops);
-        returned.2 = returned.2.max(held);
+        returned.peak_ops = returned.peak_ops.max(ops);
+        returned.peak_bytes = returned.peak_bytes.max(held);
     }
 }
 
@@ -159,7 +167,7 @@ pub(super) fn faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty
     Peer {
         source: Arc::new(Faulty {
             start: peer.offer.range.start,
-            returned: Mutex::new((BTreeMap::new(), 0, 0)),
+            returned: Mutex::default(),
             inner: peer.source,
             fault,
             context: ctx.child("faulty"),

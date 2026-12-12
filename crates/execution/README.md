@@ -13,9 +13,9 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `State::root`, `scheme1(root)` (the header's `state_root`), `prove_present`, `prove_absent` (both Commonware forms), `prune`.
 - `State::sync(context, layout, state_root, peers)` is Y1. It takes each `Peer { offer, source }` in turn, up to `PEERS_MAX` (8):
   - **Checks:** `Offer { root, ops_root, witness, range }` is checked against the header's `state_root` (scheme 1 and the witness), along with the range's alignment (`CHUNK_OPS`) and the last commit at e − 1.
-  - **Replay:** CW's Current sync replays through a window that holds requests more than `WINDOW` (8,192) operations past the contiguous prefix returned to the engine, with a 10 s per-request timeout, `RETRIES_PER_PEER` (3) retries and a per-response bound.
+  - **Replay:** CW's Current sync replays through a window that holds requests more than `WINDOW` (8,192) operations past the contiguous prefix returned to the engine (s while the boundary request is outstanding), with a 10 s per-request timeout, `RETRIES_PER_PEER` (3) retries and a per-response bound. A response of the wrong kind, or longer than asked, is refused before it counts.
   - **Install:** the database is installed only if its canonical root is r. The configuration ID is recorded last, so an interrupted sync resumes by calling it again.
-  - **Result:** the state and each dropped peer's `Reject`. `SyncError::Failed` lists the reasons once every peer has been dropped. A peer's fault is never corruption.
+  - **Result:** the state and each dropped peer's `Reject`. `SyncError::Failed` lists the reasons once every peer has been dropped. A peer's fault is never corruption. A local storage error, including a failed removal of a mismatched database, stops the sync as `SyncError::State`.
 - `PINNED` and `StorageParams::id`: the root-relevant parameters and the ID derived from them.
 
 `history` (storage spec M1–M4):

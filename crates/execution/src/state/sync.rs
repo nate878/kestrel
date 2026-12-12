@@ -7,7 +7,7 @@
 
 use super::{
     CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, State, VALUE_MAX, Value, config,
-    config_partition, qmdb_config, scheme1, value_codec, window::Window,
+    config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
 };
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_parallel::Strategy;
@@ -37,8 +37,9 @@ pub const OUTSTANDING: usize = 4;
 pub const FETCH_BATCH: u64 = 1_024;
 /// Operations past the contiguous prefix a request may start at (Limits).
 pub const WINDOW: u64 = 8_192;
-/// The largest encoded operation: a tag, a key, a value's length and bytes, and a location.
-pub const OP_MAX: usize = 1 + KEY_BYTES + 5 + VALUE_MAX + 9;
+/// The largest encoded operation, an update: a tag, a key, a value's length and bytes, and the
+/// next key. A commit (a tag, an optional value and a location) is smaller.
+pub const OP_MAX: usize = 1 + KEY_BYTES + 5 + VALUE_MAX + KEY_BYTES;
 /// Fetched-but-unapplied operations, and their bytes (Limits).
 pub const BUFFERED_OPS_MAX: u64 = WINDOW + OUTSTANDING as u64 * FETCH_BATCH;
 pub const BUFFERED_BYTES_MAX: usize = 64 << 20;
@@ -262,14 +263,14 @@ where
         finish_rx: None,
         reached_target_tx: None,
     };
-    sync::sync(config).await.map_err(|e| {
-        Failure::Peer(match e {
-            sync::Error::Source(dropped) => dropped.0,
-            sync::Error::Engine(sync::EngineError::InvalidResponse) => {
-                Reject::Response("refused by CW's engine")
-            }
-            e => Reject::Engine(e.to_string()),
-        })
+    // Everything CW stores came verified against o, so a database error is local.
+    sync::sync(config).await.map_err(|e| match e {
+        sync::Error::Database(source) => Failure::Local(qmdb("state sync")(source)),
+        sync::Error::Source(dropped) => Failure::Peer(dropped.0),
+        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
+            Failure::Peer(Reject::Response("refused by CW's engine"))
+        }
+        sync::Error::Engine(e) => Failure::Peer(Reject::Engine(e.to_string())),
     })
 }
 
@@ -284,7 +285,8 @@ where
     if db.root() == *root {
         return Ok(db);
     }
-    // Nothing of it is kept; a failure to remove it surfaces when the next attempt reuses it.
-    let _ = db.destroy().await;
+    db.destroy()
+        .await
+        .map_err(|e| Failure::Local(qmdb("discard a mismatched sync")(e)))?;
     Err(Failure::Peer(Reject::RootMismatch))
 }
