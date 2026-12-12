@@ -29,3 +29,11 @@ Reviewer: Codex CLI 0.172.0 (`codex exec -s read-only`, run locally at da04ee5; 
 
 - Keep `Job` internal and move fault injection plumbing entirely behind `cfg(test)`.
 - Rename `build::halt` to `refuse` to match its `Refused` result.
+
+## Round 2
+
+Reviewer: Claude (advisor), ran the node tests. Codex had run out of credits.
+
+- Red commit `9409e20` fails exactly `backwards_clock_counts_as_late`, `disabled_while_building_answers_busy` and `store_error_stops_builders`.
+- Head passes all 15 node tests.
+- The owner merged the PR (#36).
