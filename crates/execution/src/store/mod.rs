@@ -57,6 +57,15 @@ pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
+/// Retention pruning moves only to a multiple of this many heights, so it runs at most once per
+/// period (R3). That bounds CW's persisted MMR pins, one entry per prune (F3). In M2, a
+/// stand-in for the epoch boundary (M2 has one epoch); from M3, the epoch length L. A multiple
+/// of the archive's section.
+#[cfg(not(test))]
+pub(crate) const PRUNE_PERIOD: u64 = 1 << 18;
+#[cfg(test)]
+pub(crate) const PRUNE_PERIOD: u64 = 8;
+
 /// Why a block's certification answers failure (G1). Nothing is written.
 #[derive(Debug)]
 pub enum Reject {
