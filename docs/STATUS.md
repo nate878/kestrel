@@ -395,6 +395,10 @@
   - **Not built here:**
     - Writing the synced pieces into a `Store` that G4 opens ("activation") is not specified yet: G4 needs block X in the WAL, and X's changes cannot be verified. It is an owner decision before 4c.
     - The finalizations' backfill needs marshal's finalization store, so it is proposed for M1's node wiring.
+  - **Codex round 1:** one High, one Medium and one Low, all fixed test-first.
+    - High: an earlier sync's held peak could hide a wrong pin of the right count. Nothing is reused now: the MMR is destroyed and rebuilt from the pins.
+    - Medium: the pin count is checked before storage is touched, so CW's errors are local.
+    - Low: each header's height is checked.
 
 ## Up next, in order
 

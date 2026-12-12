@@ -52,6 +52,13 @@ fn history_sync_genesis_empty() {
         let synced = sync(&ctx, "synced", genesis, 0, vec![]).await.unwrap();
         assert_eq!(synced.leaves(), 0);
         assert_eq!(synced.root().unwrap(), genesis.history_root);
+        // An earlier attempt's leaves are not kept.
+        let peer = peer(&ctx, "peer", 8, 0).await;
+        sync(&ctx, "leftover", target(&peer), 0, vec![])
+            .await
+            .unwrap();
+        let synced = sync(&ctx, "leftover", genesis, 0, vec![]).await.unwrap();
+        assert_eq!(synced.leaves(), 0);
         assert!(matches!(
             sync(&ctx, "pins", genesis, 0, vec![block(0)]).await,
             Err(SyncFailure::Peer(SyncReject::Pins))

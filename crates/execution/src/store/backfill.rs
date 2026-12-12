@@ -81,9 +81,14 @@ impl Backfill {
                     height: header.height,
                 });
             };
-            // The digest covers the header's bytes, its height included.
             if header.digest != digest {
                 return Err(BackfillReject::Chain { height });
+            }
+            if header.height != height {
+                return Err(BackfillReject::Height {
+                    expected: height,
+                    got: header.height,
+                });
             }
             if block.receipts.len() > MAX_RECEIPTS {
                 return Err(BackfillReject::TooManyReceipts {

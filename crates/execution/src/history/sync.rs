@@ -4,10 +4,10 @@
 //! X.`history_root`. A peer's bad pins are its fault, never corruption: the MMR is discarded and
 //! the peer dropped.
 
-use super::{Error, History, MerkleError, config, hasher, merkle_err, proof_error};
+use super::{Error, Family, History, MerkleError, config, hasher, merkle_err, proof_error};
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
-use commonware_storage::merkle::{Location, full};
+use commonware_storage::merkle::{Family as _, Location, full};
 use commonware_utils::range::NonEmptyRange;
 
 /// Leaves appended per applied batch while syncing; node-local, it changes no root.
@@ -23,7 +23,7 @@ pub struct Target {
 /// Why a peer's pins were refused (Y2). The peer is dropped; it is never corruption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncReject {
-    /// Not `nodes_to_pin(b)`'s count, pins for genesis, or a pin CW found missing.
+    /// Not `nodes_to_pin(b)`'s count (none for b = 0 and genesis).
     Pins,
     /// The synced MMR does not hold X.height leaves with root X.`history_root` (Y2.3).
     Root,
@@ -48,9 +48,9 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
     }
 
     /// Y2: syncs the history MMR under `prefix` to `target` from the peer's `pins` at `b`,
-    /// appending `digests`, the block digests of heights b … X.height − 1 in order. Leaves an
-    /// interrupted sync already holds are reused (CW `init_sync`), so their digests are
-    /// skipped. On a failed check the MMR is discarded.
+    /// appending `digests`, the block digests of heights b … X.height − 1 in order. Nothing an
+    /// earlier attempt left is reused, so the MMR is built from the pins alone and its root
+    /// covers every pin. On a failed check the MMR is discarded.
     pub async fn sync(
         context: E,
         prefix: &str,
@@ -60,14 +60,24 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         pins: Vec<Digest>,
         digests: impl IntoIterator<Item = Digest>,
     ) -> Result<Self, SyncFailure> {
+        // Y2.1: genesis carries the root of no leaves; b = 0 needs no pins.
+        if pins.len() != Family::nodes_to_pin(Location::new(b)).count() {
+            return Err(SyncFailure::Peer(SyncReject::Pins));
+        }
         if target.height == 0 {
-            // Y2.1: genesis carries the root of no leaves, and needs no pins.
-            if !pins.is_empty() {
-                return Err(SyncFailure::Peer(SyncReject::Pins));
-            }
-            let history = Self::init(context, prefix, strategy)
+            let mut history = Self::init(context.child("genesis"), prefix, strategy.clone())
                 .await
                 .map_err(SyncFailure::Local)?;
+            if history.leaves() > 0 {
+                history
+                    .mmr
+                    .destroy()
+                    .await
+                    .map_err(local("discard an earlier history"))?;
+                history = Self::init(context.child("genesis"), prefix, strategy)
+                    .await
+                    .map_err(SyncFailure::Local)?;
+            }
             return history.check(target).await;
         }
         let range =
@@ -77,26 +87,26 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
                     height: target.height,
                 })
             })?;
-        let cfg = full::SyncConfig {
-            config: config(prefix, strategy),
-            range,
+        let sync = |pins| full::SyncConfig {
+            config: config(prefix, strategy.clone()),
+            range: range.clone(),
             pinned_nodes: Some(pins),
         };
-        let mmr = full::Merkle::init_sync(context.child("history"), cfg)
+        // With the count right and nothing reused, every CW error is the node's.
+        let mut mmr = full::Merkle::init_sync(context.child("history"), sync(pins.clone()))
             .await
-            .map_err(|source| match source {
-                // CW checks the pins' count; any pin it then finds missing is the peer's too.
-                MerkleError::InvalidPinnedNodes | MerkleError::MissingNode(_) => {
-                    SyncFailure::Peer(SyncReject::Pins)
-                }
-                source => SyncFailure::Local(merkle_err("sync the history MMR")(source)),
-            })?;
+            .map_err(local("sync the history MMR"))?;
+        if *mmr.leaves() > b {
+            // Held peaks would stand in for the pins (Y2.3): start from the pins alone.
+            mmr.destroy()
+                .await
+                .map_err(local("discard an earlier history"))?;
+            mmr = full::Merkle::init_sync(context.child("history"), sync(pins))
+                .await
+                .map_err(local("sync the history MMR"))?;
+        }
         let mut history = Self { mmr };
-        let held = history.leaves().saturating_sub(b);
-        let mut digests = digests
-            .into_iter()
-            .skip(usize::try_from(held).unwrap_or(usize::MAX))
-            .peekable();
+        let mut digests = digests.into_iter().peekable();
         let h = hasher();
         while digests.peek().is_some() {
             let mut batch = history.mmr.new_batch();
@@ -118,7 +128,11 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         self.mmr
             .destroy()
             .await
-            .map_err(|e| SyncFailure::Local(merkle_err("discard a mismatched history sync")(e)))?;
+            .map_err(local("discard a mismatched history sync"))?;
         Err(SyncFailure::Peer(SyncReject::Root))
     }
+}
+
+fn local(op: &'static str) -> impl FnOnce(MerkleError) -> SyncFailure {
+    move |source| SyncFailure::Local(merkle_err(op)(source))
 }
