@@ -434,9 +434,9 @@
       - CW's archive index: 32–48 bytes per block, and 64 while its key table doubles;
       - a cost per open file.
     - **What stays bounded:** one backfill response, one history chunk, the unsynced MMR nodes and the page caches.
-    - **The bound (Y5 step 8):** requested heap below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span.
-    - **Excluded:** the state database's memory, which grows with accounts and retained operations, not the span.
-    - **The cap:** the span is capped at `SPAN_MAX` = 2²² blocks, so the heap stays under 448 MiB.
+    - **The bound (Y5 step 8):** requested heap for the archive and history work below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span.
+    - **Excluded:** all of QMDB's memory for the state (Y1's buffers, its index, bitmap, grafted tree and their rebuild scratch), which grows with accounts and retained operations, not the span.
+    - **The cap:** the span is capped at `SPAN_MAX` = 2²² blocks, so that work stays under 448 MiB.
     - **The test:** `handover_memory_is_bounded` measures this on Linux over real files, phase by phase, with a spin-locked counting allocator. It runs four cases:
       - a span of 32,768 blocks;
       - a span of 98,560 blocks, whose two oldest responses are full and whose last response's first block doubles CW's key table;
@@ -501,7 +501,7 @@
 - Fee payer and multisig: M3 or later?
 - Funding for the independent review before the public testnet (M5).
 - M3: how the staking spec keeps epochs at about one day when block intervals vary (see Up next, the M3 staking spec's epoch length).
-- The node's total memory: Y5 step 8 bounds only the handover's own heap. QMDB's memory for the state (its index, activity bitmap and grafted tree, which grow with accounts and retained operations) is every node's cost at any height. Measure it with the node's resident memory at the testnet's expected account count: in PR 5 if the owner wants it in S4, otherwise in M1.
+- The node's total memory: Y5 step 8 bounds only the handover's archive and history work. QMDB's memory for the state is every node's cost at any height: its index, activity bitmap and grafted tree, and the scratch space for rebuilding them while syncing and opening. It grows with accounts and retained operations. Measure it with the node's resident memory at the testnet's expected account count and retained-operation count: in PR 5 if the owner wants it in S4, otherwise in M1.
 - Steady-state retention and `SPAN_MAX`: header timestamps need only increase, so the protocol does not bound the heights in RT1's 7-day window. The handover's span is capped at 2²² blocks, but R3's steady-state archive keeps whatever span the runtime's b gives, with the same index cost per block. Should the runtime's retention rule (M1/M4) keep b within `SPAN_MAX` as well?
 
 ## Production line count

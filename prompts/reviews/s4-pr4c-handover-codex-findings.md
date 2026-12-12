@@ -228,3 +228,36 @@ Reviewer: Codex CLI, read-only, on `s4/sync-activate` at `d98abde`, in diff mode
   - A missing sample fails the test.
   - The exactly sized digest buffer now fails it at 33 bytes per block.
 - **Low, temporary directories: fixed.** Each case has its own directory, named by process and case and removed by a guard, even on a panic. Two leftovers from my earlier panicking runs were removed.
+
+## Round 6
+
+Reviewer: Codex CLI, read-only, on `s4/sync-activate` at `9305fe2`, in diff mode over `d98abde..HEAD`. The review, verbatim:
+
+> **Verdict — approve with fixes.** The combined backfill fixture, atomic peak reset, and required history sample resolve their round‑5 findings. The temporary-directory fix is partial. The QMDB exclusion is appropriate for the owner’s retained-block question once the cap is stated consistently. Headers and receipts live in the disk archive, and history nodes live in the disk journal. `SPAN_MAX` gives that work a fixed 448 MiB requested-heap ceiling for accepted spans, independent of the time-based retention window.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | Y5.8, `docs/STATUS.md:438–439,504` | The 448 MiB figure still reads as an all-in cap. | CW v2026.11.0 allocates temporary graft inputs during state reconstruction. These scale with retained operations and can contribute to the handover peak. The execution README still excludes only Y1 buffers and the state index. | Label 448 MiB as the archive/history handover budget throughout. Explicitly exclude QMDB sync and reopen scratch space, and size the follow-up measurement by retained operations as well as accounts. |
+> | Low | `heap.rs:19–38,46–78` | The lock adds crate-wide contention and contains checked arithmetic. | `System` calls run outside the lock, and the current closures have no allocating calls or lock-order cycle. If signed addition overflows with checks enabled, panic handling can reenter the allocator with the lock held. Every successful allocation and free takes the lock in unrelated unit tests too, including under nextest. A preempted holder makes contenders spin. | Use nonpanicking counter arithmetic and enable counting only in the isolated memory-test invocation. |
+> | Low | `store/handover_memory_tests.rs:103–118` | Directory isolation is partial. | Case names prevent collisions within one run, and the guard handles unwinding. PID reuse can still encounter stale data, and setup silently ignores deletion failure. | Atomically create a unique directory and retain the cleanup guard. |
+> | Low | `store/handover_memory_tests.rs:282–313`, Y5.8 | Coverage lost the post-open growth check, and the history claim overstates the evidence. | The fixed allowance can hide a per-block reopen regression at these spans. The history check allows a measured slope of 8 bytes per block, with integer truncation. | Restore the post-open growth check, compare history byte deltas directly, and report the measured tolerance. |
+>
+> Static review against CW v2026.11.0. `git diff --check` passed. Tests were unrun.
+
+### Responses
+
+All four applied.
+
+- **Medium, the 448 MiB read as an all-in cap: fixed.**
+  - Step 8, the README and STATUS now call it the budget for the handover's archive and history work.
+  - The exclusion names all of QMDB's memory for the state, including the scratch space for rebuilding it, such as the temporary graft inputs, while syncing and when G4 opens it.
+  - The follow-up measurement in STATUS is sized by retained operations as well as accounts.
+- **Low, the allocator lock: fixed.**
+  - Counting is off until the memory test calls `heap::enable()`, so other tests pay one relaxed load per allocation and never take the lock.
+  - The arithmetic under the lock is wrapping, so nothing there can panic.
+  - Readings are deltas, so a free of memory allocated before counting began lowers the live count as it lowers the heap.
+- **Low, directory isolation: fixed.** Each case creates its directory with `create_dir`, which is atomic, trying the next suffix if the name exists, and never deletes first. The guard removes it on drop and on a panic.
+- **Low, coverage: fixed.**
+  - The open store's held-heap check is restored: it must grow, by at most 96 bytes per block in total between the fresh runs. Measured: 3,593,352 bytes over 65,792 blocks, about 55.
+  - The history check compares byte totals, at most 8 per block. Measured: 67,944 bytes over 65,792 blocks, about 1.
+  - The spec reports both measured values.

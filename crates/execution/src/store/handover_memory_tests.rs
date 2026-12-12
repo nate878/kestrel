@@ -100,15 +100,23 @@ fn young_chain(span: u64, full: u64, pins_at: u64) -> (Vec<Retained>, Vec<Digest
     (blocks, pins)
 }
 
-/// A data directory for one case, unique to this process and case, removed even on a panic.
+/// A data directory for one case, created new (never one left by an earlier process) and
+/// removed even on a panic.
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(case: &str) -> Self {
-        let name = format!("kestrel-handover-memory-{}-{case}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&path);
-        Self(path)
+        let pid = std::process::id();
+        for n in 0.. {
+            let name = format!("kestrel-handover-memory-{pid}-{case}-{n}");
+            let path = std::env::temp_dir().join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create {}: {e}", path.display()),
+            }
+        }
+        unreachable!("no free directory name")
     }
 }
 
@@ -124,13 +132,14 @@ struct Earlier<'a> {
     pins: &'a [Digest],
 }
 
-/// One handover measured: each phase's peak requested heap above what was held before it, and
-/// the history phase's peak above what was held when it began.
+/// One handover measured: each phase's peak requested heap above what was held before it, the
+/// history phase's peak above what was held when it began, and what the open store holds.
 #[derive(Debug)]
 struct Phases {
     peaks: Vec<(&'static str, isize)>,
     responses: Vec<isize>,
     history_above_entry: Option<isize>,
+    held: isize,
 }
 
 async fn peer(
@@ -210,7 +219,8 @@ fn measure(
         let Finished::Open(store) = handover.finish(pins.to_vec()).await.unwrap() else {
             unreachable!("an honest peer's pins were refused");
         };
-        peaks.push(("open", heap::take_peak().0 - base));
+        let (open, held) = heap::take_peak();
+        peaks.push(("open", open - base));
         drop(store);
         let steps = steps.lock().unwrap();
         let mut responses = Vec::new();
@@ -241,6 +251,7 @@ fn measure(
             peaks,
             responses,
             history_above_entry,
+            held: held - base,
         }
     })
 }
@@ -259,6 +270,7 @@ fn handover_memory_is_bounded() {
         eprintln!("skipped: run under nextest, one test per process");
         return;
     }
+    heap::enable();
     TEST_SECTION.store(PRODUCTION_SECTION, Ordering::Relaxed);
     let b_small = LARGE - SMALL;
     let (blocks, pins) = young_chain(LARGE, FULL, b_small);
@@ -301,14 +313,25 @@ fn handover_memory_is_bounded() {
         "{:?}",
         &r[most - 1..=most]
     );
-    // The history phase holds nothing per block of the span above what it began with, even
-    // briefly: its growth per block between the fresh runs is within 8 bytes (history files).
-    let above = |p: &Phases| p.history_above_entry.expect("a history phase was measured");
-    let history = (above(&large) - above(&small)) / (LARGE - SMALL) as isize;
+    let blocks = (LARGE - SMALL) as isize;
+    // What the open store holds, the archive index, grows with the span, within the bound.
+    let held = large.held - small.held;
     eprintln!(
-        "history: {} and {} above entry; {history} per block",
+        "held: {} and {}; {held} bytes over {blocks} blocks",
+        small.held, large.held
+    );
+    assert!(
+        held > 0 && held <= PER_BLOCK * blocks,
+        "held grew {held} bytes"
+    );
+    // The history phase holds nothing per block of the span above what it began with, even
+    // briefly: between the fresh runs it grows by at most 8 bytes per block (history files).
+    let above = |p: &Phases| p.history_above_entry.expect("a history phase was measured");
+    let history = above(&large) - above(&small);
+    eprintln!(
+        "history above entry: {} and {}; {history} bytes over {blocks} blocks",
         above(&small),
         above(&large)
     );
-    assert!(history <= 8, "history {history} bytes per block");
+    assert!(history <= 8 * blocks, "history grew {history} bytes");
 }

@@ -8,8 +8,11 @@ use std::{
     sync::atomic::{AtomicBool, AtomicIsize, Ordering},
 };
 
+/// Off until the memory test turns it on, so other tests pay one atomic load per allocation.
+static ENABLED: AtomicBool = AtomicBool::new(false);
 /// Guards `LIVE` and `PEAK` together, so a peak is read and reset in one step with respect to
-/// every allocation. A spin lock: it never allocates, and it is held only for a few atomics.
+/// every allocation. A spin lock: it never allocates, nothing under it can panic, and it is held
+/// only for a few atomics.
 static LOCK: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
@@ -29,8 +32,11 @@ fn locked<T>(f: impl FnOnce() -> T) -> T {
 }
 
 fn grow(bytes: isize) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
     locked(|| {
-        let now = LIVE.load(Ordering::Relaxed) + bytes;
+        let now = LIVE.load(Ordering::Relaxed).wrapping_add(bytes);
         LIVE.store(now, Ordering::Relaxed);
         if now > PEAK.load(Ordering::Relaxed) {
             PEAK.store(now, Ordering::Relaxed);
@@ -65,14 +71,14 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         // SAFETY: the caller's contract for `dealloc` is passed on unchanged.
         unsafe { System.dealloc(ptr, layout) };
-        grow(-size(layout.size()));
+        grow(size(layout.size()).wrapping_neg());
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: the caller's contract for `realloc` is passed on unchanged.
         let new = unsafe { System.realloc(ptr, layout, new_size) };
         if !new.is_null() {
-            grow(size(new_size) - size(layout.size()));
+            grow(size(new_size).wrapping_sub(size(layout.size())));
         }
         new
     }
@@ -81,8 +87,14 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
-/// The most bytes held since the last call (or since the process began), and the bytes held
-/// now, at which the next peak starts.
+/// Starts counting. Counts are deltas: a free of memory allocated before lowers the live count
+/// as it lowers the heap, so differences between readings are exact.
+pub(crate) fn enable() {
+    ENABLED.store(true, Ordering::Relaxed);
+}
+
+/// The most bytes held since the last call (or since counting began), and the bytes held now,
+/// at which the next peak starts.
 pub(crate) fn take_peak() -> (isize, isize) {
     locked(|| {
         let live = LIVE.load(Ordering::Relaxed);
