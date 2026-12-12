@@ -197,6 +197,12 @@ where
         let floor = archive
             .floor()
             .ok_or_else(|| corrupt("no retained-block floor record"))?;
+        // R3 always keeps the tip's parent, so the floor is at most h − 1 (0 at genesis).
+        if floor > h.saturating_sub(1) {
+            return Err(corrupt(format!(
+                "the retained-block floor {floor} is above block {h}'s parent"
+            )));
+        }
         if archive.last().is_some_and(|last| last > h) {
             return Err(corrupt(format!(
                 "the retained-block archive holds a block above {h}"

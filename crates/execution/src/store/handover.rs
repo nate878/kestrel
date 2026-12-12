@@ -107,8 +107,9 @@ where
         x: Header,
         b: u64,
     ) -> Result<Self, Error> {
-        if b > x.height {
-            return Err(Error::Handover("b is above X"));
+        // Y2: b < X.height, since R3 keeps the tip's parent, or b = 0 at genesis.
+        if b >= x.height.max(1) {
+            return Err(Error::Handover("b is not below X"));
         }
         // Y5 step 8: the span bounds the archive index, the one part of the heap that grows.
         if x.height - b >= SPAN_MAX {

@@ -158,7 +158,7 @@ fn prune_during_proof_job() {
             store.state_inputs(&absent).await.unwrap(),
         );
         // Sections of four in tests: b past the tip 9 prunes both stores below 8, once.
-        let store = store.prune_retained(100).await.unwrap();
+        let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.history.oldest(), 8);
         let store = extend(store, &blocks[10..12]).await;
         assert!(receipts_verify(&kind1, 2));
@@ -186,7 +186,7 @@ fn missing_retained_block_is_corrupt() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(9)).await;
         let store = committed(&ctx, &blocks, 9).await;
-        let mut store = store.prune_retained(9).await.unwrap();
+        let mut store = store.prune_retained(9).await.unwrap().0;
         assert_eq!(store.archive.floor(), Some(8));
         store.hooks.hide_retained = Some(8);
         assert!(matches!(

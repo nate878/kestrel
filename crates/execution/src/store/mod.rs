@@ -62,14 +62,17 @@ use std::{
 };
 
 use archive::BlockArchive;
+pub(crate) use archive::PRODUCTION_SECTION;
 pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
+pub(crate) use block::HEADER_VERSION;
 pub use block::{
     BLOCK_BYTES, Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_ENTRY_BYTES,
     MAX_PENDING_BLOCKS, MAX_PENDING_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, block_digest,
 };
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
+pub(crate) use disk::{MAX_REPLAY_BLOCKS, PAGE_SIZE};
 pub use handover::{Backfilled, Finished, Handover, SPAN_MAX};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
@@ -77,11 +80,41 @@ pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 /// period (R3). That bounds CW's persisted MMR pins, one entry per prune (F3). In M2, a
 /// stand-in for the epoch boundary (M2 has one epoch); from M3, the epoch length L. A multiple
 /// of the archive's section.
+pub(crate) const PRODUCTION_PRUNE_PERIOD: u64 = 1 << 18;
 #[cfg(not(test))]
-pub(crate) const PRUNE_PERIOD: u64 = 1 << 18;
+pub(crate) const PRUNE_PERIOD: u64 = PRODUCTION_PRUNE_PERIOD;
 #[cfg(test)]
 pub(crate) const PRUNE_PERIOD: u64 = 8;
 const _: () = assert!(PRUNE_PERIOD.is_multiple_of(archive::SECTION));
+const _: () = assert!(PRODUCTION_PRUNE_PERIOD.is_multiple_of(PRODUCTION_SECTION));
+
+/// What R3 keeps at a published tip: the lowest height `b`, the retention rule's raised so that
+/// b … tip is at most [`SPAN_MAX`] heights, and whether it was raised. A raised b means the
+/// rule's window holds more than `SPAN_MAX` heights, and the node raises an alarm (R3,
+/// wallet-trust RT1).
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    pub b: u64,
+    pub capped: bool,
+}
+
+/// R3's cap on the retention rule's `b` at `tip`. A syncing node calls it at X, so its span is
+/// at most [`SPAN_MAX`] (Y5).
+pub fn retention(b: u64, tip: u64) -> Retention {
+    capped_at(b, tip, SPAN_MAX)
+}
+
+fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
+    // tip + 1 − cap, without overflowing at the largest tip.
+    let lowest = tip.saturating_sub(cap.saturating_sub(1));
+    // The tip's parent is always kept, so a syncing node's range b … X − 1 is never empty (Y2).
+    let parent = tip.saturating_sub(1);
+    Retention {
+        b: b.max(lowest).min(parent),
+        capped: b < lowest,
+    }
+}
 
 /// Why a block's certification answers failure (G1). Nothing is written.
 #[derive(Debug)]
@@ -261,6 +294,8 @@ pub(crate) struct Hooks {
     pub hide_retained: Option<u64>,
     /// Runs once when the store reaches this point, without stopping it (fault injection).
     pub fault: Option<(Point, Box<dyn Fn() + Send + Sync>)>,
+    /// R3's retention cap, smaller than [`SPAN_MAX`] so a test can reach it.
+    pub retain_max: Option<u64>,
 }
 
 /// One node's durable chain storage.
@@ -316,13 +351,16 @@ where
         self.archive.first()
     }
 
-    /// Prunes below s, the multiple of [`PRUNE_PERIOD`] at or below min(`b`, the published
-    /// tip), once per period: the archive (its durable floor raised to s first) and then the
+    /// Prunes below s, the multiple of [`PRUNE_PERIOD`] at or below `b` as [`retention`] gives
+    /// it at the published tip (at most the tip's parent), once per period: the archive (its durable floor raised to s first) and then the
     /// history MMR, each only if it still holds data below s. So every block from s up is kept,
     /// a prune interrupted between them is completed, and CW's persisted MMR pins grow by one
-    /// entry per period (R3, M3, F3). The node supplies `b`.
-    pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
-        let start = b.min(self.applied.height) / PRUNE_PERIOD * PRUNE_PERIOD;
+    /// entry per period (R3, M3, F3). The node supplies `b` from its retention rule; it is first
+    /// raised to keep at most [`SPAN_MAX`] heights, and the returned [`Retention`] says whether
+    /// it was, for the node's alarm.
+    pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
+        let retention = capped_at(b, self.applied.height, self.retain_max());
+        let start = retention.b / PRUNE_PERIOD * PRUNE_PERIOD;
         let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
             && self.archive.first().is_none_or(|first| start <= first);
         if !archive_done {
@@ -331,7 +369,16 @@ where
         if self.history.oldest() < start {
             self.history = self.history.prune(start).await?;
         }
-        Ok(self)
+        Ok((self, retention))
+    }
+
+    /// R3's retention cap: [`SPAN_MAX`], or a test's smaller one.
+    fn retain_max(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(cap) = self.hooks.retain_max {
+            return cap;
+        }
+        SPAN_MAX
     }
 
     /// The certified, unfinalized blocks, by (height, digest).

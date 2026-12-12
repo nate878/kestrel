@@ -21,8 +21,9 @@ use commonware_storage::{
 };
 use commonware_utils::{NZU16, NZU64, NZUsize, sequence::U64};
 
-/// Heights per archive section: the pruning granularity (storage spec, Limits).
-pub(super) const PRODUCTION_SECTION: u64 = 1_024;
+/// Heights per archive section (storage spec, Limits). A divisor of the pruning period, so a
+/// prune at a period start removes whole sections (R3).
+pub(crate) const PRODUCTION_SECTION: u64 = 1 << 16;
 #[cfg(not(test))]
 pub(super) const SECTION: u64 = PRODUCTION_SECTION;
 /// Tests use four, so pruning is exercised without thousands of blocks.
@@ -78,7 +79,7 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             key_partition: format!("{prefix}-archive-keys"),
             key_page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
             value_partition: format!("{prefix}-archive-values"),
-            compression: None,
+            compression: crate::state::COMPRESSION,
             codec_config: (header_cfg(), receipts_cfg()),
             items_per_section: items_per_section(),
             key_write_buffer: NZUsize!(IO_BUFFER),

@@ -94,14 +94,14 @@ impl<E: commonware_storage::Context> BoundaryStore<E> {
 }
 
 /// Node-local tuning.
-pub(super) const PAGE_SIZE: u16 = 4_096;
+pub(crate) const PAGE_SIZE: u16 = 4_096;
 pub(super) const PAGE_CACHE_PAGES: usize = 256;
 pub(super) const IO_BUFFER: usize = 1 << 16;
 
 /// The most WAL blocks `open` reads from the boundary's parent up. Above the committed height
 /// the WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and one delivered finalized
 /// block (G1, G5), so each section from the boundary's parent up holds at most that many.
-pub(super) const MAX_REPLAY_BLOCKS: usize = 3 * (MAX_PENDING_BLOCKS + 1);
+pub(crate) const MAX_REPLAY_BLOCKS: usize = 3 * (MAX_PENDING_BLOCKS + 1);
 
 /// The write-ahead log: one CW segmented journal section per block height.
 pub(super) struct Wal<E: commonware_storage::Context> {
@@ -130,7 +130,7 @@ impl<E: commonware_storage::Context> Wal<E> {
     ) -> Result<(Self, Replay), Error> {
         let cfg = JournalConfig {
             partition: partition(prefix),
-            compression: None,
+            compression: crate::state::COMPRESSION,
             codec_config: entry_cfg(),
             page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
             write_buffer: NZUsize!(IO_BUFFER),

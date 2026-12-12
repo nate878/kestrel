@@ -9,6 +9,10 @@ use super::{CHUNK_BYTES, Error, KEY_BYTES, VALUE_MAX, VALUE_MIN};
 /// Domain tag of the storage configuration ID (storage spec, QMDB instance).
 const CONFIG_ID_TAG: &[u8] = b"KESTREL-STORAGE-CONFIG";
 
+/// CW's compression for every store that offers it (the state log, the archive's values and
+/// the WAL): none. Whether it is on is in the ID, since CW requires it to stay fixed.
+pub(crate) const COMPRESSION: Option<u8> = None;
+
 /// The Metadata key holding the ID in the node's config partition.
 const CONFIG_ID_KEY: U64 = U64::new(0);
 
@@ -37,6 +41,37 @@ pub struct StorageParams {
     pub retained_blocks: &'static str,
     /// The WAL entry's layout (storage spec O-S4): an older log refuses to open.
     pub wal_entry: &'static str,
+    /// What places data on disk: node-local, but a directory read with other values is
+    /// misread. Heights per archive section, nodes per history journal blob, operations per
+    /// state log section; the page size of each paged journal (CW writes a checksum after
+    /// every page): the WAL's and archive index's, the history's and the state log's; and the
+    /// compression.
+    pub archive_section: u64,
+    pub history_blob: u64,
+    pub state_section: u64,
+    pub store_page: u64,
+    pub history_page: u64,
+    pub state_page: u64,
+    /// Whether CW compresses stored values; CW requires it to stay fixed while they are kept.
+    pub compressed: bool,
+    /// The bounds the archive's and WAL's codecs decode with: header length, receipts and
+    /// changes per block. Tightening one would refuse frames already stored.
+    pub header_min: usize,
+    pub header_max: usize,
+    pub max_receipts: usize,
+    pub max_changes: usize,
+    /// The other bounds a stored frame is read or replayed with: the header's version, the
+    /// receipt's width, the WAL entry's bytes and the WAL blocks G4 reads at restart.
+    pub header_version: u8,
+    pub receipt_bytes: usize,
+    pub max_entry_bytes: usize,
+    pub max_replay_blocks: usize,
+    /// The boundary record's layout (G2).
+    pub boundary_record: &'static str,
+    /// Kestrel's storage format version: everything else Kestrel writes or reads back that no
+    /// field here derives from the code (partition names, record keys and schemas, the header's
+    /// field offsets, the domain tags G4's replay checks). Any change to those bumps it.
+    pub format_version: u32,
     pub commonware: &'static str,
 }
 
@@ -60,15 +95,34 @@ pub const PINNED: StorageParams = StorageParams {
     history_inactive_peaks: 0,
     retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
     wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
+    archive_section: crate::store::PRODUCTION_SECTION,
+    history_blob: crate::history::ITEMS_PER_BLOB,
+    state_section: super::ITEMS_PER_SECTION,
+    store_page: crate::store::PAGE_SIZE as u64,
+    history_page: crate::history::PAGE_SIZE as u64,
+    state_page: super::PAGE_SIZE as u64,
+    compressed: COMPRESSION.is_some(),
+    header_min: crate::store::HEADER_PREFIX,
+    header_max: crate::store::HEADER_MAX,
+    max_receipts: crate::store::MAX_RECEIPTS,
+    max_changes: crate::store::MAX_CHANGES,
+    header_version: crate::store::HEADER_VERSION,
+    receipt_bytes: crate::receipts::RECEIPT_BYTES,
+    max_entry_bytes: crate::store::MAX_ENTRY_BYTES,
+    max_replay_blocks: crate::store::MAX_REPLAY_BLOCKS,
+    boundary_record: "Metadata key 0: height u64, block digest, canonical state root, history leaves u64, history root",
+    format_version: 1,
     commonware: "2026.11.0 2a4fd93",
 };
 
 impl StorageParams {
     /// `H("KESTREL-STORAGE-CONFIG", encoding)`: each field in declaration order as a u32
-    /// big-endian length and its bytes; numbers as u64 big-endian.
+    /// big-endian length and its bytes. Strings as UTF-8; sizes and counts as u64 big-endian;
+    /// the compression flag and the header's version as one byte; the format version as u32
+    /// big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 18] = [
+        let fields: [&[u8]; 35] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -86,6 +140,23 @@ impl StorageParams {
             &numbers(self.history_inactive_peaks),
             self.retained_blocks.as_bytes(),
             self.wal_entry.as_bytes(),
+            &self.archive_section.to_be_bytes(),
+            &self.history_blob.to_be_bytes(),
+            &self.state_section.to_be_bytes(),
+            &self.store_page.to_be_bytes(),
+            &self.history_page.to_be_bytes(),
+            &self.state_page.to_be_bytes(),
+            &[u8::from(self.compressed)],
+            &numbers(self.header_min),
+            &numbers(self.header_max),
+            &numbers(self.max_receipts),
+            &numbers(self.max_changes),
+            &[self.header_version],
+            &numbers(self.receipt_bytes),
+            &numbers(self.max_entry_bytes),
+            &numbers(self.max_replay_blocks),
+            self.boundary_record.as_bytes(),
+            &self.format_version.to_be_bytes(),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();

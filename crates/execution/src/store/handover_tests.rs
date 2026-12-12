@@ -334,7 +334,7 @@ pub(super) async fn backfill_all(chain: &Chain, mut handover: TestHandover) -> T
 }
 
 /// The node's own mistakes are refused before anything is written, never blamed on a peer: b
-/// above X, and finishing before the state is synced or the backfill complete. The handover
+/// at or above X (Y2), and finishing before the state is synced or the backfill complete. The handover
 /// syncs its state to X's root only: a peer at another height is dropped, and it is still not
 /// synced. The state is never passed in, so no state from elsewhere can reach `finish`.
 #[test]
@@ -343,8 +343,13 @@ fn handover_refuses_steps_out_of_order() {
         let chain = chain(&ctx, "order", false).await;
         let l = layout("node");
         let x = header(&chain.blocks[X as usize]);
-        let above = Handover::begin(ctx.child("above"), &l, x, X + 1).await;
-        assert!(matches!(above, Err(Error::Handover("b is above X"))));
+        for b in [X, X + 1] {
+            let above = Handover::begin(ctx.child("above"), &l, x, b).await;
+            assert!(
+                matches!(above, Err(Error::Handover("b is not below X"))),
+                "b {b}"
+            );
+        }
         let pins = chain.peer.history().pins(B).await.unwrap();
         let mut early = Handover::begin(ctx.child("early"), &l, x, B).await.unwrap();
         sync_state(&ctx, &chain, X, &mut early, "a").await;
