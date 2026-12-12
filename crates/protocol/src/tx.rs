@@ -36,6 +36,29 @@ pub struct Keys {
     pub recovery: [u8; 32],
 }
 
+impl Keys {
+    /// Reads `suite ‖ public key ‖ recovery fingerprint`, giving back the suite for the caller
+    /// to refuse unless it is `0x0001`.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<(u16, Self), Short> {
+        let suite = r.u16()?;
+        let public_key = r.array()?;
+        let recovery = r.array()?;
+        Ok((
+            suite,
+            Self {
+                public_key,
+                recovery,
+            },
+        ))
+    }
+
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&Suite::Composite.id().to_be_bytes());
+        out.extend_from_slice(&self.public_key);
+        out.extend_from_slice(&self.recovery);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transfer {
     pub recipient: Address,
@@ -113,16 +136,11 @@ impl Transaction {
         let keys = match r.u8()? {
             0 => None,
             1 => {
-                let suite = r.u16()?;
+                let (suite, keys) = Keys::read(&mut r)?;
                 if suite != Suite::Composite.id() {
                     return Err(TxError::KeySuite(suite));
                 }
-                let public_key = r.array()?;
-                let recovery = r.array()?;
-                Some(Keys {
-                    public_key,
-                    recovery,
-                })
+                Some(keys)
             }
             flag => return Err(TxError::KeysFlag(flag)),
         };
@@ -178,9 +196,7 @@ impl Transaction {
             None => out.push(0),
             Some(keys) => {
                 out.push(1);
-                out.extend_from_slice(&Suite::Composite.id().to_be_bytes());
-                out.extend_from_slice(&keys.public_key);
-                out.extend_from_slice(&keys.recovery);
+                keys.write(&mut out);
             }
         }
         out.extend_from_slice(&TRANSFER_PAYLOAD.to_be_bytes());

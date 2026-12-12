@@ -97,3 +97,10 @@ path = "fuzz_targets/protocol_block_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "protocol_genesis_decode"
+path = "fuzz_targets/protocol_genesis_decode.rs"
+test = false
+doc = false
+bench = false
