@@ -37,6 +37,14 @@ fn backfill_accepts_chain_down_to_floor() {
             assert_eq!(backfill.next(), to.checked_sub(1).filter(|&n| n >= 5));
         }
         assert_eq!(heights, (5..=20).rev().collect::<Vec<_>>());
+        // A response that runs past b after a valid prefix is refused whole.
+        let mut crossing = Backfill::new(&x, 5);
+        crossing.accept(down(&blocks, 20, 7)).unwrap();
+        assert_eq!(
+            crossing.accept(down(&blocks, 6, 3)),
+            Err(BackfillReject::BelowFloor { height: 4 })
+        );
+        assert_eq!(crossing.next(), Some(6));
         assert_eq!(
             backfill.accept(down(&blocks, 4, 4)),
             Err(BackfillReject::BelowFloor { height: 4 })
@@ -126,5 +134,41 @@ fn backfill_rejects_receipts_root_mismatch() {
         );
         assert_eq!(backfill.next(), Some(6));
         backfill.accept(down(&blocks, 6, 0)).unwrap();
+    });
+}
+
+/// Y3: a header must be at the height its place in the chain gives, even when its successor
+/// names its digest.
+#[test]
+fn backfill_rejects_wrong_height() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "chain", &linear(3)).await;
+        let bytes = |height: u64, parent: &Digest, b: &Block| {
+            let h = header(b);
+            let roots = (&h.receipts_root, &h.state_root, &h.history_root);
+            header_bytes(height, parent, roots, HEADER_PREFIX)
+        };
+        // A header claiming height 7, named as the parent of a block at height 3.
+        let liar = bytes(7, &header(&blocks[2]).parent, &blocks[2]);
+        let child = bytes(3, &block_digest(&liar), &blocks[3]);
+        let mut backfill = Backfill::new(&Header::decode(&child).unwrap(), 0);
+        let response = vec![
+            Retained {
+                header: child,
+                receipts: blocks[3].receipts.clone(),
+            },
+            Retained {
+                header: liar,
+                receipts: blocks[2].receipts.clone(),
+            },
+        ];
+        assert_eq!(
+            backfill.accept(response),
+            Err(BackfillReject::Height {
+                expected: 2,
+                got: 7
+            })
+        );
+        assert_eq!(backfill.next(), Some(3));
     });
 }

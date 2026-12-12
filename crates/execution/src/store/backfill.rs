@@ -22,6 +22,11 @@ pub enum BackfillReject {
     Chain {
         height: u64,
     },
+    /// A header whose digest the chain names, at another height.
+    Height {
+        expected: u64,
+        got: u64,
+    },
     /// A block past b, after the backfill is complete.
     BelowFloor {
         height: u64,

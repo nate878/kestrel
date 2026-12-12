@@ -121,18 +121,52 @@ fn history_sync_rejects_bad_pins() {
     });
 }
 
-/// Leaves a sync already holds are reused, not appended again: a repeated sync into the same
-/// directory succeeds.
+/// Nothing an earlier attempt left is reused: the MMR is rebuilt from the pins each time, so
+/// a held peak cannot hide a wrong pin of the right count, and another chain's leftovers do
+/// not make an honest peer's pins fail.
 #[test]
-fn history_sync_reuses_held_leaves() {
+fn history_sync_never_reuses_earlier_leaves() {
     run(|ctx| async move {
         let peer = peer(&ctx, "peer", 40, 24).await;
         let x = target(&peer);
         let pins = peer.pins(24).await.unwrap();
         let first = sync(&ctx, "synced", x, 24, pins.clone()).await.unwrap();
         drop(first);
-        let again = sync(&ctx, "synced", x, 24, pins).await.unwrap();
+        // The pin for leaves 16 … 23 lies under the held 32-leaf peak.
+        let mut wrong = pins.clone();
+        let last = wrong.len() - 1;
+        wrong[last] = block(99);
+        let result = sync(&ctx, "synced", x, 24, wrong).await;
+        assert!(
+            matches!(result, Err(SyncFailure::Peer(SyncReject::Root))),
+            "{:?}",
+            result.map(|h| h.leaves())
+        );
+        let again = sync(&ctx, "synced", x, 24, pins.clone()).await.unwrap();
         assert_eq!(target(&again), x);
+        let proof = again.proof(40, 24).await.unwrap();
+        assert!(verifies(&proof, 24, &x.history_root));
+        drop(again);
+
+        // Another chain's MMR at the same b, left in the directory.
+        let other = append(open_at(&ctx, "other", "other").await, 1_000, 1_032).await;
+        let other_x = target(&other);
+        let other_pins = other.pins(24).await.unwrap();
+        let digests = (1_024..1_032).map(block);
+        let left = History::sync(
+            ctx.child("left"),
+            "leftover",
+            Sequential,
+            other_x,
+            24,
+            other_pins,
+            digests,
+        )
+        .await
+        .unwrap();
+        drop(left);
+        let honest = sync(&ctx, "leftover", x, 24, pins).await.unwrap();
+        assert_eq!(target(&honest), x);
     });
 }
 
