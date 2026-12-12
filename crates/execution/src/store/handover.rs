@@ -25,6 +25,30 @@ use std::collections::BTreeMap;
 /// archive index is the one part of its heap that grows with the span.
 pub const SPAN_MAX: u64 = 1 << 22;
 
+/// Every partition a handover writes, after the node's prefix (Y5 step 0): the configuration
+/// partition with its stale marker first, then the state's, the archive's, the history's, the
+/// WAL's and the boundary record's. CW's journals derive the `_data`, `_offsets`, `-blobs` and
+/// `-metadata` names from Kestrel's, and still read a legacy partition under the bare name.
+const PARTITIONS: [&str; 17] = [
+    "state-config",
+    "state-merkle",
+    "state-log_data",
+    "state-log_offsets",
+    "state-log_offsets-blobs",
+    "state-log_offsets-metadata",
+    "state-grafted",
+    "archive-sections",
+    "archive-keys",
+    "archive-values",
+    "archive-floor",
+    "history-nodes",
+    "history-nodes-blobs",
+    "history-nodes-metadata",
+    "history-pins",
+    "wal",
+    "boundary",
+];
+
 /// The points a handover crash test stops at, after each durable step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -99,8 +123,10 @@ where
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
     /// blocks from b, at most [`SPAN_MAX`] of them. Refuses a directory that holds a
     /// configuration ID: it opens through G4.
-    /// The archive's held run is reused only if it is this X's and b's (Y5 step 2); anything
-    /// else in the archive is destroyed.
+    /// What an earlier attempt left is reused only under this binary's staging marker; with a
+    /// missing or stale one, every partition a handover writes is removed unread, then the
+    /// marker is written (Y5 step 0). The archive's held run is reused only if it is this X's
+    /// and b's (Y5 step 2); anything else in the archive is destroyed.
     pub async fn begin(
         context: E,
         layout: &Layout<T, S>,
@@ -115,8 +141,11 @@ where
         if x.height - b >= SPAN_MAX {
             return Err(Error::Handover("the span is over SPAN_MAX"));
         }
-        State::<E, T, S>::require_no_id(context.child("config"), layout).await?;
         let prefix = &layout.prefix;
+        if !State::<E, T, S>::staged_here(context.child("config"), layout).await? {
+            remove_leftovers(&context, prefix).await?;
+            State::<E, T, S>::mark_staging(context.child("marker"), layout).await?;
+        }
         let mut archive = BlockArchive::init(context.child("archive"), prefix).await?;
         let backfill = match held_run(&archive, &x, b).await? {
             Some(backfill) => backfill,
@@ -292,6 +321,22 @@ where
         let _ = step;
         Ok(())
     }
+}
+
+/// Y5 step 0: removes every partition a handover writes, whole and unread, each durably before
+/// the next. As in CW's own `destroy`, a missing partition is already removed.
+async fn remove_leftovers<E: commonware_storage::Context>(
+    context: &E,
+    prefix: &str,
+) -> Result<(), Error> {
+    for suffix in PARTITIONS {
+        let partition = format!("{prefix}-{suffix}");
+        match context.remove(&partition, None).await {
+            Ok(()) | Err(commonware_runtime::Error::PartitionMissing(_)) => {}
+            Err(source) => return Err(Error::Remove { partition, source }),
+        }
+    }
+    Ok(())
 }
 
 /// The backfill that resumes a held run k … X.height for this X and b, or `None` if the

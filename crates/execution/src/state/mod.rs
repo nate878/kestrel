@@ -159,8 +159,17 @@ fn value_codec() -> ValueCodec {
     (RangeCfg::new(VALUE_MIN..=VALUE_MAX), ())
 }
 
-/// Node-local storage tuning; none of it changes a root.
+/// Operations per state log section (F4; owner, 2026-12-12): node-local, and in the
+/// configuration ID, since it places operations on disk.
+pub(crate) const PRODUCTION_ITEMS_PER_SECTION: u64 = 1 << 16;
+#[cfg(not(test))]
+const ITEMS_PER_SECTION: u64 = PRODUCTION_ITEMS_PER_SECTION;
+/// Tests use 4,096, like the archive's small test section, so QMDB's pruning and a resumed
+/// sync's reuse of sealed sections are exercised without hundreds of thousands of operations.
+#[cfg(test)]
 const ITEMS_PER_SECTION: u64 = 4_096;
+
+/// Node-local storage tuning; none of it changes a root.
 const PAGE_SIZE: u16 = 4_096;
 const PAGE_CACHE_PAGES: usize = 1_024;
 const IO_BUFFER: usize = 1 << 16;
@@ -242,8 +251,15 @@ where
     }
 
     /// Refuses a data directory that holds a configuration ID: it already opens (Q1, Y5).
-    pub(crate) async fn require_no_id(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
-        config::require_no_id(context, config_partition(&layout.prefix)).await
+    /// Otherwise, whether the handover's staging marker is this binary's ID (Y5 step 0).
+    pub(crate) async fn staged_here(context: E, layout: &Layout<T, S>) -> Result<bool, Error> {
+        let marker = config::staging(context, config_partition(&layout.prefix)).await?;
+        Ok(marker == Some(PINNED.id()))
+    }
+
+    /// Writes this binary's ID as the handover's staging marker, synced (Y5 step 0).
+    pub(crate) async fn mark_staging(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
+        config::write_staging(context, config_partition(&layout.prefix), PINNED.id()).await
     }
 
     /// Records the configuration ID: the last step of creating storage (Q1).

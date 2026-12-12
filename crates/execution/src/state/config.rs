@@ -100,7 +100,7 @@ pub const PINNED: StorageParams = StorageParams {
     wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
     archive_section: crate::store::PRODUCTION_SECTION,
     history_blob: crate::history::ITEMS_PER_BLOB,
-    state_section: super::ITEMS_PER_SECTION,
+    state_section: super::PRODUCTION_ITEMS_PER_SECTION,
     store_page: crate::store::PAGE_SIZE as u64,
     history_page: crate::history::PAGE_SIZE as u64,
     state_page: super::PAGE_SIZE as u64,
@@ -114,7 +114,7 @@ pub const PINNED: StorageParams = StorageParams {
     max_entry_bytes: crate::store::MAX_ENTRY_BYTES,
     max_replay_blocks: crate::store::MAX_REPLAY_BLOCKS,
     boundary_record: "Metadata key 0: height u64, block digest, canonical state root, history leaves u64, history root",
-    format_version: 1,
+    format_version: 2,
     commonware: "2026.11.0 2a4fd93",
 };
 
@@ -207,6 +207,38 @@ pub(super) async fn require_no_id<E: commonware_storage::Context>(
         }),
         None => Ok(()),
     }
+}
+
+/// Refuses a data directory that holds an ID; otherwise returns the handover's staging marker,
+/// the ID its files were written under, if any (Y5 step 0).
+pub(super) async fn staging<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+) -> Result<Option<[u8; 32]>, Error> {
+    let store = id_store(context, partition).await?;
+    if let Some(stored) = store.get(&CONFIG_ID_KEY) {
+        return Err(Error::ConfigIdExists {
+            stored: bytes(stored),
+        });
+    }
+    Ok(store.get(&STAGING_KEY).map(bytes))
+}
+
+/// Writes the staging marker `id` and syncs it (Y5 step 0).
+pub(super) async fn write_staging<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+    id: [u8; 32],
+) -> Result<(), Error> {
+    let store = id_store(context, partition).await?;
+    store
+        .put_sync(STAGING_KEY, FixedBytes::new(id))
+        .await
+        .map_err(|e| Error::Metadata {
+            op: "write the handover's staging marker",
+            source: e,
+        })?;
+    Ok(())
 }
 
 /// Records `id` and syncs it. Called once genesis is committed.
