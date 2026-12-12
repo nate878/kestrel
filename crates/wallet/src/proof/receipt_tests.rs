@@ -22,7 +22,7 @@ fn round_trip(proof: &ReceiptProof) -> ReceiptProof {
 fn kind0_round_trips_and_verifies() {
     for index in 0..5 {
         let (proof, anchor) = kind0(9, index);
-        let v = round_trip(&proof).verify(&anchor, 9).unwrap();
+        let v = round_trip(&proof).verify(&anchor, 9, index).unwrap();
         assert_eq!(
             (v.receipt, v.index, v.height),
             (block_receipts(9)[index as usize], index, 9)
@@ -38,9 +38,29 @@ fn kind1_round_trips_and_verifies() {
         for (height, index) in [(0, 0), (6, 1), (12, 2)] {
             let (proof, anchor) =
                 kind1(ctx.child("k"), &format!("rt{height}"), height, index, 13).await;
-            let v = round_trip(&proof).verify(&anchor, height).unwrap();
+            let v = round_trip(&proof).verify(&anchor, height, index).unwrap();
             assert_eq!((v.index, v.height), (index, height));
         }
+    });
+}
+
+/// A valid proof for another receipt of the requested block is refused: the wallet asked for
+/// one index (wallet-trust, Proof request and reply).
+#[test]
+fn receipt_proof_for_other_index_rejected() {
+    let (proof, anchor) = kind0(9, 1);
+    assert!(proof.verify(&anchor, 9, 1).is_ok());
+    for asked in [0, 2, u32::MAX] {
+        assert_eq!(
+            proof.verify(&anchor, 9, asked),
+            Err(Error::Block),
+            "asked {asked}"
+        );
+    }
+    run(|ctx| async move {
+        let (proof, anchor) = kind1(ctx.child("k"), "idx", 6, 1, 13).await;
+        assert!(proof.verify(&anchor, 6, 1).is_ok());
+        assert_eq!(proof.verify(&anchor, 6, 0), Err(Error::Block));
     });
 }
 
@@ -49,22 +69,22 @@ fn kind1_round_trips_and_verifies() {
 fn kind0_refusals() {
     let (proof, anchor) = kind0(9, 1);
     let (_, other) = kind0(8, 0);
-    assert_eq!(proof.verify(&other, 9), Err(Error::Anchor));
+    assert_eq!(proof.verify(&other, 9, proof.index), Err(Error::Anchor));
     let mut p = proof.clone();
     p.receipt[0] ^= 1;
-    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9, p.index), Err(Error::Proof));
     let mut p = proof.clone();
     p.index = 2;
-    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9, p.index), Err(Error::Proof));
     let mut p = proof.clone();
     p.branch.leaf_count += 1;
-    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9, p.index), Err(Error::Proof));
     // A receipt of another block, proved in its own tree, is refused against this header.
     let (foreign, _) = kind0(8, 0);
     let mut p = proof.clone();
     p.receipt = foreign.receipt;
     p.branch = foreign.branch;
-    assert_eq!(p.verify(&anchor, 9), Err(Error::Proof));
+    assert_eq!(p.verify(&anchor, 9, p.index), Err(Error::Proof));
 }
 
 /// H1's refusals for kind 1: another anchor digest, `mmr_leaves` other than the anchor's height,
@@ -86,7 +106,7 @@ fn kind1_refusals() {
             {
                 f(anchor_digest, mmr_leaves, digests);
             }
-            p.verify(&anchor, 6)
+            p.verify(&anchor, 6, p.index)
         };
         assert_eq!(
             with(&|a, _, _| *a = Digest::from(h("x", 0))),
@@ -105,7 +125,7 @@ fn kind1_refusals() {
 
         let mut moved = anchor;
         moved.history_root = Digest::from(h("x", 2));
-        assert_eq!(proof.verify(&moved, 6), Err(Error::Proof));
+        assert_eq!(proof.verify(&moved, 6, proof.index), Err(Error::Proof));
 
         // A header at the anchor's own height is refused as not covered, before CW's verifier,
         // even with `mmr_leaves` and the digest matching that anchor.
@@ -121,12 +141,12 @@ fn kind1_refusals() {
             *anchor_digest = high.digest;
             *mmr_leaves = 6;
         }
-        assert_eq!(p.verify(&high, 6), Err(Error::Anchor));
+        assert_eq!(p.verify(&high, 6, p.index), Err(Error::Anchor));
 
         // Kind 0 is refused for a header that is not the anchor, even if it is in history.
         let mut p = proof.clone();
         p.anchor = Anchor::Itself;
-        assert_eq!(p.verify(&anchor, 6), Err(Error::Anchor));
+        assert_eq!(p.verify(&anchor, 6, p.index), Err(Error::Anchor));
     });
 }
 
@@ -249,7 +269,7 @@ fn largest_receipt_proof_round_trips() {
         mmr_leaves: u64::MAX,
         digests: vec![Digest::from([3; 32]); MMR_MAX_DIGESTS],
     };
-    assert_eq!(proof.verify(&anchor, 9), Err(Error::Proof));
+    assert_eq!(proof.verify(&anchor, 9, proof.index), Err(Error::Proof));
 }
 
 /// The verifier answers a request (Codex round 1 on PR 3a): a valid proof for any other block
@@ -257,13 +277,13 @@ fn largest_receipt_proof_round_trips() {
 #[test]
 fn proof_for_another_block_refused() {
     let (proof, anchor) = kind0(9, 1);
-    assert_eq!(proof.verify(&anchor, 8), Err(Error::Block));
+    assert_eq!(proof.verify(&anchor, 8, proof.index), Err(Error::Block));
     run(|ctx| async move {
         let (proof, anchor) = kind1(ctx.child("k"), "another", 6, 1, 13).await;
-        assert!(proof.verify(&anchor, 6).is_ok());
+        assert!(proof.verify(&anchor, 6, proof.index).is_ok());
         for asked in [0, 5, 7, 12, 13] {
             assert_eq!(
-                proof.verify(&anchor, asked),
+                proof.verify(&anchor, asked, proof.index),
                 Err(Error::Block),
                 "asked {asked}"
             );
