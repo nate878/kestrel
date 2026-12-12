@@ -28,7 +28,7 @@ The crate is test-only: `lib.rs` is `#![cfg(test)]` and every dependency is a de
 - `scenarios/`: one file per spec test.
 - `measure/`: S4's measurements (storage spec, Measurements S4 reports; decision 0030). They are ignored tests, run by hand on the benchmark machine, never in CI or the nightly run, and are not simulations. They use CW's tokio runtime over real files under `TMPDIR`.
   - `state.rs`: state proof sizes in both record shapes.
-  - `million.rs`: at 10⁶ accounts, resident memory, disk use, proof build time after a checked page-cache eviction and warm, the largest block G1 accepts, the state log's growth, and restarts of one state as built and pruned. Each restart runs in a child process.
+  - `million.rs`: at 10⁶ accounts, resident memory, disk use, warm proof build time (and, on a drive, after a checked page-cache eviction), the state log's growth, a near-cap batch's QMDB staging and application on the pruned state after 100 ordinary blocks, and restarts of one state as built and pruned. Each restart runs in a child process. The result is a run on tmpfs, which fails if Linux swaps a page out.
   - `t1.rs`: T1's bytes from signed, verified fixtures.
   - `receipt.rs`: the kind-1 receipt proof at 7 days.
 

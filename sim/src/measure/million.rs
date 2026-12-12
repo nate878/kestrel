@@ -8,8 +8,9 @@
 //! 3. a child that builds proofs: on a drive each of `COLD` after an eviction, with QMDB open,
 //!    then warm;
 //! 4. ordinary blocks, for the state log's growth per balance update;
-//! 5. a child that stages and applies a near-cap batch: G1's largest change and receipt counts,
-//!    with as many new key records as keep the block's WAL entry within its cap.
+//! 5. a child that stages and applies a near-cap batch on the pruned state after those blocks:
+//!    G1's largest change and receipt counts, with as many new key records as keep the block's
+//!    WAL entry within its cap.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -124,7 +125,19 @@ fn in_ram(dir: &Path) -> bool {
         .arg(dir)
         .output()
         .expect("run stat");
+    assert!(output.status.success(), "stat failed on {}", dir.display());
     String::from_utf8_lossy(&output.stdout).trim() == "tmpfs"
+}
+
+/// Pages Linux has swapped out since boot (`/proc/vmstat` `pswpout`). tmpfs pages can be
+/// swapped, so a run in RAM counts only if this does not move.
+fn swapped_out() -> u64 {
+    let vmstat = std::fs::read_to_string("/proc/vmstat").expect("read /proc/vmstat");
+    vmstat
+        .lines()
+        .find_map(|l| l.strip_prefix("pswpout "))
+        .and_then(|v| v.trim().parse().ok())
+        .expect("pswpout")
 }
 
 /// Syncs each file and asks Linux to drop it from the page cache (GNU dd's `nocache`, which is
@@ -382,10 +395,13 @@ async fn ordinary(mut state: MeasuredState) -> (MeasuredState, u64) {
     (state, made)
 }
 
-/// M-4. Run with `TMPDIR` on the benchmark drive, rested, and nothing compiling.
+/// M-4. Run with `TMPDIR=/dev/shm` (tmpfs) and nothing compiling: the result is the run in RAM
+/// (owner, 2026-12-12), and it fails if Linux swaps any page out meanwhile. A drive gives
+/// observations only.
 #[test]
-#[ignore = "S4 measurement; run by hand on the benchmark drive (storage spec, Measurements S4 reports)"]
+#[ignore = "S4 measurement; run by hand with TMPDIR on tmpfs (storage spec, Measurements S4 reports)"]
 fn measure_state_at_a_million_accounts() {
+    let swapped = swapped_out();
     let dir = TempDir::new(PREFIX);
     let built = dir.runner().start(|ctx| async move {
         let start = Instant::now();
@@ -426,6 +442,14 @@ fn measure_state_at_a_million_accounts() {
         (total_after - total) / updates
     );
     child(&dir.0, "batch", "");
+    if in_ram(&dir.0) {
+        assert_eq!(
+            swapped_out(),
+            swapped,
+            "Linux swapped pages out during a run in RAM"
+        );
+        println!("No page was swapped out during the run");
+    }
 }
 
 /// A phase of M-4 in a process of its own; run only by `measure_state_at_a_million_accounts`.
