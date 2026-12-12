@@ -101,10 +101,13 @@ pub(super) async fn install(sim: &Sim, partition: &str, blobs: &Blobs) {
     }
 }
 
-/// What the voter's journal replays from `blobs`: each artifact's view and encoding, through
-/// CW's journal with the voter's configuration. It runs on a scratch copy, because replay
-/// repairs a torn tail in place.
-pub(super) async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<(View, Vec<u8>)> {
+/// One replayed journal artifact: its view, whether it is a vote, and its encoding.
+pub(super) type Entry = (View, bool, Vec<u8>);
+
+/// What the voter's journal replays from `blobs`, through CW's journal with the voter's
+/// configuration, to the end of its recovery. It runs on a scratch copy, because replay repairs
+/// a torn tail in place.
+pub(super) async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<Entry> {
     static COPIES: AtomicUsize = AtomicUsize::new(0);
     let n = COPIES.fetch_add(1, Ordering::Relaxed);
     let partition = format!("s5-replay-{n}");
@@ -128,9 +131,13 @@ pub(super) async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<(View, Vec<u8>)> {
     let mut out = Vec::new();
     while let Some(item) = replay.next().await {
         let (_, _, _, artifact) = item.expect("replay the journal copy");
-        out.push((artifact.view(), artifact.encode().to_vec()));
+        let vote = matches!(
+            artifact,
+            Artifact::Notarize(_) | Artifact::Nullify(_) | Artifact::Finalize(_)
+        );
+        out.push((artifact.view(), vote, artifact.encode().to_vec()));
     }
-    drop(replay);
+    drop(replay.finish().expect("finish the journal copy's recovery"));
     let _ = sim.context.remove(&partition, None).await;
     out
 }
@@ -140,7 +147,7 @@ pub(super) async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<(View, Vec<u8>)> {
 pub(super) async fn journaled_view(sim: &Sim, node: usize) -> View {
     let blobs = durable(sim, &journal(node)).await;
     let entries = replayed(sim, &blobs).await;
-    entries.iter().map(|(v, _)| *v).max().unwrap_or_default()
+    entries.iter().map(|(v, _, _)| *v).max().unwrap_or_default()
 }
 
 pub(super) fn blocks(node: usize) -> String {

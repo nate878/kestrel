@@ -14,6 +14,7 @@
 //! In both, the ledger of released votes spans the loss. Each node's synced blocks are reset to
 //! what its storage holds afterwards, so B3 judges later finalizes against what survived.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
@@ -45,8 +46,8 @@ const WRITE_BUFFER: NonZeroUsize = NZUsize!(64);
 mod storage;
 
 use storage::{
-    Blobs, Tear, blocks, durable, install, journal, journaled_view, replayed, torn, torn_blobs,
-    whole_blocks,
+    Blobs, Entry, Tear, blocks, durable, install, journal, journaled_view, replayed, torn,
+    torn_blobs, whole_blocks,
 };
 
 /// A healthy committee with the small journal buffer, finalized to view 5.
@@ -61,7 +62,8 @@ async fn committee(context: deterministic::Context, seed: u64) -> Sim {
 }
 
 /// Arms `victim` at `point` and polls every millisecond until it halts there. Returns where the
-/// run stands then: the time, and each member's latest vote and finalization.
+/// run stands then: the time, each member's latest vote and finalization, and every partition's
+/// synced contents except the victim's journal.
 async fn halt_at(sim: &Sim, victim: usize, point: &'static str) -> Stand {
     kestrel_test::arm(l3::signer(victim), point);
     let step = Duration::from_millis(1);
@@ -77,11 +79,48 @@ async fn halt_at(sim: &Sim, victim: usize, point: &'static str) -> Stand {
     let views = (0..N)
         .map(|i| (sim.voted_view(i), sim.last_finalized(i)))
         .collect();
-    (sim.context.current(), views)
+    let mut stored = Vec::new();
+    for i in 0..N {
+        if i != victim {
+            stored.push(durable(sim, &journal(i)).await);
+        }
+        stored.push(durable(sim, &blocks(i)).await);
+    }
+    (sim.context.current(), views, stored)
 }
 
 /// Where a run stands at a halt.
-type Stand = (SystemTime, Vec<(View, View)>);
+type Stand = (SystemTime, Vec<(View, View)>, Vec<Blobs>);
+
+/// Checks that `entries` hold a vote in every view `node` sent one in, from their earliest vote
+/// on: each vote was durable before it was sent (J1), so replay must keep it.
+fn assert_holds_sent(sim: &Sim, node: usize, entries: &[Entry]) {
+    let votes: BTreeSet<View> = entries.iter().filter(|e| e.1).map(|e| e.0).collect();
+    let earliest = votes.first().copied().unwrap_or_default();
+    let sent: Vec<View> = sim
+        .ledger
+        .views_voted(node)
+        .into_iter()
+        .filter(|v| *v >= earliest)
+        .collect();
+    assert!(!sent.is_empty(), "no sent vote to check");
+    let lost: Vec<&View> = sent.iter().filter(|v| !votes.contains(v)).collect();
+    assert!(
+        lost.is_empty(),
+        "replay lost the sent votes of views {lost:?}"
+    );
+}
+
+/// How many blobs differ between two images of a partition.
+fn changed(a: &Blobs, b: &Blobs) -> usize {
+    let names: BTreeSet<&Vec<u8>> = a.iter().chain(b).map(|(n, _)| n).collect();
+    let find =
+        |set: &Blobs, name: &Vec<u8>| set.iter().find(|(n, _)| n == name).map(|(_, x)| x.clone());
+    names
+        .into_iter()
+        .filter(|n| find(a, n) != find(b, n))
+        .count()
+}
 
 /// Starts each member of `order` after its wait, then waits for each one's first vote in a view
 /// past its latest in `before`: a new vote, not a journaled one sent again. Returns each
@@ -166,7 +205,13 @@ async fn cut_power(
             }
             install(sim, &journal(victim), &left).await;
             assert_eq!(durable(sim, &journal(victim)).await, left);
-            // Replay keeps every durable entry and only whole entries of the torn write.
+            // The sync changed one section. Replay keeps every durable entry, and every vote
+            // sent, and nothing of the torn write, whose one entry the sync would have added.
+            assert_eq!(
+                changed(&synced, &synced_by_now),
+                1,
+                "the sync changed other sections"
+            );
             let old = replayed(sim, &synced).await;
             let full = replayed(sim, &synced_by_now).await;
             let cut = replayed(sim, &left).await;
@@ -174,21 +219,23 @@ async fn cut_power(
                 full.len() > old.len() && full.starts_with(&old),
                 "the sync added nothing"
             );
-            assert!(cut.starts_with(&old), "replay lost a durable entry");
-            assert!(full.starts_with(&cut), "replay kept a torn entry");
-            if tear == Tear::Lost {
-                assert_eq!(cut, old);
-            }
+            assert_holds_sent(sim, victim, &old);
+            assert_eq!(cut, old, "replay lost a durable entry or kept a torn one");
             eprintln!(
-                "  journal entries replayed: {} durable, {} after the tear, {} had it synced",
+                "  journal entries replayed: {} durable and after the tear, {} had it synced",
                 old.len(),
-                cut.len(),
                 full.len()
             );
         }
         ("journal-sync-after", Some(before_sync)) => {
+            assert_eq!(
+                changed(&before_sync, &synced),
+                1,
+                "the sync changed other sections"
+            );
             let old = replayed(sim, &before_sync).await;
             let now = replayed(sim, &synced).await;
+            assert_holds_sent(sim, victim, &now);
             assert!(
                 now.len() > old.len() && now.starts_with(&old),
                 "the sync added nothing"
@@ -238,7 +285,10 @@ fn alone(seed: u64, victim: usize, point: &'static str, tear: Tear) -> Duration 
         let mut sim = committee(context, seed).await;
         let stand = halt_at(&sim, victim, point).await;
         let other = other.map(|(blobs, there)| {
-            assert_eq!(there, stand, "the counterpart run diverged before the halt");
+            assert!(
+                there == stand,
+                "the counterpart run diverged before the halt"
+            );
             blobs
         });
         sim.kill(victim).await;

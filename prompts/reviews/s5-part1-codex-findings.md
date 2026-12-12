@@ -75,3 +75,42 @@ The finality check cannot pass on the old tip. `finish` requires a finalization 
    - STATUS has the rerun's numbers.
 6. **Answered by wording.** P2 is described as running with each retention policy; tears are guaranteed only in P1.
 7. **Fixed.** The spec, decision, README and STATUS say "past the latest vote at the rejoin; skipped views count".
+
+## Round 3 (verbatim)
+
+Prompt: `prompts/reviews/s5-part1-codex-r3.md`.
+
+**REQUEST CHANGES**
+
+1. **Medium (changes behaviour)** — [sim/src/scenarios/s5_power_loss/mod.rs:169](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:169). The prefix assertions prove that the cut replay preserves everything the clean baseline replay returned and yields only artifacts found in the fully synced replay. They also permit `cut == full` for a proper byte tear. A regression that silently omits the same durable entry from all three replays can pass too. For the fixed fixtures, assert `cut == old` in the loss and tear rows if the expected result is the one recorded in STATUS. To establish preservation independently, compare the affected section against the artifact identities recorded at successful syncs. Use that same expectation to check exactly which entries the after-sync image adds.
+
+2. **Medium (changes behaviour)** — [sim/src/scenarios/s5_power_loss/mod.rs:65](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:65). `Stand` compares when the poll noticed the halt and the latest vote and finalization views. Those values can agree for different syncs within a view, or for different artifacts with the same view numbers. The same seed and the two hooks around the same call make the pairing credible in the current implementation. To verify the pairing, have the existing journal hook record the section, sync occurrence, and a pre-sync fingerprint in both runs. Compare those records and require that the completed sync changes only the matched section.
+
+3. **Low (documentation only)** — [decision 0032:11](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0032-s5-part-1-power-loss-in-sim.md:11). The journal delta includes bytes that Commonware can flush from its buffer **during** `Journal::sync`, after `journal-sync-before`. I accept foregoing physical-write capture for a synthetic journal image test. Describe P1 in the decision, spec, and README as tearing the difference between the durable and completed-sync images. In the decision’s Consequences, describe the block case as rejoining with damaged data present. The mock block store has no read path.
+
+4. **Low (documentation only)** — [docs/spec/signer.md:426](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/signer.md:426). “Restarts all together” means zero added stagger in the implementation. The loop still awaits each member’s channel registration before starting the next. Say that in the spec, README, and STATUS. In STATUS, describe the timing endpoint as the first vote **above** the member’s latest sent or recovered journal view. A newly constructed vote in an already seen view is intentionally excluded.
+
+The scratch replay matches the voter’s **storage-layer** open for these fixtures. Both use the same artifact codec, committee-size codec configuration, page cache and buffers, no compression, and `DONT_CACHE`. The voter also applies its replay floor and restores actor state. I would call `replay.finish().expect(...)` before dropping the scratch journal to mirror the voter’s open through completion. [Scratch replay](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/storage.rs:107) · [Voter open](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:1108)
+
+Tap timing measures from just before each `sim.start(i)` to that member’s first qualifying release, including registration and any release while later members are still starting. The journal cutoff is sound for the stated above-view metric and excludes a retry of a synced vote that had never been sent. The pre-crash run exports its ledger before any clock is installed, and `restart` clears the clock before returning. I found no cross-run clock leak in these paths. I also accept killing from the polling task. The journal writer is parked, and at a block hook the documented cut occurs at the kill, with sibling tasks allowed to progress during the polling interval. [Restart](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:90) · [Vote tap](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/ledger.rs:383)
+
+`git diff --check` passed, and all 21 scenario function bodies match across the split. Cargo could not create its target directory on the read-only filesystem, so I could not rerun S5.
+## Round 3 responses
+
+Codex accepts round 2's two answered points: no capture of physical writes, and the kill coming from the poller. It confirms that the scratch replay matches the voter's storage-layer open, that the tap timing is sound, and that the clock cannot leak across runs.
+
+1. **Fixed (behaviour).** Every journal-tear row now asserts `cut == old`: the tear replays exactly the durable entries.
+   - **Independent check:** `assert_holds_sent` requires that the durable replay hold a vote in every view the member sent one in, from the replay's earliest vote on. It reads the vote tap's record, and each vote was durable before it was sent (J1).
+   - **After a sync:** the after-sync image must hold the same, and extend the before-sync replay.
+2. **Fixed (behaviour), without touching the vendored H5 hook.**
+   - **Wider fingerprint:** `Stand` now holds every partition's synced bytes except the victim's journal: every other member's journal, and every member's block store. These come on top of the time and every member's latest vote and finalization. The counterpart run must match all of it at the halt.
+   - **One section per sync:** the sync must change exactly one journal section (`changed`).
+   - **Not adopted:** recording the sync occurrence inside the hook would change the vendored consensus patch (H5).
+3. **Fixed.**
+   - The spec, decision 0032 and the README describe the tear as covering what the sync would have made durable: the difference between the durable and the completed-sync images, including what the sync itself flushes.
+   - Decision 0032's Consequences describe the block rows as a rejoin with damaged data present.
+4. **Fixed.**
+   - "Together" is described as no added stagger, with each start waiting for its network registration.
+   - STATUS and the README say "above its latest sent or recovered journal view".
+
+`replay.finish()` is now called, as Codex suggested, to mirror the voter's open through completion.
