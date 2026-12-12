@@ -139,7 +139,10 @@ where
         let mut dropped = Vec::new();
         for peer in peers.into_iter().take(PEERS_MAX) {
             match attempt(context.child("attempt"), layout, state_root, peer).await {
-                Ok(db) => return Ok((Self { db }, dropped)),
+                Ok(db) => {
+                    let prefix = layout.prefix.clone();
+                    return Ok((Self { db, prefix }, dropped));
+                }
                 Err(Failure::Peer(reject)) => dropped.push(reject),
                 Err(Failure::Local(e)) => return Err(SyncError::State(e)),
             }

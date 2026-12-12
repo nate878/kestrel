@@ -416,6 +416,12 @@
     - bad peers are dropped and the handover goes on;
     - Y4 hands over with b = 0, no pins and a pruned peer.
   - **Mutation checks:** removing any guard turns a test red. A redundant height check, and an explicit sync of the state before the ID (CW's state sync already leaves it durable), were dropped.
+  - **Codex round 1:** asked for changes: one High, two Mediums and a Low, all fixed test-first.
+    - High: `finish` could write the ID over a directory whose state had been synced under another prefix. It now refuses another layout or state prefix before writing anything.
+    - Medium: the WAL is always replaced whole, empty leftover sections included.
+    - Medium: the history digests are streamed from the archive in chunks of 4,096, with the pins checked first. No new limit was needed.
+    - Low: the fixture commits X + 2 and checks that X's WAL section is pruned.
+    - Added: torn writes inside every step, X redelivered through G5, and a refused response with a valid prefix.
 
 ## Up next, in order
 

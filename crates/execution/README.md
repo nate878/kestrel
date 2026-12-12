@@ -40,9 +40,9 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `Handover` is Y5, the handover from a sync to a normal `Store`:
   - `Handover::begin(context, layout, x, b)` refuses a directory that holds a configuration ID. It reuses the archive's held run only if that run is this X's and b's, and otherwise destroys the archive and writes the floor b.
   - `next()` and `backfill(blocks)` run Y3 into the archive, syncing each response. A refused response (`Backfilled::Refused`) writes nothing and hands the `Handover` back.
-  - `finish(layout, state, pins)`, after the backfill:
-    1. builds the history from the pins and the archive's digests, then appends X's leaf;
-    2. writes X's synced boundary entry to a WAL emptied of anything an earlier attempt left;
+  - `finish(layout, state, pins)`, after the backfill, first refuses a layout or a state from another prefix (`State` keeps the prefix it lives under), so the ID never stamps a directory whose state is elsewhere. It then:
+    1. builds the history from the pins (counted before the archive is read) and the archive's digests, streamed in chunks of at most 4,096, then appends X's leaf;
+    2. writes X's synced boundary entry to a WAL replaced whole, so no section an earlier attempt left survives;
     3. writes the boundary record;
     4. records the configuration ID last;
     5. opens the store through G4 (`Finished::Open`).

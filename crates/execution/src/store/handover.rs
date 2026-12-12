@@ -145,6 +145,14 @@ where
         state: State<E, T, S>,
         pins: Vec<Digest>,
     ) -> Result<Finished<E, T, S>, Error> {
+        // The node's own mistakes, refused before anything is written: the ID must never
+        // stamp a directory whose state is elsewhere (Y5 step 1).
+        if layout.prefix != self.prefix {
+            return Err(Error::Handover("the layout is not the handover's"));
+        }
+        if state.prefix() != self.prefix {
+            return Err(Error::Handover("the state is not this directory's"));
+        }
         if self.backfill.next().is_some() {
             return Err(Error::Handover("the backfill is not complete"));
         }
@@ -152,28 +160,31 @@ where
             return Err(Error::Handover("the synced state is not X's"));
         }
 
-        // 3. The history from the pins at b and the digests of b … X.height − 1, which the
-        // archive holds (at most the retention window), then X's own leaf.
-        let mut digests = Vec::new();
-        for height in self.b..self.x.height {
-            digests.push(block_digest(&self.held(height).await?.header));
-        }
+        // 3. The history from the pins at b, their count checked before the archive is read,
+        // then the digests of b … X.height − 1 streamed from the archive in bounded chunks,
+        // then X's own leaf.
         let target = Target {
             height: self.x.height,
             history_root: self.x.history_root,
         };
+        let context = self.context.child("history");
         let strategy = layout.strategy.clone();
-        let history = History::sync(
-            self.context.child("history"),
-            &self.prefix,
-            strategy,
-            target,
-            self.b,
-            pins,
-            digests,
-        )
-        .await;
-        let history = match history {
+        let started = History::sync_from(context, &self.prefix, strategy, target, self.b, pins);
+        let mut sync = match started.await {
+            Ok(sync) => sync,
+            Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, state, reject)),
+            Err(SyncFailure::Local(e)) => return Err(e.into()),
+        };
+        let mut height = self.b;
+        while sync.room() > 0 {
+            let mut chunk = Vec::with_capacity(sync.room());
+            for _ in 0..sync.room() {
+                chunk.push(block_digest(&self.held(height).await?.header));
+                height += 1;
+            }
+            sync = sync.append(&chunk).await?;
+        }
+        let history = match sync.finish().await {
             Ok(history) => history,
             Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, state, reject)),
             Err(SyncFailure::Local(e)) => return Err(e.into()),
@@ -183,21 +194,19 @@ where
         let history = history.apply(&batch).await?;
         self.stop_at(Step::Leaf)?;
 
-        // 4. X's synced boundary entry, in a WAL with nothing an earlier attempt left.
+        // 4. X's synced boundary entry, in a WAL replaced whole: an earlier attempt may have
+        // left a section, even one with no frame in it.
         let x_block = self.held(self.x.height).await?;
-        let (mut wal, _) =
+        let (wal, _) =
             Wal::init(self.context.child("wal"), &self.prefix, u64::MAX, u64::MAX).await?;
-        if !wal.is_empty() {
-            wal.destroy().await?;
-            wal = Wal::init(
-                self.context.child("wal_again"),
-                &self.prefix,
-                u64::MAX,
-                u64::MAX,
-            )
-            .await?
-            .0;
-        }
+        wal.destroy().await?;
+        let (wal, _) = Wal::init(
+            self.context.child("wal_new"),
+            &self.prefix,
+            u64::MAX,
+            u64::MAX,
+        )
+        .await?;
         let wal = wal.append_synced(self.x.height, x_block).await?;
         self.stop_at(Step::Wal)?;
 
