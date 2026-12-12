@@ -50,3 +50,8 @@ Reviewer: Codex (local CLI, read-only sandbox; tests not run). Verbatim.
 **Tests unverified.** The read-only sandbox prevented running the Rust suite. By inspection, the two new node regressions would fail with the old assembler, which returns a proof in both cases. The revised status test corrects its setup, and the ID-reuse assertions exercise existing behavior.
 
 A read-only check of the published bytes confirmed both receipt branches and their anchor bindings, plus the state proof’s scheme-1 commitment. The old state and terminal receipt vectors fail their respective anchor-binding checks. The full QMDB verifier remains unverified.
+## Applied after round 2 (test-first)
+
+- **Medium:** the final disabled check now covers every reply, statuses included. A queued `invalid` or `expired` goes out as `busy` once serving is disabled. Test: `disabled_after_status_answers_busy`.
+- **Low:** `committee_record_only_for_terminal_anchor` drives `reply_frame` with a terminal anchor, both with its record (which is sent) and without it (which is refused and disables serving). A guard that refused only unexpected records now fails it.
+- **Low:** the frame vectors gain a request for receipt 1 of block 12, with `id` 3, and the terminal reply answers it.

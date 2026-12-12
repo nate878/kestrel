@@ -377,6 +377,7 @@
   - **Node:** `Ingress::receive` decodes request frames at ingress (P2). `Ingress::reply_frame` leaves the bundle out only for the anchor the request named. A reply over its bound disables proof serving (P5).
   - **Vectors and fuzzing:** vectors are in `vectors/proof-frames.json`. Fuzz targets `fuzz_proof_request` and `fuzz_proof_reply` ran clean locally, about 18 million and 15 million inputs.
   - **Codex round 1** (`prompts/reviews/s4-pr3e-proof-frames-codex-findings.md`) found one High: the disabled flag was checked before the anchor lookup and encoding. It is now checked just before sending, per the owner's #36 decision. Two Mediums and a Low were also applied: the committee record is sent exactly for a terminal anchor, the vectors pair each proof with its own anchor, and the status test was fixed. All four were applied test-first.
+  - **Codex round 2** confirmed the fixes. It found one Medium, now fixed: queued statuses also go out as `busy` once serving is disabled. Two Lows on test coverage were also applied, test-first.
 
 ## Up next, in order
 

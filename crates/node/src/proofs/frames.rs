@@ -85,51 +85,44 @@ impl<E: Clock + Supervisor> Ingress<E> {
     ) -> Option<Vec<u8>> {
         let request = pending.request;
         let (id, kind) = (request.id, request.query.kind());
-        let Reply::Proof { anchor, proof } = reply else {
-            return self.encode(
-                frame::Reply {
-                    id,
-                    status: status(reply),
-                },
-                kind,
-            );
-        };
-        let bundle = match Header::decode(&anchor) {
-            Ok(header) if request.named_anchor() == Some(&header.digest) => None,
-            Ok(header) => {
-                let Certified {
-                    finalization,
-                    committee,
-                } = certified(&header);
-                if committee.is_some() != terminal(&header) {
-                    return self.refuse(format!(
-                        "the anchor at height {} is {}a terminal header, and its bundle {} a \
-                         committee record",
-                        header.height,
-                        if terminal(&header) { "" } else { "not " },
-                        if committee.is_some() { "has" } else { "lacks" },
-                    ));
-                }
-                Some(Bundle {
-                    header: anchor,
-                    committee,
-                    finalization,
-                })
+        let status = match reply {
+            Reply::Proof { anchor, proof } => {
+                let header = match Header::decode(&anchor) {
+                    Ok(header) => header,
+                    Err(e) => return self.refuse(format!("decode the anchor header: {e:?}")),
+                };
+                let bundle = if request.named_anchor() == Some(&header.digest) {
+                    None
+                } else {
+                    let Certified {
+                        finalization,
+                        committee,
+                    } = certified(&header);
+                    if committee.is_some() != terminal(&header) {
+                        return self.refuse(format!(
+                            "the anchor at height {} is {}a terminal header, and its bundle {} \
+                             a committee record",
+                            header.height,
+                            if terminal(&header) { "" } else { "not " },
+                            if committee.is_some() { "has" } else { "lacks" },
+                        ));
+                    }
+                    Some(Bundle {
+                        header: anchor,
+                        committee,
+                        finalization,
+                    })
+                };
+                Status::Proof { proof, bundle }
             }
-            Err(e) => return self.refuse(format!("decode the anchor header: {e:?}")),
+            other => status(other),
         };
-        let status = Status::Proof { proof, bundle };
         let bytes = self.encode(frame::Reply { id, status }, kind)?;
         // Checked again just before sending, without a lock (P5): another job may have
         // disabled serving while this reply was assembled.
         if self.disabled.load(Ordering::Acquire) {
-            return self.encode(
-                frame::Reply {
-                    id,
-                    status: Status::Busy,
-                },
-                kind,
-            );
+            let status = Status::Busy;
+            return self.encode(frame::Reply { id, status }, kind);
         }
         Some(bytes)
     }
