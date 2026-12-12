@@ -95,6 +95,10 @@ fn archive_pruned_at_retention_boundary() {
         let store = store.prune_retained(100).await.unwrap();
         assert_eq!(store.retained_from(), Some(8));
         assert_holds(&store, &blocks, 8..=10).await;
+        // A lower boundary later never lowers the durable floor: the reopen below would
+        // otherwise find a hole between it and the tip.
+        let store = store.prune_retained(2).await.unwrap();
+        assert_eq!(store.archive.floor(), Some(10));
         let store = extend(store, &blocks[11..13]).await;
         assert_holds(&store, &blocks, 8..=12).await;
         drop(store);
@@ -132,7 +136,7 @@ fn restart_halts_on_archive_ahead_of_boundary() {
             .unwrap();
         drop(
             archive
-                .put(4, digest(&blocks[4]), &retained(&blocks[4]))
+                .put(4, digest(&blocks[4]), retained(&blocks[4]))
                 .await
                 .unwrap(),
         );
@@ -156,7 +160,7 @@ fn restart_halts_on_wrong_archive_entry() {
                 .unwrap();
             drop(
                 archive
-                    .put(3, digest(&blocks[key]), &retained(&blocks[value]))
+                    .put(3, digest(&blocks[key]), retained(&blocks[value]))
                     .await
                     .unwrap(),
             );

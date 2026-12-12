@@ -109,7 +109,7 @@ where
 fn qmdb_config_pinned() {
     // Each root-relevant parameter is in the ID.
     let base = PINNED.id();
-    let mutations: [fn(&mut StorageParams); 16] = [
+    let mutations: [fn(&mut StorageParams); 17] = [
         |p| p.qmdb = "qmdb::current::ordered::fixed",
         |p| p.merkle_family = "merkle::mmb",
         |p| p.hasher = "Blake3",
@@ -125,6 +125,7 @@ fn qmdb_config_pinned() {
         |p| p.history_hasher = "Blake3",
         |p| p.history_bagging = "BackwardFold",
         |p| p.history_inactive_peaks = 1,
+        |p| p.retained_blocks = "",
         |p| p.commonware = "2026.12.0",
     ];
     for (i, m) in mutations.iter().enumerate() {

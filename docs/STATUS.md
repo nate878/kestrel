@@ -328,6 +328,14 @@
 - 2026-12-11: S4 PR 3b, the retained-block archive (branch `s4/archive`, owner's option 1):
   - Storage spec R3: a CW prunable archive (index = height, key = digest, value = header bytes and receipts, sections of 1,024 heights) holds every committed block. G2 step 4 writes and syncs it after the QMDB commit and before publication; WAL pruning is unchanged (step 5). G4 step 3: an entry above the boundary, or one at it differing from the WAL's, halts the node; a missing entry at the boundary is rewritten from the WAL. `prune_retained(b)` prunes below min(b, tip).
   - Tests first (red commit 059495b): `archive_holds_every_committed_block`, `archive_pruned_at_retention_boundary`, `restart_rewrites_missing_archive_entry`, `restart_halts_on_archive_ahead_of_boundary`, `restart_halts_on_wrong_archive_entry`, the archive classifier `archive_variants`; the crash test stops at the new step and the torn-write test tears the archive sync. Each new guard was removed in turn and a test went red.
+  - Codex round 1: request changes (`prompts/reviews/s4-pr3b-archive-codex-findings.md`). Applied, tests first (red commit 5c3021d):
+    - The archive's floor is a durable CW `Metadata` record. Creation writes 0, and pruning raises it before CW prunes, never lowering it. Restart requires every height from the floor through h, checked on CW's in-memory index (`next_gap`); any hole halts the node.
+    - An existing entry at h must also be under the record's digest (CW `has_at`).
+    - The storage configuration ID now encodes the archive's layout, so a pre-archive directory refuses to open and is recreated (no backfill). The genesis vector's `storage_config_id` changed accordingly; its roots did not.
+    - Classifier: a journal blob with a malformed section name is corruption everywhere; in the archive, a value shorter than its index entry is corruption. A lookup outside the retained range returns nothing.
+    - Spec: G4 states the full commit order; R3 rounds from the clamped boundary min(b, tip).
+    - Tests: archive contents and nothing above the tip at every crash point and torn write, including a torn first write into a new section; a lost section with no validation marker; h's bytes under another digest; a pre-archive directory; pruning at a section-start tip, with reopen and extend; the floor never lowered. Simplified: the archive reuses the WAL's codec bounds and takes the payload by move.
+    - Mutation: removing the continuity check, the digest check, the floor write on prune, the floor's monotonic guard, the creation floor or the new classifier variants each turns a test red. A separate floor-above-h check was redundant with the continuity check and was dropped.
   - Not new mechanism beyond the owner's decision: the archive is CW's; a certified block's header and receipts are kept in memory until commit, within `MAX_PENDING_BYTES`.
 
 ## Up next, in order

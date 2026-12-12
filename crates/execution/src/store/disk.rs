@@ -245,7 +245,9 @@ fn wal_err(op: &'static str) -> impl FnOnce(commonware_storage::journal::Error) 
 }
 
 /// A boundary record error; explicit corruption becomes [`Error::Corrupt`] (G4).
-fn metadata_err(op: &'static str) -> impl FnOnce(commonware_storage::metadata::Error) -> Error {
+pub(super) fn metadata_err(
+    op: &'static str,
+) -> impl FnOnce(commonware_storage::metadata::Error) -> Error {
     move |source| {
         if corrupt::metadata(&source) {
             Error::Corrupt(format!("{op}: {source}"))

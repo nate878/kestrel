@@ -1,23 +1,25 @@
 //! The retained-block archive: each committed block's header and receipts, by height and digest,
-//! for receipt proofs (storage spec R3). A CW prunable archive; its translator and section size
-//! are node-local and change no root.
+//! for receipt proofs (storage spec R3). A CW prunable archive, with its floor in a CW `Metadata`
+//! record beside it; its translator and section size are node-local and change no root.
 
 use super::{
-    Error, HEADER_MAX, HEADER_PREFIX, MAX_RECEIPTS, corrupt,
-    disk::{IO_BUFFER, PAGE_CACHE_PAGES, PAGE_SIZE},
+    Error,
+    block::{header_cfg, receipts_cfg},
+    corrupt,
+    disk::{IO_BUFFER, PAGE_CACHE_PAGES, PAGE_SIZE, metadata_err},
 };
 use crate::receipts::Receipt;
-use commonware_codec::RangeCfg;
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::buffer::paged::CacheRef;
 use commonware_storage::{
     archive::{
-        Archive as _, Error as ArchiveError, Identifier,
+        Archive as _, Error as ArchiveError, Identifier, MultiArchive as _,
         prunable::{Archive, Config},
     },
+    metadata::{Config as MetadataConfig, Metadata},
     translator::EightCap,
 };
-use commonware_utils::{NZU16, NZU64, NZUsize};
+use commonware_utils::{NZU16, NZU64, NZUsize, sequence::U64};
 
 /// Heights per archive section: the pruning granularity (storage spec, Limits). Tests use four,
 /// so pruning is exercised without thousands of blocks.
@@ -25,6 +27,8 @@ use commonware_utils::{NZU16, NZU64, NZUsize};
 const SECTION: u64 = 1_024;
 #[cfg(test)]
 const SECTION: u64 = 4;
+
+const FLOOR_KEY: U64 = U64::new(0);
 
 /// A committed block as the archive keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +41,8 @@ type Value = (Vec<u8>, Vec<Receipt>);
 
 pub(super) struct BlockArchive<E: commonware_storage::Context> {
     archive: Archive<EightCap, E, Digest, Value>,
+    /// f: the lowest height the archive must hold. Raised before CW prunes; never lowered.
+    floor: Metadata<E, U64, u64>,
 }
 
 fn archive_err(op: &'static str) -> impl FnOnce(ArchiveError) -> Error {
@@ -58,35 +64,59 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             key_page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
             value_partition: format!("{prefix}-archive-values"),
             compression: None,
-            codec_config: (
-                (RangeCfg::new(HEADER_PREFIX..=HEADER_MAX), ()),
-                (RangeCfg::new(0..=MAX_RECEIPTS), ()),
-            ),
+            codec_config: (header_cfg(), receipts_cfg()),
             items_per_section: NZU64!(SECTION),
             key_write_buffer: NZUsize!(IO_BUFFER),
             value_write_buffer: NZUsize!(IO_BUFFER),
             replay_buffer: NZUsize!(IO_BUFFER),
         };
-        let archive = Archive::init(context, cfg)
+        let archive = Archive::init(context.child("blocks"), cfg)
             .await
             .map_err(archive_err("open the retained-block archive"))?;
-        Ok(Self { archive })
+        let cfg = MetadataConfig {
+            partition: format!("{prefix}-archive-floor"),
+            codec_config: (),
+        };
+        let floor = Metadata::init(context.child("floor"), cfg)
+            .await
+            .map_err(metadata_err("open the retained-block floor"))?;
+        Ok(Self { archive, floor })
+    }
+
+    /// Whether the archive and its floor record are both empty (`create`).
+    pub(super) fn is_empty(&self) -> bool {
+        self.archive.last_index().is_none() && self.floor.get(&FLOOR_KEY).is_none()
+    }
+
+    /// The durable floor; `None` only before `create` writes it.
+    pub(super) fn floor(&self) -> Option<u64> {
+        self.floor.get(&FLOOR_KEY).copied()
+    }
+
+    /// Writes and syncs the floor (R3: before CW prunes; creation writes 0).
+    pub(super) async fn set_floor(mut self, floor: u64) -> Result<Self, Error> {
+        self.floor = self
+            .floor
+            .put_sync(FLOOR_KEY, floor)
+            .await
+            .map_err(metadata_err("write the retained-block floor"))?;
+        Ok(self)
     }
 
     /// Writes and syncs block `height` under `digest` (G2 step 4).
     pub(super) async fn put(
-        self,
+        mut self,
         height: u64,
         digest: Digest,
-        block: &Retained,
+        block: Retained,
     ) -> Result<Self, Error> {
-        let value = (block.header.clone(), block.receipts.clone());
-        let archive = self
+        let value = (block.header, block.receipts);
+        self.archive = self
             .archive
             .put_sync(height, digest, &value)
             .await
             .map_err(archive_err("write the retained-block archive"))?;
-        Ok(Self { archive })
+        Ok(self)
     }
 
     pub(super) async fn get(&self, height: u64) -> Result<Option<Retained>, Error> {
@@ -96,6 +126,19 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             .await
             .map_err(archive_err("read the retained-block archive"))?;
         Ok(value.map(|(header, receipts)| Retained { header, receipts }))
+    }
+
+    /// Whether the entry at `height` is stored under `digest`.
+    pub(super) async fn has_at(&self, height: u64, digest: &Digest) -> Result<bool, Error> {
+        self.archive
+            .has_at(height, digest)
+            .await
+            .map_err(archive_err("read the retained-block archive"))
+    }
+
+    /// The end of the run of held heights that starts at `from`, from CW's in-memory index.
+    pub(super) fn held_through(&self, from: u64) -> Option<u64> {
+        self.archive.next_gap(from).0
     }
 
     /// The highest height held.
@@ -108,13 +151,18 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         self.archive.first_index()
     }
 
-    /// Removes whole sections below `min` (R3).
-    pub(super) async fn prune(self, min: u64) -> Result<Self, Error> {
-        let archive = self
+    /// Raises the floor to `min`, durably, then removes whole sections below it (R3). A `min`
+    /// at or below the floor changes nothing.
+    pub(super) async fn prune(mut self, min: u64) -> Result<Self, Error> {
+        if self.floor().is_some_and(|f| min <= f) {
+            return Ok(self);
+        }
+        self = self.set_floor(min).await?;
+        self.archive = self
             .archive
             .prune(min)
             .await
             .map_err(archive_err("prune the retained-block archive"))?;
-        Ok(Self { archive })
+        Ok(self)
     }
 }

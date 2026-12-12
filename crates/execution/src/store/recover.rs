@@ -57,7 +57,7 @@ where
         if history.leaves() != 0
             || boundary.get().is_some()
             || !wal.is_empty()
-            || archive.last().is_some()
+            || !archive.is_empty()
         {
             return Err(Error::NotFresh);
         }
@@ -87,6 +87,7 @@ where
         };
 
         let config = context.child("config_write");
+        let archive = archive.set_floor(0).await?;
         let mut store = Self::assemble(state, history, boundary, wal, archive, header);
         store.wal = store.wal.append(0, genesis).await?;
         store = store.commit(pending).await?;
@@ -182,26 +183,36 @@ where
             )));
         }
 
-        // 3. The retained-block archive (R3): nothing above h, and h's entry as the WAL holds
-        // it, rewritten if a stop came before G2 step 4 finished.
+        // 3. The retained-block archive (R3): a floor at or below h, nothing above h, h's entry
+        // under its digest and as the WAL holds it (rewritten if a stop came before G2 step 4
+        // finished), and every height from the floor through h.
         let mut archive = BlockArchive::init(context.child("archive"), prefix).await?;
+        let floor = archive
+            .floor()
+            .ok_or_else(|| corrupt("no retained-block floor record"))?;
         if archive.last().is_some_and(|last| last > h) {
             return Err(corrupt(format!(
                 "the retained-block archive holds a block above {h}"
             )));
         }
         let retained = Retained {
-            header: block.header.clone(),
-            receipts: block.receipts.clone(),
+            header: block.header,
+            receipts: block.receipts,
         };
         match archive.get(h).await? {
-            Some(entry) if entry != retained => {
-                return Err(corrupt(format!(
-                    "the retained-block archive's block {h} differs from the WAL's"
-                )));
+            Some(entry) => {
+                if entry != retained || !archive.has_at(h, &record.digest).await? {
+                    return Err(corrupt(format!(
+                        "the retained-block archive's block {h} differs from the WAL's"
+                    )));
+                }
             }
-            Some(_) => {}
-            None => archive = archive.put(h, record.digest, &retained).await?,
+            None => archive = archive.put(h, record.digest, retained).await?,
+        }
+        if archive.held_through(floor) != Some(h) {
+            return Err(corrupt(format!(
+                "the retained-block archive has a hole between its floor {floor} and block {h}"
+            )));
         }
 
         // 4. Both stores are at h: finish G2 step 5's pruning if a stop cut it short.

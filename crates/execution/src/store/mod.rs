@@ -273,8 +273,9 @@ where
         self.archive.first()
     }
 
-    /// Prunes the retained-block archive below min(`b`, the published tip): whole sections
-    /// only, so every block from `b` up is kept (R3). The node supplies `b`.
+    /// Prunes the retained-block archive below m = min(`b`, the published tip): the durable
+    /// floor is raised to m first, then whole sections below m's are removed, so every block
+    /// from m up is kept (R3). The node supplies `b`.
     pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
         self.archive = self.archive.prune(b.min(self.applied.height)).await?;
         Ok(self)
