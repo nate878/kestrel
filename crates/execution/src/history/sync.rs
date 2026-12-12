@@ -95,7 +95,8 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         }
         let mut history = Self { mmr };
         let expected = target.height - b;
-        let mut digests = digests.into_iter();
+        // Fused: a suffix that ended stays ended.
+        let mut digests = digests.into_iter().fuse();
         let mut got = 0;
         let h = hasher();
         while got < expected {

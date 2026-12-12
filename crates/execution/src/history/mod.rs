@@ -47,7 +47,8 @@ pub enum Error {
     /// A history sync to a header at `height` needs b < height within CW's range, or b = 0
     /// at genesis (Y2).
     SyncRange { b: u64, height: u64 },
-    /// A history sync needs exactly the digests of b … X.height − 1 (Y2.2).
+    /// A history sync needs exactly the digests of b … X.height − 1 (Y2.2). `got` counts at
+    /// most one past `expected`: the digest that showed the suffix too long.
     SyncDigests { expected: u64, got: u64 },
 }
 
@@ -63,6 +64,9 @@ impl core::fmt::Display for Error {
                     f,
                     "a history sync from {b} to height {height} is out of range"
                 )
+            }
+            Self::SyncDigests { expected, got } if got > expected => {
+                write!(f, "a history sync needs {expected} digests, not more")
             }
             Self::SyncDigests { expected, got } => {
                 write!(f, "a history sync needs {expected} digests, not {got}")

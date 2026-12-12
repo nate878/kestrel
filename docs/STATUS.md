@@ -399,7 +399,8 @@
     - High: an earlier sync's held peak could hide a wrong pin of the right count. Nothing is reused now: the MMR is destroyed and rebuilt from the pins.
     - Medium: the pin count is checked before storage is touched, so CW's errors are local.
     - Low: each header's height is checked.
-  - **Codex round 2:** three Mediums and one Low, all fixed test-first. Genesis goes through `init_sync`'s reset; the node's own b, height and digest count are checked before CW; Y3's wording names X.
+  - **Codex round 2:** three Mediums and one Low, all fixed test-first. Genesis goes through `init_sync` and the same rebuild as every sync; the node's own b, height and digest count are checked before CW; Y3's wording names X.
+  - **Codex round 3:** approve with fixes, three Lows, all fixed. The digest iterator is fused; the spec wording is exact; a regression builds the round-2 state (a durable boundary ahead of the journal) and fails on the round-1 code.
 
 ## Up next, in order
 

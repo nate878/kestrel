@@ -60,9 +60,39 @@ All four findings were fixed test-first. Red is `42182a3`, and the spec is `70c0
 
 - **Medium, genesis after an interrupted sync: fixed by construction.**
   - Genesis no longer calls plain `init`. It goes through CW's `init_sync` over 0..1, whose reset handles a directory in any state an earlier attempt left. If that finds a leaf, the MMR is destroyed and synced again, and no leaf is appended.
-  - **Test limits:** `history_sync_after_interrupted_sync` stops a sync with an injected removal fault, then syncs to X and to genesis. That fault hits before CW persists the new boundary, so it is not exactly the reviewer's interruption point; plain `init` also opened that directory. Reaching the reviewer's point needs CW's private partition layout. With genesis now on the same reset path as every other sync, that state needs no separate handling.
+  - **Test limits:** `history_sync_after_interrupted_sync` stops a sync with an injected removal fault, then syncs to X and to genesis. Plain `init` also opened that directory, so it is not the reviewer's interruption point. (Round 3 corrected where the fault fires, and added a regression for the reviewer's state.)
 - **Medium, bounds can reach CW or panic: fixed.** The range b..max(X.height, 1) must be non-empty, and X.height must be a valid CW location, before the pins are counted. A failure is `Error::SyncRange`, the node's mistake rather than the peer's. This also refuses genesis with b = 1 and one pin. `history_sync_refuses_bad_bounds` covers a height of u64::MAX with b = 0 and with b near it, genesis with b = 1, and b = X.height.
 - **Medium, unbounded digests: fixed.** At most X.height − b digests are appended. Fewer, or one more, is `Error::SyncDigests`, also the node's mistake (`history_sync_takes_exactly_the_suffix`).
 - **Low, Y3 wording: fixed.** Y3 now says the first header is X itself, by its digest, and each one after it must match the parent digest and height of the one before.
 - **Mutation checks:** each guard turns a test red when removed. An explicit `b == 0` check at genesis was redundant with the range construction, and was dropped.
+
+## Round 3
+
+Reviewer: Codex CLI, read-only, on `s4/sync-history` at `d738fa8` (prompt: the round-2 diff, the spec edits and this file). The review, verbatim:
+
+> **Verdict — Approve with fixes.**
+>
+> The genesis fix is sound for the earlier-attempt states reviewed. Commonware replaces a persisted boundary and stale pins, even when the boundary is ahead of the journal. If the capped open retains one leaf, the wrapper destroys and reopens the store. Successful genesis sync returns zero leaves and the empty root. Range validation rejects every invalid `b` or height before pin counting. Y3 now matches the backfill cursor. All 12 focused tests passed using the existing binary.
+>
+> | Severity | File or rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Low | [sync.rs:98](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr4b/crates/execution/src/history/sync.rs:98) | A non-fused iterator can pass after yielding a short suffix. | With two expected digests, `Some(a), None, Some(b), None` can pass. Work remains bounded. `got` for an overlong suffix is a lower bound. | Fuse the iterator and label the overlong count as “at least.” |
+> | Low | Y2.1, Y2.3, STATUS | The spec overstates what Commonware clears and when digest validation happens. | `init_sync(0..1)` can retain a leaf. The wrapper removes it. Digest count is checked during and after appends. | Describe the wrapper cleanup and bounded streamed count check. |
+> | Low | [sync_tests.rs:202](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr4b/crates/execution/src/history/sync_tests.rs:202) | The test and review response misidentify the interruption point. | The removal fault fires after Commonware persists both the boundary and the journal’s clear intent. Ordinary recovery can complete that intent. | Correct both descriptions and add a regression with a durable boundary and no clear intent. |
+
+### Responses
+
+All three Lows were fixed. Spec `6615d86`, red `f923758`.
+
+- **Low, non-fused iterator: fixed.** The digests are fused, so a suffix that ended stays ended. `history_sync_short_suffix_stays_short` yields 15 digests, `None`, the 16th, then `None`; it is now `SyncDigests { expected: 16, got: 15 }`. An overlong count is labelled: `got` is at most `expected + 1`, and the message says "not more".
+- **Low, spec overstates the reset: fixed.** Y2.1 now says `init_sync` replaces a persisted boundary and pins, and that a still-held leaf is removed by the same destroy-and-resync as Y2.3. Y2.3 says the count is checked as the digests are appended, reading at most one past the suffix. STATUS matches.
+- **Low, interruption point misnamed: fixed.**
+  - The fault-injected test's doc now says its fault fires after CW persists the boundary and the journal's clear intent.
+  - `history_sync_after_boundary_ahead_of_journal` builds the reviewer's state:
+    1. 8 held leaves;
+    2. their metadata replaced by another sync's metadata, which has a boundary at 24 and no clear intent;
+    3. a check that plain `init` fails with `MissingNode`.
+  - Syncs to X and to genesis from that state succeed.
+  - On `fd3efb1`'s genesis path the test fails with `MissingNode(Position(46))`, which confirms the round-2 Medium and its fix.
+  - It copies the metadata partition by Kestrel's own name (`{prefix}-history-pins`), not a CW-private one.
 
