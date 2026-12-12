@@ -16,7 +16,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 - local certificate assembly and the stalled-view fetch (Patch 3, L1–L5);
 - stopping on conflicting own votes at replay (Patch 4, R1–R3);
 - the simulation's test-only hooks (Patch 5, H1–H5);
-- a skipped verified write in marshal reports failure (Patch 6, D1);
+- a skipped block write in marshal reports failure (Patch 6, D1);
 - how a block travels from proposal to finalization under weights (B1–B4);
 - the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T17);
 - requirements carried from the signer spec, and upstream issue drafts.
@@ -60,7 +60,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/ingress.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/mod.rs` |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
 | `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/voter/actor.rs`, `simplex/actors/voter/ingress.rs`, `simplex/actors/voter/state.rs`; new `simplex/kestrel_test.rs` |
-| `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs` |
+| `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs`; comments and a log line in `marshal/core/durability.rs` and `marshal/application/gates.rs`; its test in `marshal/standard/mod.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 
@@ -329,11 +329,11 @@ H4. **Open stalled asks.** Inside a capture, the resolver counts a stalled-ask s
 H5. **Crash points.** Inside a capture, a test may arm one named point per signer. A signer that reaches its armed point halts there for good, and the test kills it. The voter's points are `journal-sync-before` and `journal-sync-after`, around each vote-journal sync. The simulation's block store adds its own points through the same call (T6).
 - Evidence (test): T6.
 
-### Patch 6: a skipped verified write fails (D)
+### Patch 6: a skipped block write fails (D)
 
-D1. When marshal stores nothing for a verify-stage candidate, because its view is below the prune floor or its epoch is pruned, the write's handle reports not durable, so certification never succeeds for a block that was not stored (B3; decision 0034).
-- **Where:** `Cache::put_verified` in `marshal/core/cache.rs`.
-- Evidence (test): `put_verified_below_floor_not_durable` (a view below the floor, a pruned epoch, and a stored view as the control); CW's marshal suite; `kestrel-sim`'s scenarios show no liveness change.
+D1. When marshal's cache stores nothing for a verified or notarized block, because its round is below the view prune floor or its epoch is pruned, the write's handle reports not durable. So neither the finalize gate nor certification recovery succeeds for a block that was not stored (B3; decision 0034).
+- **Where:** `Manager::put_verified` and `Manager::put_notarized` in `marshal/core/cache.rs`, which check the round marshal last asked to prune to. That is at or above the archive's section-aligned floor, so the check is the stricter one.
+- Evidence (test): `test_put_verified_below_floor_not_durable` (both writes: below the floor, at the floor, in a pruned epoch, and before any prune); CW's marshal suite; `kestrel-sim`'s scenarios show no liveness change.
 - **Upstream:** issue draft 5 below. Kestrel drops the patch when upstream merges an equivalent change.
 
 ### Block path under weights (B)
@@ -570,13 +570,13 @@ Would you accept a change that moves the proof types and their `verify` function
 
 ### 5. A skipped verified write reports durable
 
-**Title:** marshal: a verify-stage write below the prune floor reports durable without storing the block
+**Title:** marshal: a block write below the prune floor reports durable without storing the block
 
 **Body:**
 
-At `v2026.11.0` (`2a4fd93`), `Cache::put_verified` returns a ready `Ok` handle when the round's epoch is already pruned (`consensus/src/marshal/core/cache.rs:415`). Within a live epoch, the prunable archive ignores a put below its prune floor (`storage/src/archive/prunable/storage.rs:547-551`), and the sync handle still succeeds. Coded marshal resolves the finalize gate when the block is valid and the handle reports durable (`marshal/coding/marshaled.rs:499-507`). So a voter that lags marshal's witnessed finalizations can certify, and vote finalize on, a candidate that was never stored. The block can never be finalized, since marshal prunes only behind processed finalizations, but the gate's durability promise does not hold for it.
+At `v2026.11.0` (`2a4fd93`), `put_verified` and `put_notarized` in the cache manager return a ready `Ok` handle when the round's epoch is already pruned (`consensus/src/marshal/core/cache.rs:415`, `482`). Within a live epoch, the prunable archive ignores a put below its prune floor (`storage/src/archive/prunable/storage.rs:547-551`), and the sync handle still succeeds. Coded marshal resolves the finalize gate when the block is valid and the handle reports durable (`marshal/coding/marshaled.rs:499-507`). Certification recovery's `Mailbox::certified` has the same gap through `put_notarized`. So a voter that lags marshal's witnessed finalizations can certify, and vote finalize on, a candidate that was never stored. The block can never be finalized, since marshal prunes only behind processed finalizations, but the gate's durability promise does not hold for it.
 
-Would you accept a change that has `put_verified` report not durable when the put stored nothing? The handle resolves to `Error::Aborted`, which `Durable::durable` maps to false, so the gate stays unresolved and nothing panics. We carry it as a small local patch with a test and would be glad to upstream it.
+Would you accept a change in which both writes report not durable when the round is below the round marshal last asked the view-indexed archives to prune to, or its epoch is pruned? That round is at or above the archives' section-aligned floor, and marshal needs no view below it. The gate and `Durable` comments would name both causes of a failed durability. The handle resolves to `Error::Aborted`, which `Durable::durable` maps to false, so the gate stays unresolved and nothing panics. We carry it as a small local patch with a test and would be glad to upstream it.
 
 ## Open questions
 

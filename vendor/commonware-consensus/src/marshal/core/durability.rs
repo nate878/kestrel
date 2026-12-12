@@ -20,9 +20,10 @@ pub(crate) trait Durable {
     /// Resolves `true` once the sync is durable. A real sync failure panics (annotated
     /// with `name` and `round`) rather than resolving: converting it into a `false`
     /// verdict would let consensus treat lost local state as a live rejection. Resolves
-    /// `false` only when the runtime is shutting down (the handle was closed or aborted
-    /// before the sync resolved), so the caller reports "not durable" and abandons the
-    /// work.
+    /// `false` when the runtime is shutting down (the handle was closed or aborted before
+    /// the sync resolved), or, with Kestrel Patch 6, when a block write was skipped below
+    /// the view floor or in a pruned epoch, so the caller reports "not durable" and abandons
+    /// the work.
     fn durable(self, round: Round, name: &'static str) -> impl Future<Output = bool> + Send;
 }
 
@@ -37,7 +38,10 @@ impl Durable for Handle<()> {
         match self.await {
             Ok(()) => true,
             Err(Error::Closed | Error::Aborted) => {
-                debug!(name, "runtime shutdown before sync completed");
+                debug!(
+                    name,
+                    "not durable: runtime shutdown, or a write skipped below the prune floor"
+                );
                 false
             }
             Err(e) => panic!("failed to sync {name} at {round}: {e}"),
