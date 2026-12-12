@@ -126,7 +126,8 @@ where
     /// [`PEERS_MAX`]. No configuration ID is recorded: the handover records it last (Y1.4, Y5),
     /// so an interrupted sync is resumed by calling this again (CW's sync reuses what it holds).
     /// Returns the state and the reasons the peers before the successful one were dropped.
-    pub async fn sync<P>(
+    /// Only `Handover::sync_state` calls it, after `begin`'s staging marker (Y5 step 0).
+    pub(crate) async fn sync<P>(
         context: E,
         layout: &Layout<T, S>,
         state_root: &Digest,

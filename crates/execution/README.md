@@ -7,11 +7,11 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 ## Public interface
 
 `state` (storage spec Q1–Q6):
-- `State::create` records the storage configuration ID in a fresh data directory, then applies the genesis set as one batch; it refuses a directory with an ID or a handover's staging marker. `State::open` refuses a missing or different ID before Commonware opens any database. Every write to the configuration partition is synced twice, and every read that finds a key syncs twice before acting on it, so both Commonware copies hold the same keys (Q1).
+- `State::create` applies the genesis set as one batch in a fresh data directory, then records the storage configuration ID last; it refuses a directory with an ID (`ConfigIdExists`) or a handover's staging marker (`NotFresh`). `State::open` refuses a missing or different ID before Commonware opens any database. Every write to the configuration partition is synced twice, and every read that finds a key syncs twice before acting on it, so both Commonware copies hold the same keys (Q1).
 - `State::stage(parent, changes)` merkleizes one block's `Changes` (each key once, final value or delete) on its parent's batch, or on the applied state. Values outside 1..=4,096 bytes are refused.
 - `State::apply(batch)` applies and durably commits one finalized batch; a stale sibling's batch is refused and changes nothing.
 - `State::root`, `scheme1(root)` (the header's `state_root`), `prove_present`, `prove_absent` (both Commonware forms), `prune`.
-- `State::sync(context, layout, state_root, peers)` is Y1. It takes each `Peer { offer, source }` in turn, up to `PEERS_MAX` (8):
+- `State::sync(context, layout, state_root, peers)` is Y1, crate-internal: only `Handover::sync_state` calls it, after `begin` has checked and written the staging marker. It takes each `Peer { offer, source }` in turn, up to `PEERS_MAX` (8):
   - **Checks:** `Offer { root, ops_root, witness, range }` is checked against the header's `state_root` (scheme 1 and the witness), along with the range's alignment (`CHUNK_OPS`) and the last commit at e − 1.
   - **Replay:** CW's Current sync replays through a window that holds requests more than `WINDOW` (8,192) operations past the contiguous prefix returned to the engine (s while the boundary request is outstanding), with a 10 s per-request timeout, `RETRIES_PER_PEER` (3) retries and a per-response bound. A response of the wrong kind, or longer than asked, is refused before it counts.
   - **Install:** the database is installed only if its canonical root is r. No configuration ID is recorded: the handover (`Handover`, Y5) records it last, so an interrupted sync resumes by calling it again (Y1.4).

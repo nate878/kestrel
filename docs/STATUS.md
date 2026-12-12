@@ -459,6 +459,11 @@
     - Medium: a marker left in one copy by a failed second sync is rewritten to both by the retry's read, before any data.
     - Medium (tests): seeded removal and sync faults check that data are never left without a marker (the config-first order fails it), and unmarked data are refused in each of the 16 partitions.
     - Medium and Low (spec): Y1.5 restores what a retry loses and cites CW for the two-section tail; Q1 and Y5 restore durable removals, durable stores before the ID and the same-format redo split.
+  - **Codex round 3:** no High. Test and wording findings are fixed: a marker repaired at `begin` itself, the creation window, a remove-fault test that is strict about the stale marker, and a sync-fault test. `State::sync` is now the handover's alone.
+  - **Owner question (Codex round 3, findings 1 and 2):** two double-fault windows remain open; decision 0029 lists them.
+    - A stop that tears the read's rewrite, followed by damage to the one good copy, stops the node as corruption.
+    - A creation stopped between its ID's syncs, with that copy damaged, is refused rather than reopened.
+    - Neither opens wrong data. Closing them needs a copy-aware read of CW's two blobs: comparing them after `init` and rewriting only a divergent copy, which means parsing CW's version and CRC framing. Recommendation: accept the windows, and end the Codex rounds for 4c3.
   - **Spec style (owner, 2026-12-12):** Y5, Q1 and Y1.5 are trimmed to rules and their tests; Y5's rationale moved to decision 0029.
 - 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, after 4c). Owner decisions of 2026-12-12:
   - **Retention cap (R3):** `prune_retained` raises the retention rule's b so a node keeps at most `SPAN_MAX` heights, and returns `Retention { b, capped }` for the node's alarm (wired in M1). `retention(b, tip)` is the same cap, which a syncing node applies at X, so its span at any honest node's tip is within `SPAN_MAX`. Wallet-trust RT1 notes the cap.
