@@ -6,8 +6,8 @@
 //! fault is never corruption: past the limits the sync fails and is reported.
 
 use super::{
-    CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, PINNED, State, VALUE_MAX, Value,
-    config, config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
+    CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, PINNED, QmdbError, State, VALUE_MAX,
+    Value, config, config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
 };
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_parallel::Strategy;
@@ -113,6 +113,55 @@ pub(crate) enum Failure {
 impl From<Reject> for Failure {
     fn from(reject: Reject) -> Self {
         Self::Peer(reject)
+    }
+}
+
+impl<E, T, S> State<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// Y6.1: what this state offers a syncing node: r, o, w and [s, e), from its sync boundary
+    /// to its operation count.
+    pub fn offer(&self) -> Offer {
+        Offer {
+            root: self.db.root(),
+            ops_root: self.db.ops_root(),
+            witness: self.db.ops_root_witness().clone(),
+            range: *self.db.sync_boundary()..*self.db.bounds().end,
+        }
+    }
+}
+
+/// Y6.2–Y6.3: a state serves CW's sync requests from its database. Each request names its
+/// size, so a commit between two requests changes no reply. A batch is cut to [`FETCH_BATCH`],
+/// so one read is bounded whatever a peer asks.
+impl<E, T, S> Source for State<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    type Family = Family;
+    type Digest = Digest;
+    type Op = Op;
+    type Error = QmdbError;
+
+    async fn serve(&self, request: Request<Family>) -> sync::source::Result<Self> {
+        let request = match request {
+            Request::Operations {
+                size,
+                start,
+                max_ops,
+            } => Request::Operations {
+                size,
+                start,
+                max_ops: max_ops.min(NZU64!(FETCH_BATCH)),
+            },
+            boundary => boundary,
+        };
+        self.db.serve(request).await
     }
 }
 

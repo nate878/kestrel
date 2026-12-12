@@ -3,15 +3,18 @@
 //! sees a commit half done, and a job that owns its copies is unaffected by later commits or
 //! pruning.
 
-use super::{Error, Retained, Store};
+use super::{Error, Header, Retained, Store};
 use crate::{
     history,
-    state::{self, AbsentProof, Key, PresentProof, QmdbError, Value},
+    state::{self, AbsentProof, Family, Key, Offer, Op, PresentProof, QmdbError, Value},
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
-use commonware_storage::translator::OrderedTranslator;
+use commonware_storage::{
+    qmdb::sync::{Request, Source, source},
+    translator::OrderedTranslator,
+};
 
 /// The requested data is no longer, or not yet, available: answered `expired` (P2, P4). Never
 /// corruption.
@@ -123,5 +126,35 @@ where
                 "the retained-block archive does not hold the tip, block {tip}"
             ))),
         }
+    }
+}
+
+impl<E, T, S> Store<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// Y6.1: the published tip's header and the sync offer at it, read together.
+    pub fn sync_offer(&self) -> (Header, Offer) {
+        (self.applied, self.state.offer())
+    }
+}
+
+/// Y6.2: a store serves CW's sync requests from its committed state, so a store shared under
+/// its lock (`Arc<AsyncRwLock<Option<Store>>>`) is a source through CW's own wrappers.
+impl<E, T, S> Source for Store<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    type Family = Family;
+    type Digest = Digest;
+    type Op = Op;
+    type Error = QmdbError;
+
+    async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        self.state.serve(request).await
     }
 }

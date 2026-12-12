@@ -18,7 +18,7 @@ use commonware_runtime::{Spawner as _, Supervisor as _, deterministic};
 use commonware_storage::translator::EightCap;
 use commonware_utils::Acknowledgement as _;
 use commonware_utils::acknowledgement::Exact;
-use commonware_utils::sync::{AsyncMutex, Mutex};
+use commonware_utils::sync::{AsyncMutex, AsyncRwLock, Mutex};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use kestrel_execution::history::History;
@@ -29,11 +29,16 @@ use kestrel_execution::store::{self, Block, Header, Published, Store};
 use crate::coded::block::PayBlock;
 use crate::ledger::D;
 
-pub type ExecStore = Store<deterministic::Context, EightCap, Sequential>;
+pub type Translator = EightCap;
+pub type Strategy = Sequential;
+pub type ExecStore = Store<deterministic::Context, Translator, Strategy>;
+/// A member's store as the node shares it: a commit takes it out of the slot and back (G2),
+/// and readers (proof jobs, sync serving, Y6) borrow it under the read lock.
+pub type Shared = Arc<AsyncRwLock<Option<ExecStore>>>;
 /// A delivered block and marshal's acknowledgement, in delivery order.
 pub type Delivery = (Digested<PayBlock>, Exact);
 
-fn layout(prefix: String) -> Layout<EightCap, Sequential> {
+pub fn layout(prefix: String) -> Layout<EightCap, Sequential> {
     Layout {
         prefix,
         translator: EightCap,
@@ -41,12 +46,13 @@ fn layout(prefix: String) -> Layout<EightCap, Sequential> {
     }
 }
 
-fn h(label: &str, i: u64) -> [u8; 32] {
+pub fn h(label: &str, i: u64) -> [u8; 32] {
     Sha256::hash(&[label.as_bytes(), &i.to_be_bytes()]).0
 }
 
 /// The Kestrel contents a `PayBlock` stands for: two balance updates, and one receipt per
-/// payment (at most four).
+/// payment (at most four), each with the receipt's version byte (wallet-trust, Receipt) so the
+/// wallet accepts proofs of it.
 fn contents(pay: &PayBlock) -> (Changes, Vec<Receipt>) {
     let height = pay.height().get();
     let mut changes = Changes::new();
@@ -59,7 +65,10 @@ fn contents(pay: &PayBlock) -> (Changes, Vec<Receipt>) {
         Some(h("fee", height).to_vec()),
     );
     let receipts = (0..u64::from(pay.payments.min(4)))
-        .map(|j| core::array::from_fn(|k| h("receipt", height * 8 + j)[k % 32]))
+        .map(|j| {
+            let seed = h("receipt", height * 8 + j);
+            core::array::from_fn(|k| if k == 0 { 0x01 } else { seed[k % 32] })
+        })
         .collect();
     (changes, receipts)
 }
@@ -195,6 +204,8 @@ impl Oracle {
 pub struct Member {
     /// The member's published tip, once its store is open.
     pub published: Arc<Mutex<Option<Published>>>,
+    /// The member's store, shared as the node shares it.
+    pub store: Shared,
     /// Withhold the acknowledgement of this height, after committing it (crash before ack).
     pub hold: Arc<Mutex<Option<u64>>>,
     pub held: Arc<Mutex<bool>>,
@@ -219,6 +230,8 @@ pub fn spawn(
     let (tx, mut rx) = mpsc::unbounded::<Delivery>();
     context.spawn(move |context| async move {
         let l = layout(format!("exec-{node}"));
+        // A killed instance's store goes first: the restart opens its own.
+        drop(member.store.write().await.take());
         let store = match ExecStore::open(context.child("open"), &l, &BTreeMap::new()).await {
             Ok((store, _)) => store,
             Err(store::Error::State(state::Error::ConfigIdMissing)) => {
@@ -229,15 +242,20 @@ pub fn spawn(
             Err(e) => unreachable!("member {node} cannot open its store: {e}"),
         };
         *member.published.lock() = Some(store.published());
-        let mut store = store;
+        let published = store.published();
+        *member.store.write().await = Some(store);
         while let Some((pay, ack)) = rx.next().await {
             let block = oracle.block(&pay).await;
-            if pay.height().get() <= store.published().tip().header.height {
+            if pay.height().get() <= published.tip().header.height {
                 *member.redelivered.lock() += 1;
             }
-            let (next, verdict) = store.deliver(block).await.expect("deliver");
-            verdict.expect("a finalized block was refused");
-            store = next;
+            {
+                let mut slot = member.store.write().await;
+                let store = slot.take().expect("the member's store");
+                let (next, verdict) = store.deliver(block).await.expect("deliver");
+                verdict.expect("a finalized block was refused");
+                *slot = Some(next);
+            }
             if *member.hold.lock() == Some(pay.height().get()) {
                 *member.held.lock() = true;
                 futures::future::pending::<()>().await;

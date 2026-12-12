@@ -43,7 +43,7 @@ pub(super) async fn peer_state(ctx: &Ctx, prefix: &str, blocks: u64) -> TestStat
     chain_state(ctx, prefix, blocks, false).await
 }
 
-pub(super) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: bool) -> TestState {
+pub(crate) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: bool) -> TestState {
     let mut state = TestState::create(ctx.child("peer"), &layout(prefix), &genesis())
         .await
         .unwrap();
@@ -58,13 +58,7 @@ pub(crate) fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
 where
     E: commonware_storage::Context + Spawner,
 {
-    let db = &state.db;
-    Offer {
-        root: db.root(),
-        ops_root: db.ops_root(),
-        witness: db.ops_root_witness().clone(),
-        range: *db.sync_boundary()..*db.bounds().end,
-    }
+    state.offer()
 }
 
 /// An honest peer: its offer and its database as the source.
