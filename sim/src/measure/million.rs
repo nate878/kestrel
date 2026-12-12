@@ -1,11 +1,15 @@
 //! Storage spec, Measurements S4 reports (M-4): a state of 10⁶ accounts, keys stored apart, on
-//! the drive `TMPDIR` names. Each restart runs in a child process of this test binary, so
-//! nothing the parent freed is counted. On one committed state, the parent runs:
+//! the filesystem `TMPDIR` names. On a drive, each cold sample starts with none of the state's
+//! files in Linux's page cache; on tmpfs (RAM mode) the files stay resident and only warm
+//! figures are taken. Each restart runs in a child process of this test binary, so nothing the
+//! parent freed is counted. On one committed state, the parent runs:
 //! 1. an open-only child as built: never pruned, as the store keeps it today (F5);
 //! 2. QMDB's prune, then an open-only child;
-//! 3. a child that builds proofs, each after evicting the state's files from the page cache and
-//!    then warm, and applies the largest block G1 accepts;
-//! 4. ordinary blocks, for the state log's growth per balance update.
+//! 3. a child that builds proofs: on a drive each of `COLD` after an eviction, with QMDB open,
+//!    then warm;
+//! 4. ordinary blocks, for the state log's growth per balance update;
+//! 5. a child that stages and applies a near-cap batch: G1's largest change and receipt counts,
+//!    with as many new key records as keep the block's WAL entry within its cap.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -113,21 +117,40 @@ fn cached(paths: &[PathBuf]) -> u64 {
         .sum()
 }
 
-/// Syncs each file, asks Linux to drop it from the page cache (GNU dd's `nocache`, which is
-/// POSIX_FADV_DONTNEED), and returns the bytes still cached.
-fn evict(paths: &[PathBuf]) -> u64 {
-    for path in paths {
-        File::open(path)
-            .and_then(|f| f.sync_all())
-            .expect("sync a file");
-        let status = Command::new("dd")
-            .arg(format!("if={}", path.display()))
-            .args(["iflag=nocache", "count=0", "status=none"])
-            .status()
-            .expect("run dd");
-        assert!(status.success(), "dd could not evict {}", path.display());
+/// Whether `dir` is on tmpfs, whose files cannot leave the page cache.
+fn in_ram(dir: &Path) -> bool {
+    let output = Command::new("stat")
+        .args(["--file-system", "--format=%T"])
+        .arg(dir)
+        .output()
+        .expect("run stat");
+    String::from_utf8_lossy(&output.stdout).trim() == "tmpfs"
+}
+
+/// Syncs each file and asks Linux to drop it from the page cache (GNU dd's `nocache`, which is
+/// POSIX_FADV_DONTNEED), until `fincore` finds none of it cached: a sample is taken only then.
+fn evict(paths: &[PathBuf]) {
+    for _ in 0..3 {
+        for path in paths {
+            File::open(path)
+                .and_then(|f| f.sync_all())
+                .expect("sync a file");
+            let status = Command::new("dd")
+                .arg(format!("if={}", path.display()))
+                .args(["iflag=nocache", "count=0", "status=none"])
+                .status()
+                .expect("run dd");
+            assert!(status.success(), "dd could not evict {}", path.display());
+        }
+        if cached(paths) == 0 {
+            return;
+        }
     }
-    cached(paths)
+    let left = cached(paths);
+    assert_eq!(
+        left, 0,
+        "{left} bytes stay in the page cache after three evictions"
+    );
 }
 
 /// A field of `/proc/self/status`, in KiB.
@@ -178,10 +201,11 @@ async fn open(ctx: &tokio::Context) -> MeasuredState {
         .expect("open")
 }
 
-/// The largest block G1 accepts: `MAX_RECEIPTS` receipts, `MAX_CHANGES` changes, and as many of
-/// them new key records (the rest balance updates) as keep its WAL entry within
-/// `MAX_ENTRY_BYTES`. Returns it and its key records.
-fn full_block() -> (Block, usize) {
+/// A near-cap block: G1's largest receipt and change counts, with as many of the changes new key
+/// records (the rest balance updates) as keep its WAL entry within `MAX_ENTRY_BYTES`. Only its
+/// changes are timed, through QMDB; its header's roots are filler. Returns it and its key
+/// records.
+fn near_cap() -> (Block, usize) {
     let receipts: Vec<Receipt> = (0..MAX_RECEIPTS as u64)
         .map(|j| {
             let seed = filler(j, 32);
@@ -224,28 +248,36 @@ fn full_block() -> (Block, usize) {
     (full, fits)
 }
 
-/// A restart: open from an evicted page cache, timed, with resident memory.
+/// A restart, timed, with resident memory: on a drive from a page cache holding none of the
+/// state's files; in RAM with all of them.
 async fn open_phase(ctx: tokio::Context, dir: &Path, label: &str) {
     let (base, _) = resident();
-    let left = evict(&paths(dir));
+    let paths = paths(dir);
+    let mode = if in_ram(dir) {
+        format!("in RAM (tmpfs, {} KiB resident)", cached(&paths) >> 10)
+    } else {
+        evict(&paths);
+        "from the drive, none of its files in the page cache".to_owned()
+    };
     reset_peak();
     let start = Instant::now();
     let state = open(&ctx).await;
     let opened = start.elapsed();
     let (steady, peak) = resident();
     println!(
-        "Restart, {label}: open in {:.1} s with {} KiB of its files cached; {base} MiB \
-         resident before, peak {peak} MiB, then {steady} MiB",
-        opened.as_secs_f64(),
-        left >> 10
+        "Restart, {label}, {mode}: open in {:.1} s; {base} MiB resident before, peak {peak} \
+         MiB, then {steady} MiB",
+        opened.as_secs_f64()
     );
     drop(state);
 }
 
-/// Proofs, then the largest block, with resident memory.
-async fn full_phase(ctx: tokio::Context, dir: &Path, label: &str) {
+/// Proofs with resident memory: on a drive first `COLD` of each kind, each after an eviction
+/// with QMDB open; then warm.
+async fn proofs_phase(ctx: tokio::Context, dir: &Path, label: &str) {
     let state = open(&ctx).await;
     let paths = paths(dir);
+    let ram = in_ram(dir);
     reset_peak();
     println!("Proof build, {label}, ms (min, median, p99, max):");
     for (kind, present) in [("present", true), ("absent", false)] {
@@ -258,16 +290,20 @@ async fn full_phase(ctx: tokio::Context, dir: &Path, label: &str) {
                 }
             })
             .collect();
-        let (mut times, mut left) = (Vec::new(), 0);
-        for key in &keys {
-            left = left.max(evict(&paths));
-            times.push(prove(&state, key, present).await);
+        if ram {
+            println!("- {kind}: no cold series in RAM");
+        } else {
+            let mut times = Vec::new();
+            for key in &keys {
+                evict(&paths);
+                times.push(prove(&state, key, present).await);
+            }
+            println!(
+                "- {kind}, {COLD}, each with none of the state's files in Linux's page cache \
+                 (QMDB open): {}",
+                summary(times)
+            );
         }
-        println!(
-            "- {kind}, {COLD} each after an eviction (at most {} KiB left cached): {}",
-            left >> 10,
-            summary(times)
-        );
         let keys: Vec<Key> = (0..SAMPLES)
             .map(|s| {
                 if present {
@@ -288,8 +324,13 @@ async fn full_phase(ctx: tokio::Context, dir: &Path, label: &str) {
     }
     let (_, proofs_peak) = resident();
     println!("Peak while proving: {proofs_peak} MiB");
+    drop(state);
+}
 
-    let (block, records) = full_block();
+/// A near-cap batch staged and applied through QMDB, with resident memory.
+async fn batch_phase(ctx: tokio::Context) {
+    let state = open(&ctx).await;
+    let (block, records) = near_cap();
     reset_peak();
     let start = Instant::now();
     let batch = state.stage(None, &block.changes).await.expect("stage");
@@ -297,9 +338,9 @@ async fn full_phase(ctx: tokio::Context, dir: &Path, label: &str) {
     let applied = start.elapsed();
     let (after, peak) = resident();
     println!(
-        "The largest block G1 accepts ({MAX_CHANGES} changes, {records} of them new key \
-         records; a {}-byte entry): staged and applied in {:.1} ms; peak {peak} MiB, then \
-         {after} MiB",
+        "A near-cap batch ({MAX_CHANGES} changes, {records} of them new key records; the \
+         block's entry {} bytes of {MAX_ENTRY_BYTES}): state staging and application in {:.1} \
+         ms; peak {peak} MiB, then {after} MiB",
         block.entry_bytes(),
         applied.as_secs_f64() * 1_000.0
     );
@@ -323,8 +364,10 @@ fn child(dir: &Path, phase: &str, label: &str) {
     );
 }
 
-/// `ORDINARY_BLOCKS` blocks of balance updates to existing accounts.
-async fn ordinary(mut state: MeasuredState) -> MeasuredState {
+/// `ORDINARY_BLOCKS` blocks of balance updates to existing accounts, and how many updates they
+/// made: a key sampled twice in a block is one update.
+async fn ordinary(mut state: MeasuredState) -> (MeasuredState, u64) {
+    let mut made = 0;
     for b in 0..ORDINARY_BLOCKS {
         let updates: Changes = (0..2 * PAYMENTS)
             .map(|u| {
@@ -332,10 +375,11 @@ async fn ordinary(mut state: MeasuredState) -> MeasuredState {
                 (account(i), Some(filler(b << 32 | u, BALANCE)))
             })
             .collect();
+        made += updates.len() as u64;
         let batch = state.stage(None, &updates).await.expect("stage");
         state = state.apply(batch).await.expect("apply");
     }
-    state
+    (state, made)
 }
 
 /// M-4. Run with `TMPDIR` on the benchmark drive, rested, and nothing compiling.
@@ -352,6 +396,12 @@ fn measure_state_at_a_million_accounts() {
         "Build of 10⁶ accounts (2 × 10⁶ records): {:.1} s",
         built.as_secs_f64()
     );
+    let mode = if in_ram(&dir.0) {
+        "in RAM (tmpfs)"
+    } else {
+        "on a drive"
+    };
+    println!("Files {mode}; sizes are logical file lengths");
     print_disk("as built", &dir.0);
     child(&dir.0, "open", "as built, never pruned");
 
@@ -360,20 +410,22 @@ fn measure_state_at_a_million_accounts() {
     });
     print_disk("after QMDB's prune of the same state", &dir.0);
     child(&dir.0, "open", "the same state, pruned");
-    child(&dir.0, "full", "pruned");
+    child(&dir.0, "proofs", "pruned");
 
     let (log, total) = log_and_total(&dir.0);
-    dir.runner().start(|ctx| async move {
-        drop(ordinary(open(&ctx).await).await);
+    let updates = dir.runner().start(|ctx| async move {
+        let (state, updates) = ordinary(open(&ctx).await).await;
+        drop(state);
+        updates
     });
     let (log_after, total_after) = log_and_total(&dir.0);
-    let updates = ORDINARY_BLOCKS * 2 * PAYMENTS;
     println!(
-        "{ORDINARY_BLOCKS} blocks of {PAYMENTS} payments ({updates} balance updates): the state \
-         log grew {} bytes per update, every file {} bytes per update",
+        "{ORDINARY_BLOCKS} blocks of {PAYMENTS} payments ({updates} balance updates) on the \
+         pruned state: the state log grew {} bytes per update, every file {} bytes per update",
         (log_after - log) / updates,
         (total_after - total) / updates
     );
+    child(&dir.0, "batch", "");
 }
 
 /// A phase of M-4 in a process of its own; run only by `measure_state_at_a_million_accounts`.
@@ -389,7 +441,8 @@ fn million_child() {
     runner.start(|ctx| async move {
         match phase.as_str() {
             "open" => open_phase(ctx, &dir, &label).await,
-            "full" => full_phase(ctx, &dir, &label).await,
+            "proofs" => proofs_phase(ctx, &dir, &label).await,
+            "batch" => batch_phase(ctx).await,
             other => unreachable!("no phase {other}"),
         }
     });

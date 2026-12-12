@@ -495,20 +495,17 @@
     - An absence adds 1,407 B.
     - Quorum finalizations are 12,539 B at 7 and 34,897 B at 20, as estimated.
   - **Kind-1 receipt proof**, with the longest BMT branch and a 249-byte header: 1,619 B (28 MMR digests) for the oldest block of a 7-day-old chain. At most 2,067 B (42 digests) for any anchor below 2²² blocks. The estimate was 2.0 KB.
-  - **10⁶ accounts, keys stored apart (2 × 10⁶ records).** The benchmark drive had already taken about 14 GB of writes that day, which the drive note says slows it. So each figure is also given with the files in RAM, on tmpfs.
-    - **Resident memory:** 12 MiB before opening. A restart peaks at 127 MiB as built and 112 MiB once pruned; proving peaks at 116 MiB; the largest block G1 accepts peaks at 136 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
-    - **Proof build:** each proof after an eviction (`fincore`: nothing left cached) takes a median of 1.34 ms, with p99 2.19 ms and max 2.66 ms. Warm, the median is 0.70 ms on the drive and 0.16 ms in RAM. Absence proofs take about the same.
-    - **Largest block G1 accepts** (1,465 changes, 1,413 of them new key records, a 2,095,843-byte entry): staged and applied in 48–76 ms.
-    - **Disk:** 4,410 MiB as built, in 89 state log sections (178 files). After QMDB's prune of the same state: 1,965 MiB, in 40 sections.
-    - **Restart of one committed state:** the open replays the whole log.
-
-      | | As built | After pruning |
-      | --- | --- | --- |
-      | From the evicted drive | 112.1 s | 74.2 s |
-      | In RAM (the CPU part) | 29.2 s | 19.6 s |
-
-      The day's first run, on other snapshots, opened in 75.0 s and 57.8 s.
-    - **Log growth:** the state log grows by 911 bytes per balance update, and the store never prunes it (F5).
+  - **10⁶ accounts, keys stored apart (2 × 10⁶ records), in RAM on tmpfs** (owner, 2026-12-12: the result is the in-RAM run). Sizes are logical file lengths.
+    - **Resident memory:** 12 MiB before opening. A restart peaks at 126 MiB as built and 112 MiB once pruned. Proving peaks at 111 MiB, and the near-cap batch at 135 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
+    - **Warm proof build:** for a balance, a median of 0.15 ms, with p99 0.30 ms and max 0.32 ms. For an absence: 0.16, 0.30 and 0.93 ms.
+    - **Near-cap batch:** G1's largest change and receipt counts (1,465 changes and 403 receipts), with 1,413 new key records, in a block entry of 2,095,843 of 2,097,152 bytes. State staging and application take 44.5 ms.
+    - **Disk:** 4,410 MiB as built, in 89 state log sections (178 files). After QMDB's prune of the same state: 1,965 MiB, in 40 sections (80 files).
+    - **Restart of one committed state:** opens in 28.0 s as built and 18.1 s after QMDB's prune.
+    - **Log growth:** 911 bytes per balance update over 14,998 updates on the pruned state, all of it in the state log. The store never prunes the log (F5).
+  - **Earlier drive runs:** one consumer SSD, degrading under sustained writes; these are not a pass bar.
+    - **Restart:** one committed state opened in 112.1 s as built and 74.2 s after pruning, with none of its files in the page cache. The day's first run, on other snapshots, opened in 75.0 s and 57.8 s.
+    - **Proofs, page-cache cold with QMDB open:** a median of 1.34 ms, with max 2.66 ms. Warm, the median is 0.70 ms.
+    - **The near-cap batch:** 75.5 ms.
   - **Limits table:** every value is kept. S4 measured serial state-proof builds only; M1 measures queueing, receipt jobs and concurrency with the whole node.
   - **Codex round 1:** request changes; no High. Six Mediums and a Low, all in the measurements and their wording, were fixed and re-measured (`prompts/reviews/s4-pr5-measurements-codex-findings.md`):
     - T1's replies verify;
@@ -551,11 +548,11 @@
 - **F3 (CW persisted MMR keeps obsolete pins): resolved by cadence (owner, 2026-12-11).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`). Kestrel prunes retention at most once per pruning period: the epoch boundary from M3 (about a day), and 2¹⁸ heights in M2's single epoch. Leftover pins grow by about 480 a year in M2 at the 250 ms target (more if blocks come faster), without patching CW; from M3, the bound is derived from the epoch length L once it is fixed (storage spec R3); blocks are kept up to one period beyond the retention boundary (about 8 days instead of 7 from M4). The upstream issue (`docs/research/cw-persisted-mmr-pins-issue.md`) stays filed, so the cadence limit can be dropped once a CW release trims the entries.
 - **F4 (open files at full retention).** CW keeps every section of a segmented journal open, and Linux's usual soft limit is 1,024 files per process (1,048,576 on the development machine). It applies to every node in steady state, not only to the handover.
   - **The archive (owner, 2026-12-12; PR 4c2):** sections grow from 1,024 to 65,536 heights, and retention is capped at `SPAN_MAX` heights (R3). So the archive needs at most 68 sections, 136 files (about 84 at 7 days at 250 ms), down from about 5,200.
-  - **History and state log (owner, 2026-12-12; PR 4c3):** 65,536 items per file, up from 4,096. The history holds about two nodes per retained block, so it needs about 140 files under the cap (about 82 at 7 days at 250 ms), down from about 2,200. The state log's sections grow with its retained operations: 39 (78 files) at 10⁶ accounts once pruned. Unpruned they grow without bound (F5).
+  - **History and state log (owner, 2026-12-12; PR 4c3):** 65,536 items per file, up from 4,096. The history holds about two nodes per retained block, so it needs about 140 files under the cap (about 82 at 7 days at 250 ms), down from about 2,200. The state log's sections grow with its retained operations: 40 (80 files) at 10⁶ accounts (2 × 10⁶ records) once pruned, as M-4 observed. Unpruned they grow without bound (F5).
   - **Backup (owner, for M1):** the node raises its soft `RLIMIT_NOFILE` to the hard limit at startup, and refuses to start if that is below what the retention window needs.
 - **F5 (the state log is never pruned; found by PR 5).** The store never prunes QMDB's state log.
   - **Growth:** about 911 bytes per balance update. At the simulation's loaded rate of 300 payments a second (600 balance updates), that is about 47 GB a day.
-  - **Restart time** grows with the log, which the open replays. One committed state of 10⁶ accounts opens in 112 s as built and 74 s after pruning, from the benchmark drive with nothing cached. With the files in RAM, it opens in 29 s and 20 s.
+  - **Restart time** grows with the log. In RAM, one committed state of 10⁶ accounts opens in 28 s as built and 18 s after QMDB's prune.
   - **Fix (owner, 2026-12-12):** in its own small PR after PR 5, before M1. QMDB's own pruning to its inactivity floor, on the existing once-per-period retention schedule; no new mechanism.
   - **Tests first:** the log's size and the open time stay bounded as operations grow. Then open time is measured again at 10⁶ accounts.
 
