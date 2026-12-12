@@ -7,8 +7,14 @@
 mod config;
 #[cfg(test)]
 mod root_tests;
+mod sync;
+#[cfg(test)]
+mod sync_fixtures;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
@@ -37,6 +43,10 @@ use commonware_storage::{
 use commonware_utils::{NZU16, NZU64, NZUsize, sequence::FixedBytes};
 
 pub use config::{PINNED, StorageParams};
+pub use sync::{
+    BUFFERED_BYTES_MAX, BUFFERED_OPS_MAX, CHUNK_OPS, FETCH_BATCH, OP_MAX, OUTSTANDING, Offer, Op,
+    PEERS_MAX, Peer, REQUEST_TIMEOUT, RETRIES_PER_PEER, Reject, SyncError, WINDOW, Witness,
+};
 
 /// Bitmap chunk size N (root-relevant).
 pub const CHUNK_BYTES: usize = 32;

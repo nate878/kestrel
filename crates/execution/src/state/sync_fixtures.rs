@@ -1,0 +1,250 @@
+//! Peers for the state-sync tests: an honest peer's offer and database, and faulty sources
+//! wrapping it.
+
+use super::{tests::*, *};
+use commonware_parallel::Sequential;
+use commonware_runtime::{Clock as _, Supervisor as _};
+use commonware_storage::{
+    merkle::Location,
+    qmdb::{
+        any::ordered::variable::Operation,
+        sync::{Request, Response, Source, source},
+    },
+    translator::EightCap,
+};
+use core::ops::Range;
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
+
+pub(super) type TestState = State<Ctx, EightCap, Sequential>;
+pub(super) type TestDb = Db<Ctx, EightCap, Sequential>;
+pub(super) type Served = Response<Family, Op, Digest>;
+
+/// Block `n` of the sync chain: 400 updates over 1,000 accounts, so old operations go inactive
+/// and the floor moves; or, `growing`, 400 new accounts, so every operation stays in [s, e).
+pub(super) fn big_block(n: u64, growing: bool) -> Changes {
+    (0..400)
+        .map(|i| {
+            let account = if growing {
+                n * 400 + i
+            } else {
+                (n * 400 + i) % 1_000
+            };
+            (key(account), Some(balance(n * 1_000 + i)))
+        })
+        .collect()
+}
+
+/// A peer's state after genesis and `blocks` big blocks over 1,000 accounts.
+pub(super) async fn peer_state(ctx: &Ctx, prefix: &str, blocks: u64) -> TestState {
+    chain_state(ctx, prefix, blocks, false).await
+}
+
+pub(super) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: bool) -> TestState {
+    let mut state = TestState::create(ctx.child("peer"), &layout(prefix), &genesis())
+        .await
+        .unwrap();
+    for n in 1..=blocks {
+        let batch = state.stage(None, &big_block(n, growing)).await.unwrap();
+        state = state.apply(batch).await.unwrap();
+    }
+    state
+}
+
+pub(super) fn offer_of(state: &TestState) -> Offer {
+    let db = &state.db;
+    Offer {
+        root: db.root(),
+        ops_root: db.ops_root(),
+        witness: db.ops_root_witness().clone(),
+        range: *db.sync_boundary()..*db.bounds().end,
+    }
+}
+
+/// An honest peer: its offer and its database as the source.
+pub(super) fn honest(state: TestState) -> (Peer<TestDb>, Digest) {
+    let offer = offer_of(&state);
+    let header_root = scheme1(&offer.root);
+    let peer = Peer {
+        offer,
+        source: Arc::new(state.db),
+    };
+    (peer, header_root)
+}
+
+/// What a faulty peer does to the honest answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fault {
+    /// Every replay batch has its first update's value changed.
+    Tamper,
+    /// The last commit's floor is changed.
+    TamperCommit,
+    /// Boundary responses carry a wrong pinned node.
+    BadPins,
+    /// The last commit's proof claims one leaf more.
+    LeafCount,
+    /// Never answers.
+    Stall,
+    /// Answers each request after 5 s.
+    Slow,
+    /// Answers honestly, counting the operations it serves.
+    Count,
+    /// Answers with an error.
+    Fail,
+    /// Delays the lowest outstanding operations request (the engine's tip) until just before
+    /// the timeout, and answers the rest at once with 8 operations: valid batches meant to
+    /// grow the buffer.
+    Greedy,
+}
+
+pub(super) struct Faulty {
+    inner: Arc<TestDb>,
+    fault: Fault,
+    context: Ctx,
+    pending: Mutex<BTreeSet<u64>>,
+    pub(super) served: std::sync::atomic::AtomicU64,
+    pub(super) calls: std::sync::atomic::AtomicU64,
+}
+
+pub(super) fn faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty> {
+    Peer {
+        offer: peer.offer,
+        source: Arc::new(Faulty {
+            inner: peer.source,
+            fault,
+            context: ctx.child("faulty"),
+            pending: Mutex::new(BTreeSet::new()),
+            served: Default::default(),
+            calls: Default::default(),
+        }),
+    }
+}
+
+impl Source for Faulty {
+    type Family = Family;
+    type Digest = Digest;
+    type Op = Op;
+    type Error = QmdbError;
+
+    async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        let start = *request.start();
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match self.fault {
+            Fault::Stall => futures_pending().await,
+            Fault::Fail => return Err(QmdbError::KeyNotFound),
+            Fault::Slow => self.context.sleep(core::time::Duration::from_secs(5)).await,
+            Fault::Greedy if matches!(request, Request::Operations { .. }) => {
+                let lowest = {
+                    let mut pending = self.pending.lock().unwrap();
+                    pending.insert(start);
+                    pending.first() == Some(&start)
+                };
+                if lowest {
+                    self.context
+                        .sleep(REQUEST_TIMEOUT - core::time::Duration::from_millis(1))
+                        .await;
+                }
+            }
+            _ => {}
+        }
+        // Short batches are proved as such: the peer asks its database for 8 operations.
+        let request = match (self.fault, request) {
+            (
+                Fault::Greedy,
+                Request::Operations {
+                    size,
+                    start,
+                    max_ops,
+                },
+            ) => Request::Operations {
+                size,
+                start,
+                max_ops: max_ops.min(commonware_utils::NZU64!(8)),
+            },
+            (_, request) => request,
+        };
+        let (mut response, _) = self.inner.serve(request).await?;
+        if let Served::Operations { operations, .. } = &response {
+            self.served.fetch_add(
+                operations.len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        self.pending.lock().unwrap().remove(&start);
+        match (&mut response, self.fault) {
+            (Served::Operations { operations, .. }, Fault::Tamper) => {
+                if let Some(Operation::Update(update)) = operations
+                    .iter_mut()
+                    .find(|op| matches!(op, Operation::Update(_)))
+                {
+                    update.value[0] ^= 1;
+                }
+            }
+            (Served::Operations { operations, .. }, Fault::TamperCommit) => {
+                if let Some(Operation::Commit(_, floor)) = operations.last_mut() {
+                    *floor = Location::new(**floor + 1);
+                }
+            }
+            (Served::Operations { proof, .. }, Fault::LeafCount)
+                if request.max_ops().get() == 1 =>
+            {
+                proof.leaves = Location::new(*proof.leaves + 1);
+            }
+            (Served::Boundary { pinned_nodes, .. }, Fault::BadPins) => {
+                if let Some(first) = pinned_nodes.first_mut() {
+                    *first = Digest::from([7; 32]);
+                }
+            }
+            _ => {}
+        }
+        Ok((response, None))
+    }
+}
+
+/// A future that never completes.
+pub(super) async fn futures_pending() {
+    core::future::pending::<()>().await
+}
+
+pub(super) async fn sync_from<P>(
+    ctx: &Ctx,
+    prefix: &str,
+    state_root: &Digest,
+    peers: Vec<Peer<P>>,
+) -> Result<(TestState, Vec<Reject>), SyncError>
+where
+    P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
+{
+    TestState::sync(ctx.child("sync"), &layout(prefix), state_root, peers).await
+}
+
+pub(super) fn clone_peer(peer: &Peer<TestDb>, source: Arc<TestDb>) -> Peer<TestDb> {
+    Peer {
+        offer: peer.offer.clone(),
+        source,
+    }
+}
+
+pub(super) fn with_range(
+    peer: &Peer<TestDb>,
+    source: Arc<TestDb>,
+    range: Range<u64>,
+) -> Peer<TestDb> {
+    let mut peer = clone_peer(peer, source);
+    peer.offer.range = range;
+    peer
+}
+
+pub(super) fn ordered_update(
+    key: Key,
+    value: Value,
+) -> commonware_storage::qmdb::any::ordered::Update<Key, Encoding> {
+    commonware_storage::qmdb::any::ordered::Update {
+        key: key.clone(),
+        value,
+        next_key: key,
+    }
+}
