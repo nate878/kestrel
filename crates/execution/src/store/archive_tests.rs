@@ -98,7 +98,7 @@ fn archive_pruned_at_retention_boundary() {
         // A lower boundary later never lowers the durable floor: the reopen below would
         // otherwise find a hole between it and the tip.
         let store = store.prune_retained(2).await.unwrap();
-        assert_eq!(store.archive.floor(), Some(10));
+        assert_eq!(store.archive.floor(), Some(8));
         let store = extend(store, &blocks[11..13]).await;
         assert_holds(&store, &blocks, 8..=12).await;
         drop(store);

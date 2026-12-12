@@ -24,9 +24,9 @@ use commonware_utils::{NZU16, NZU64, NZUsize, sequence::U64};
 /// Heights per archive section: the pruning granularity (storage spec, Limits). Tests use four,
 /// so pruning is exercised without thousands of blocks.
 #[cfg(not(test))]
-const SECTION: u64 = 1_024;
+pub(super) const SECTION: u64 = 1_024;
 #[cfg(test)]
-const SECTION: u64 = 4;
+pub(super) const SECTION: u64 = 4;
 
 const FLOOR_KEY: U64 = U64::new(0);
 

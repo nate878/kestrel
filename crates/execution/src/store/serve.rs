@@ -78,7 +78,7 @@ where
         if height > tip {
             return Ok(Err(Expired));
         }
-        let Some(block) = self.archive.get(height).await? else {
+        let Some(block) = self.retained_at(height).await? else {
             if self.archive.floor().is_some_and(|f| height >= f) {
                 return Err(Error::Corrupt(format!(
                     "the retained-block archive does not hold block {height}, between its floor and the tip"
@@ -102,10 +102,19 @@ where
         }))
     }
 
+    /// The archive's block at `height`, as proof inputs see it.
+    async fn retained_at(&self, height: u64) -> Result<Option<Retained>, Error> {
+        #[cfg(test)]
+        if self.hooks.hide_retained == Some(height) {
+            return Ok(None);
+        }
+        self.archive.get(height).await
+    }
+
     /// The published tip's header bytes. The archive always holds the tip (R3).
     async fn anchor(&self) -> Result<Vec<u8>, Error> {
         let tip = self.applied.height;
-        match self.archive.get(tip).await? {
+        match self.retained_at(tip).await? {
             Some(block) => Ok(block.header),
             None => Err(Error::Corrupt(format!(
                 "the retained-block archive does not hold the tip, block {tip}"

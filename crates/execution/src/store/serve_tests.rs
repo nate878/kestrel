@@ -19,7 +19,7 @@ fn hdr(bytes: &[u8]) -> Header {
 /// Every receipt of the block proves against its `receipts_root`, and the block against the
 /// anchor: as the anchor itself (kind 0), or through the history MMR at the anchor's size
 /// (kind 1).
-fn receipts_verify(inputs: &ReceiptInputs, height: u64) -> bool {
+pub(super) fn receipts_verify(inputs: &ReceiptInputs, height: u64) -> bool {
     let anchor = hdr(&inputs.anchor);
     let block = hdr(&inputs.block.header);
     let rs: &[Receipt] = &inputs.block.receipts;
@@ -46,7 +46,7 @@ fn receipts_verify(inputs: &ReceiptInputs, height: u64) -> bool {
 
 /// The value the inputs prove for `account` (None for absent), if they verify against the
 /// anchor's `state_root`.
-fn state_verifies(inputs: &StateInputs, account: &Key) -> Option<Option<Value>> {
+pub(super) fn state_verifies(inputs: &StateInputs, account: &Key) -> Option<Option<Value>> {
     if scheme1(&inputs.qmdb_root) != hdr(&inputs.anchor).state_root {
         return None;
     }
@@ -60,11 +60,11 @@ fn state_verifies(inputs: &StateInputs, account: &Key) -> Option<Option<Value>> 
     }
 }
 
-async fn receipt(store: &TestStore, height: u64) -> ReceiptInputs {
+pub(super) async fn receipt(store: &TestStore, height: u64) -> ReceiptInputs {
     store.receipt_inputs(height).await.unwrap().unwrap()
 }
 
-async fn committed(ctx: &Ctx, blocks: &[Block], to: usize) -> TestStore {
+pub(super) async fn committed(ctx: &Ctx, blocks: &[Block], to: usize) -> TestStore {
     let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
         .await
         .unwrap();
@@ -151,21 +151,63 @@ fn prune_during_proof_job() {
         let store = committed(&ctx, &blocks, 9).await;
         let kind1 = receipt(&store, 2).await;
         let kind0 = receipt(&store, 9).await;
-        // Sections of four in tests: m = 9 keeps 8–9 in the archive and MMR leaves from 9.
+        let (present, absent) = (key(1), key(9_999));
+        let value = store.state().get(&present).await.unwrap();
+        let state = (
+            store.state_inputs(&present).await.unwrap(),
+            store.state_inputs(&absent).await.unwrap(),
+        );
+        // Sections of four in tests: b past the tip 9 prunes both stores below 8, once.
         let store = store.prune_retained(100).await.unwrap();
         let store = extend(store, &blocks[10..12]).await;
         assert!(receipts_verify(&kind1, 2));
         assert!(receipts_verify(&kind0, 9));
+        assert_eq!(state_verifies(&state.0, &present), Some(value));
+        assert_eq!(state_verifies(&state.1, &absent), Some(None));
         assert_eq!(store.receipt_inputs(2).await.unwrap().err(), Some(Expired));
-        assert!(store.retained(8).await.unwrap().is_some());
-        assert_eq!(store.receipt_inputs(8).await.unwrap().err(), Some(Expired));
+        assert_eq!(store.receipt_inputs(7).await.unwrap().err(), Some(Expired));
+        assert!(receipts_verify(&receipt(&store, 8).await, 8));
         assert!(receipts_verify(&receipt(&store, 9).await, 9));
         drop(store);
         // Pruned history reopens, and still proves what it kept.
         let (store, _) = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new())
             .await
             .unwrap();
+        assert!(receipts_verify(&receipt(&store, 8).await, 8));
+        assert_eq!(store.receipt_inputs(7).await.unwrap().err(), Some(Expired));
+    });
+}
+
+/// A block from the floor through the tip that the archive does not hold is corruption, at the
+/// floor and at the tip (the anchor of every receipt request, and of state requests).
+#[test]
+fn missing_retained_block_is_corrupt() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(9)).await;
+        let store = committed(&ctx, &blocks, 9).await;
+        let mut store = store.prune_retained(9).await.unwrap();
+        assert_eq!(store.archive.floor(), Some(8));
+        store.hooks.hide_retained = Some(8);
+        assert!(matches!(
+            store.receipt_inputs(8).await,
+            Err(Error::Corrupt(_))
+        ));
         assert!(receipts_verify(&receipt(&store, 9).await, 9));
-        assert_eq!(store.receipt_inputs(8).await.unwrap().err(), Some(Expired));
+        store.hooks.hide_retained = Some(9);
+        assert!(matches!(
+            store.receipt_inputs(9).await,
+            Err(Error::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.receipt_inputs(8).await,
+            Err(Error::Corrupt(_))
+        ));
+        assert!(matches!(
+            store.state_inputs(&key(1)).await,
+            Err(Error::Corrupt(_))
+        ));
+        // Below the floor, a missing block is only expired.
+        store.hooks.hide_retained = None;
+        assert_eq!(store.receipt_inputs(3).await.unwrap().err(), Some(Expired));
     });
 }

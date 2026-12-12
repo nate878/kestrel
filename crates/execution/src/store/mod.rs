@@ -22,6 +22,8 @@ mod corrupt_tests;
 #[cfg(test)]
 mod crash_tests;
 mod disk;
+#[cfg(test)]
+mod prune_tests;
 mod recover;
 #[cfg(test)]
 mod restart_tests;
@@ -220,6 +222,8 @@ pub(crate) struct Hooks {
     pub wrong_root: bool,
     /// G2 expects a wrong history root after the append (M2).
     pub wrong_history_root: bool,
+    /// Proof inputs read the archive as if it did not hold this height (fault injection, P4).
+    pub hide_retained: Option<u64>,
     /// Runs once when the store reaches this point, without stopping it (fault injection).
     pub fault: Option<(Point, Box<dyn Fn() + Send + Sync>)>,
 }
