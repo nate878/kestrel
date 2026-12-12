@@ -24,6 +24,16 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 - `Transaction::decode(bytes)` accepts exactly the transfer layout: version 1, `tx_type` transfer, `keys_flag` 0 or 1, suite `0x0001` for the keys and `auth_suite`, `payload_len` 48 and no trailing bytes. It refuses an input over `TX_MAX` (8,192) on its length first and allocates nothing (`TxError` names the rule and the offset). Signature, keys and chain checks are execution's (V1–V6).
 - `encode()` gives the exact bytes back (2,662, or 4,040 with first-send keys); `message()` is M, every byte before `signature`; `id()` is crypto I1 over M with role `tx`, so it ignores the signature (P3).
 
+`genesis` (protocol P5's body items, P2):
+- `Genesis::decode(bytes)` reads the genesis body and checks its layout and P5's body items, each refused with a `GenesisError` naming the account where one applies:
+  - version 1 and L = 2⁶³ (`EPOCH_LENGTH_M1`);
+  - epoch 0's committee record with `activation_height` 1 and 4 to 127 members, and one payout per member;
+  - at most 512 accounts (`ACCOUNTS_MAX`), checked before anything is allocated;
+  - accounts in strictly ascending address order, with balances summing within a u64;
+  - keys, where given, with suite `0x0001`, a valid composite key and the account's own A1 address.
+- The record's members are consensus's to check (W1). The genesis header, its coding commitment and the genesis block come in M1 PR 2.
+- `encode()` gives the bytes back. `chain_id(body)` is `H("KESTREL-CHAIN-ID", body)`.
+
 `state` (wallet-trust, State proof):
 - `scheme1(r)` is `H("KESTREL-STATE", 0x0001 ‖ r)`, the header's `state_root` for canonical root r; `SCHEME_1` is its number.
 
@@ -34,9 +44,11 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 
 - `vectors/protocol-block.json`: an empty block and a one-transfer block, each with its digest, `tx_root` and `context_digest`; a `MAX_TXS` block rebuilt from the one-transfer block (its length, SHA-256 and digest); and one rejection per P1 and P2 rule, with the decoder's error. Its context is 100 opaque bytes.
 
+- `vectors/protocol-genesis.json`: a valid body with 4 members and 512 accounts (two with keys) and its `chain_id`, then one rejection per P5 body item, each as edits to a small valid body, with the decoder's error.
+
 Regenerated only with a spec change (`cargo nextest run -p kestrel-protocol --run-ignored only regenerate_vectors`).
 
-Fuzz targets: `protocol_transaction_decode` and `protocol_block_decode` (no panic; anything accepted re-encodes to itself).
+Fuzz targets: `protocol_transaction_decode`, `protocol_block_decode` and `protocol_genesis_decode` (no panic; anything accepted re-encodes to itself).
 
 ## Invariants
 
