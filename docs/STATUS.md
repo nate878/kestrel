@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner reviews the pruning-cadence PR (`s4/prune-cadence`) and S4 PR 3d (the node's proof-serving ingress, job limits, self-check and panic exit), and files the upstream issue for F3. Then PR 3d: the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with the `expired`-then-success test. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
+**Next step:** the owner reviews the pruning-cadence PR (`s4/prune-cadence`) and S4 PR 3d (the node's proof-serving ingress, job limits, self-check and panic exit), and files the upstream issue for F3. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
 
 ## Done
 
