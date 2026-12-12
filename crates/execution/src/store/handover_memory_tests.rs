@@ -110,11 +110,12 @@ impl TempDir {
         for n in 0.. {
             let name = format!("kestrel-handover-memory-{pid}-{case}-{n}");
             let path = std::env::temp_dir().join(name);
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create {}: {e}", path.display()),
+            let created = std::fs::create_dir(&path);
+            if matches!(&created, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+                continue;
             }
+            created.expect("create a temporary data directory");
+            return Self(path);
         }
         unreachable!("no free directory name")
     }
