@@ -81,7 +81,7 @@ A CW `archive::prunable::Archive` (CW `storage/src/archive/prunable/mod.rs`): in
 
 ### Limits
 
-Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4's measurements keep every value. At 10⁶ accounts a state proof takes at most 1.4 ms from a cold page cache, so two jobs drain a full queue well inside the deadline. M1 rechecks them with the whole node.
+Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4 keeps every value. Its measurements cover serial state-proof builds only (Measurements S4 reports). Queueing, receipt jobs, the self-check, framing and concurrent commits are M1's to measure with the whole node.
 
 | Limit | Value |
 | --- | --- |
@@ -390,11 +390,11 @@ Pass bar: the store's tip, state root, history root and leaf count are X's at th
 **Measurements S4 reports** (decision 0030). Ignored tests in `sim/src/measure/`, run by hand on the benchmark machine, never in CI or the nightly run. Their results replace wallet-trust's estimates in its Sizes table and fix the Limits table. Keys stored apart: each account holds a balance leaf and a key record; in the leaf: one record of both.
 1. State proof sizes, present and absent, at 10⁴ and 10⁶ accounts in both shapes; the wallet verifies every proof. 10⁷ is not measured: no pass bar needs it (owner, 2026-12-12).
    - Proved by: `measure_state_proof_sizes`.
-2. T1's bytes at 7, 19 and 20 members from signed fixtures, under 1 MB at 20. Live T1, with epoch changes and handoff verification, is M3's (owner, 2026-12-12).
+2. T1's bytes at 7, 19 and 20 members, summed in-process from signed fixtures, for a balance and for an absence, each under 1 MB at 20. Live T1, with epoch changes, handoff verification and byte counts at the wallet's socket, is M3's (owner, 2026-12-12).
    - Proved by: `measure_t1_fixture_bytes`.
 3. The kind-1 receipt proof of the oldest block of RT1's 7 days at 250 ms, which the wallet verifies.
    - Proved by: `measure_kind1_receipt_proof`.
-4. At 10⁶ accounts, keys stored apart, on the benchmark drive (rested, as the drive note requires): resident memory at a restart, while proving and while applying a full block (owner, 2026-12-12); QMDB's disk use; proof build time from a cold and a warm page cache; the state log's growth per balance update; and a restart's open time as built and after pruning (F5).
+4. At 10⁶ accounts, keys stored apart, with the state's files in RAM on tmpfs (owner, 2026-12-12). Drive runs are reported only as observations on one consumer SSD, which degrades under sustained writes, and are not a pass bar. The measurements are: resident memory at a restart, while proving, and while staging and applying a near-cap batch (G1's largest change and receipt counts, with as many new key records as fit the entry cap) (owner, 2026-12-12); QMDB's disk use; warm proof build time; the state log's growth per balance update; and the open time of one committed state as built and after pruning (F5).
    - Proved by: `measure_state_at_a_million_accounts`.
 5. The Limits table's final values.
 
