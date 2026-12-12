@@ -117,10 +117,12 @@ pub const PINNED: StorageParams = StorageParams {
 
 impl StorageParams {
     /// `H("KESTREL-STORAGE-CONFIG", encoding)`: each field in declaration order as a u32
-    /// big-endian length and its bytes; numbers as u64 big-endian.
+    /// big-endian length and its bytes. Strings as UTF-8; sizes and counts as u64 big-endian;
+    /// the compression flag and the header's version as one byte; the format version as u32
+    /// big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 34] = [
+        let fields: [&[u8]; 35] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -154,6 +156,7 @@ impl StorageParams {
             &numbers(self.max_entry_bytes),
             &numbers(self.max_replay_blocks),
             self.boundary_record.as_bytes(),
+            &self.format_version.to_be_bytes(),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();
