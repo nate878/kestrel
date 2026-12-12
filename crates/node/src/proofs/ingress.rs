@@ -28,8 +28,7 @@ impl<E: Clock + Supervisor> Ingress<E> {
     /// P2 steps 1–2: whether a frame of `len` bytes, from any peer, may be decoded. A frame
     /// over [`FRAME_MAX`] is dropped without spending the aggregate rate.
     pub fn admit_frame(&self, len: usize) -> bool {
-        let _ = len;
-        true
+        len <= FRAME_MAX && self.limiter.check().is_ok()
     }
 
     /// P2 steps 3–4 and P3: a decoded request is checked against the retention boundary `b`
@@ -53,15 +52,23 @@ impl<E: Clock + Supervisor> Ingress<E> {
         b: u64,
         fault: Option<super::service::Fault>,
     ) -> Result<oneshot::Receiver<Reply>, Reply> {
-        let _ = (
-            b,
+        if let Request::Receipt { height, .. } = request {
+            let tip = self.published.tip().header.height;
+            if height < b || height > tip {
+                return Err(Reply::Expired);
+            }
+        }
+        let (reply, answer) = oneshot::channel();
+        let job = Job {
+            request,
+            admitted: self.context.current(),
+            reply,
             fault,
-            &self.published,
-            &self.context,
-            &self.limiter,
-            &self.jobs,
-        );
-        let _ = request;
-        Err(Reply::Busy)
+        };
+        // A closed queue means the builders stopped and the node is halting.
+        match self.jobs.try_send(job) {
+            Ok(()) => Ok(answer),
+            Err(_) => Err(Reply::Busy),
+        }
     }
 }

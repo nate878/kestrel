@@ -55,3 +55,7 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `vectors/receipts-root.json`: receipt roots over 0, 1, 2, 3 and 1,000 receipts (R1).
 
 Regenerated only with a spec change (`cargo nextest run -p kestrel-execution --run-ignored only regenerate_vectors`).
+
+## Features
+
+- `test-utils`: `store::testing`, the store's fixtures (seeded blocks with correct roots, a test store and its commit steps) for other crates' tests. Never enabled in a release build.

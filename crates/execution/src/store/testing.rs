@@ -45,11 +45,13 @@ pub fn changes(s: u64) -> Changes {
     c
 }
 
+/// Seed `s`'s receipts: `s % 5` of them, each starting with the provisional receipt's version
+/// byte, 0x01 (wallet-trust, Receipt), so the wallet's encoder accepts them.
 pub fn block_receipts(s: u64) -> Vec<Receipt> {
     (0..s % 5)
         .map(|j| {
             let seed = h("receipt", s * 16 + j);
-            core::array::from_fn(|k| seed[k % 32])
+            core::array::from_fn(|k| if k == 0 { 0x01 } else { seed[k % 32] })
         })
         .collect()
 }

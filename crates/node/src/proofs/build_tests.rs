@@ -15,7 +15,7 @@ fn self_check_rejects_altered_inputs() {
         let store = slot.as_ref().unwrap();
         for height in [6, 3] {
             let mut inputs = store.receipt_inputs(height).await.unwrap().unwrap();
-            inputs.block.receipts[0][0] ^= 1;
+            inputs.block.receipts[0][1] ^= 1;
             assert!(build::receipt(inputs, height, 0).is_err(), "block {height}");
         }
         for account in [key(1), key(9_999)] {
@@ -26,6 +26,14 @@ fn self_check_rejects_altered_inputs() {
             assert!(build::state(inputs, &account).is_err());
         }
     });
+}
+
+/// A proof's length; anything but a proof counts as too long.
+fn proof_len(reply: &Reply) -> usize {
+    match reply {
+        Reply::Proof { proof, .. } => proof.len(),
+        _ => usize::MAX,
+    }
 }
 
 /// Every reply is within B1's bound before it is sent; a reply past it (here, a header over
@@ -39,17 +47,13 @@ fn response_size_bounded() {
         let store = slot.as_ref().unwrap();
         for height in [6, 3] {
             let inputs = store.receipt_inputs(height).await.unwrap().unwrap();
-            let Reply::Proof { proof, .. } = build::receipt(inputs, height, 0).unwrap() else {
-                panic!("no proof for block {height}");
-            };
-            assert!(proof.len() <= RECEIPT_PROOF_MAX);
+            let reply = build::receipt(inputs, height, 0).unwrap();
+            assert!(proof_len(&reply) <= RECEIPT_PROOF_MAX, "block {height}");
         }
         for account in [key(1), key(9_999)] {
             let inputs = store.state_inputs(&account).await.unwrap();
-            let Reply::Proof { proof, .. } = build::state(inputs, &account).unwrap() else {
-                panic!("no state proof");
-            };
-            assert!(proof.len() <= HEAD_BYTES + BODY_MAX);
+            let reply = build::state(inputs, &account).unwrap();
+            assert!(proof_len(&reply) <= HEAD_BYTES + BODY_MAX);
         }
         let mut inputs = store.receipt_inputs(3).await.unwrap().unwrap();
         inputs.block.header.resize(HEADER_MAX + 1, 0);

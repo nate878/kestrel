@@ -1,11 +1,18 @@
 //! P3–P6: the bounded queue's builders.
 
-use super::{BUILDERS, Halt, Ingress, QUEUE, Reply, Request, Shared};
+use super::{BUILDERS, DEADLINE, Halt, Ingress, QUEUE, Reply, Request, Shared, build};
 use commonware_parallel::Strategy;
 use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
-use commonware_utils::channel::{mpsc, oneshot};
-use kestrel_execution::store::Published;
+use commonware_utils::{
+    channel::{mpsc, oneshot},
+    sync::AsyncMutex,
+};
+use kestrel_execution::{
+    state::Key,
+    store::{Expired, Published, ReceiptInputs, StateInputs},
+};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 /// A test-only fault a job carries (P5, P6).
@@ -68,7 +75,136 @@ where
     /// process, P6). Returns `Ok` once every ingress is gone and the queue is empty, and the
     /// first [`Halt`] otherwise.
     pub async fn run(self) -> Result<(), Halt> {
-        let _ = (BUILDERS, &self.context, &self.store, self.jobs);
+        let jobs = Arc::new(AsyncMutex::new(self.jobs));
+        let (done, mut finished) = mpsc::channel(BUILDERS);
+        for _ in 0..BUILDERS {
+            let (jobs, store, done) = (jobs.clone(), self.store.clone(), done.clone());
+            self.context
+                .child("builder")
+                .spawn(move |context| async move {
+                    let result = builder(context, jobs, store).await;
+                    let _ = done.send(result).await;
+                });
+        }
+        drop(done);
+        while let Some(result) = finished.recv().await {
+            result?;
+        }
         Ok(())
     }
+}
+
+/// Takes jobs until the queue closes; stops at the first [`Halt`].
+async fn builder<E, T, S>(
+    context: E,
+    jobs: Arc<AsyncMutex<mpsc::Receiver<Job>>>,
+    store: Shared<E, T, S>,
+) -> Result<(), Halt>
+where
+    E: commonware_storage::Context + Spawner + Clock,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    loop {
+        let Some(job) = jobs.lock().await.recv().await else {
+            return Ok(());
+        };
+        let Job {
+            request,
+            admitted,
+            reply,
+            fault,
+        } = job;
+        let answer = serve(&context, &store, request, admitted, fault).await?;
+        let _ = reply.send(answer);
+    }
+}
+
+/// Whether a job admitted at `admitted` is past its deadline.
+fn late(context: &impl Clock, admitted: SystemTime) -> bool {
+    context
+        .current()
+        .duration_since(admitted)
+        .is_ok_and(|waited| waited > DEADLINE)
+}
+
+/// What a job copies out of the store in its one read at the published tip (P1, P4).
+enum Inputs {
+    State(Box<StateInputs>, Key),
+    Receipt(ReceiptInputs, u64, u32),
+    Expired,
+}
+
+/// One job: its deadline checked when a builder takes it, its inputs copied under the read
+/// lock, then built and checked without it.
+async fn serve<E, T, S>(
+    context: &E,
+    store: &Shared<E, T, S>,
+    request: Request,
+    admitted: SystemTime,
+    fault: Option<Fault>,
+) -> Result<Reply, Halt>
+where
+    E: commonware_storage::Context + Spawner + Clock,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    if late(context, admitted) {
+        return Ok(Reply::Busy);
+    }
+    let inputs = {
+        let slot = store.read().await;
+        let Some(store) = slot.as_ref() else {
+            return Err(Halt("the store is gone after a failed commit".into()));
+        };
+        match request {
+            Request::State { account } => Inputs::State(
+                Box::new(store.state_inputs(&account).await.map_err(read)?),
+                account,
+            ),
+            Request::Receipt { height, index } => {
+                match store.receipt_inputs(height).await.map_err(read)? {
+                    Ok(inputs) => Inputs::Receipt(inputs, height, index),
+                    Err(Expired) => Inputs::Expired,
+                }
+            }
+        }
+    };
+    inject(fault);
+    let reply = match inputs {
+        Inputs::Expired => Reply::Expired,
+        Inputs::State(inputs, account) => build::state(*inputs, &account)?,
+        Inputs::Receipt(inputs, height, index) => {
+            build::receipt(tamper(inputs, fault), height, index)?
+        }
+    };
+    Ok(reply)
+}
+
+/// A store read that fails: storage errors and corruption both stop the node.
+fn read(e: kestrel_execution::store::Error) -> Halt {
+    Halt(format!("reading proof inputs: {e}"))
+}
+
+/// Runs a test fault that panics (P6).
+#[allow(clippy::panic)]
+fn inject(fault: Option<Fault>) {
+    #[cfg(test)]
+    if fault == Some(Fault::Panic) {
+        panic!("{}", PANIC_FAULT);
+    }
+    let _ = fault;
+}
+
+/// Applies a test fault that alters a receipt after it is read (P5).
+#[allow(unused_mut)]
+fn tamper(mut inputs: ReceiptInputs, fault: Option<Fault>) -> ReceiptInputs {
+    #[cfg(test)]
+    if fault == Some(Fault::Tamper)
+        && let Some(first) = inputs.block.receipts.first_mut()
+    {
+        first[1] ^= 1;
+    }
+    let _ = fault;
+    inputs
 }

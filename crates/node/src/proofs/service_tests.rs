@@ -5,7 +5,7 @@ use super::{
     tests::*,
     *,
 };
-use commonware_runtime::{Spawner as _, Supervisor as _};
+use commonware_runtime::{Clock as _, Spawner as _, Supervisor as _};
 use std::collections::BTreeSet;
 
 /// A block above the tip is `expired`; once it commits, the same request to the same node
@@ -67,9 +67,10 @@ fn state_proof_matches_served_header() {
         let _running = ctx.child("service").spawn(|_| service.run());
         let committer = ctx.child("commit").spawn({
             let (store, blocks) = (store.clone(), blocks.clone());
-            move |_| async move {
+            move |ctx| async move {
                 for b in &blocks[5..=12] {
                     commit(&store, std::slice::from_ref(b)).await;
+                    ctx.sleep(Duration::from_millis(5)).await;
                 }
             }
         });
@@ -83,6 +84,7 @@ fn state_proof_matches_served_header() {
                 assert!(wallet_state(&reply, &account).is_some(), "{reply:?}");
                 anchors.insert(anchor_height(&reply));
             }
+            ctx.sleep(Duration::from_millis(2)).await;
         }
         committer.await.unwrap();
         assert!(
