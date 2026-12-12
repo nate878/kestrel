@@ -2648,6 +2648,14 @@ dependencies = [
 [[package]]
 name = "kestrel-node"
 version = "0.1.0"
+dependencies = [
+ "commonware-parallel",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+ "kestrel-execution",
+ "kestrel-wallet",
+]
 
 [[package]]
 name = "kestrel-protocol"
