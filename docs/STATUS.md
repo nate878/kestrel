@@ -2,7 +2,7 @@
 
 **Milestone:** the spikes before M1. S4 finishes with PRs 4c3, 4d and 5; then only S5's flush-latency and power-loss checks; then M1. The rest of S5 runs after M1 runs (owner, 2026-12-12; decision 0028).
 
-**Next step:** PR 4c3 (#45) and PR 4d (#46) are merged. PR 5 (the measurements S4 reports) waits for the owner's merge after four Codex rounds, with one owner choice open: accept the in-RAM result with swap on, or rerun with swap off. F5's fix (the store prunes its state log once per period) is stacked on PR 5. Then S5 part 1, its flush-latency and power-loss checks (decision 0028), then M1. S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** PR 4c3 (#45) and PR 4d (#46) are merged. PR 5 (#47, the measurements S4 reports) waits for the owner's merge after four Codex rounds; the owner accepted the in-RAM result with swap on, as qualified (2026-12-12). F5's fix (#48, the store prunes its state log once per period) is stacked on PR 5. Then S5 part 1, its flush-latency and power-loss checks (decision 0028), then M1. S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
