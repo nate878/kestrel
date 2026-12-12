@@ -2,6 +2,7 @@
 //! wrapping it.
 
 use super::{tests::*, *};
+use commonware_codec::EncodeSize as _;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Supervisor as _};
 use commonware_storage::{
@@ -14,7 +15,7 @@ use commonware_storage::{
 };
 use core::ops::Range;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -97,6 +98,16 @@ pub(super) enum Fault {
     /// the timeout, and answers the rest at once with 8 operations: valid batches meant to
     /// grow the buffer.
     Greedy,
+    /// Delays the boundary request until just before the timeout, and answers operations
+    /// requests at once with 8 operations: the engine applies nothing until the boundary
+    /// arrives.
+    GreedyBoundary,
+    /// Answers an operations request with one operation more than asked.
+    LongBatch,
+    /// Answers the boundary request with an operations response.
+    WrongKind,
+    /// Answers its first n requests, then fails every request.
+    FailAfter(u64),
 }
 
 pub(super) struct Faulty {
@@ -106,12 +117,49 @@ pub(super) struct Faulty {
     pending: Mutex<BTreeSet<u64>>,
     pub(super) served: std::sync::atomic::AtomicU64,
     pub(super) calls: std::sync::atomic::AtomicU64,
+    /// The sync's s, and what was returned as ranges `start -> (end, bytes)`, with the most
+    /// operations and bytes ever returned past the contiguous run from s: what a fresh sync
+    /// has fetched but cannot yet apply.
+    start: u64,
+    returned: Mutex<(BTreeMap<u64, (u64, usize)>, u64, usize)>,
+}
+
+impl Faulty {
+    /// The most operations and bytes a fresh sync held fetched but unapplied.
+    pub(super) fn peak(&self) -> (u64, usize) {
+        let returned = self.returned.lock().unwrap();
+        (returned.1, returned.2)
+    }
+
+    fn returned(&self, start: u64, response: &Served) {
+        let (len, bytes) = match response {
+            Served::Operations { operations, .. } => (
+                operations.len() as u64,
+                operations.iter().map(|op| op.encode_size()).sum(),
+            ),
+            Served::Boundary { op, .. } => (1, op.encode_size()),
+        };
+        let mut returned = self.returned.lock().unwrap();
+        returned.0.insert(start, (start + len, bytes));
+        let (mut prefix, mut ops, mut held) = (self.start, 0, 0);
+        for (&s, &(e, b)) in &returned.0 {
+            if s <= prefix {
+                prefix = prefix.max(e);
+            } else {
+                ops += e - s;
+                held += b;
+            }
+        }
+        returned.1 = returned.1.max(ops);
+        returned.2 = returned.2.max(held);
+    }
 }
 
 pub(super) fn faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty> {
     Peer {
-        offer: peer.offer,
         source: Arc::new(Faulty {
+            start: peer.offer.range.start,
+            returned: Mutex::new((BTreeMap::new(), 0, 0)),
             inner: peer.source,
             fault,
             context: ctx.child("faulty"),
@@ -119,6 +167,7 @@ pub(super) fn faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty
             served: Default::default(),
             calls: Default::default(),
         }),
+        offer: peer.offer,
     }
 }
 
@@ -130,10 +179,17 @@ impl Source for Faulty {
 
     async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
         let start = *request.start();
-        self.calls
+        let call = self
+            .calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.fault {
             Fault::Stall => futures_pending().await,
+            Fault::FailAfter(n) if call >= n => return Err(QmdbError::KeyNotFound),
+            Fault::GreedyBoundary if matches!(request, Request::Boundary { .. }) => {
+                self.context
+                    .sleep(REQUEST_TIMEOUT - core::time::Duration::from_millis(1))
+                    .await;
+            }
             Fault::Fail => return Err(QmdbError::KeyNotFound),
             Fault::Slow => self.context.sleep(core::time::Duration::from_secs(5)).await,
             Fault::Greedy if matches!(request, Request::Operations { .. }) => {
@@ -153,7 +209,7 @@ impl Source for Faulty {
         // Short batches are proved as such: the peer asks its database for 8 operations.
         let request = match (self.fault, request) {
             (
-                Fault::Greedy,
+                Fault::Greedy | Fault::GreedyBoundary,
                 Request::Operations {
                     size,
                     start,
@@ -163,6 +219,23 @@ impl Source for Faulty {
                 size,
                 start,
                 max_ops: max_ops.min(commonware_utils::NZU64!(8)),
+            },
+            (
+                Fault::LongBatch,
+                Request::Operations {
+                    size,
+                    start,
+                    max_ops,
+                },
+            ) => Request::Operations {
+                size,
+                start,
+                max_ops: max_ops.saturating_add(1),
+            },
+            (Fault::WrongKind, Request::Boundary { size, start }) => Request::Operations {
+                size,
+                start,
+                max_ops: commonware_utils::NZU64!(1),
             },
             (_, request) => request,
         };
@@ -200,6 +273,7 @@ impl Source for Faulty {
             }
             _ => {}
         }
+        self.returned(start, &response);
         Ok((response, None))
     }
 }

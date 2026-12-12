@@ -11,6 +11,7 @@ use commonware_runtime::{Clock as _, Spawner as _, Supervisor as _};
 use commonware_storage::{
     merkle::Location, qmdb::any::ordered::variable::Operation, translator::EightCap,
 };
+use commonware_utils::Probability;
 use core::ops::Range;
 
 /// T9 (c): a node synced from a peer's state holds the same root, the same values, and the
@@ -168,30 +169,48 @@ fn sync_rejects_last_commit() {
     });
 }
 
-/// Y1.3: a peer answering far-ahead requests at once with short valid batches, and the one at
-/// the prefix only just before its timeout, cannot grow the buffer past the caps; the sync
-/// still completes.
+/// Y1.3: a peer answering short valid batches at once while it holds back what the engine
+/// needs next (its tip request, or the boundary at s before any operation can be applied)
+/// fills the window but never more than the caps; the sync still completes. The peer itself
+/// measures what was fetched and not yet applicable.
 #[test]
 fn sync_fetch_window_bounded() {
     run(|ctx| async move {
         let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await);
-        let offer = peer.offer.clone();
-        assert!(offer.range.end - offer.range.start > 2 * BUFFERED_OPS_MAX);
-        let peer = faulty(&ctx, peer, Fault::Greedy);
-        let window = window::Window::new(ctx.child("window"), peer.source, offer.range.start);
-        let (db, (ops, bytes)) = sync::replay(
-            ctx.child("sync"),
-            &layout::<EightCap>("synced"),
-            &offer,
-            window,
-        )
-        .await
-        .unwrap();
-        assert!(ops <= BUFFERED_OPS_MAX, "{ops} operations buffered");
-        assert!(bytes <= BUFFERED_BYTES_MAX, "{bytes} bytes buffered");
-        assert!(ops > 0, "the peer did buffer ahead");
-        assert_eq!(scheme1(&db.root()), header_root);
+        let range = peer.offer.range.end - peer.offer.range.start;
+        assert!(range > 2 * BUFFERED_OPS_MAX);
+        let source = peer.source.clone();
+        for (n, fault) in [Fault::Greedy, Fault::GreedyBoundary]
+            .into_iter()
+            .enumerate()
+        {
+            let greedy = faulty(&ctx, clone_peer(&peer, source.clone()), fault);
+            let measured = greedy.source.clone();
+            let (state, dropped) =
+                sync_from(&ctx, &format!("synced{n}"), &header_root, vec![greedy])
+                    .await
+                    .unwrap();
+            assert!(dropped.is_empty());
+            assert_eq!(state.root(), peer.offer.root);
+            let (ops, bytes) = measured.peak();
+            assert!(ops <= BUFFERED_OPS_MAX, "{ops} operations buffered");
+            assert!(bytes <= BUFFERED_BYTES_MAX, "{bytes} bytes buffered");
+            assert!(ops >= WINDOW / 2, "the peer filled the window: {ops}");
+        }
     });
+}
+
+/// No operation encodes to more than [`OP_MAX`] bytes: the largest update and commit.
+#[test]
+fn op_max_bounds_every_operation() {
+    use commonware_codec::EncodeSize as _;
+    let value = vec![0xff; VALUE_MAX];
+    let mut largest = ordered_update(Key::from([0xff; KEY_BYTES]), value.clone());
+    largest.next_key = Key::from([0xfe; KEY_BYTES]);
+    let update: Op = Operation::Update(largest);
+    let commit: Op = Operation::Commit(Some(value), Location::new(u64::MAX >> 2));
+    assert!(update.encode_size() <= OP_MAX, "{}", update.encode_size());
+    assert!(commit.encode_size() <= OP_MAX, "{}", commit.encode_size());
 }
 
 /// Y1.4: a rebuilt database whose root is not r is discarded, and a later sync into the same
@@ -202,20 +221,30 @@ fn sync_rejects_rebuilt_root_mismatch() {
         let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
         let offer = peer.offer.clone();
         let source = peer.source.clone();
-        let window = window::Window::new(ctx.child("window"), source.clone(), offer.range.start);
-        let (db, _) = sync::replay(
-            ctx.child("sync"),
-            &layout::<EightCap>("synced"),
-            &offer,
-            window,
-        )
-        .await
-        .unwrap();
+        let replay = async |prefix: &'static str| {
+            let window =
+                window::Window::new(ctx.child("window"), source.clone(), offer.range.start);
+            sync::replay(
+                ctx.child("sync"),
+                &layout::<EightCap>(prefix),
+                &offer,
+                window,
+            )
+            .await
+            .unwrap()
+        };
         let wrong = Digest::from([3; 32]);
+        let db = replay("synced").await;
         assert!(matches!(
             sync::install(db, &wrong).await,
-            Err(Reject::RootMismatch)
+            Err(sync::Failure::Peer(Reject::RootMismatch))
         ));
+        // A failure to remove it is the node's, not the peer's.
+        let db = replay("cleanup").await;
+        ctx.storage_fault_config().write().remove_rate = Some(always());
+        let failed = sync::install(db, &wrong).await;
+        *ctx.storage_fault_config().write() = Default::default();
+        assert!(matches!(failed, Err(sync::Failure::Local(_))));
         let (state, _) = sync_from(
             &ctx,
             "synced",
@@ -236,7 +265,14 @@ fn faulty_peers_dropped_and_next_tried() {
     run(|ctx| async move {
         let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await);
         let source = peer.source.clone();
-        let faults = [Fault::Tamper, Fault::BadPins, Fault::Fail, Fault::Stall];
+        let faults = [
+            Fault::Tamper,
+            Fault::BadPins,
+            Fault::Fail,
+            Fault::Stall,
+            Fault::LongBatch,
+            Fault::WrongKind,
+        ];
         let mut peers: Vec<Peer<Faulty>> = faults
             .iter()
             .map(|&fault| faulty(&ctx, clone_peer(&peer, source.clone()), fault))
@@ -246,11 +282,14 @@ fn faulty_peers_dropped_and_next_tried() {
             .await
             .unwrap();
         assert_eq!(state.root(), peer.offer.root);
-        assert_eq!(dropped.len(), 4);
+        assert_eq!(dropped.len(), 6);
         assert_eq!(dropped[0], Reject::Response("refused by CW's engine"));
         assert_eq!(dropped[1], Reject::Response("refused by CW's engine"));
         assert!(matches!(&dropped[2], Reject::Source(why) if why.contains("failed")));
         assert!(matches!(&dropped[3], Reject::Source(why) if why.contains("timed out")));
+        // Refused before they count toward the window's prefix.
+        assert_eq!(dropped[4], Reject::Response("more operations than asked"));
+        assert_eq!(dropped[5], Reject::Response("the wrong kind of response"));
     });
 }
 
@@ -316,6 +355,11 @@ fn sync_resumes_after_interruption() {
         interrupted.abort();
         let first = interrupted.await;
         assert!(first.is_err(), "stopped part-way: {first:?}");
+        // Without the configuration ID, the half-synced directory does not open as state.
+        assert!(matches!(
+            TestState::open(ctx.child("open"), &layout("synced")).await,
+            Err(Error::ConfigIdMissing)
+        ));
         let counted = faulty(&ctx, clone_peer(&peer, source), Fault::Count);
         let counter = counted.source.clone();
         let (state, dropped) = sync_from(&ctx, "synced", &header_root, vec![counted])
@@ -331,4 +375,63 @@ fn sync_resumes_after_interruption() {
             "{served} of {range} operations fetched again"
         );
     });
+}
+
+/// Y1.5: the next peer reuses what a dropped peer left in the sync's journal when its range
+/// starts at the same s; with another s it still completes (CW may then fetch again).
+#[test]
+fn next_peer_resumes_verified_progress() {
+    run(|ctx| async move {
+        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await);
+        let source = peer.source.clone();
+        let range = peer.offer.range.clone();
+        // The peer's database is not pruned, so it also serves from a chunk earlier.
+        let earlier = range
+            .start
+            .checked_sub(CHUNK_OPS)
+            .expect("s is past the first chunk");
+        for (n, start) in [range.start, earlier].into_iter().enumerate() {
+            let quits = faulty(
+                &ctx,
+                clone_peer(&peer, source.clone()),
+                Fault::FailAfter(20),
+            );
+            let next = with_range(&peer, source.clone(), start..range.end);
+            let counted = faulty(&ctx, next, Fault::Count);
+            let counter = counted.source.clone();
+            let prefix = format!("synced{n}");
+            let quitter = sync_from(&ctx, &prefix, &header_root, vec![quits]).await;
+            assert!(matches!(quitter, Err(SyncError::Failed(_))));
+            let (state, dropped) = sync_from(&ctx, &prefix, &header_root, vec![counted])
+                .await
+                .unwrap();
+            assert!(dropped.is_empty());
+            assert_eq!(state.root(), peer.offer.root);
+            let served = counter.served.load(std::sync::atomic::Ordering::Relaxed);
+            if start == range.start {
+                assert!(served < range.end - start, "{served} fetched again");
+            }
+        }
+    });
+}
+
+/// A local storage failure during a sync is the node's: it stops the sync as a state error,
+/// never as a dropped peer.
+#[test]
+fn local_storage_error_stops_sync() {
+    run(|ctx| async move {
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
+        ctx.storage_fault_config().write().sync_rate = Some(always());
+        let result = sync_from(&ctx, "synced", &header_root, vec![peer]).await;
+        *ctx.storage_fault_config().write() = Default::default();
+        assert!(
+            matches!(result, Err(SyncError::State(Error::Qmdb { .. }))),
+            "{:?}",
+            result.err()
+        );
+    });
+}
+
+fn always() -> Probability {
+    Probability::new(1, 1).unwrap()
 }

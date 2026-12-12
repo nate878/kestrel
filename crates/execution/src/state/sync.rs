@@ -101,6 +101,20 @@ impl From<Error> for SyncError {
     }
 }
 
+/// How one peer's attempt ended without a database: the peer's fault, or the node's.
+#[derive(Debug)]
+pub(crate) enum Failure {
+    Peer(Reject),
+    /// A local storage error: it stops the sync, whichever peer was being tried.
+    Local(Error),
+}
+
+impl From<Reject> for Failure {
+    fn from(reject: Reject) -> Self {
+        Self::Peer(reject)
+    }
+}
+
 impl<E, T, S> State<E, T, S>
 where
     E: commonware_storage::Context + Spawner + Clock + Supervisor,
@@ -128,7 +142,8 @@ where
                     Self::record_id(context.child("config_write"), layout).await?;
                     return Ok((Self { db }, dropped));
                 }
-                Err(reject) => dropped.push(reject),
+                Err(Failure::Peer(reject)) => dropped.push(reject),
+                Err(Failure::Local(e)) => return Err(SyncError::State(e)),
             }
         }
         Err(SyncError::Failed(dropped))
@@ -141,7 +156,7 @@ async fn attempt<E, T, S, P>(
     layout: &Layout<T, S>,
     state_root: &Digest,
     peer: Peer<P>,
-) -> Result<Db<E, T, S>, Reject>
+) -> Result<Db<E, T, S>, Failure>
 where
     E: commonware_storage::Context + Spawner + Clock + Supervisor,
     T: OrderedTranslator,
@@ -152,7 +167,7 @@ where
     check_offer(&offer, state_root)?;
     let window = Window::new(context.child("window"), source, offer.range.start);
     last_commit(&window, &offer).await?;
-    let db = replay(context, layout, &offer, window).await?.0;
+    let db = replay(context, layout, &offer, window).await?;
     install(db, &offer.root).await
 }
 
@@ -215,14 +230,13 @@ pub(crate) fn check_floor(op: &Op, start: u64, end: u64) -> Result<(), Reject> {
     Ok(())
 }
 
-/// Y1.3: CW's Current sync to (o, [s, e)) through the window. Returns the database and the
-/// most operations and bytes the window held past its prefix.
+/// Y1.3: CW's Current sync to (o, [s, e)) through the window.
 pub(crate) async fn replay<E, T, S, P>(
     context: E,
     layout: &Layout<T, S>,
     offer: &Offer,
     window: Window<E, P>,
-) -> Result<(Db<E, T, S>, (u64, usize)), Reject>
+) -> Result<Db<E, T, S>, Failure>
 where
     E: commonware_storage::Context + Spawner + Clock + Supervisor,
     T: OrderedTranslator,
@@ -248,19 +262,20 @@ where
         finish_rx: None,
         reached_target_tx: None,
     };
-    let db: Db<E, T, S> = sync::sync(config).await.map_err(|e| match e {
-        sync::Error::Source(dropped) => dropped.0,
-        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
-            Reject::Response("refused by CW's engine")
-        }
-        e => Reject::Engine(e.to_string()),
-    })?;
-    Ok((db, window.peak()))
+    sync::sync(config).await.map_err(|e| {
+        Failure::Peer(match e {
+            sync::Error::Source(dropped) => dropped.0,
+            sync::Error::Engine(sync::EngineError::InvalidResponse) => {
+                Reject::Response("refused by CW's engine")
+            }
+            e => Reject::Engine(e.to_string()),
+        })
+    })
 }
 
 /// Y1.4: the rebuilt database is installed only if its canonical root is r; otherwise it is
 /// discarded.
-pub(crate) async fn install<E, T, S>(db: Db<E, T, S>, root: &Digest) -> Result<Db<E, T, S>, Reject>
+pub(crate) async fn install<E, T, S>(db: Db<E, T, S>, root: &Digest) -> Result<Db<E, T, S>, Failure>
 where
     E: commonware_storage::Context + Spawner,
     T: OrderedTranslator,
@@ -271,5 +286,5 @@ where
     }
     // Nothing of it is kept; a failure to remove it surfaces when the next attempt reuses it.
     let _ = db.destroy().await;
-    Err(Reject::RootMismatch)
+    Err(Failure::Peer(Reject::RootMismatch))
 }

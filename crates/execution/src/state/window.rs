@@ -27,9 +27,6 @@ struct Returned {
     start: u64,
     base: Option<u64>,
     ranges: BTreeMap<u64, (u64, usize)>,
-    /// The most operations and bytes ever held past the prefix (for the tests).
-    peak_ops: u64,
-    peak_bytes: usize,
 }
 
 impl Returned {
@@ -60,13 +57,6 @@ impl Returned {
             }
         }
         self.ranges.insert(first, (last, total));
-        let prefix = self.prefix();
-        let (ops, bytes) = self
-            .ranges
-            .range(prefix.saturating_add(1)..)
-            .fold((0u64, 0usize), |(o, b), (s, (e, n))| (o + (e - s), b + n));
-        self.peak_ops = self.peak_ops.max(ops);
-        self.peak_bytes = self.peak_bytes.max(bytes);
     }
 }
 
@@ -93,18 +83,10 @@ where
                 start,
                 base: None,
                 ranges: BTreeMap::new(),
-                peak_ops: 0,
-                peak_bytes: 0,
             }),
             prefix,
             failures: AtomicU32::new(0),
         }
-    }
-
-    /// The most operations and bytes held past the prefix so far.
-    pub(crate) fn peak(&self) -> (u64, usize) {
-        let returned = self.lock();
-        (returned.peak_ops, returned.peak_bytes)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Returned> {
