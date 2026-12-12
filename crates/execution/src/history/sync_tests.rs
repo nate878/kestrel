@@ -2,7 +2,7 @@
 
 use super::{sync::*, tests::*, *};
 use commonware_parallel::Sequential;
-use commonware_runtime::Supervisor as _;
+use commonware_runtime::{Blob as _, ReadOptions, Storage as _, Supervisor as _};
 use commonware_utils::Probability;
 
 /// A peer's history over blocks 0 … n − 1, pruned below `pruned`.
@@ -199,8 +199,8 @@ fn always() -> Probability {
     Probability::new(1, 1).unwrap()
 }
 
-/// A sync stopped after CW persisted its new boundary but before it reset the journal does
-/// not keep a later sync, to genesis or to X, from starting fresh.
+/// A sync stopped by a storage fault, after CW persisted its new boundary and the journal's
+/// clear intent, does not keep a later sync, to genesis or to X, from starting fresh.
 #[test]
 fn history_sync_after_interrupted_sync() {
     run(|ctx| async move {
@@ -294,5 +294,110 @@ fn history_sync_takes_exactly_the_suffix() {
                 result.map(|h| h.leaves())
             );
         }
+    });
+}
+
+/// A durable boundary ahead of the journal, with no clear intent (an `init_sync` stopped
+/// between the two), which plain `init` refuses, does not keep a later sync from starting
+/// fresh. The state is built by giving 8 held leaves another sync's boundary at 24.
+#[test]
+fn history_sync_after_boundary_ahead_of_journal() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        for (n, to_genesis) in [false, true].into_iter().enumerate() {
+            let prefix = format!("ahead{n}");
+            drop(append(open_at(&ctx, "held", &prefix).await, 0, 8).await);
+            drop(
+                sync(&ctx, &format!("donor{n}"), x, 24, pins.clone())
+                    .await
+                    .unwrap(),
+            );
+            for name in [b"left".as_slice(), b"right"] {
+                let (from, len) = ctx
+                    .open(&format!("donor{n}-history-pins"), name)
+                    .await
+                    .unwrap();
+                let bytes = from
+                    .read_at(0, usize::try_from(len).unwrap(), ReadOptions::default())
+                    .await
+                    .unwrap()
+                    .coalesce();
+                let (to, _) = ctx
+                    .open(&format!("{prefix}-history-pins"), name)
+                    .await
+                    .unwrap();
+                to.resize(0).await.unwrap();
+                to.write_at(0, bytes.as_ref().to_vec(), Default::default())
+                    .await
+                    .unwrap();
+                to.sync().await.unwrap();
+            }
+            let plain = History::init(ctx.child("plain"), &prefix, Sequential).await;
+            assert!(
+                matches!(
+                    plain,
+                    Err(Error::Merkle {
+                        source: MerkleError::MissingNode(_),
+                        ..
+                    })
+                ),
+                "{:?}",
+                plain.map(|h| h.leaves())
+            );
+            if to_genesis {
+                let empty = open_at(&ctx, "empty", "empty").await;
+                let synced = sync(&ctx, &prefix, target(&empty), 0, vec![])
+                    .await
+                    .unwrap();
+                assert_eq!(synced.leaves(), 0);
+                assert_eq!(synced.root().unwrap(), target(&empty).history_root);
+            } else {
+                let synced = sync(&ctx, &prefix, x, 24, pins.clone()).await.unwrap();
+                assert_eq!(target(&synced), x);
+            }
+        }
+    });
+}
+
+/// Yields its items in turn, `None`s included, so it can resume after ending.
+struct Resuming(std::vec::IntoIter<Option<Digest>>);
+
+impl Iterator for Resuming {
+    type Item = Digest;
+    fn next(&mut self) -> Option<Digest> {
+        self.0.next().flatten()
+    }
+}
+
+/// An iterator that ends one digest short and then resumes is short, not exact.
+#[test]
+fn history_sync_short_suffix_stays_short() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let mut items: Vec<_> = (24..39).map(|h| Some(block(h))).collect();
+        items.extend([None, Some(block(39)), None]);
+        let result = History::sync(
+            ctx.child("sync"),
+            "gappy",
+            Sequential,
+            target(&peer),
+            24,
+            peer.pins(24).await.unwrap(),
+            Resuming(items.into_iter()),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(SyncFailure::Local(Error::SyncDigests {
+                    expected: 16,
+                    got: 15
+                }))
+            ),
+            "{:?}",
+            result.map(|h| h.leaves())
+        );
     });
 }
