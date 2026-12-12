@@ -13,4 +13,4 @@ After S4 (PRs 4c3, 4d and 5), only S5's flush-latency and power-loss checks run 
 - All of S5 before M1, as designed: delays M1 for checks that need a real node anyway.
 
 ## Consequences
-M1 starts sooner. The checks that guard votes against crashes and power loss still come first. The remaining S5 bars must pass before M2, since M2 runs on friends' machines.
+M1 starts sooner. The checks that guard votes against crashes and power loss still come first. Open for the owner: whether the rest of S5 must pass before M2, which runs on friends' machines.
