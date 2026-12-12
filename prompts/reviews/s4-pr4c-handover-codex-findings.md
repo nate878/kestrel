@@ -110,3 +110,28 @@ Red `3593055`, then the spec and the fix.
   - `HistorySync::append` now applies any slice in MMR batches of at most `APPEND_CHUNK` (4,096). `room()` is how many digests the caller should read before the next append.
   - **Test:** `history_sync_long_slice_is_applied_whole` appends 4,100 digests in one slice and checks the root. The batch size itself cannot be observed.
 - **Mutation checks:** each new guard turns a test red when removed: the state closed before a second sync, the state closed before G4 opens, the WAL removal, and the missing-partition case.
+
+## Round 3
+
+Reviewer: Codex CLI, read-only, on `s4/sync-activate` at `c601771`, in diff mode over `5e86d4f..HEAD`. The review, verbatim:
+
+> **Verdict: approve with fixes.** Two documentation fixes. Static review against CW v2026.11.0. `git diff --check` passed. Tests were reviewed but not run in the read-only sandbox.
+>
+> | Severity | File or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Low | Y5.5, `docs/spec/storage.md:281` | The spec promises a second state-root check. | `finish` takes the root from its owned state at `handover.rs:182`. Y1 verifies the offer against X and checks the rebuilt root before returning the state. | Say that step 5 records the canonical root verified by Y1. |
+> | Low | Failure handling, `docs/spec/storage.md:310` | The WAL corruption rule is broader than Y5.4. | The failure table says an unknown entry kind halts the node. Y5 deliberately discards the unfinished handover’s WAL unread, and the new test covers an unknown kind. | Scope the row to WAL entries read by G4 and point to Y5.4 for unfinished handovers. |
+>
+> With exclusive ownership of the directory, `finish` can stamp only the state synced by that handover. The stored context and layout also bind the archive, history, WAL and boundary. The state handle is dropped before a second sync and before G4 opens. Peer rejections and local errors retain their existing paths.
+>
+> CW durably unlinks the partition on success. `PartitionMissing` matches CW’s own journal `destroy` handling, and old handles refer to unlinked blobs independently of the replacement. Discarding the unfinished WAL is consistent with halting on corruption reported by G4.
+>
+> R3 is an acceptable caller contract for this PR. The runtime must derive `b` from retention when it wires up the handover. Total work and storage still scale with the retained span, while each MMR batch is capped at 4,096. A separate block-count ceiling would require an owner decision.
+
+### Responses
+
+Both are spec wording; no code changed.
+
+- **Low, Y5.5 promised a second root check: fixed.** Step 5 now records the canonical root of the state the handover synced, which Y1 verified against the offer and the rebuilt database before returning it. Round 2 dropped the second check from `finish`, since Y1 guarantees it.
+- **Low, the WAL failure row was broader than Y5.4: fixed.** The row now covers WAL entries G4 reads once the configuration ID exists. It adds that an unfinished handover's WAL, in a directory without the ID, is removed unread (Y5 step 4).
+- **The span:** Codex accepts R3 as the caller contract for this PR. The runtime must derive b from retention when it wires up the handover (PR 4d). A block-count ceiling stays an owner decision.

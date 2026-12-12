@@ -427,6 +427,7 @@
     - Medium: the WAL partition is removed unread, so an undecodable leftover frame no longer blocks every retry.
     - Medium (answered): b is R3's retention boundary from the runtime, so the archive and history hold no more than R3 keeps on every node. A cap in blocks would be a new limit, for the owner to decide.
     - Low: `HistorySync::append` applies any slice in MMR batches of at most 4,096.
+  - **Codex round 3:** approved with two Low spec wording fixes, both applied: Y5.5 records the root Y1 verified, and the WAL failure row is scoped to G4's reads.
 
 ## Up next, in order
 
