@@ -22,7 +22,7 @@ This is a code review of my own project, Kestrel: a small proof-of-stake payment
 
 **Commits** on `s4/proof-service`, stacked on #35 (retention pruning once per epoch). Review the diff against `s4/prune-cadence`:
 - `425b4e6` (**tests first**): the API as stubs, with all 12 new tests failing;
-- the implementation, the spec (P3, P5, P6 and the Changelog), the READMEs and STATUS. One test was strengthened after the red commit: the self-check tests now alter a receipt byte that the encoder does not refuse first.
+- `2ed1e2a`: the implementation, the spec (P3, P5, P6 and the Changelog), the READMEs and STATUS. One test was strengthened after the red commit: the self-check tests now alter a receipt byte that the encoder does not refuse first.
 
 **Attached:**
 - `CLAUDE.md`, `crates/node/README.md`, `crates/execution/README.md`
