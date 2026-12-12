@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use commonware_codec::{DecodeExt as _, Encode as _};
@@ -79,6 +80,10 @@ struct Inner<P: Digest> {
     unsynced_finalizes: Vec<(usize, View)>,
     /// The block store crash point a node halted at, with the block it was storing (H5).
     halted_block: Option<(usize, &'static str, P)>,
+    /// The run's clock, when a scenario times sends; never carried across runs.
+    clock: Option<Box<dyn Fn() -> SystemTime + Send>>,
+    /// When each node first sent a vote in each view, while the clock is set.
+    first_sent: BTreeMap<(usize, View), SystemTime>,
     /// Payloads each node has synced to its block store.
     synced: BTreeMap<usize, BTreeSet<P>>,
     /// Payloads each node has started to certify (store, then sync).
@@ -111,6 +116,8 @@ impl<P: Digest> Default for Inner<P> {
             conflicts: Vec::new(),
             unsynced_finalizes: Vec::new(),
             halted_block: None,
+            clock: None,
+            first_sent: BTreeMap::new(),
             synced: BTreeMap::new(),
             certifying: BTreeMap::new(),
             writing: BTreeMap::new(),
@@ -319,6 +326,23 @@ impl<P: Digest> Ledger<P> {
             .unwrap_or_default()
     }
 
+    /// Times every later send by `clock`, the current run's; `None` stops timing, so the ledger
+    /// can be carried into another run.
+    pub fn set_clock(&self, clock: Option<Box<dyn Fn() -> SystemTime + Send>>) {
+        self.0.lock().clock = clock;
+    }
+
+    /// When `node` first sent a vote in a view past `view`, while the clock was set.
+    pub fn first_sent_after(&self, node: usize, view: View) -> Option<SystemTime> {
+        let inner = self.0.lock();
+        inner
+            .first_sent
+            .iter()
+            .filter(|((i, v), _)| *i == node && *v > view)
+            .map(|(_, t)| *t)
+            .min()
+    }
+
     /// Records that `node` halted at the block store's crash `point` while storing `payload`.
     pub fn halted_block(&self, node: usize, point: &'static str, payload: P) {
         self.0.lock().halted_block = Some((node, point, payload));
@@ -368,7 +392,13 @@ impl<P: Digest> Ledger<P> {
             return;
         };
         let view = vote.view();
-        *self.0.lock().released.entry((node, view)).or_default() += 1;
+        {
+            let mut inner = self.0.lock();
+            *inner.released.entry((node, view)).or_default() += 1;
+            if let Some(now) = inner.clock.as_ref().map(|clock| clock()) {
+                inner.first_sent.entry((node, view)).or_insert(now);
+            }
+        }
         self.record(node, &vote);
     }
 

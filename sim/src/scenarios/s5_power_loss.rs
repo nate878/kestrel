@@ -15,13 +15,23 @@
 
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
+use commonware_codec::Encode as _;
+use commonware_consensus::Viewable as _;
 use commonware_consensus::simplex::kestrel_test;
+use commonware_consensus::simplex::types::Artifact;
 use commonware_consensus::types::View;
+use commonware_cryptography::certificate::Verifier as _;
+use commonware_runtime::buffer::paged::CacheRef;
 use commonware_runtime::deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig};
-use commonware_runtime::{Blob as _, Clock as _, Runner as _, Storage as _, WriteOptions};
-use commonware_utils::{NZUsize, probability};
+use commonware_runtime::{
+    Blob as _, Clock as _, ReadOptions, Runner as _, Storage as _, Supervisor as _, WriteOptions,
+};
+use commonware_storage::journal::segmented::variable::{Config as JConfig, Journal};
+use commonware_utils::{NZU16, NZUsize, probability};
+use kestrel_consensus::scheme::Scheme;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 
 use crate::committee::Validators;
@@ -64,10 +74,12 @@ fn torn(old: &[u8], new: &[u8], tear: Tear) -> Vec<u8> {
         .position(|(a, b)| a != b)
         .unwrap_or(old.len().min(new.len()));
     let half = start + (new.len().saturating_sub(start)) / 2;
+    // A subset ends at its last kept byte, as CW's crash retention leaves a file.
+    let last_even = start + (new.len().saturating_sub(start + 1)) / 2 * 2 + 1;
     let (len, kept): (usize, &dyn Fn(usize) -> bool) = match tear {
         Tear::Lost => (old.len(), &|_| false),
         Tear::Prefix => (old.len().max(half), &|i| i < half),
-        Tear::Subset => (old.len().max(new.len()), &|i| (i - start) % 2 == 0),
+        Tear::Subset => (old.len().max(last_even), &|i| (i - start) % 2 == 0),
     };
     (0..len)
         .map(|i| {
@@ -122,6 +134,48 @@ async fn install(sim: &Sim, partition: &str, blobs: &Blobs) {
     }
 }
 
+/// What the voter's journal replays from `blobs`: each artifact's view and encoding, through
+/// CW's journal with the voter's configuration. It runs on a scratch copy, because replay
+/// repairs a torn tail in place.
+async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<(View, Vec<u8>)> {
+    static COPIES: AtomicUsize = AtomicUsize::new(0);
+    let n = COPIES.fetch_add(1, Ordering::Relaxed);
+    let partition = format!("s5-replay-{n}");
+    install(sim, &partition, blobs).await;
+    let label: &'static str = Box::leak(format!("s5_replay_{n}").into_boxed_str());
+    let scheme: Scheme = sim.validators.scheme(0);
+    let mut replay = Journal::<_, Artifact<Scheme, D>>::init(
+        sim.context.child(label),
+        JConfig {
+            partition: partition.clone(),
+            compression: None,
+            codec_config: scheme.certificate_codec_config(),
+            page_cache: CacheRef::new(NZU16!(1024), NZUsize!(10)),
+            write_buffer: WRITE_BUFFER,
+            replay_buffer: NZUsize!(1024 * 1024),
+        },
+        ReadOptions::DONT_CACHE,
+    )
+    .await
+    .expect("open the journal copy");
+    let mut out = Vec::new();
+    while let Some(item) = replay.next().await {
+        let (_, _, _, artifact) = item.expect("replay the journal copy");
+        out.push((artifact.view(), artifact.encode().to_vec()));
+    }
+    drop(replay);
+    let _ = sim.context.remove(&partition, None).await;
+    out
+}
+
+/// The latest view in `node`'s durable journal: a vote there, sent again after a restart, is
+/// not a new one.
+async fn journaled_view(sim: &Sim, node: usize) -> View {
+    let blobs = durable(sim, &journal(node)).await;
+    let entries = replayed(sim, &blobs).await;
+    entries.iter().map(|(v, _)| *v).max().unwrap_or_default()
+}
+
 fn blocks(node: usize) -> String {
     format!("blocks-{node}")
 }
@@ -151,51 +205,60 @@ async fn committee(context: deterministic::Context, seed: u64) -> Sim {
     sim
 }
 
-/// Arms `victim` at `point` and waits until it halts there.
-async fn halt_at(sim: &Sim, victim: usize, point: &'static str) {
+/// Arms `victim` at `point` and polls every millisecond until it halts there. Returns where the
+/// run stands then: the time, and each member's latest vote and finalization.
+async fn halt_at(sim: &Sim, victim: usize, point: &'static str) -> Stand {
     kestrel_test::arm(l3::signer(victim), point);
-    sim.wait(
-        Duration::from_secs(60),
-        "the victim reaches its flush point",
-        |_| kestrel_test::take_halted() == Some((l3::signer(victim), point)),
-    )
-    .await;
+    let step = Duration::from_millis(1);
+    let mut waited = Duration::ZERO;
+    while kestrel_test::take_halted() != Some((l3::signer(victim), point)) {
+        assert!(
+            waited < Duration::from_secs(60),
+            "the victim never reached {point}"
+        );
+        sim.context.sleep(step).await;
+        waited += step;
+    }
+    let views = (0..N)
+        .map(|i| (sim.voted_view(i), sim.last_finalized(i)))
+        .collect();
+    (sim.context.current(), views)
 }
 
-/// Starts each member of `order` after its wait, polling every millisecond from the first start
-/// for each started member's first vote in a view past its latest in `before`: a new vote, not a
-/// journaled one sent again. Returns each member's time from its own start to that vote; zero
-/// for members not in `order`.
+/// Where a run stands at a halt.
+type Stand = (SystemTime, Vec<(View, View)>);
+
+/// Starts each member of `order` after its wait, then waits for each one's first vote in a view
+/// past its latest in `before`: a new vote, not a journaled one sent again. Returns each
+/// member's time from the start of its start to that send, timed at the vote tap; zero for
+/// members not in `order`.
 async fn restart(sim: &mut Sim, order: &[(usize, Duration)], before: &[View]) -> Vec<Duration> {
-    let step = Duration::from_millis(1);
-    let mut pending: Vec<(usize, Duration)> = order.iter().rev().copied().collect();
-    let (mut started, mut first) = ([None; N], [None; N]);
-    let (mut clock, mut due) = (Duration::ZERO, Duration::ZERO);
-    while !pending.is_empty() || (0..N).any(|i| started[i].is_some() && first[i].is_none()) {
-        assert!(
-            clock < Duration::from_secs(120),
-            "a member never voted again"
-        );
-        while let Some(&(i, wait)) = pending.last() {
-            if clock < due + wait {
-                break;
-            }
-            due += wait;
-            pending.pop();
-            started[i] = Some(clock);
-            sim.start(i).await;
+    let clock = sim.context.child("s5_clock");
+    sim.ledger
+        .set_clock(Some(Box::new(move || clock.current())));
+    let origin = sim.context.current();
+    let mut started = [None; N];
+    let mut due = Duration::ZERO;
+    for &(i, wait) in order {
+        due += wait;
+        let at = origin + due;
+        if let Ok(left) = at.duration_since(sim.context.current()) {
+            sim.context.sleep(left).await;
         }
-        for i in 0..N {
-            if started[i].is_some() && first[i].is_none() && sim.voted_view(i) > before[i] {
-                first[i] = Some(clock);
-            }
-        }
-        sim.context.sleep(step).await;
-        clock += step;
+        started[i] = Some(sim.context.current());
+        sim.start(i).await;
     }
+    let first = |sim: &Sim, i: usize| sim.ledger.first_sent_after(i, before[i]);
+    sim.wait(
+        Duration::from_secs(120),
+        "every member votes again",
+        |sim| (0..N).all(|i| started[i].is_none() || first(sim, i).is_some()),
+    )
+    .await;
+    sim.ledger.set_clock(None);
     (0..N)
-        .map(|i| match (started[i], first[i]) {
-            (Some(s), Some(f)) => f - s,
+        .map(|i| match (started[i], first(sim, i)) {
+            (Some(s), Some(f)) => f.duration_since(s).unwrap_or_default(),
             _ => Duration::ZERO,
         })
         .collect()
@@ -216,13 +279,13 @@ async fn finish(sim: &mut Sim, finalized: View, voted: View) {
     sim.check(&[]);
 }
 
-/// The victim's synced journal at `point`, from a run identical up to the halt, with the
-/// simulated time of the halt.
-fn journal_at(seed: u64, victim: usize, point: &'static str) -> (Blobs, SystemTime) {
+/// The victim's synced journal at `point`, from a run identical up to the halt, with where that
+/// run stood at the halt.
+fn journal_at(seed: u64, victim: usize, point: &'static str) -> (Blobs, Stand) {
     runner(seed, Duration::from_secs(600)).start(|context| async move {
         let sim = committee(context, seed).await;
-        halt_at(&sim, victim, point).await;
-        (durable(&sim, &journal(victim)).await, sim.context.current())
+        let stand = halt_at(&sim, victim, point).await;
+        (durable(&sim, &journal(victim)).await, stand)
     })
 }
 
@@ -248,9 +311,33 @@ async fn cut_power(
             }
             install(sim, &journal(victim), &left).await;
             assert_eq!(durable(sim, &journal(victim)).await, left);
+            // Replay keeps every durable entry and only whole entries of the torn write.
+            let old = replayed(sim, &synced).await;
+            let full = replayed(sim, &synced_by_now).await;
+            let cut = replayed(sim, &left).await;
+            assert!(
+                full.len() > old.len() && full.starts_with(&old),
+                "the sync added nothing"
+            );
+            assert!(cut.starts_with(&old), "replay lost a durable entry");
+            assert!(full.starts_with(&cut), "replay kept a torn entry");
+            if tear == Tear::Lost {
+                assert_eq!(cut, old);
+            }
+            eprintln!(
+                "  journal entries replayed: {} durable, {} after the tear, {} had it synced",
+                old.len(),
+                cut.len(),
+                full.len()
+            );
         }
         ("journal-sync-after", Some(before_sync)) => {
-            assert_ne!(before_sync, synced, "the sync wrote nothing");
+            let old = replayed(sim, &before_sync).await;
+            let now = replayed(sim, &synced).await;
+            assert!(
+                now.len() > old.len() && now.starts_with(&old),
+                "the sync added nothing"
+            );
         }
         _ => {
             let (node, at, payload) = sim.ledger.take_halted_block().expect("the block in flight");
@@ -294,9 +381,9 @@ fn alone(seed: u64, victim: usize, point: &'static str, tear: Tear) -> Duration 
     };
     runner(seed, Duration::from_secs(900)).start(|context| async move {
         let mut sim = committee(context, seed).await;
-        halt_at(&sim, victim, point).await;
-        let other = other.map(|(blobs, at)| {
-            assert_eq!(at, sim.context.current(), "the counterpart run diverged");
+        let stand = halt_at(&sim, victim, point).await;
+        let other = other.map(|(blobs, there)| {
+            assert_eq!(there, stand, "the counterpart run diverged before the halt");
             blobs
         });
         sim.kill(victim).await;
@@ -310,8 +397,9 @@ fn alone(seed: u64, victim: usize, point: &'static str, tear: Tear) -> Duration 
             others.iter().map(|&i| sim.last_finalized(i)).max() > finalized
         })
         .await;
-        let before: Vec<View> = (0..N).map(|i| sim.voted_view(i)).collect();
+        let mut before: Vec<View> = (0..N).map(|i| sim.voted_view(i)).collect();
         let voted = before.iter().max().copied().unwrap_or_default();
+        before[victim] = before[victim].max(journaled_view(&sim, victim).await);
         let finalized = others.iter().map(|&i| sim.last_finalized(i)).max();
         let times = restart(&mut sim, &[(victim, Duration::ZERO)], &before).await;
         finish(&mut sim, finalized.unwrap_or_default(), voted).await;
@@ -416,7 +504,10 @@ fn after_loss(
             let whole = whole_blocks(&sim, i).await;
             sim.ledger.replace_synced(i, whole);
         }
-        let prior: Vec<View> = (0..N).map(|i| sim.voted_view(i)).collect();
+        let mut prior: Vec<View> = (0..N).map(|i| sim.voted_view(i)).collect();
+        for (i, view) in prior.iter_mut().enumerate() {
+            *view = (*view).max(journaled_view(&sim, i).await);
+        }
         let times = restart(&mut sim, &order, &prior).await;
         finish(&mut sim, before.finalized, before.voted).await;
         times
