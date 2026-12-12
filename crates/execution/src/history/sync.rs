@@ -23,7 +23,7 @@ pub struct Target {
 /// Why a peer's pins were refused (Y2). The peer is dropped; it is never corruption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncReject {
-    /// Not `nodes_to_pin(b)`'s count (none for b = 0 and genesis).
+    /// Not `nodes_to_pin(b)`'s count (none for b = 0, as at genesis).
     Pins,
     /// The synced MMR does not hold X.height leaves with root X.`history_root` (Y2.3).
     Root,
@@ -33,7 +33,8 @@ pub enum SyncReject {
 #[derive(Debug)]
 pub enum SyncFailure {
     Peer(SyncReject),
-    /// A local storage error, or a b the node should not have asked for.
+    /// A local storage error, or inputs the node should not have given: a b or height out of
+    /// range, or not exactly the digests of b … X.height − 1.
     Local(Error),
 }
 
@@ -60,33 +61,20 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         pins: Vec<Digest>,
         digests: impl IntoIterator<Item = Digest>,
     ) -> Result<Self, SyncFailure> {
-        // Y2.1: genesis carries the root of no leaves; b = 0 needs no pins.
+        // The node's own inputs, checked before CW sees them: a height within CW's range, and
+        // b < X.height, or b = 0 at genesis, where the range is 0..1 (Y2.1).
+        let range = NonEmptyRange::new(Location::new(b)..Location::new(target.height.max(1)))
+            .ok()
+            .filter(|_| Location::<Family>::new(target.height).is_valid())
+            .ok_or(SyncFailure::Local(Error::SyncRange {
+                b,
+                height: target.height,
+            }))?;
         if pins.len() != Family::nodes_to_pin(Location::new(b)).count() {
             return Err(SyncFailure::Peer(SyncReject::Pins));
         }
-        if target.height == 0 {
-            let mut history = Self::init(context.child("genesis"), prefix, strategy.clone())
-                .await
-                .map_err(SyncFailure::Local)?;
-            if history.leaves() > 0 {
-                history
-                    .mmr
-                    .destroy()
-                    .await
-                    .map_err(local("discard an earlier history"))?;
-                history = Self::init(context.child("genesis"), prefix, strategy)
-                    .await
-                    .map_err(SyncFailure::Local)?;
-            }
-            return history.check(target).await;
-        }
-        let range =
-            NonEmptyRange::new(Location::new(b)..Location::new(target.height)).map_err(|_| {
-                SyncFailure::Local(Error::SyncRange {
-                    b,
-                    height: target.height,
-                })
-            })?;
+        // At genesis the range only lets CW's reset clear an earlier attempt; no leaf is
+        // appended, so the MMR stays empty.
         let sync = |pins| full::SyncConfig {
             config: config(prefix, strategy.clone()),
             range: range.clone(),
@@ -106,15 +94,29 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
                 .map_err(local("sync the history MMR"))?;
         }
         let mut history = Self { mmr };
-        let mut digests = digests.into_iter().peekable();
+        let expected = target.height - b;
+        let mut digests = digests.into_iter();
+        let mut got = 0;
         let h = hasher();
-        while digests.peek().is_some() {
+        while got < expected {
+            let room =
+                usize::try_from(expected - got).map_or(APPEND_CHUNK, |r| r.min(APPEND_CHUNK));
             let mut batch = history.mmr.new_batch();
-            for digest in digests.by_ref().take(APPEND_CHUNK) {
+            let mut added = 0u64;
+            for digest in digests.by_ref().take(room) {
                 batch = batch.add(&h, &digest);
+                added += 1;
+            }
+            if added == 0 {
+                break;
             }
             let batch = batch.merkleize(history.mmr.mem(), &h);
             history = history.apply(&batch).await.map_err(SyncFailure::Local)?;
+            got += added;
+        }
+        if got < expected || digests.next().is_some() {
+            let got = if got < expected { got } else { expected + 1 };
+            return Err(SyncFailure::Local(Error::SyncDigests { expected, got }));
         }
         history.check(target).await
     }

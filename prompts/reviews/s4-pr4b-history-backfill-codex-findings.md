@@ -36,3 +36,33 @@ Each finding was checked against CW v2026.11.0 and fixed test-first. Red is `5de
   - Reuse cases: replaced by the never-reuse rule and its test.
   - A response crossing b after a valid prefix: added to `backfill_accepts_chain_down_to_floor`; it is refused whole.
   - A local missing node: with nothing reused, it can arise only from local damage. There is no seam to inject one; the mapping is the default arm.
+
+## Round 2
+
+Reviewer: Codex CLI, read-only, on `s4/sync-history` at `fd3efb1` (prompt: the round-1 diff, the spec edits and this file). The review, verbatim:
+
+> **Verdict — Request changes.**
+>
+> A successful Commonware `destroy` removes both the metadata and journal. On a fresh non-genesis build, `init_sync` returns exactly `b` leaves. Every supplied pin is then a peak or is hashed into a later peak, and the final root folds all peaks. With valid bounds and exactly the verified suffix, arbitrary pin or digest values cannot cause a CW error. Recovery reads and cleanup I/O can fail locally. The Y3 height check and whole-response rejection both work.
+>
+> | Severity | File or rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | [sync.rs:68](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr4b/crates/execution/src/history/sync.rs:68), Y2.1 | Genesis can fail to restart after an interrupted non-genesis sync. | CW `full.rs:573–580` persists the new boundary before resetting the journal. If interrupted there with `b > 0` and an empty journal, ordinary `init` returns `MissingNode` at `full.rs:374–375`. The destroy branch is never reached. | Use a reset-capable open for the genesis staging store. Add a regression for metadata persisted ahead of the journal. |
+> | Medium | [sync.rs:64](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr4b/crates/execution/src/history/sync.rs:64), Y2.3 | The new pin-count check can panic on oversized `b`. Range inputs also undermine the blanket local-error claim. | CW requires a valid location before `nodes_to_pin`. With `b = 0`, empty pins and `height > MAX_LEAVES`, `init_sync` returns `LocationOverflow` as `Local`. With genesis, `b = 1` and one pin pass the count check. | Validate bounds before counting pins. Require `b = 0` and empty pins for genesis. Reject invalid peer-supplied ranges before CW. |
+> | Medium | [sync.rs:109](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr4b/crates/execution/src/history/sync.rs:109) | The existing append loop consumes excess digests until exhaustion. | Chunking bounds memory only. At `b = MAX_LEAVES − 1`, a second digest can reach CW’s invalid-size panic before the final check. | Append at most `height − b` digests and reject a short suffix or one extra item. |
+> | Low | Y3 | The new height wording omits the anchor case. | `Backfill::new` seeds the cursor with X’s own height and digest. There is no accepted successor for X. | Require the first header to match X, then apply the parent and height checks to each predecessor. |
+>
+> All nine focused tests passed using the existing test binary.
+
+### Responses
+
+All four findings were fixed test-first. Red is `42182a3`, and the spec is `70c0447`.
+
+- **Medium, genesis after an interrupted sync: fixed by construction.**
+  - Genesis no longer calls plain `init`. It goes through CW's `init_sync` over 0..1, whose reset handles a directory in any state an earlier attempt left. If that finds a leaf, the MMR is destroyed and synced again, and no leaf is appended.
+  - **Test limits:** `history_sync_after_interrupted_sync` stops a sync with an injected removal fault, then syncs to X and to genesis. That fault hits before CW persists the new boundary, so it is not exactly the reviewer's interruption point; plain `init` also opened that directory. Reaching the reviewer's point needs CW's private partition layout. With genesis now on the same reset path as every other sync, that state needs no separate handling.
+- **Medium, bounds can reach CW or panic: fixed.** The range b..max(X.height, 1) must be non-empty, and X.height must be a valid CW location, before the pins are counted. A failure is `Error::SyncRange`, the node's mistake rather than the peer's. This also refuses genesis with b = 1 and one pin. `history_sync_refuses_bad_bounds` covers a height of u64::MAX with b = 0 and with b near it, genesis with b = 1, and b = X.height.
+- **Medium, unbounded digests: fixed.** At most X.height − b digests are appended. Fewer, or one more, is `Error::SyncDigests`, also the node's mistake (`history_sync_takes_exactly_the_suffix`).
+- **Low, Y3 wording: fixed.** Y3 now says the first header is X itself, by its digest, and each one after it must match the parent digest and height of the one before.
+- **Mutation checks:** each guard turns a test red when removed. An explicit `b == 0` check at genesis was redundant with the range construction, and was dropped.
+
