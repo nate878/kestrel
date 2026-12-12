@@ -433,3 +433,17 @@ Both Highs are confirmed against the pinned source. They are left open for the o
 | 5 | Low | Decision 0033's "approval pending" sentence and "bounded index" wording | Open, applied with the next fixes. |
 
 Rounds 7–11 each found a High in the same place: marshal prunes on finalizations it learns of independently of the voter. Without a patch, Kestrel's only lever is to hold marshal's acknowledgements until the voter reports a finalization (execution AP3). That ties delivery and startup to the voter, and each fix adds a Kestrel rule. Marshal has no application hook to hold view pruning (`actor.rs:2650-2672`; `mailbox.rs:1050-1063` prunes finalized heights only).
+
+## Round 11, resolved by the owner (2026-12-12)
+
+The owner's process rules (root `CLAUDE.md`, PR #51) and reading of marshal: no Commonware patch. Marshal prunes a view only in `witness_round`, behind a previously witnessed round whose block is synced and processed, so a pruned view's block is durable in `finalized_blocks` or never finalizable. Verified at the pin. Two qualifications: installing a state-sync floor also prunes by height below X, and blocks there are already finalized and below the voter's floor; a check at each release would flag a pruned losing fork, so B3's harness checks at certification, as B3 states.
+
+| # | Response |
+| --- | --- |
+| 1 | **Removed with the rule it broke.** The handover's anchor wait is gone. X's finalization in the kind-1 entry is marshal's `Start::Floor` and Simplex's floor (execution AP6), and marshal's durable progress supersedes it on later starts. |
+| 2 | **Fixed by deletion.** Simplex starts from marshal's newest finalization, which marshal keeps at or below its processed height, so a torn sync leaves an older floor, not a halt (AP6). |
+| 3 | Recorded as a residual in decision 0034 and tested in PR 8. |
+| 4 | The acknowledgement hold is removed, so a lagging voter no longer blocks G5. AP5's 64-height limit stays. The rebuild residual stays in decision 0034. |
+| 5 | **Applied** in decision 0033. |
+
+Rules removed: the acknowledgement hold (AP3, G5), the startup floor search and its halt, the handover re-install and anchor wait, the pruned-X stop, G4's re-check of the kind-1 finalization (marshal verifies floors itself), Y6's older-anchor selection, and B3's per-release harness check. Rule added: AP6, one line replacing the startup rule; Simplex needs a floor, and marshal needs X's finalization to start after a handover. Words: specs −982, decisions −64, STATUS −51.

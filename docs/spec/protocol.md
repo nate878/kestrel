@@ -24,7 +24,7 @@ The canonical bytes of what Kestrel signs, hashes, stores and sends beyond conse
 
 - **H(tag, x)**, **block digest**, **L**, **committee record**, **composite**: as in the wallet-trust spec.
 - **Integers** are unsigned and big-endian, at fixed widths. There are no varints outside Commonware's own encodings.
-- **BMT root**: Commonware's binary Merkle tree root, `H(leaf_count ‖ tree_root)` with position-hashed leaves; an empty list has the root of zero leaves (CW `storage/src/bmt/mod.rs:1-15`, `104-121`).
+- **BMT root**: Commonware's binary Merkle tree root, `H(leaf_count ‖ tree_root)` with position-hashed leaves; an empty list has the root of zero leaves.
 
 ## State and formats
 
@@ -74,7 +74,7 @@ The HeaderV1 prefix (wallet-trust spec, 249 bytes), then:
 
 `header_len u16 ‖ header ‖ context_len u16 ‖ context ‖ tx_count u32 ‖ (tx_len u32 ‖ transaction) × tx_count`
 
-- **The context** is Commonware's encoding of the `simplex::Context` the block was proposed under: the round, the leader's key and the parent's view and coding commitment (CW `consensus/src/simplex/types.rs:22-45`). Coded certification reads it back through `CertifiableBlock::context` when a node never verified the block itself (CW `marshal/coding/marshaled.rs:516-602`). Commonware requires the block digest to bind it (CW `consensus/src/lib.rs:96-104`), which it does through `context_digest`.
+- **The context** is Commonware's encoding of the `simplex::Context` the block was proposed under: the round, the leader's key and the parent's view and coding commitment. Coded certification reads it back through `CertifiableBlock::context` when a node never verified the block itself. Commonware requires the block digest to bind it, which it does through `context_digest`.
 - **Who decodes it:** `kestrel-protocol` treats the context as opaque bytes of bounded length. `kestrel-consensus` decodes them with Commonware's codec and re-encodes them, and a block whose bytes differ is malformed. So the encoding is canonical, and the protocol crate needs no Commonware runtime or storage.
 - **Genesis** carries no context bytes (`context_len = 0`). Its `CertifiableBlock::context` is the fixed value round (0, 0), the committee's first member as leader, and as parent view 0 with the commitment the simulation already builds: three zero digests and the coding configuration of one minimum and one extra shard (`sim/src/coded/block.rs`, `genesis_parent`). Its own coding commitment is precomputed as the simulation does: the genesis digest twice, the hash of that context, and the same configuration (`sim/src/coded/node.rs:48-64`). Commonware never certifies genesis.
 - **What the digest binds:** the block digest hashes the header alone. The transactions are bound through `tx_root`, the context through `context_digest`, and a block's exact bytes through Commonware's coding commitment.

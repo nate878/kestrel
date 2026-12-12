@@ -32,9 +32,9 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 | --- | --- | --- |
 | votes | Commonware's largest vote | 256/s |
 | certificates | Commonware's largest certificate at n = 127 | 64/s |
-| resolver | Commonware's resolver response around a certificate at n = 127 (CW `simplex/limits.rs:14-20`) | 64/s |
+| resolver | Commonware's resolver response around a certificate at n = 127 | 64/s |
 | block shards | Commonware's largest shard of a `BLOCK_MAX` block | 64/s |
-| backfill | marshal's largest message for a `BLOCK_MAX` block with its certificate (CW `marshal/limits.rs`) | 16/s |
+| backfill | marshal's largest message for a `BLOCK_MAX` block with its certificate | 16/s |
 | sync | requests 1,024; replies 1,048,576 (storage Y6 splits replies to fit) | 16/s |
 | proofs | requests 128 (storage P2); replies up to `REPLY_MAX` | 16/s, and 200/s across peers (storage P2) |
 | transactions | `TX_MAX` | 512/s |
@@ -46,14 +46,14 @@ Commonware's own limits come from its size helpers (`max_encode_size`) under Kes
 ### Channels (C)
 
 C1. Each Commonware component runs on its own channel, with the frame limit and rate in the table.
-- A peer over its rate is made to wait by Commonware, not dropped (CW `p2p/src/authenticated/connection.rs:220-235`).
+- A peer over its rate is made to wait by Commonware, not dropped.
 - A frame arriving at a full channel is dropped.
 - A frame over its channel's limit is dropped undecoded.
 - Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
-C2. Every channel's burst is 1, so Commonware's authenticated transport queues at most `max_peers` frames for it (CW `p2p/src/authenticated/channels.rs:207-236`), each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
+C2. Every channel's burst is 1, so Commonware's authenticated transport queues at most `max_peers` frames for it, each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
 - Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); CI job `devnet_smoke` (a flooding peer on real transport leaves the channel queues within the bound; process memory is measured separately in characterization).
-- **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound (CW `p2p/src/simulated/network.rs:1414-1443`). There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
+- **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound. There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
 
 C3. A sync server answers one request per peer at a time. A reply not sent within 5 s is dropped, and the requester asks another peer.
 - Proved by: unit test `sync_serving_bounded`.
