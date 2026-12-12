@@ -195,7 +195,17 @@ fn sync_fetch_window_bounded() {
             let (ops, bytes) = measured.peak();
             assert!(ops <= BUFFERED_OPS_MAX, "{ops} operations buffered");
             assert!(bytes <= BUFFERED_BYTES_MAX, "{bytes} bytes buffered");
-            assert!(ops >= WINDOW / 2, "the peer filled the window: {ops}");
+            // Control: CW's sync straight from the same peer, without the window, buffers
+            // past the cap, so the window held requests back.
+            let greedy = faulty(&ctx, clone_peer(&peer, source.clone()), fault);
+            let measured = greedy.source.clone();
+            let layout = layout::<EightCap>(&format!("ungated{n}"));
+            let config =
+                sync::sync_config(ctx.child("ungated"), &layout, &peer.offer, greedy.source)
+                    .unwrap();
+            let _: TestDb = commonware_storage::qmdb::sync::sync(config).await.unwrap();
+            let (ops, _) = measured.peak();
+            assert!(ops > BUFFERED_OPS_MAX, "without the window: {ops}");
         }
     });
 }

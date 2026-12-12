@@ -244,13 +244,37 @@ where
     S: Strategy,
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
+    let config = sync_config(context, layout, offer, Arc::new(window))?;
+    // Everything CW stores came verified against o, so a database error is local.
+    sync::sync(config).await.map_err(|e| match e {
+        sync::Error::Database(source) => Failure::Local(qmdb("state sync")(source)),
+        sync::Error::Source(dropped) => Failure::Peer(dropped.0),
+        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
+            Failure::Peer(Reject::Response("refused by CW's engine"))
+        }
+        sync::Error::Engine(e) => Failure::Peer(Reject::Engine(e.to_string())),
+    })
+}
+
+/// CW's sync configuration for the offer's target, within the Limits table.
+pub(crate) fn sync_config<E, T, S, P>(
+    context: E,
+    layout: &Layout<T, S>,
+    offer: &Offer,
+    source: P,
+) -> Result<sync::Config<Db<E, T, S>, P>, Reject>
+where
+    E: commonware_storage::Context + Spawner + Clock + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+    P: Source<Family = Family, Op = Op, Digest = Digest>,
+{
     let range =
         NonEmptyRange::new(Location::new(offer.range.start)..Location::new(offer.range.end))
             .map_err(|_| Reject::BadRange)?;
-    let window = Arc::new(window);
-    let config = sync::Config {
+    Ok(sync::Config {
         context: context.child("sync"),
-        source: window.clone(),
+        source,
         target: Target {
             root: offer.ops_root,
             range,
@@ -262,15 +286,6 @@ where
         update_rx: None,
         finish_rx: None,
         reached_target_tx: None,
-    };
-    // Everything CW stores came verified against o, so a database error is local.
-    sync::sync(config).await.map_err(|e| match e {
-        sync::Error::Database(source) => Failure::Local(qmdb("state sync")(source)),
-        sync::Error::Source(dropped) => Failure::Peer(dropped.0),
-        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
-            Failure::Peer(Reject::Response("refused by CW's engine"))
-        }
-        sync::Error::Engine(e) => Failure::Peer(Reject::Engine(e.to_string())),
     })
 }
 

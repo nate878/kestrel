@@ -46,3 +46,35 @@ Each finding was checked against CW v2026.11.0 and fixed test-first. Red is `2ec
 - **Missing tests:**
   - Interrupted install: `sync_resumes_after_interruption` now asserts that the half-synced directory refuses `State::open` with `ConfigIdMissing`.
   - Requests polled out of order: the first requests of a resumed sync all lie within 4 × 1,024 operations of each other, well inside the window, so none is held whichever is polled first. The resume test exercises this.
+
+## Round 2
+
+Reviewer: Codex CLI, read-only, on `s4/sync` at `1a90f94` (prompt: the round-1 diff, the spec corrections and this file). The review, verbatim:
+
+> **Verdict: approve with fixes.** The boundary gate cannot deadlock the pinned engine on a fresh or resumed sync. The boundary request at `s` always fits through the gate, and its reply or retry exhaustion releases the wait or ends the attempt. After a valid reply, the lowest operations request can proceed. I found no new peer-triggered panic or unbounded wait.
+>
+> For a valid finalized target and its resumed journal, I found no peer-input path to `sync::Error::Database`. CW verifies operations and boundary pins before use, and rejects bad replies through its engine or source errors. The local-error and failed-cleanup mappings, `OP_MAX`, and early response-kind and count checks resolve their round‑1 findings. This was a static review. I did not run Cargo tests in the read-only sandbox.
+>
+> | Severity | File or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | `sync_fixtures.rs:142–162`, `sync_tests.rs:195–198` | `Faulty::peak` measures replies beyond the first gap, rather than peak fetched-but-unapplied occupancy. | It excludes the gap-closing reply and the run that becomes contiguous as soon as that reply arrives, before CW appends them. It also counts the last-commit preflight reply, which never enters replay. Filling half the window does not establish that the gate held a request. | Measure CW’s buffer after receipt and before application, exclude preflight, and assert that the gate held a request or retain a gate-disabled control. |
+> | Low | Y1.3 | The boundary explanation overstates CW’s resume behavior. | A partial journal can apply from its existing tip while pins are pending. CW also skips the boundary request at `s = 0` or when it recovers local pins. | Limit the application claim to fresh pruned sync and describe the clamp as applying whenever a boundary fetch is pending. |
+> | Low | Y1.4–Y1.5 and failure table | The progress-retention and retry claims are too broad. | CW keeps out-of-order verified replies in memory until the gap closes. Install mismatch destroys the rebuilt database, and failed destruction stops the sync. | Describe reuse of the recovered journal prefix. Make the mismatch retry conditional on successful cleanup. |
+
+### Responses
+
+- **Medium, `Faulty::peak` measures the wrong thing: fixed.**
+  - **New bound:** the peer now computes an upper bound on CW's buffer when each reply is returned. It counts the operations past the contiguous run of the earlier replies CW has handled, plus the latest four replies whole. CW has at most four requests out, handles replies in arrival order and applies everything contiguous on each (`engine.rs:512-557`), so at most four replies are unhandled. The last-commit check is no longer counted.
+  - **Control:** CW's sync is run straight from the same greedy peer without the window, using the config now shared through `sync::sync_config`.
+  - **Measured:**
+
+    | Peer | With the window | Without the window | Cap |
+    | --- | --- | --- | --- |
+    | Holds back the tip request | 8,224 | 35,275 | 12,288 |
+    | Holds back the boundary | 8,217 | 35,275 | 12,288 |
+
+  - The test asserts both sides, so it shows that the window held requests back.
+- **Low, Y1.3 overstated resume: fixed.** Only a fresh sync applies nothing before the boundary arrives. A resumed sync is held back only until that one answer. CW asks for the boundary whenever s > 0 and the pins are not held.
+- **Low, Y1.4 and Y1.5 too broad: fixed.** Only the journal's contiguous run is reused, and verified replies past it are lost with the attempt. A failed discard after a root mismatch is a local storage error, and the failure-table row says so.
+- **Database errors:** round 2 found no path from peer input to `sync::Error::Database`. The mapping to `SyncError::State` stands.
+

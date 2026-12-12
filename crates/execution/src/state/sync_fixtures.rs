@@ -76,7 +76,7 @@ pub(super) fn honest(state: TestState) -> (Peer<TestDb>, Digest) {
 }
 
 /// What a faulty peer does to the honest answers.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fault {
     /// Every replay batch has its first update's value changed.
     Tamper,
@@ -117,17 +117,21 @@ pub(super) struct Faulty {
     pending: Mutex<BTreeSet<u64>>,
     pub(super) served: std::sync::atomic::AtomicU64,
     pub(super) calls: std::sync::atomic::AtomicU64,
-    /// The sync's s, and what was returned as ranges `start -> (end, bytes)`, with the most
-    /// operations and bytes ever returned past the contiguous run from s: what a fresh sync
-    /// has fetched but cannot yet apply.
+    /// The sync's s, and an upper bound on what a fresh sync held fetched but unapplied.
     start: u64,
     returned: Mutex<Measured>,
 }
 
-/// What a faulty peer returned, and the most it ever held past the run from s.
+/// What a faulty peer returned for the replay. CW handles replies one at a time, in the order
+/// they arrive, and applies every operation contiguous with its journal tip each time (CW
+/// `engine.rs:512-557`); it has at most [`OUTSTANDING`] requests, so at most that many
+/// replies are unhandled. When a reply is returned, CW therefore holds at most the
+/// operations past the contiguous run of the earlier, handled replies, plus the latest
+/// replies, counted whole.
 #[derive(Default)]
 struct Measured {
-    ranges: BTreeMap<u64, (u64, usize)>,
+    handled: BTreeMap<u64, (u64, usize)>,
+    latest: std::collections::VecDeque<(u64, u64, usize)>,
     peak_ops: u64,
     peak_bytes: usize,
 }
@@ -148,15 +152,24 @@ impl Faulty {
             Served::Boundary { op, .. } => (1, op.encode_size()),
         };
         let mut returned = self.returned.lock().unwrap();
-        returned.ranges.insert(start, (start + len, bytes));
+        returned.latest.push_back((start, start + len, bytes));
+        if returned.latest.len() > OUTSTANDING
+            && let Some((s, e, b)) = returned.latest.pop_front()
+        {
+            returned.handled.insert(s, (e, b));
+        }
         let (mut prefix, mut ops, mut held) = (self.start, 0, 0);
-        for (&s, &(e, b)) in &returned.ranges {
+        for (&s, &(e, b)) in &returned.handled {
             if s <= prefix {
                 prefix = prefix.max(e);
             } else {
                 ops += e - s;
                 held += b;
             }
+        }
+        for &(s, e, b) in &returned.latest {
+            ops += e - s;
+            held += b;
         }
         returned.peak_ops = returned.peak_ops.max(ops);
         returned.peak_bytes = returned.peak_bytes.max(held);
@@ -281,7 +294,10 @@ impl Source for Faulty {
             }
             _ => {}
         }
-        self.returned(start, &response);
+        // The first request is the last-commit check, outside the replay (Y1.2).
+        if call > 0 {
+            self.returned(start, &response);
+        }
         Ok((response, None))
     }
 }

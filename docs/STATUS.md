@@ -387,6 +387,7 @@
     - High: a peer holding back the boundary request let a fresh sync buffer 35,276 operations (measured at the peer). The prefix is now s while the boundary is outstanding.
     - Mediums: `OP_MAX` now counts the update's next key; the window refuses wrong-kind and over-long responses before counting them; local storage errors and a failed cleanup stop the sync instead of dropping the peer; Y1.5 now says when verified operations are reused.
     - The spec corrections join the pending Y1 approval.
+  - **Codex round 2:** approve with fixes. The Medium (the test's buffer measure) is fixed with a peer-side upper bound and a control without the window: 8,224 operations with it, 35,275 without, against a cap of 12,288. Two spec-wording Lows are fixed.
 
 ## Up next, in order
 
