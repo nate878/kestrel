@@ -194,3 +194,105 @@ fn history_sync_local_error_is_not_the_peers() {
         );
     });
 }
+
+fn always() -> Probability {
+    Probability::new(1, 1).unwrap()
+}
+
+/// A sync stopped after CW persisted its new boundary but before it reset the journal does
+/// not keep a later sync, to genesis or to X, from starting fresh.
+#[test]
+fn history_sync_after_interrupted_sync() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        for (n, to_genesis) in [false, true].into_iter().enumerate() {
+            let prefix = format!("interrupted{n}");
+            ctx.storage_fault_config().write().remove_rate = Some(always());
+            let stopped = sync(&ctx, &prefix, x, 24, pins.clone()).await;
+            *ctx.storage_fault_config().write() = Default::default();
+            assert!(
+                matches!(stopped, Err(SyncFailure::Local(_))),
+                "{:?}",
+                stopped.err()
+            );
+            if to_genesis {
+                let empty = open_at(&ctx, "empty", "empty").await;
+                let synced = sync(&ctx, &prefix, target(&empty), 0, vec![])
+                    .await
+                    .unwrap();
+                assert_eq!(synced.leaves(), 0);
+            } else {
+                let synced = sync(&ctx, &prefix, x, 24, pins.clone()).await.unwrap();
+                assert_eq!(target(&synced), x);
+            }
+        }
+    });
+}
+
+/// A b or height outside CW's range, or b with pins at genesis, is the node's mistake: it is
+/// refused before CW sees it, never a panic and never the peer's.
+#[test]
+fn history_sync_refuses_bad_bounds() {
+    run(|ctx| async move {
+        let huge = Target {
+            height: u64::MAX,
+            history_root: block(0),
+        };
+        let genesis = Target {
+            height: 0,
+            history_root: open_at(&ctx, "empty", "empty").await.root().unwrap(),
+        };
+        let peer = peer(&ctx, "peer", 2, 0).await;
+        let one_pin = peer.pins(1).await.unwrap();
+        let cases = [
+            (huge, 0, vec![]),
+            (huge, u64::MAX - 1, vec![]),
+            (genesis, 1, one_pin),
+            (target(&peer), 2, vec![]),
+        ];
+        for (n, (target, b, pins)) in cases.into_iter().enumerate() {
+            let result = sync(&ctx, &format!("bounds{n}"), target, b, pins).await;
+            assert!(
+                matches!(result, Err(SyncFailure::Local(Error::SyncRange { .. }))),
+                "case {n}: {:?}",
+                result.map(|h| h.leaves())
+            );
+        }
+    });
+}
+
+/// Exactly X.height − b digests are appended: fewer or more is the node's mistake, refused
+/// without blaming the peer.
+#[test]
+fn history_sync_takes_exactly_the_suffix() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        for (n, digests) in [
+            (24..39).map(block).collect::<Vec<_>>(),
+            (24..41).map(block).collect(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let result = History::sync(
+                ctx.child("sync"),
+                &format!("suffix{n}"),
+                Sequential,
+                x,
+                24,
+                pins.clone(),
+                digests,
+            )
+            .await;
+            assert!(
+                matches!(result, Err(SyncFailure::Local(Error::SyncDigests { .. }))),
+                "case {n}: {:?}",
+                result.map(|h| h.leaves())
+            );
+        }
+    });
+}
