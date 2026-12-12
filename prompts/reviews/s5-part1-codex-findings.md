@@ -139,3 +139,28 @@ The wider `Stand` and `changed == 1` strengthen the same-seed pairing by checkin
 2. **Fixed.** The spec, README and decision say: P1 tears before the journal's sync, and after a block's write but before its sync. The after-sync rows check that the completed sync survives. Before the write and after the sync, the block is absent or whole.
 3. **Fixed.** Decision 0032 says "the net difference between the durable image and the completed-sync image, including what the sync itself flushes".
 4. **Fixed.** The README adds that each start waits for its network registration before the next.
+
+## Round 5 (verbatim)
+
+Prompt: `prompts/reviews/s5-part1-codex-r5.md`.
+
+**REQUEST CHANGES**
+
+1. **Medium (changes behaviour)** — If the earliest vote-bearing blob is already missing from both durable snapshots, `earliest_section` advances past it. The replay comparisons can still pass, and `sent.range(floor..)` skips the missing votes even if the voter never pruned that view. The new check does catch a missing finalize when a notarize remains in the same view, and it catches replay dropping an earliest section that is still on disk. Use the voter’s prune boundary at the halt to select the expected votes, or require every sent vote in these early fixtures and assert that pruning has yet to occur. [sim/src/scenarios/s5_power_loss/mod.rs:114](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:114)
+
+2. **Low** — “Exactly the durable entries” overstates what the assertions establish. The tear replay must equal the clean pre-sync replay, and the completed-sync replay must strictly extend it. The ledger independently checks sent votes, so a certificate omitted by both replays can escape detection. Describe those assertions explicitly and qualify the sent-vote claim with the retention boundary. [docs/spec/signer.md:423](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/signer.md:423) · [Decision 0032:11](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0032-s5-part-1-power-loss-in-sim.md:11) · [sim/README.md:57](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/README.md:57) · [docs/STATUS.md:480](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/STATUS.md:480)
+
+3. **Low** — Decision 0032 says the block is damaged whenever the halt falls after write and before sync. That point also runs the loss case. Say the member rejoins with the payload absent or torn after the write, with no payload before the write, and with the whole payload after sync. [Decision 0032:25](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0032-s5-part-1-power-loss-in-sim.md:25)
+
+All six relocated ledger methods have identical signatures and bodies. The net-image wording and the sequential registration wording match the implementation. `git diff --check` passed. Cargo could not create its target directory on the read-only filesystem, so I could not rerun P1.
+## Round 5 responses
+
+1. **Fixed (behaviour).** I took Codex's second option.
+   - `assert_holds_sent` now requires every vote the member sent, with no lower bound.
+   - It first asserts that the image's earliest section is at or below the member's first sent view: the voter has not pruned. A future change that prunes within the fixture fails there with a clear message, rather than silently narrowing the check.
+   - In every fixture the earliest section is view 2.
+2. **Fixed.** The spec, decision 0032, the README and STATUS now state the assertions themselves:
+   - the torn image replays the same entries as the durable one;
+   - the completed-sync image replays strictly more;
+   - the replay holds every sent vote, with no section pruned.
+3. **Fixed.** Decision 0032 says: no block before its write, the block absent or torn after its write, and the whole block after its sync.

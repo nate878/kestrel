@@ -92,9 +92,10 @@ async fn halt_at(sim: &Sim, victim: usize, point: &'static str) -> Stand {
 /// Where a run stands at a halt.
 type Stand = (SystemTime, Vec<(View, View)>, Vec<Blobs>);
 
-/// Checks that `entries`, replayed from `image`, hold every vote `node` sent from the image's
-/// earliest section on, by view, kind and proposal: each vote was durable before it was sent
-/// (J1), so replay must keep it.
+/// Checks that `entries`, replayed from `image`, hold every vote `node` sent, by view, kind and
+/// proposal: each vote was durable before it was sent (J1), so replay must keep it. These
+/// fixtures halt before the voter prunes any section, which the image's earliest section must
+/// show.
 fn assert_holds_sent(sim: &Sim, node: usize, entries: &[Entry], image: &Blobs) {
     let signer = l3::signer(node);
     let mut held: BTreeMap<View, Sent> = BTreeMap::new();
@@ -111,9 +112,13 @@ fn assert_holds_sent(sim: &Sim, node: usize, entries: &[Entry], image: &Blobs) {
         }
     }
     let sent = sim.ledger.sent_by(signer);
-    let floor = earliest_section(image);
+    let first = sent.keys().next().copied().unwrap_or_default();
+    assert!(
+        earliest_section(image) <= first,
+        "the voter pruned a section these fixtures expect kept"
+    );
     let mut checked = 0;
-    for (view, (notarized, finalized, nullified)) in sent.range(floor..) {
+    for (view, (notarized, finalized, nullified)) in &sent {
         let have = held.get(view).cloned().unwrap_or_default();
         assert!(
             notarized.is_subset(&have.0) && finalized.is_subset(&have.1) && (!nullified || have.2),

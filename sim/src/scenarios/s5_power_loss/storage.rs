@@ -170,7 +170,7 @@ pub(super) async fn journaled_view(sim: &Sim, node: usize) -> View {
 }
 
 /// The earliest section an image of the voter's journal holds: the voter journals each view in
-/// its own section and prunes whole sections, so no vote below it is expected.
+/// its own section and prunes whole sections below its floor.
 pub(super) fn earliest_section(image: &Blobs) -> View {
     image
         .iter()
