@@ -15,6 +15,7 @@ workspace = true
 commonware-cryptography = "=2026.11.0"
 # The BMT only: without `std`, commonware-storage builds no storage engine and no runtime (P6).
 commonware-storage = { version = "=2026.11.0", default-features = false }
+kestrel-crypto = { path = "../crypto" }
 
 [dev-dependencies]
 serde_json = "1"

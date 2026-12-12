@@ -13,12 +13,21 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 `receipts` (storage spec R1–R2):
 - `leaf(receipt)` is `H("KESTREL-RECEIPT", receipt)`; `root(receipts)` is the header's `receipts_root`, Commonware's BMT over the leaves; `proof(receipts, index)` rebuilds the tree from the stored receipts. The caller bounds the receipt count.
 
+`tx` (protocol P1–P3):
+- `Transaction::decode(bytes)` accepts exactly the transfer layout: version 1, `tx_type` transfer, `keys_flag` 0 or 1, suite `0x0001` for the keys and `auth_suite`, `payload_len` 48 and no trailing bytes. It refuses an input over `TX_MAX` (8,192) on its length first and allocates nothing (`TxError` names the rule and the offset). Signature, keys and chain checks are execution's (V1–V6).
+- `encode()` gives the exact bytes back (2,662, or 4,040 with first-send keys); `message()` is M, every byte before `signature`; `id()` is crypto I1 over M with role `tx`, so it ignores the signature (P3).
+
 `state` (wallet-trust, State proof):
 - `scheme1(r)` is `H("KESTREL-STATE", 0x0001 ‖ r)`, the header's `state_root` for canonical root r; `SCHEME_1` is its number.
 
 ## Vectors
 
-- `vectors/receipts-root.json`: receipt roots over 0, 1, 2, 3 and 1,000 receipts (R1). Regenerated only with a spec change (`cargo nextest run -p kestrel-protocol --run-ignored only regenerate_vectors`).
+- `vectors/receipts-root.json`: receipt roots over 0, 1, 2, 3 and 1,000 receipts (R1).
+- `vectors/protocol-transaction.json`: a transfer with and without first-send keys, each with its ID and the public key its signature verifies under, and one rejection per P1 rule and for `TX_MAX` (P2), with the decoder's error. Signatures are hedged, so regenerating changes their bytes but not the IDs.
+
+Regenerated only with a spec change (`cargo nextest run -p kestrel-protocol --run-ignored only regenerate_vectors`).
+
+Fuzz target: `protocol_transaction_decode` (no panic; anything accepted re-encodes to itself).
 
 ## Invariants
 
