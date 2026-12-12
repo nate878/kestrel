@@ -214,7 +214,9 @@ jobs:
       # t9_votes_keep_flowing is ignored as a known miss (docs/STATUS.md, "Up next": T9's
       # "votes keep flowing"), not as a long run, so it is excluded here by name. Remove the
       # exclusion when S1 part 2's shard pacing lands and the test is re-enabled.
+      # S4's measurements (`measure::`) are run by hand on the benchmark machine, never here: one
+      # writes about 60 GB (storage spec, Measurements S4 reports; decision 0030).
       # One test at a time: the long scenarios peak at 11.8 GB (n = 13), 6.3 GB (n = 7), 5.8 GB
       # (T6) and 1.2 GB (T5) resident, about 25 GB together, which the 16 GB runner cannot hold
       # (it was OOM-killed on 2026-12-11, run 48836734423).
-      - run: cargo nextest run -p kestrel-sim --run-ignored only --locked --test-threads 1 -E 'not test(t9_votes_keep_flowing)'
+      - run: cargo nextest run -p kestrel-sim --run-ignored only --locked --test-threads 1 -E 'not test(t9_votes_keep_flowing) and not test(/^measure::/)'
