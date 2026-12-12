@@ -476,14 +476,15 @@
   - **Codex round 2:** approve with fixes; no High or behaviour-changing Medium, so the rounds end. Applied: T13 counts the boundary operation and checks that the second restart reuses the synced state; Y6 states when a historical request stays serviceable and both reply limits; a pruned member (s > 0) serves while committing (`pruned_offer_syncs_while_the_member_commits`).
   - **Found by T13:** the sim's synthetic receipts had no version byte, so the node's own check refused their proofs (P5) and dropped the reply. The fixture now writes the wallet's version byte, as the execution crate's fixtures do.
 - 2026-12-12: S5 part 1, the flush-latency and power-loss checks before M1 (branch `s5/power-loss-checks`, stacked on F5; decision 0032, signer spec P1–P3):
-  - **P1, T1 by power loss** (`s5_power_loss_at_every_flush_point`): five flush points × three tears, 15 cases, all a safe restart.
-    - The points are the vote journal's sync, before and after, and the block store's write and sync. One member halts at the point, then the whole committee loses power.
-    - Unsynced writes are lost, kept as a prefix, or kept as a random subset of their bytes. The voter journal's write buffer is 64 bytes, so each append reaches storage before its sync.
-    - Checked in every case: no honest D4 conflict across the loss, one chain, finality resumes, and 100 more views finalize.
-    - The victim's journal holds torn bytes when it halted before its sync, and exactly what was synced otherwise.
-  - **P2, T4** (`s5_whole_committee_power_loss`): a loss at a random moment, with each tear, then a restart together or one by one over 10 s: 6 cases, all a safe restart. Every member voted again within 0.2–1.3 s of its start together, and 2.9–5.0 s staggered (design: 10 s; the simulation charges no CPU time).
-  - **P3, A2's flush latency** (`measure::flush`): on the development host's consumer SSD (btrfs, QLC, after a day of sustained writes), 20 runs of 64 × (append 4 KiB, sync).
-    - Every run's p99 was within 30 ms. Per-run p99 ranged from 9.9 to 25.8 ms; across all 1,280 pairs the median was 10.9 ms.
+  - **P1, T1 by power loss** (`s5_power_loss_at_every_flush_point`): one member at a time loses power alone at each flush point while the others run on. 9 cases, all a safe restart.
+    - The points are the vote journal's sync (before and after) and the block store's write and sync. The member's write in flight is lost, kept as its first half, or kept as its even bytes, wherever a write is in flight. Its storage is checked byte for byte before it rejoins.
+    - Checked in every case, across the loss: no honest D4 conflict, and one chain. B3 is judged against the blocks that survived. Finality resumes, and every member finalizes a view at least 100 numbers past the last vote before the loss (skipped views count).
+    - Each member voted in a new view 44 ms to 3.7 s after its restart.
+  - **P2, T4** (`s5_whole_committee_power_loss`): the whole committee loses power at a random moment, with CW's random tears. It restarts together or one by one over 10 s. 6 cases, all a safe restart.
+    - Each member voted in a new view 28 ms to 1.1 s after its own start together, and 63 ms to 4.7 s staggered.
+    - Target: 10 s in the design. The simulation charges no CPU time, and the Linux and WSL2 restart measurement is the rest of S5.
+  - **P3, A2's flush latency** (`measure::flush`): 20 runs of 64 × (append 4 KiB, sync) on the development host's consumer SSD (btrfs, QLC, after a day of sustained writes).
+    - Every run's nearest-rank p99, its maximum, was within 30 ms. Per-run p99 ranged from 9.9 to 25.8 ms; across all 1,280 pairs, p50 was 10.9 ms.
     - The margin is narrow on this drive. Hosts under WSL2 and the friends' machines are measured with the rest of S5.
   - **Waits for M1:** T1's rows for the signer record (K3, K5, K6) and the handoff (K0) run once the signer exists.
 - 2026-12-12: F5's fix, the store prunes its state log (branch `s4/state-prune`, stacked on PR 5; owner decision of 2026-12-12, decision 0031):

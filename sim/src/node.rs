@@ -301,24 +301,33 @@ fn store_then_certify(
                 .open(&format!("blocks-{node}"), payload.as_ref())
                 .await
                 .expect("open block blob");
-            crash_point(signer, "block-write-before").await;
+            let halt = |point| block_point(signer, point, &ledger, node, payload);
+            halt("block-write-before").await;
             ledger.writing(node, payload);
             blob.write_at(0, payload.as_ref().to_vec(), WriteOptions::default())
                 .await
                 .expect("write block");
-            crash_point(signer, "block-write-after").await;
+            halt("block-write-after").await;
             blob.sync().await.expect("sync block");
             drop(blob);
             ledger.synced(node, payload);
-            crash_point(signer, "block-sync-after").await;
+            halt("block-sync-after").await;
             response.send_lossy(true);
         });
     })
 }
 
-/// Halts for good if `signer` is armed at `point` (Patch 5, H5).
-async fn crash_point(signer: Option<u32>, point: &'static str) {
+/// Halts for good if `signer` is armed at the block store's `point` (Patch 5, H5), first telling
+/// the ledger which block it was storing.
+async fn block_point(
+    signer: Option<u32>,
+    point: &'static str,
+    ledger: &Ledger,
+    node: usize,
+    payload: D,
+) {
     if kestrel_test::halt(signer, point) {
+        ledger.halted_block(node, point, payload);
         std::future::pending::<()>().await;
     }
 }

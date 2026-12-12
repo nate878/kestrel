@@ -1,7 +1,8 @@
-//! Signer spec P3 (S5 part 1, decision 0032): A2's flush-latency check, 64 × (append 4 KiB,
-//! `fdatasync`), run 20 times through Commonware's storage on the filesystem `TMPDIR` names. Each
-//! run's p99 is reported against A2's 30 ms. Run it with `TMPDIR` on the drive being judged; the
-//! development host's consumer SSD is an observation, not a pass bar for other hosts.
+//! Signer spec P3 (S5 part 1, decision 0032): A2's flush-latency subcheck, 64 × (append 4 KiB,
+//! sync), run 20 times through Commonware's storage on the filesystem `TMPDIR` names. Each run's
+//! nearest-rank p99, which is its maximum with 64 samples, is reported against A2's 30 ms. Run it
+//! with `TMPDIR` on the filesystem being measured; the development host's consumer SSD is an
+//! observation, not a pass bar for other hosts.
 
 use std::time::{Duration, Instant};
 
@@ -62,24 +63,25 @@ fn measure_flush_latency() {
         .arg(&dir.0)
         .output()
         .expect("run stat");
+    assert!(fs.status.success(), "stat failed on {}", dir.0.display());
     println!(
-        "A2's flush check on {} ({}), {RUNS} runs of {APPENDS} × (append {APPEND} B, sync), ms:",
+        "A2's flush subcheck on {} ({}), {RUNS} runs of {APPENDS} × (append {APPEND} B, sync), \
+         ms, nearest rank:",
         dir.0.display(),
         String::from_utf8_lossy(&fs.stdout).trim()
     );
     println!(
-        "| Run | Median | p99 | Max | Within {} ms |",
+        "| Run | p50 | p99 (the maximum) | Within {} ms |",
         BAR.as_millis()
     );
-    println!("| --- | --- | --- | --- | --- |");
+    println!("| --- | --- | --- | --- |");
     let mut all = Vec::new();
     for (run, times) in runs.iter().enumerate() {
         let p99 = quantile(times, 99);
         println!(
-            "| {run} | {} | {} | {} | {} |",
+            "| {run} | {} | {} | {} |",
             ms(quantile(times, 50)),
             ms(p99),
-            ms(times[times.len() - 1]),
             if p99 <= BAR { "yes" } else { "no" }
         );
         all.extend_from_slice(times);
@@ -87,7 +89,7 @@ fn measure_flush_latency() {
     all.sort_unstable();
     let passed = runs.iter().filter(|t| quantile(t, 99) <= BAR).count();
     println!(
-        "All {} pairs: median {}, p99 {}, max {}; {passed} of {RUNS} runs within the bar",
+        "All {} pairs, nearest rank: p50 {}, p99 {}, max {}; {passed} of {RUNS} runs within the bar",
         all.len(),
         ms(quantile(&all, 50)),
         ms(quantile(&all, 99)),

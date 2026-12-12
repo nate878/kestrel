@@ -77,6 +77,8 @@ struct Inner<P: Digest> {
     conflicts: Vec<Conflict>,
     /// (node, view) of each finalize released before its block was synced.
     unsynced_finalizes: Vec<(usize, View)>,
+    /// The block store crash point a node halted at, with the block it was storing (H5).
+    halted_block: Option<(usize, &'static str, P)>,
     /// Payloads each node has synced to its block store.
     synced: BTreeMap<usize, BTreeSet<P>>,
     /// Payloads each node has started to certify (store, then sync).
@@ -108,6 +110,7 @@ impl<P: Digest> Default for Inner<P> {
             slots: BTreeMap::new(),
             conflicts: Vec::new(),
             unsynced_finalizes: Vec::new(),
+            halted_block: None,
             synced: BTreeMap::new(),
             certifying: BTreeMap::new(),
             writing: BTreeMap::new(),
@@ -314,6 +317,22 @@ impl<P: Digest> Ledger<P> {
             .get(&node)
             .map(|w| w.difference(&synced).copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Records that `node` halted at the block store's crash `point` while storing `payload`.
+    pub fn halted_block(&self, node: usize, point: &'static str, payload: P) {
+        self.0.lock().halted_block = Some((node, point, payload));
+    }
+
+    /// The block store crash point a node halted at since the last call, with its block.
+    pub fn take_halted_block(&self) -> Option<(usize, &'static str, P)> {
+        self.0.lock().halted_block.take()
+    }
+
+    /// Replaces the blocks `node` holds synced with `durable`, read from its storage after a
+    /// power loss, so B3 judges its later finalizes against what survived.
+    pub fn replace_synced(&self, node: usize, durable: BTreeSet<P>) {
+        self.0.lock().synced.insert(node, durable);
     }
 
     /// The blocks `node` has synced.

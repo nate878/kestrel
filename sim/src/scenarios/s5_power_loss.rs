@@ -1,82 +1,351 @@
 //! Signer spec, S5 part 1 (decision 0032): power loss in the simulation.
 //!
-//! P1 runs T1 by power loss. For each flush point that exists before M1 (the vote journal's
-//! sync and the block store's), a member halts there and the whole committee then loses power.
-//! P2 runs T4: the whole committee loses power at a random moment, then restarts all together
-//! or one by one.
+//! P1 runs T1 by power loss. At each flush point that exists before M1, one member halts and
+//! loses power alone while the others run on. The flush points are the vote journal's sync,
+//! before and after, and the block store's write and sync. Its storage becomes what a power cut
+//! leaves: the synced contents, plus the write in flight lost, kept as a proper prefix, or kept
+//! as a subset of its bytes. The tear is built from the exact write and checked byte for byte
+//! before the member restarts.
 //!
-//! A power loss is the deterministic runtime's crash. The first run ends, and every write not
-//! yet synced is lost, kept as a prefix, or kept as a random subset of its bytes. A second run
-//! restarts from that storage. The ledger of released votes spans both runs, so the
-//! harness's checks compare a vote released before the loss with one released after it.
+//! P2 runs T4. The whole committee loses power at a random moment, through the deterministic
+//! runtime's crash with Commonware's random tears. It restarts together or one by one.
+//!
+//! In both, the ledger of released votes spans the loss. Each node's synced blocks are reset to
+//! what its storage holds afterwards, so B3 judges later finalizes against what survived.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use commonware_consensus::simplex::kestrel_test;
 use commonware_consensus::types::View;
 use commonware_runtime::deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig};
-use commonware_runtime::{Clock as _, Runner as _};
+use commonware_runtime::{Blob as _, Clock as _, Runner as _, Storage as _, WriteOptions};
 use commonware_utils::{NZUsize, probability};
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 
 use crate::committee::Validators;
-use crate::harness::{Sim, runner};
+use crate::harness::{EPOCH, Sim, runner};
 use crate::l3;
-use crate::ledger::Ledger;
+use crate::ledger::{D, Ledger};
 use crate::network::Home;
+use crate::node;
 
 const N: usize = 7;
 
-/// Every flush point before M1: H5's, around the vote journal's sync, and the block store's.
-const POINTS: [&str; 5] = [
-    "journal-sync-before",
-    "journal-sync-after",
-    "block-write-before",
-    "block-write-after",
-    "block-sync-after",
-];
-
-/// Views run after the restart.
+/// Every member must finalize this many view numbers past the old vote tip; skipped views count.
 const MORE_VIEWS: u64 = 100;
 
-/// The voter journal's write buffer: smaller than a vote, so each append reaches storage before
-/// its sync, where a power loss can tear it.
+/// The design's restart target: voting again within about 10 s.
+const REVOTE: Duration = Duration::from_secs(10);
+
+/// The voter journal's write buffer, under a page: each vote's append sends full pages to
+/// storage before its sync.
 const WRITE_BUFFER: NonZeroUsize = NZUsize!(64);
 
-/// What a power loss leaves of a write that was not yet synced.
-#[derive(Clone, Copy, Debug)]
+/// What a power cut leaves of a write in flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tear {
     Lost,
     Prefix,
     Subset,
 }
 
-const TEARS: [Tear; 3] = [Tear::Lost, Tear::Prefix, Tear::Subset];
+/// A storage partition, blob by blob.
+type Blobs = Vec<(Vec<u8>, Vec<u8>)>;
 
-impl Tear {
-    /// The storage faults of the run before the loss: every write succeeds, and a crash keeps
-    /// the unsynced bytes this mode selects (CW fixes the policy as each write is issued).
-    fn faults(self) -> FaultConfig {
-        // A prefix keeps each next byte with 0.99, so about 100 bytes of a vote's append; a
-        // subset keeps each byte with 0.5.
-        let (mode, retention_rate) = match self {
-            Self::Lost => return FaultConfig::default(),
-            Self::Prefix => (PartialWriteMode::Prefix, probability!(0.99)),
-            Self::Subset => (PartialWriteMode::Subset, probability!(0.5)),
-        };
-        FaultConfig {
-            write_rate: Some(WriteConfig {
-                failure_rate: probability!(0.0),
-                retention_rate,
-                mode,
-            }),
-            ..FaultConfig::default()
+/// `old` with the write that made `new` from it torn as `tear` leaves it. The write spans from
+/// the first byte where they differ to the end of `new`. A prefix keeps its first half, and a
+/// subset keeps its even bytes; every other byte stays as `old` had it, or zero past its end.
+fn torn(old: &[u8], new: &[u8], tear: Tear) -> Vec<u8> {
+    let start = old
+        .iter()
+        .zip(new)
+        .position(|(a, b)| a != b)
+        .unwrap_or(old.len().min(new.len()));
+    let half = start + (new.len().saturating_sub(start)) / 2;
+    let (len, kept): (usize, &dyn Fn(usize) -> bool) = match tear {
+        Tear::Lost => (old.len(), &|_| false),
+        Tear::Prefix => (old.len().max(half), &|i| i < half),
+        Tear::Subset => (old.len().max(new.len()), &|i| (i - start) % 2 == 0),
+    };
+    (0..len)
+        .map(|i| {
+            if i >= start && i < new.len() && kept(i) {
+                new[i]
+            } else {
+                old.get(i).copied().unwrap_or(0)
+            }
+        })
+        .collect()
+}
+
+/// Every blob of `old` and `new`, with the write between them torn as `tear` leaves it.
+fn torn_blobs(old: &Blobs, new: &Blobs, tear: Tear) -> Blobs {
+    let names: BTreeSet<&Vec<u8>> = old.iter().chain(new).map(|(n, _)| n).collect();
+    let find = |set: &Blobs, name: &Vec<u8>| {
+        set.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, b)| b.clone())
+            .unwrap_or_default()
+    };
+    names
+        .into_iter()
+        .map(|name| (name.clone(), torn(&find(old, name), &find(new, name), tear)))
+        .collect()
+}
+
+/// A partition's synced contents, blob by blob; empty if the partition is missing.
+async fn durable(sim: &Sim, partition: &str) -> Blobs {
+    let names = sim.context.scan(partition).await.unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            let bytes = sim
+                .context
+                .logical_blob(partition, &name)
+                .unwrap_or_default();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// Replaces a stopped member's `partition` with `blobs`, each written and synced.
+async fn install(sim: &Sim, partition: &str, blobs: &Blobs) {
+    let _ = sim.context.remove(partition, None).await;
+    for (name, bytes) in blobs {
+        let (blob, _) = sim.context.open(partition, name).await.expect("open blob");
+        blob.write_at(0, bytes.clone(), WriteOptions::default())
+            .await
+            .expect("write blob");
+        blob.sync().await.expect("sync blob");
+    }
+}
+
+fn blocks(node: usize) -> String {
+    format!("blocks-{node}")
+}
+
+fn journal(node: usize) -> String {
+    node::partition(node, EPOCH)
+}
+
+/// The blocks `node`'s store holds whole: each blob that holds its own digest.
+async fn whole_blocks(sim: &Sim, node: usize) -> BTreeSet<D> {
+    durable(sim, &blocks(node))
+        .await
+        .into_iter()
+        .filter(|(name, bytes)| name == bytes)
+        .filter_map(|(name, _)| <[u8; 32]>::try_from(name.as_slice()).ok().map(D::from))
+        .collect()
+}
+
+/// A healthy committee with the small journal buffer, finalized to view 5.
+async fn committee(context: deterministic::Context, seed: u64) -> Sim {
+    let mut sim = Sim::new(context, Validators::equal(N), Home::healthy(seed)).await;
+    sim.certify_delay = Duration::from_millis(30);
+    sim.write_buffer = WRITE_BUFFER;
+    sim.start_all().await;
+    sim.finalized(&(0..N).collect::<Vec<_>>(), View::new(5))
+        .await;
+    sim
+}
+
+/// Arms `victim` at `point` and waits until it halts there.
+async fn halt_at(sim: &Sim, victim: usize, point: &'static str) {
+    kestrel_test::arm(l3::signer(victim), point);
+    sim.wait(
+        Duration::from_secs(60),
+        "the victim reaches its flush point",
+        |_| kestrel_test::take_halted() == Some((l3::signer(victim), point)),
+    )
+    .await;
+}
+
+/// Starts each member of `order` after its wait, polling every millisecond from the first start
+/// for each started member's first vote in a view past its latest in `before`: a new vote, not a
+/// journaled one sent again. Returns each member's time from its own start to that vote; zero
+/// for members not in `order`.
+async fn restart(sim: &mut Sim, order: &[(usize, Duration)], before: &[View]) -> Vec<Duration> {
+    let step = Duration::from_millis(1);
+    let mut pending: Vec<(usize, Duration)> = order.iter().rev().copied().collect();
+    let (mut started, mut first) = ([None; N], [None; N]);
+    let (mut clock, mut due) = (Duration::ZERO, Duration::ZERO);
+    while !pending.is_empty() || (0..N).any(|i| started[i].is_some() && first[i].is_none()) {
+        assert!(
+            clock < Duration::from_secs(120),
+            "a member never voted again"
+        );
+        while let Some(&(i, wait)) = pending.last() {
+            if clock < due + wait {
+                break;
+            }
+            due += wait;
+            pending.pop();
+            started[i] = Some(clock);
+            sim.start(i).await;
+        }
+        for i in 0..N {
+            if started[i].is_some() && first[i].is_none() && sim.voted_view(i) > before[i] {
+                first[i] = Some(clock);
+            }
+        }
+        sim.context.sleep(step).await;
+        clock += step;
+    }
+    (0..N)
+        .map(|i| match (started[i], first[i]) {
+            (Some(s), Some(f)) => f - s,
+            _ => Duration::ZERO,
+        })
+        .collect()
+}
+
+/// Waits until some member finalizes past `finalized` and every member has finalized
+/// `MORE_VIEWS` view numbers past `voted`, then runs the harness's checks.
+async fn finish(sim: &mut Sim, finalized: View, voted: View) {
+    let all: Vec<usize> = (0..N).collect();
+    sim.wait(
+        Duration::from_secs(120),
+        "finality resumes past the loss",
+        |sim| all.iter().any(|&i| sim.last_finalized(i) > finalized),
+    )
+    .await;
+    sim.finalized(&all, View::new(voted.get() + MORE_VIEWS))
+        .await;
+    sim.check(&[]);
+}
+
+/// The victim's synced journal at `point`, from a run identical up to the halt, with the
+/// simulated time of the halt.
+fn journal_at(seed: u64, victim: usize, point: &'static str) -> (Blobs, SystemTime) {
+    runner(seed, Duration::from_secs(600)).start(|context| async move {
+        let sim = committee(context, seed).await;
+        halt_at(&sim, victim, point).await;
+        (durable(&sim, &journal(victim)).await, sim.context.current())
+    })
+}
+
+/// Makes the halted victim's storage what a power cut at `point` leaves, torn as `tear`, and
+/// checks it byte for byte. `other` is its synced journal at the point's counterpart.
+async fn cut_power(
+    sim: &Sim,
+    victim: usize,
+    point: &'static str,
+    tear: Tear,
+    other: Option<Blobs>,
+) {
+    let synced = durable(sim, &journal(victim)).await;
+    match (point, other) {
+        ("journal-sync-before", Some(synced_by_now)) => {
+            assert_ne!(
+                synced_by_now, synced,
+                "the halted sync had nothing to write"
+            );
+            let left = torn_blobs(&synced, &synced_by_now, tear);
+            if tear != Tear::Lost {
+                assert!(left != synced && left != synced_by_now, "not a proper tear");
+            }
+            install(sim, &journal(victim), &left).await;
+            assert_eq!(durable(sim, &journal(victim)).await, left);
+        }
+        ("journal-sync-after", Some(before_sync)) => {
+            assert_ne!(before_sync, synced, "the sync wrote nothing");
+        }
+        _ => {
+            let (node, at, payload) = sim.ledger.take_halted_block().expect("the block in flight");
+            assert_eq!((node, at), (victim, point));
+            let name = payload.as_ref().to_vec();
+            let stored = durable(sim, &blocks(victim)).await;
+            let held = stored
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, b)| b.clone());
+            if point == "block-sync-after" {
+                assert_eq!(held, Some(name), "the synced block did not survive");
+                return;
+            }
+            assert!(
+                held.unwrap_or_default().is_empty(),
+                "an unsynced block is durable"
+            );
+            let mut left: Blobs = stored.into_iter().filter(|(n, _)| *n != name).collect();
+            let block = torn(&[], &name, tear);
+            if tear != Tear::Lost {
+                assert!(!block.is_empty() && block != name, "not a proper tear");
+            }
+            left.push((name, block));
+            install(sim, &blocks(victim), &left).await;
+            assert_eq!(durable(sim, &blocks(victim)).await, {
+                left.sort();
+                left
+            });
         }
     }
 }
 
-/// How the committee comes back.
+/// One P1 case: `victim` halts at `point` and loses power alone, its write in flight torn as
+/// `tear`, then rejoins peers that ran on. Returns its time from restart to its first vote.
+fn alone(seed: u64, victim: usize, point: &'static str, tear: Tear) -> Duration {
+    let other = match point {
+        "journal-sync-before" => Some(journal_at(seed, victim, "journal-sync-after")),
+        "journal-sync-after" => Some(journal_at(seed, victim, "journal-sync-before")),
+        _ => None,
+    };
+    runner(seed, Duration::from_secs(900)).start(|context| async move {
+        let mut sim = committee(context, seed).await;
+        halt_at(&sim, victim, point).await;
+        let other = other.map(|(blobs, at)| {
+            assert_eq!(at, sim.context.current(), "the counterpart run diverged");
+            blobs
+        });
+        sim.kill(victim).await;
+        cut_power(&sim, victim, point, tear, other).await;
+        let whole = whole_blocks(&sim, victim).await;
+        sim.ledger.replace_synced(victim, whole);
+
+        let others: Vec<usize> = (0..N).filter(|&i| i != victim).collect();
+        let finalized = others.iter().map(|&i| sim.last_finalized(i)).max();
+        sim.wait(Duration::from_secs(30), "the others finalize", |sim| {
+            others.iter().map(|&i| sim.last_finalized(i)).max() > finalized
+        })
+        .await;
+        let before: Vec<View> = (0..N).map(|i| sim.voted_view(i)).collect();
+        let voted = before.iter().max().copied().unwrap_or_default();
+        let finalized = others.iter().map(|&i| sim.last_finalized(i)).max();
+        let times = restart(&mut sim, &[(victim, Duration::ZERO)], &before).await;
+        finish(&mut sim, finalized.unwrap_or_default(), voted).await;
+        times[victim]
+    })
+}
+
+/// P1: T1 by one member's power loss at every flush point before M1, with every tear where a
+/// write is in flight.
+#[test]
+fn s5_power_loss_at_every_flush_point() {
+    let all = [Tear::Lost, Tear::Prefix, Tear::Subset];
+    let cases: [(&str, &[Tear]); 5] = [
+        ("journal-sync-before", &all),
+        ("journal-sync-after", &[Tear::Lost]),
+        ("block-write-before", &[Tear::Lost]),
+        ("block-write-after", &all),
+        ("block-sync-after", &[Tear::Lost]),
+    ];
+    for (p, (point, tears)) in cases.into_iter().enumerate() {
+        for (t, &tear) in tears.iter().enumerate() {
+            let seed = 500 + 10 * p as u64 + t as u64;
+            let victim = StdRng::seed_from_u64(seed).random_range(0..N);
+            let revote = l3::with_l3(true, || alone(seed, victim, point, tear));
+            eprintln!(
+                "P1: member {victim} alone at {point}, {tear:?}: safe restart; voted again \
+                 {revote:?} after its start, within {REVOTE:?}: {}",
+                revote <= REVOTE
+            );
+        }
+    }
+}
+
+/// How the committee comes back after P2's loss.
 #[derive(Clone, Copy, Debug)]
 enum Restart {
     Together,
@@ -84,198 +353,111 @@ enum Restart {
     Staggered,
 }
 
-/// A member's voter journal, blob by blob.
-type Journal = Vec<(Vec<u8>, Vec<u8>)>;
+/// The faults of the run before P2's loss: every write succeeds, and the crash keeps the
+/// unsynced bytes this mode selects (CW fixes the policy as each write is issued).
+fn faults(tear: Tear) -> FaultConfig {
+    let (mode, retention_rate) = match tear {
+        Tear::Lost => return FaultConfig::default(),
+        Tear::Prefix => (PartialWriteMode::Prefix, probability!(0.99)),
+        Tear::Subset => (PartialWriteMode::Subset, probability!(0.5)),
+    };
+    FaultConfig {
+        write_rate: Some(WriteConfig {
+            failure_rate: probability!(0.0),
+            retention_rate,
+            mode,
+        }),
+        ..FaultConfig::default()
+    }
+}
 
-/// Where the first run left the chain.
+/// Where P2's first run left the chain.
 struct Before {
     ledger: Ledger,
-    /// The halted member, its point, the tear, and its voter journal's synced contents as the
-    /// power went.
-    victim: Option<(usize, &'static str, Tear, Journal)>,
-    /// The highest view any member finalized.
     finalized: View,
-    /// The highest view any member voted in.
     voted: View,
 }
 
-/// The first run, ended by a power loss: when `point` is set, member `victim` halts there
-/// first; otherwise the loss comes `after` the committee finalized view 5.
-fn first_run(
-    seed: u64,
-    tear: Tear,
-    halt: Option<(usize, &'static str)>,
-    after: Duration,
-) -> (Before, deterministic::Checkpoint) {
+/// The run before P2's loss, which comes `after` view 5.
+fn until_loss(seed: u64, tear: Tear, after: Duration) -> (Before, deterministic::Checkpoint) {
     runner(seed, Duration::from_secs(600)).start_and_recover(|context| async move {
-        *context.storage_fault_config().write() = tear.faults();
-        let mut sim = Sim::new(context, Validators::equal(N), Home::healthy(seed)).await;
-        sim.certify_delay = Duration::from_millis(30);
-        sim.write_buffer = WRITE_BUFFER;
-        sim.start_all().await;
-        let all: Vec<usize> = (0..N).collect();
-        sim.finalized(&all, View::new(5)).await;
-        let mut victim = None;
-        if let Some((member, point)) = halt {
-            kestrel_test::arm(l3::signer(member), point);
-            sim.wait(
-                Duration::from_secs(60),
-                "the victim reaches its flush point",
-                |_| kestrel_test::take_halted() == Some((l3::signer(member), point)),
-            )
-            .await;
-            victim = Some((member, point, tear, sim.snapshot_journal(member).await));
-        } else {
-            sim.context.sleep(after).await;
-        }
+        *context.storage_fault_config().write() = faults(tear);
+        let sim = committee(context, seed).await;
+        sim.context.sleep(after).await;
         // Read every parent the relay has seen before the run ends.
         sim.ledger.parents();
         Before {
             ledger: sim.ledger.clone(),
-            victim,
-            finalized: all
-                .iter()
-                .map(|&i| sim.last_finalized(i))
+            finalized: (0..N)
+                .map(|i| sim.last_finalized(i))
                 .max()
                 .unwrap_or_default(),
-            voted: all
-                .iter()
-                .map(|&i| sim.voted_view(i))
-                .max()
-                .unwrap_or_default(),
+            voted: (0..N).map(|i| sim.voted_view(i)).max().unwrap_or_default(),
         }
     })
 }
 
-/// The second run, from the storage the loss left: the committee restarts, finality resumes
-/// past `before`, every member runs `MORE_VIEWS` more views, and the harness's checks hold
-/// across both runs. Returns each member's time from its start to its first vote.
-fn second_run(
+/// The run after P2's loss: each member's synced blocks reset to what survived, then a restart
+/// in `order`. Returns each member's time from its start to its first vote.
+fn after_loss(
     seed: u64,
     before: Before,
-    restart: Restart,
+    order: Vec<(usize, Duration)>,
     checkpoint: deterministic::Checkpoint,
 ) -> Vec<Duration> {
     deterministic::Runner::from(checkpoint).start(|context| async move {
         *context.storage_fault_config().write() = FaultConfig::default();
-        let mut rng = StdRng::seed_from_u64(seed);
         let mut sim = Sim::new(context, Validators::equal(N), Home::healthy(seed)).await;
         sim.ledger = before.ledger;
         sim.ledger.observe_relay(&sim.relay);
         sim.certify_delay = Duration::from_millis(30);
         sim.write_buffer = WRITE_BUFFER;
-        let voted_before: Vec<u64> = (0..N).map(|i| sim.ledger.released_by(i)).collect();
-
-        // The loss hit the victim's journal as it should. Halted before its sync, the append
-        // reached storage unsynced: it is lost, or a torn part of it is kept past the synced
-        // contents. Halted after its sync, the journal is exactly what was synced.
-        if let Some((victim, point, tear, synced)) = &before.victim {
-            let after = sim.snapshot_journal(*victim).await;
-            match (*point, tear) {
-                ("journal-sync-before", Tear::Prefix | Tear::Subset) => {
-                    assert_ne!(
-                        &after, synced,
-                        "no torn bytes of the unsynced append were kept"
-                    );
-                }
-                ("journal-sync-before" | "journal-sync-after", _) => {
-                    assert_eq!(&after, synced, "the journal is not what was synced");
-                }
-                _ => {}
-            }
+        for i in 0..N {
+            let whole = whole_blocks(&sim, i).await;
+            sim.ledger.replace_synced(i, whole);
         }
-
-        let mut order: Vec<usize> = (0..N).collect();
-        order.shuffle(&mut rng);
-        let mut started = [sim.context.current(); N];
-        for &i in &order {
-            if let Restart::Staggered = restart {
-                let wait = rng.random_range(0..=10_000 / N as u64);
-                sim.context.sleep(Duration::from_millis(wait)).await;
-            }
-            started[i] = sim.context.current();
-            sim.start(i).await;
-        }
-
-        // Each member votes again; the time from its start to its first vote is reported
-        // against the design's 10 s.
-        let step = Duration::from_millis(100);
-        let mut first = [None; N];
-        let mut waited = Duration::ZERO;
-        while first.iter().any(Option::is_none) {
-            assert!(
-                waited < Duration::from_secs(120),
-                "a member never voted again"
-            );
-            for (i, slot) in first.iter_mut().enumerate() {
-                if slot.is_none() && sim.ledger.released_by(i) > voted_before[i] {
-                    *slot = Some(sim.context.current());
-                }
-            }
-            sim.context.sleep(step).await;
-            waited += step;
-        }
-
-        let all: Vec<usize> = (0..N).collect();
-        sim.wait(
-            Duration::from_secs(120),
-            "finality resumes past the loss",
-            |sim| {
-                all.iter()
-                    .any(|&i| sim.last_finalized(i) > before.finalized)
-            },
-        )
-        .await;
-        sim.finalized(&all, View::new(before.voted.get() + MORE_VIEWS))
-            .await;
-        sim.check(&[]);
-        started
-            .iter()
-            .zip(first)
-            .map(|(s, f)| {
-                f.and_then(|f| f.duration_since(*s).ok())
-                    .unwrap_or_default()
-            })
-            .collect()
+        let prior: Vec<View> = (0..N).map(|i| sim.voted_view(i)).collect();
+        let times = restart(&mut sim, &order, &prior).await;
+        finish(&mut sim, before.finalized, before.voted).await;
+        times
     })
-}
-
-/// P1: T1 by power loss at every flush point, with every tear.
-#[test]
-fn s5_power_loss_at_every_flush_point() {
-    for (p, point) in POINTS.into_iter().enumerate() {
-        for (t, tear) in TEARS.into_iter().enumerate() {
-            let seed = 500 + 10 * p as u64 + t as u64;
-            let victim = StdRng::seed_from_u64(seed).random_range(0..N);
-            l3::with_l3(true, || {
-                let (before, checkpoint) =
-                    first_run(seed, tear, Some((victim, point)), Duration::ZERO);
-                second_run(seed, before, Restart::Together, checkpoint);
-            });
-            eprintln!("P1: power loss with member {victim} at {point}, {tear:?}: safe restart");
-        }
-    }
 }
 
 /// P2: T4, the whole committee loses power at a random moment and restarts together or one by
 /// one, with every tear.
 #[test]
 fn s5_whole_committee_power_loss() {
-    for (r, restart) in [Restart::Together, Restart::Staggered]
+    for (r, kind) in [Restart::Together, Restart::Staggered]
         .into_iter()
         .enumerate()
     {
-        for (t, tear) in TEARS.into_iter().enumerate() {
+        for (t, tear) in [Tear::Lost, Tear::Prefix, Tear::Subset]
+            .into_iter()
+            .enumerate()
+        {
             let seed = 600 + 10 * r as u64 + t as u64;
-            let after = Duration::from_millis(StdRng::seed_from_u64(seed).random_range(0..30_000));
+            let mut rng = StdRng::seed_from_u64(seed);
+            let after = Duration::from_millis(rng.random_range(0..30_000));
+            let mut members: Vec<usize> = (0..N).collect();
+            members.shuffle(&mut rng);
+            let order: Vec<(usize, Duration)> = members
+                .into_iter()
+                .map(|i| match kind {
+                    Restart::Together => (i, Duration::ZERO),
+                    Restart::Staggered => (
+                        i,
+                        Duration::from_millis(rng.random_range(0..=10_000 / N as u64)),
+                    ),
+                })
+                .collect();
             let times = l3::with_l3(true, || {
-                let (before, checkpoint) = first_run(seed, tear, None, after);
-                second_run(seed, before, restart, checkpoint)
+                let (before, checkpoint) = until_loss(seed, tear, after);
+                after_loss(seed, before, order, checkpoint)
             });
-            let slowest = times.iter().max().copied().unwrap_or_default();
+            let within = times.iter().filter(|t| **t <= REVOTE).count();
             eprintln!(
-                "P2: power loss {after:?} after view 5, {tear:?}, restart {restart:?}: every \
-                 member voted again within {slowest:?} of its start"
+                "P2: power loss {after:?} after view 5, {tear:?}, restart {kind:?}: each member \
+                 voted again after its start in {times:?}; {within} of {N} within {REVOTE:?}"
             );
         }
     }
