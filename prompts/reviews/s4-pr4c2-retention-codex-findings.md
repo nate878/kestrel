@@ -41,3 +41,37 @@ Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `9ea2272`, in diff m
 - **Missing tests:**
   - The page-size and compression mutations are in `qmdb_config_pinned`.
   - `archive_pruned_at_retention_boundary` now checks the `Retention` report for a b past the tip.
+
+## Round 2
+
+Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `c1fa116`, in diff mode over `9ea2272..HEAD`. The review, verbatim:
+
+> **Verdict: request changes.** The page-size fix, Q1 test coverage, and past-tip assertion resolve their round-one findings. The regenerated ID matches. The alarm wording is fixed. Review was static against Commonware v2026.11.0.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | R3, RT1, Y5 | The phase-in is monotone once its activation floor is shared, but fresh sync cannot derive that floor as specified. | Y5 needs `b` before backfill. R3 gives no authenticated source for old `b(A)` or exact cutoff convention, and says seven days where RT1 says seven days plus one hour. | Pin a chain-wide activation height and authenticated floor available before backfill. Specify the inclusive cutoff and exact RT1 duration. |
+> | Medium | R3, Y2 | The new phase-in can make handover fail at activation. | After a two-hour halt, old `b(A)=A`. The phase-in then selects `b=X.height` at activation, which history sync rejects as an empty range. | Support and test a one-block retained suffix. |
+> | Medium | `state/config.rs:73–82`, Q1 | The ID omits archive/WAL decode bounds, and compression can drift from runtime configuration. | Tightening `HEADER_MAX`, `MAX_RECEIPTS`, or `MAX_CHANGES` can reject existing frames with the same ID. Three independent `None` literals back the `"none"` label. QMDB frontier/graft and CW metadata formats are version-pinned and expose no extra page or section setting. | Encode the shared bounds and derive the compression field from the runtime setting. |
+> | Low | Limits, R3, RT1 | The physical bound still overclaims. | Rounding retains extra blocks. The 68-section calculation assumes M2’s period. An M3 period of 345,600 heights can span 70 sections after pruning. | Scope 68/136 to M2 after pruning, express the later bound using `L`, and call RT1’s cap logical. |
+
+### Responses
+
+- **Medium, the phase-in needs an authenticated floor before backfill: confirmed, taken out of this PR.**
+  - Round 1's phase-in formula is removed from R3. It was M4's design, written too early, and it needed an input a syncing node does not have.
+  - R3 keeps the requirement that the rule's b never decreases as the tip grows. A fixed window over increasing timestamps meets it.
+  - Two questions go to the node's M1 work in STATUS: how a syncing node learns b at X before its backfill, since a window over timestamps needs headers below X; and how RT1's wider window phases in.
+  - The durations now read "7 days plus 1 hour" throughout.
+- **Medium, an empty range at activation: confirmed, fixed so it cannot arise.**
+  - The empty range does not need the phase-in. RT0's one-hour window after a two-hour halt gives b = X.height too.
+  - Rather than a history sync over an empty range, which CW's `init_sync` does not take, R3 now always keeps the tip's parent: `retention` lowers b to at most tip − 1, or 0 at genesis.
+  - So a syncing node's range b … X.height − 1 is never empty, and every honest node at X holds it.
+  - `Handover::begin` refuses b ≥ X.height above genesis before writing anything (`handover_refuses_steps_out_of_order`, for b = X and X + 1).
+  - Existing pruning tests now expect the parent kept: `archive_pruned_to_the_tips_parent` (renamed), `archive_pruned_at_retention_boundary` and `repeated_pruning_bounds_history_pins`.
+- **Medium, decode bounds and compression drift: fixed.**
+  - The ID encodes the archive's and WAL's codec bounds: header length (minimum and maximum), receipts per block and changes per block. The value bounds were already in it.
+  - One `COMPRESSION` constant now configures the state log, the archive and the WAL. The ID encodes whether it is on, which is what CW requires to stay fixed; CW lets the level change.
+  - `qmdb_config_pinned` mutates all five, and the genesis vector is regenerated.
+- **Low, the physical bound overclaims: fixed.**
+  - The 68-section, 136-file count is scoped to M2. From M3 it is ⌈(`SPAN_MAX` + L − 1) / 65,536⌉ + 1 sections.
+  - RT1 calls its cap logical, since storage keeps up to one pruning period more.
