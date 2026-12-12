@@ -202,6 +202,34 @@ fn disabled_during_assembly_answers_busy() {
     });
 }
 
+/// A status ready before serving is disabled is still sent as `busy` (P5).
+#[test]
+fn disabled_after_status_answers_busy() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let (service, ingress) = service(&ctx, &store).await;
+        let _running = ctx.child("service").spawn(|_| service.run());
+        let past = request(13, Digest::from([0; 32]), receipt(6, 99)).encode();
+        let (pending, reply) = queued(&ingress, &past).await;
+        assert_eq!(reply, Reply::Invalid);
+        ingress.disabled.store(true, Ordering::Release);
+        let bytes = ingress.reply_frame(pending, reply, certified).unwrap();
+        let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
+        assert_eq!((decoded.id, decoded.status), (13, Status::Busy));
+    });
+}
+
+/// The proof reply for `bytes`, its anchor made terminal.
+async fn terminal_reply(ingress: &Ingress<Ctx>, bytes: &[u8]) -> (Pending, Reply) {
+    let (pending, reply) = queued(ingress, bytes).await;
+    let Reply::Proof { mut anchor, proof } = reply else {
+        unreachable!("a proof")
+    };
+    anchor[217..249].copy_from_slice(&[0xc0; 32]);
+    (pending, Reply::Proof { anchor, proof })
+}
+
 /// A terminal anchor's bundle must carry its committee record, and any other anchor's must
 /// not; a mismatch is the node's own inconsistency: nothing is sent and serving is disabled
 /// (P5). Genesis commits to a committee but is not terminal: the wallet pins it.
@@ -222,17 +250,35 @@ fn committee_record_only_for_terminal_anchor() {
             next_committee: next,
             ..tip
         }));
-        let (service, ingress) = service(&ctx, &store).await;
-        let _running = ctx.child("service").spawn(|_| service.run());
-        let bytes = request(1, Digest::from([0; 32]), receipt(6, 0)).encode();
-        let (pending, reply) = queued(&ingress, &bytes).await;
+        let record = vec![0xc1; 19 + 1_354 * 4];
         let with_record = |header: &Header| Certified {
-            committee: Some(vec![0xc1; 19 + 1_354 * 4]),
+            committee: Some(record.clone()),
             ..certified(header)
         };
+        let bytes = request(1, Digest::from([0; 32]), receipt(6, 0)).encode();
+        // A terminal anchor is sent with its record.
+        let (service, ingress) = service(&ctx, &store).await;
+        let _running = ctx.child("service").spawn(|_| service.run());
+        let (pending, reply) = terminal_reply(&ingress, &bytes).await;
+        let sent = ingress.reply_frame(pending, reply, with_record).unwrap();
+        let frame::Status::Proof {
+            bundle: Some(bundle),
+            ..
+        } = frame::Reply::decode(&sent, Kind::Receipt).unwrap().status
+        else {
+            unreachable!("a proof with its bundle")
+        };
+        assert_eq!(bundle.committee, Some(record.clone()));
+        // A terminal anchor without its record, or another anchor with one, sends nothing
+        // and disables serving.
+        let (pending, reply) = terminal_reply(&ingress, &bytes).await;
+        assert_eq!(ingress.reply_frame(pending, reply, certified), None);
+        assert_eq!(answered(ingress.receive(&bytes, 0)).status, Status::Busy);
+        let (second, ingress) = super::tests::service(&ctx, &store).await;
+        let _running = ctx.child("second").spawn(|_| second.run());
+        let (pending, reply) = queued(&ingress, &bytes).await;
         assert_eq!(ingress.reply_frame(pending, reply, with_record), None);
-        let answer = answered(ingress.receive(&bytes, 0));
-        assert_eq!(answer.status, Status::Busy);
+        assert_eq!(answered(ingress.receive(&bytes, 0)).status, Status::Busy);
     });
 }
 

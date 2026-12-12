@@ -128,6 +128,14 @@ fn generate() -> Vec<Json> {
             index: 1,
         },
     };
+    let terminal_request = Request {
+        id: 3,
+        held: Digest::from([0; 32]),
+        query: Query::Receipt {
+            height: 12,
+            index: 1,
+        },
+    };
     let s = state_request.encode();
     let r = receipt_request.encode();
     let mut foreign = r.clone();
@@ -137,6 +145,10 @@ fn generate() -> Vec<Json> {
     let mut cases = vec![
         request_case("A state proof for one account, no anchor held.", &s),
         request_case("Receipt 1 of block 9, holding block 9's anchor.", &r),
+        request_case(
+            "Receipt 1 of block 12, a terminal header; no anchor held.",
+            &terminal_request.encode(),
+        ),
         request_case("Four bytes: no id to answer, dropped.", &r[..4]),
         request_case("Version 0x02: dropped.", &foreign),
         request_case("A state request one byte short: invalid.", &s[..69]),
@@ -182,7 +194,7 @@ fn generate() -> Vec<Json> {
             "A receipt proof anchored at a terminal header, with its committee record.",
             Kind::Receipt,
             reply(
-                2,
+                3,
                 Status::Proof {
                     proof: terminal,
                     bundle: Some(bundle(terminal_anchor, Some(vec![0xc1; 19 + 1_354 * 4]))),

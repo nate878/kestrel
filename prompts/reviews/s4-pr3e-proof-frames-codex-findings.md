@@ -34,3 +34,19 @@ Static review confirms P2’s 70- and 50-byte request layouts, the ingress drop 
   - an omitted bundle whose named anchor is no longer usable, E4 on a present bundle, and the verifying committee's finalization bound: these need the wallet's E4 and E6, which are not implemented yet;
   - charging dropped bytes to B2 and moving to the next peer: this needs the wallet's command layer;
   - transport backlog, per-peer rate and message limit: these come with M1 wiring.
+
+## Round 2
+
+Reviewer: Codex (local CLI, read-only sandbox; tests not run). Verbatim.
+
+**Verdict: approve with fixes.** The final check gates encoded proofs, and the committee-presence rule is correct for valid headers. The last commit introduces a P5 regression for queued status replies.
+
+| Severity | File:line | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [frames.rs:88](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr3e/crates/node/src/proofs/frames.rs:88) | Queued statuses can bypass the P5 disabled check. | If serving is disabled after the builder hands off `Invalid` or `Expired`, `reply_frame` returns that status. P5 requires `Busy`. The previous entry check covered this case. | Restore the entry check, keep the post-encode check, and test disabling after a queued status is ready. |
+| Low | [frame_tests.rs:228](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr3e/crates/node/src/proofs/frame_tests.rs:228) | Terminal bundle handling is only partly exercised. | The frame path tests an unexpected record on a nonterminal anchor. The terminal and genesis cases call only the classifier. A guard that rejects only unexpected records would pass. | Drive a terminal anchor through `reply_frame` with and without its record. Assert that the record is emitted in the first case and serving is disabled in the second. |
+| Low | [vectors.rs:185](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr3e/crates/wallet/src/frame/vectors.rs:185) | The terminal reply has no matching published request. | Reply ID 2 now proves block 12, while request ID 2 asks for block 9. `Outstanding` would reject the pair as `OtherReceipt`. | Add a block-12 request with its own ID and use that ID in the terminal reply. |
+
+**Tests unverified.** The read-only sandbox prevented running the Rust suite. By inspection, the two new node regressions would fail with the old assembler, which returns a proof in both cases. The revised status test corrects its setup, and the ID-reuse assertions exercise existing behavior.
+
+A read-only check of the published bytes confirmed both receipt branches and their anchor bindings, plus the state proof’s scheme-1 commitment. The old state and terminal receipt vectors fail their respective anchor-binding checks. The full QMDB verifier remains unverified.
