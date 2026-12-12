@@ -289,7 +289,7 @@ Y5. **Handover** (decisions 0027, 0029). With X verified and b = `retention(b, X
    - Proved by: `handover_crash_at_each_step`, `handover_restarts_with_another_x`.
 3. **History:** Y2 from the pins at b, their count checked before the archive is read, and the digests of b … X.height − 1 read from the archive in bounded chunks; then X's leaf.
    - Proved by: `handover_opens_at_x`, `handover_drops_bad_peers_and_goes_on`.
-4. **WAL:** removed unread; then X's synced entry (kind 1: X's header, receipts and verified finalization, no changes) is written and synced. The node's next start uses the finalization to install marshal's floor at X before Simplex starts (execution AP3).
+4. **WAL:** removed unread; then X's synced entry is written and synced. It is kind 1: X's header, receipts and verified finalization, in CW's codec, with no changes. G4 requires the finalization to verify against X's committee and name X's block, or halts as corrupt. The node's next start uses it to install marshal's floor at X before Simplex starts (execution AP3).
    - Proved by: `handover_replaces_the_whole_wal`.
 5. **Boundary record** for X: its digest, the synced root r, X.height + 1 history leaves and the history root. The state, archive, history, WAL and boundary record are each durable before step 6.
    - Proved by: `handover_opens_at_x`, `handover_crash_at_each_step`.
@@ -301,7 +301,7 @@ Y5. **Handover** (decisions 0027, 0029). With X verified and b = `retention(b, X
 8. **Memory:** the archive and history work's requested heap stays below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span, QMDB's memory for the state excluded. `begin` refuses a span X.height − b + 1 over `SPAN_MAX` = 2²² before any write.
    - Proved by: `handover_memory_is_bounded`, `handover_refuses_a_span_over_the_cap`.
 
-Y6. **Serving a sync** (S4 PR 4d). A member serves Y1's state operations, Y2's pins and Y3's retained headers and receipts from its committed stores, read under the store's shared lock (`Shared`, P1). Finalizations, the wire frames, the request queue and a serving deadline are M1's, as P2–P3 are for proofs.
+Y6. **Serving a sync** (S4 PR 4d). A reply that needs the served tip's finalization is answered only at a committed block with its own finalization from marshal; at a repaired tip without one, it waits (`busy`) until such a block is published. The same holds for P1's and P4's anchors. A member serves Y1's state operations, Y2's pins and Y3's retained headers and receipts from its committed stores, read under the store's shared lock (`Shared`, P1). Finalizations, the wire frames, the request queue and a serving deadline are M1's, as P2–P3 are for proofs.
 1. `Store::sync_offer` gives the published tip's header and the offer at it, read together: r, o, w and [s, e), from the state's sync boundary to its operation count.
    - Proved by: `served_offer_syncs_while_the_member_commits`.
 2. A store is a CW sync `Source` over its committed database. A request names its size, so it stays serviceable after later commits while the commit at size − 1, the requested operations, their proof nodes and the pins at s are held. Once a period's prune (Q8) removes them, the request is refused, and the syncing node tries another peer (Y1).

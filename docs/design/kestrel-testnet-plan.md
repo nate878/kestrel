@@ -297,7 +297,7 @@ A validator keeps current state, an hour of signed blocks, a week of payments wi
 **Crash safety**
 
 - Every stored record carries a checksum; corruption stops the node and is never treated as missing data.
-- A block, its state changes and its receipts commit atomically. A certified block is durable in marshal's cache before its finalize vote, and reaches the write-ahead log before state is published (decision 0034).
+- A block, its state changes and its receipts commit atomically. A certified block is durable in marshal's cache before its finalize vote is released, and reaches the write-ahead log before state is published (decision 0034).
 - The signer journal is flushed before any vote signature is released.
 - When the disk is nearly full, the node stops cleanly before anything is half-written.
 - On restart, the node checks its stores against its storage boundary record, lets marshal deliver what it missed and rejoins. Target: voting again within about 10 seconds of restart with no data lost, measured in S5 by crashing at every flush point on Linux and on Windows under WSL2.
@@ -364,7 +364,7 @@ Kestrel is safe while more than two-thirds of stake is honest, and live while mo
 
 1. The signer journal is flushed before any vote signature is released; signing floors only move forward.
 2. A validator finalizes only a complete block it has executed, validated and stored durably; notarize votes follow Commonware's coded verification, and cached or partial data never substitutes for execution.
-3. A certified block is durable before its finalize vote or the next height, in Commonware marshal's cache, and reaches the write-ahead log before state publication or receipts (decision 0034).
+3. A certified block is durable in Commonware marshal's cache before its finalize vote is released, and reaches the write-ahead log before state publication or receipts (decision 0034).
 4. Every quorum is more than two-thirds of stake; every threshold in the stake-weighting spec has a written safety argument.
 5. Every signature binds chain ID, version, role and algorithm label; both halves of a hybrid must verify.
 6. Validator links are always encrypted and authenticated with post-quantum key exchange.

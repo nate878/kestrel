@@ -23,7 +23,7 @@ The owner's decision: no new mechanism. Adopt how Commonware's marshal and alto 
 ## Decision
 - **Certification (storage G1):** Kestrel executes and validates the block in memory. The block's durability before the finalize vote is marshal's, by the gate above. Kestrel writes nothing durable at certification.
 - **Executed states:** a speculative executed state is a memory cache that Kestrel may evict at any time. A verification whose parent state was evicted, or lost in a restart, executes the parent chain again from the committed tip. It uses blocks from marshal's ancestry stream.
-- **The WAL:** it holds only the finalized block being committed. G2 writes and syncs h's entry before the boundary record, so a certified block still reaches the WAL before any state is published (root `CLAUDE.md`, Finalizing). The kind-1 synced entry (Y5) is unchanged.
+- **The WAL:** it holds only the finalized block being committed. G2 writes and syncs h's entry before the boundary record, so a certified block still reaches the WAL before any state is published (root `CLAUDE.md`, Finalizing). The kind-1 synced entry (Y5) gains X's verified finalization.
 - **Restart (G4):** recovery redoes at most h's commit. It replays no speculative blocks, and marshal delivers the finalized blocks above h again (G5).
 
 ### The four constraints (execution spec O-E3)
