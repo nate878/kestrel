@@ -94,21 +94,43 @@ fn state_proof_matches_served_header() {
     });
 }
 
-/// A proof that fails its own check stops the node, and nothing is sent (P5).
+/// A proof that fails its own check is never sent. It disables proof serving on this node:
+/// jobs already queued and every later request are answered `busy`, while the service keeps
+/// running and the store keeps committing (P5). Both builders take a faulty job first, so
+/// every later job runs after the service is disabled.
 #[test]
-fn self_check_failure_halts() {
+fn self_check_failure_disables_proof_service() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let blocks = build(&ctx, "ref", &linear(7)).await;
         let store = shared(&ctx, &blocks, 6).await;
         let (service, ingress) = service(&ctx, &store).await;
-        let running = ctx.child("service").spawn(|_| service.run());
         let request = Request::Receipt {
             height: 6,
             index: 0,
         };
-        let answer = ingress.admit_faulty(request, Fault::Tamper).unwrap();
-        assert!(matches!(running.await.unwrap(), Err(Halt(_))));
-        assert!(answer.await.is_err(), "nothing is sent");
+        let faulty: Vec<_> = (0..BUILDERS)
+            .map(|_| {
+                ingress
+                    .admit_faulty(request.clone(), Fault::Tamper)
+                    .unwrap()
+            })
+            .collect();
+        let queued: Vec<_> = (0..3)
+            .map(|_| ingress.admit(request.clone(), 0).unwrap())
+            .collect();
+        let running = ctx.child("service").spawn(|_| service.run());
+        for answer in faulty {
+            assert!(answer.await.is_err(), "nothing is sent");
+        }
+        for answer in queued {
+            assert_eq!(answer.await.unwrap(), Reply::Busy);
+        }
+        let later = Request::State { account: key(1) };
+        assert_eq!(ingress.admit(later, 0).err(), Some(Reply::Busy));
+        commit(&store, &blocks[7..8]).await;
+        assert_eq!(published(&store).await.tip().header.height, 7);
+        drop(ingress);
+        assert_eq!(running.await.unwrap(), Ok(()));
     });
 }
 
