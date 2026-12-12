@@ -174,10 +174,16 @@ fn every_truncation_rejected() {
     }
 }
 
-/// P2: an input over `TX_MAX` is refused on its length alone.
+/// P2: an input over `TX_MAX` is refused on its length alone; one of exactly `TX_MAX` bytes is
+/// read, and refused only for its trailing bytes.
 #[test]
 fn over_tx_max_rejected() {
     let mut bytes = transfer(true).encode();
+    bytes.resize(TX_MAX, 0);
+    assert_eq!(
+        Transaction::decode(&bytes),
+        Err(TxError::Trailing(TX_MAX - TX_MIN - KEYS_BYTES))
+    );
     bytes.resize(TX_MAX + 1, 0);
     assert_eq!(
         Transaction::decode(&bytes),
@@ -239,8 +245,16 @@ fn rejections() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn transaction_vector() -> Json {
-    let valid = [("transfer", false), ("transfer-with-keys", true)].map(|(name, keys)| {
-        let tx = transfer(keys);
+    let plain = transfer(false);
+    let mut resigned = plain.clone();
+    resigned.signature = spending().sign(&tx_ctx(), &resigned.message()).unwrap();
+    let keyed = transfer(true);
+    let valid = [
+        ("transfer", plain),
+        ("transfer-second-signature", resigned),
+        ("transfer-with-keys", keyed),
+    ]
+    .map(|(name, tx)| {
         json!({
             "name": name,
             "public_key": hex(spending().public_key().as_bytes()),
@@ -258,7 +272,9 @@ fn transaction_vector() -> Json {
     json!({
         "description": "Protocol spec P1-P3: transfers with and without first-send keys, each \
             with its I1 ID and the composite public key its signature verifies under \
-            (ctx(tx, chain_id)); then one rejection per rule, with the decoder's error. \
+            (ctx(tx, chain_id)). transfer-second-signature is transfer's M with a second valid \
+            signature: other bytes, the same ID (P3). Then one rejection per rule, with the \
+            decoder's error. \
             Signatures are hedged, so a regenerated file has new signature bytes and the same IDs.",
         "chain_id": hex(&CHAIN.0),
         "valid": valid,
@@ -273,7 +289,7 @@ fn vectors_match() {
     let stored: Json = serde_json::from_str(&std::fs::read_to_string(VECTOR).unwrap()).unwrap();
     assert_eq!(stored["chain_id"], hex(&CHAIN.0));
     let valid = stored["valid"].as_array().unwrap();
-    assert_eq!(valid.len(), 2);
+    assert_eq!(valid.len(), 3);
     for v in valid {
         let bytes = unhex(v["tx"].as_str().unwrap());
         let tx = Transaction::decode(&bytes).unwrap();
@@ -295,6 +311,16 @@ fn vectors_match() {
             r["name"]
         );
     }
+    // P3: transfer and its second signature share M and the ID, not the bytes.
+    let (a, b) = (&valid[0], &valid[1]);
+    assert_ne!(a["tx"], b["tx"]);
+    assert_eq!(a["id"], b["id"]);
+    let m = |v: &Json| {
+        Transaction::decode(&unhex(v["tx"].as_str().unwrap()))
+            .unwrap()
+            .message()
+    };
+    assert_eq!(m(a), m(b));
     // The IDs do not depend on the signatures, so the fixed keys always give these.
     let expected = transaction_vector();
     for (v, e) in valid.iter().zip(expected["valid"].as_array().unwrap()) {

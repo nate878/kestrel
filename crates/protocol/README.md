@@ -23,7 +23,7 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 ## Vectors
 
 - `vectors/receipts-root.json`: receipt roots over 0, 1, 2, 3 and 1,000 receipts (R1).
-- `vectors/protocol-transaction.json`: a transfer with and without first-send keys, each with its ID and the public key its signature verifies under, and one rejection per P1 rule and for `TX_MAX` (P2), with the decoder's error. Signatures are hedged, so regenerating changes their bytes but not the IDs.
+- `vectors/protocol-transaction.json`: a transfer with and without first-send keys, each with its ID and the public key its signature verifies under; the same transfer with a second valid signature (other bytes, the same ID, P3); and one rejection per P1 rule and for `TX_MAX` (P2), with the decoder's error. Signatures are hedged, so regenerating changes their bytes but not the IDs.
 
 Regenerated only with a spec change (`cargo nextest run -p kestrel-protocol --run-ignored only regenerate_vectors`).
 
