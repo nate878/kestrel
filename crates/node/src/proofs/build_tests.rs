@@ -37,7 +37,7 @@ fn proof_len(reply: &Reply) -> usize {
 }
 
 /// Every reply is within B1's bound before it is sent; a reply past it (here, a header over
-/// its limit) is never sent and stops the node, since the store holds only bounded data.
+/// its limit) is refused, so it is never sent and proof serving is disabled (P5).
 #[test]
 fn response_size_bounded() {
     run(|ctx| async move {

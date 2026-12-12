@@ -30,6 +30,10 @@ pub(super) enum Fault {
     Panic,
     /// The job's inputs are altered after they are read, so the self-check fails.
     Tamper,
+    /// Proof serving is disabled (as if by the other builder) while this job is built.
+    DisableWhileBuilding,
+    /// Reading the job's inputs fails as a store error would.
+    StoreError,
 }
 
 /// The panic message of [`Fault::Panic`].
@@ -140,10 +144,8 @@ where
 }
 
 /// Whether a job admitted at `admitted` is past its deadline.
-fn late(context: &impl Clock, admitted: SystemTime) -> bool {
-    context
-        .current()
-        .duration_since(admitted)
+pub(super) fn late(now: SystemTime, admitted: SystemTime) -> bool {
+    now.duration_since(admitted)
         .is_ok_and(|waited| waited > DEADLINE)
 }
 
@@ -169,7 +171,7 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    if disabled.load(Ordering::Acquire) || late(context, admitted) {
+    if disabled.load(Ordering::Acquire) || late(context.current(), admitted) {
         return Ok(Some(Reply::Busy));
     }
     let inputs = {

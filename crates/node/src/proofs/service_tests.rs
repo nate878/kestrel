@@ -1,7 +1,7 @@
 //! P1, P4–P6 through the service: replies the wallet accepts, and how the node stops.
 
 use super::{
-    service::{Fault, PANIC_FAULT},
+    service::{Fault, PANIC_FAULT, late},
     tests::*,
     *,
 };
@@ -138,6 +138,61 @@ fn self_check_failure_disables_proof_service() {
         drop(ingress);
         assert_eq!(running.await.unwrap(), Ok(()));
     });
+}
+
+/// A job whose proof is built while the other builder disables serving is answered `busy`:
+/// the flag is checked again just before sending (P5).
+#[test]
+fn disabled_while_building_answers_busy() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let (service, ingress) = service(&ctx, &store).await;
+        let _running = ctx.child("service").spawn(|_| service.run());
+        let request = Request::Receipt {
+            height: 6,
+            index: 0,
+        };
+        let answer = ingress
+            .admit_faulty(request.clone(), Fault::DisableWhileBuilding)
+            .unwrap();
+        assert_eq!(answer.await.unwrap(), Reply::Busy);
+        assert_eq!(ingress.admit(request, 0).err(), Some(Reply::Busy));
+    });
+}
+
+/// A store error while reading inputs stops admission and both builders before `run` returns
+/// it: no builder is left serving (P5).
+#[test]
+fn store_error_stops_builders() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let (service, ingress) = service(&ctx, &store).await;
+        let running = ctx.child("service").spawn(|_| service.run());
+        let request = Request::State { account: key(1) };
+        let answer = ingress
+            .admit_faulty(request.clone(), Fault::StoreError)
+            .unwrap();
+        assert!(matches!(running.await.unwrap(), Err(Halt(_))));
+        assert!(ingress.queue_closed(), "both builders ended");
+        assert!(answer.await.is_err(), "nothing is sent");
+        assert_eq!(ingress.admit(request, 0).err(), Some(Reply::Busy));
+    });
+}
+
+/// The deadline counts from admission on the runtime's wall clock; a clock that went backwards
+/// since admission counts as late (P3).
+#[test]
+fn backwards_clock_counts_as_late() {
+    let admitted = std::time::UNIX_EPOCH + Duration::from_secs(1_000);
+    assert!(!late(admitted, admitted));
+    assert!(!late(admitted + DEADLINE, admitted));
+    assert!(late(
+        admitted + DEADLINE + Duration::from_millis(1),
+        admitted
+    ));
+    assert!(late(admitted - Duration::from_millis(1), admitted));
 }
 
 /// A panic in a builder task reaches the runtime's root, so the node process exits (P6, Q7).

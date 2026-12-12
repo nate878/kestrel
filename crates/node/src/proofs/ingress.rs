@@ -50,6 +50,12 @@ impl<E: Clock + Supervisor> Ingress<E> {
         self.enqueue(request, b, None)
     }
 
+    /// Whether the queue's receiving side is gone: every builder has ended.
+    #[cfg(test)]
+    pub(super) fn queue_closed(&self) -> bool {
+        self.jobs.is_closed()
+    }
+
     #[cfg(test)]
     pub(super) fn admit_faulty(
         &self,
