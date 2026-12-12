@@ -6,8 +6,9 @@ use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 use kestrel_execution::history::History;
-use kestrel_execution::receipts::{self, Receipt};
-use kestrel_execution::store::{Header, MAX_RECEIPTS, block_digest};
+use kestrel_execution::store::MAX_RECEIPTS;
+use kestrel_protocol::header::{Header, block_digest};
+use kestrel_protocol::receipts::{self, Receipt};
 use kestrel_wallet::proof::{Anchor, ReceiptProof};
 
 use super::{Fields, TempDir, header};

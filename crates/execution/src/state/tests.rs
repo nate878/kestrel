@@ -1,6 +1,7 @@
 //! Tests for storage spec Q1, Q3 and Q5, and the fixtures `root_tests` shares.
 
 use super::*;
+use commonware_cryptography::Hasher as _;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, Storage as _, Supervisor as _, deterministic};
 use commonware_storage::translator::EightCap;

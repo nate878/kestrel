@@ -26,5 +26,5 @@ Frame vectors: `vectors/proof-frames.json` (each request kind; the dropped and `
 - Every decoder checks its B1 bound before reading, reads exactly and refuses trailing bytes. No input panics a decoder or a verifier.
 - A state proof verifies only for the account asked for, and only if scheme 1 binds its QMDB root to the header's `state_root`.
 - A receipt proof verifies only for the block asked for. A kind-0 proof verifies only when its header is the accepted anchor; a kind-1 proof only through the anchor's history root at exactly the anchor's height, for a header below it.
-- The HeaderV1 reader, the receipt leaf and scheme 1 are `kestrel-execution`'s, the single copy, until the protocol spec owns the header.
+- The HeaderV1 reader, the receipt leaf and scheme 1 are `kestrel-protocol`'s, the single copy (protocol P6). The state proof types are still `kestrel-execution`'s.
 - Wallet keys are encrypted at rest, and the recovery words are never written to logs, history or crash reports.

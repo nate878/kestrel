@@ -190,6 +190,6 @@ pub fn header(fields: &Fields) -> Vec<u8> {
     out.extend_from_slice(&fields.state_root.unwrap_or_else(|| filler("state")));
     out.extend_from_slice(&fields.history_root);
     out.extend_from_slice(&fields.next_committee);
-    assert_eq!(out.len(), kestrel_execution::store::HEADER_PREFIX);
+    assert_eq!(out.len(), kestrel_protocol::header::HEADER_PREFIX);
     out
 }

@@ -6,10 +6,10 @@ use commonware_parallel::Sequential;
 use commonware_runtime::Supervisor as _;
 use commonware_storage::translator::EightCap;
 use kestrel_execution::{
-    receipts::Receipt,
     state::{Key, Value},
-    store::{Block, Header, Published, testing::*},
+    store::{Block, Published, testing::*},
 };
+use kestrel_protocol::{header::Header, receipts::Receipt};
 use kestrel_wallet::proof::{ReceiptProof, StateProof};
 
 pub(super) use kestrel_execution::store::testing::{Ctx, build, key, linear, run};

@@ -9,7 +9,7 @@ use super::*;
 use crate::proof::fixtures::*;
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
-use kestrel_execution::store::Header;
+use kestrel_protocol::header::Header;
 use serde_json::{Value as Json, json};
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/proof-frames.json");

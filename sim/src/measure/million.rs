@@ -19,9 +19,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
-use kestrel_execution::receipts::Receipt;
 use kestrel_execution::state::{Changes, Key};
 use kestrel_execution::store::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS};
+use kestrel_protocol::receipts::Receipt;
 
 use super::state::{SAMPLES, sample, spread};
 use super::{

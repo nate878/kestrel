@@ -3,7 +3,7 @@
 //! root scheme 1 binds to its own `qmdb_root` reaches Commonware's verifier without panicking.
 #![no_main]
 
-use kestrel_execution::state::scheme1;
+use kestrel_protocol::state::scheme1;
 use kestrel_wallet::proof::StateProof;
 use libfuzzer_sys::fuzz_target;
 

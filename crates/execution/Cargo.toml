@@ -20,6 +20,7 @@ commonware-parallel = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
+kestrel-protocol = { path = "../protocol" }
 
 [features]
 # Block and store fixtures (`store::testing`) for other crates' tests.

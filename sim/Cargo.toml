@@ -36,6 +36,7 @@ kestrel-consensus = { path = "../crates/consensus", features = ["test-hedged-vot
 kestrel-crypto = { path = "../crates/crypto" }
 # Storage spec G5: members execute finalized blocks through the store (`coded/exec.rs`).
 kestrel-execution = { path = "../crates/execution" }
+kestrel-protocol = { path = "../crates/protocol" }
 # Storage spec T13: the synced store serves proofs through the node's service, and the wallet
 # verifies them (`scenarios/s4_sync_from_empty.rs`).
 kestrel-node = { path = "../crates/node" }

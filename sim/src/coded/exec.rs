@@ -22,9 +22,11 @@ use commonware_utils::sync::{AsyncMutex, AsyncRwLock, Mutex};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use kestrel_execution::history::History;
-use kestrel_execution::receipts::{self, Receipt};
-use kestrel_execution::state::{self, Changes, Key, Layout, State, scheme1};
-use kestrel_execution::store::{self, Block, Header, Published, Store};
+use kestrel_execution::state::{self, Changes, Key, Layout, State};
+use kestrel_execution::store::{self, Block, Published, Store};
+use kestrel_protocol::header::Header;
+use kestrel_protocol::receipts::{self, Receipt};
+use kestrel_protocol::state::scheme1;
 
 use crate::coded::block::PayBlock;
 use crate::ledger::D;

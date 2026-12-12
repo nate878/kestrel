@@ -5,7 +5,7 @@
 
 use super::{COMMITTEE_RECORD_MAX, FINALIZATION_MAX, Kind, PROOF_MAX, REPLY_MAX, VERSION};
 use crate::proof::{Error, RECEIPT_PROOF_MAX, Reader, bounded};
-use kestrel_execution::store::{HEADER_MAX, HEADER_PREFIX};
+use kestrel_protocol::header::{HEADER_MAX, HEADER_PREFIX};
 
 const PROOF: u8 = 0;
 const INVALID: u8 = 1;

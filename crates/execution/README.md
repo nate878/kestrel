@@ -6,11 +6,14 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 
 ## Public interface
 
+The HeaderV1 reader, the receipt leaf and state scheme 1 are `kestrel-protocol`'s (protocol P6); the store reads headers with it.
+
+
 `state` (storage spec Q1–Q6):
 - `State::create` applies the genesis set as one batch in a fresh data directory, then records the storage configuration ID last; it refuses a directory with an ID (`ConfigIdExists`) or a handover's staging marker (`NotFresh`). `State::open` refuses a missing or different ID before Commonware opens any database. Every write to the configuration partition is synced twice, and every read that finds a key syncs twice before acting on it, so both Commonware copies hold the same keys (Q1).
 - `State::stage(parent, changes)` merkleizes one block's `Changes` (each key once, final value or delete) on its parent's batch, or on the applied state. Values outside 1..=4,096 bytes are refused.
 - `State::apply(batch)` applies and durably commits one finalized batch; a stale sibling's batch is refused and changes nothing.
-- `State::root`, `scheme1(root)` (the header's `state_root`), `prove_present`, `prove_absent` (both Commonware forms), `prune`.
+- `State::root` (whose `kestrel_protocol::state::scheme1` is the header's `state_root`), `prove_present`, `prove_absent` (both Commonware forms), `prune`.
 - `State::sync(context, layout, state_root, peers)` is Y1, crate-internal: only `Handover::sync_state` calls it, after `begin` has checked and written the staging marker. It takes each `Peer { offer, source }` in turn, up to `PEERS_MAX` (8):
   - **Checks:** `Offer { root, ops_root, witness, range }` is checked against the header's `state_root` (scheme 1 and the witness), along with the range's alignment (`CHUNK_OPS`) and the last commit at e − 1.
   - **Replay:** CW's Current sync replays through a window that holds requests more than `WINDOW` (8,192) operations past the contiguous prefix returned to the engine (s while the boundary request is outstanding), with a 10 s per-request timeout, `RETRIES_PER_PEER` (3) retries and a per-response bound. A response of the wrong kind, or longer than asked, is refused before it counts.
@@ -27,9 +30,6 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
   - `SyncFailure::Peer(SyncReject)` drops the peer: a wrong pin count or a wrong root. It is never corruption.
   - `SyncFailure::Local` covers every CW error, since with the count right and nothing reused only the node's storage can cause one. It also covers the node's own mistakes: a b or height out of range (`Error::SyncRange`), or a digest count other than X.height − b (`Error::SyncDigests`).
 - `hasher()` and `INACTIVE_PEAKS`: `Standard<Sha256>` with `ForwardFold`, `inactive_peaks = 0`.
-
-`receipts` (storage spec R1–R2):
-- `leaf(receipt)` is `H("KESTREL-RECEIPT", receipt)`; `root(receipts)` is the header's `receipts_root`; `proof(receipts, index)` rebuilds the tree from the stored receipts. The caller bounds the receipt count.
 
 `store` (storage spec G1–G5, R3, Q3, Q4, M2, Y3):
 - `Store::create(context, layout, genesis)` creates every store in an empty data directory and commits the genesis `Block` like any other; the configuration ID is written last. `Store::open(context, layout, finalized)` recovers both stores to the boundary record, resumes WAL pruning, replays the WAL's certified blocks one at a time checking their lineage, commits those consensus reports `finalized` (height to digest), then publishes; it returns the finalized blocks the WAL does not hold, for the caller to deliver.
@@ -78,7 +78,6 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 
 - `vectors/state-genesis-root.json`: the storage configuration ID, a fixed genesis set, its canonical root and `state_root`.
 - `vectors/history-root.json`: history roots over 0, 1, 2, 3, 7 and 64 leaves (M1).
-- `vectors/receipts-root.json`: receipt roots over 0, 1, 2, 3 and 1,000 receipts (R1).
 
 Regenerated only with a spec change (`cargo nextest run -p kestrel-execution --run-ignored only regenerate_vectors`).
 

@@ -3,10 +3,10 @@
 
 use super::Reply;
 use kestrel_execution::{
-    receipts,
     state::Key,
-    store::{Header, ReceiptInputs, StateEvidence, StateInputs},
+    store::{ReceiptInputs, StateEvidence, StateInputs},
 };
+use kestrel_protocol::{header::Header, receipts};
 use kestrel_wallet::proof::{Anchor, Body, ReceiptProof, StateProof};
 
 /// A state proof for `account` (P1).

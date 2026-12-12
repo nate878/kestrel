@@ -18,8 +18,11 @@ mod window;
 
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
+// The protocol crate owns scheme 1 (protocol P6).
+pub(crate) use kestrel_protocol::state::scheme1;
+
 use commonware_codec::RangeCfg;
-use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
+use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_parallel::Strategy;
 use commonware_runtime::{Spawner, buffer::paged::CacheRef};
 use commonware_storage::{
@@ -57,10 +60,6 @@ pub const KEY_BYTES: usize = 32;
 pub const VALUE_MIN: usize = 1;
 pub const VALUE_MAX: usize = 4_096;
 
-/// Scheme 1's domain tag and number (wallet-trust, State proof; decision 0014).
-const STATE_TAG: &[u8] = b"KESTREL-STATE";
-pub const SCHEME_1: u16 = 0x0001;
-
 pub type Family = mmr::Family;
 pub type Key = FixedBytes<KEY_BYTES>;
 pub type Value = Vec<u8>;
@@ -78,11 +77,6 @@ pub type AbsentProof = ExclusionProof<Family, Key, Encoding, Digest, CHUNK_BYTES
 /// A block's state changes: each touched key once, with its final value or `None` to delete
 /// (wallet-trust S3). A map, so a key cannot appear twice.
 pub type Changes = BTreeMap<Key, Option<Value>>;
-
-/// `scheme1(r) = H("KESTREL-STATE", 0x0001 ‖ r)`, the header's `state_root` for canonical root r.
-pub fn scheme1(root: &Digest) -> Digest {
-    Sha256::hash(&[STATE_TAG, &SCHEME_1.to_be_bytes(), &root.0])
-}
 
 /// Where a node keeps its state, and the node-local choices that cannot change a root.
 #[derive(Clone)]

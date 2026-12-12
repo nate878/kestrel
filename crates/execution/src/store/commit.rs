@@ -2,7 +2,8 @@
 
 use super::{
     Block, Error, Header, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_PENDING_BLOCKS, MAX_PENDING_BYTES,
-    MAX_RECEIPTS, Pending, Point, Reject, Retained, Roots, Store, Tip, disk::Boundary,
+    MAX_RECEIPTS, Pending, Point, Reject, Retained, Roots, Store, Tip, decode_header,
+    disk::Boundary,
 };
 use crate::{
     history, receipts,
@@ -109,7 +110,7 @@ where
     /// batch on the parent's, rebuilds its receipt tree, and stages its history leaf on the
     /// parent's staged MMR. Writes nothing.
     pub(super) async fn execute(&self, block: &Block) -> Result<Result<Pending<S>, Reject>, Error> {
-        let header = match Header::decode(&block.header).and_then(|h| {
+        let header = match decode_header(&block.header).and_then(|h| {
             check_size(block)?;
             Ok(h)
         }) {
@@ -202,7 +203,7 @@ where
     /// speculative bounds. The outer error is a storage fault, after which the caller must not
     /// acknowledge the block.
     pub async fn deliver(self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
-        let header = match Header::decode(&block.header) {
+        let header = match decode_header(&block.header) {
             Ok(h) => h,
             Err(r) => return Ok((self, Err(r))),
         };

@@ -10,10 +10,11 @@
 
 **Spec:** `docs/spec/protocol.md` (P1–P6), with `docs/spec/wallet-trust.md` (HeaderV1, committee record), `docs/spec/crypto.md` (I1, A1), `docs/spec/execution.md` (V, BV, genesis state) and decision 0033 (PR 1).
 
-## Decisions for the owner before 1a and 1d
+## Owner decisions (approved 2026-12-12)
 
-- **D-1 (P6 wording, blocks 1a):** `tx_root` and `receipts_root` are Commonware BMT roots, and the BMT lives in `commonware-storage`. With `default-features = false` that crate builds `bmt` without `commonware-runtime` or any storage engine (`storage/Cargo.toml`, `std` feature; `storage/src/lib.rs:130-137`). P6's check ("lists no Commonware storage or runtime crate") would forbid it. Recommendation: P6 reads "no `commonware-runtime` and no `commonware-storage` `std` feature", and the CI check tests exactly that. The alternative, a Kestrel BMT, breaks "one pinned verifier per scheme".
-- **D-2 (P5 split, blocks 1d's header part):** the genesis header needs the state root of the genesis accounts, which needs PR 2's balance leaf and key record. Its coding commitment and W1 check need `kestrel-consensus`. Recommendation: 1d decodes and checks the genesis body (every P5 item except W1) and computes `chain_id`. The genesis header, coding commitment, W1 check and P5's full vector land in PR 2.
+- **D-1 (P6 wording, blocks 1a):** `tx_root` and `receipts_root` are Commonware BMT roots, and the BMT lives in `commonware-storage`. With `default-features = false` that crate builds `bmt` without `commonware-runtime` or any storage engine (`storage/Cargo.toml`, `std` feature; `storage/src/lib.rs:130-137`). P6's check ("lists no Commonware storage or runtime crate") would forbid it. **Approved:** P6 reads "no `commonware-runtime`, and no `std` feature on `commonware-storage`"; the crate uses Commonware's BMT.
+- **D-2 (P5 split, blocks 1d's header part):** the genesis header needs the state root of the genesis accounts, which needs PR 2's balance leaf and key record. Its coding commitment and W1 check need `kestrel-consensus`. **Approved:** 1d decodes and checks the genesis body (every P5 item except W1) and computes `chain_id`. The genesis header, coding commitment, W1 check and P5's full vector land in PR 2.
+- **Review budgets:** 1a is a pure move: CI only, no Codex round, and its PR says nothing changed behaviour. 1b–1d follow the normal budgets.
 
 ## Global Constraints
 
@@ -34,17 +35,17 @@
 
 ---
 
-## PR 1a: move the shared readers into `kestrel-protocol` (blocked on D-1)
+## PR 1a: move the shared readers into `kestrel-protocol`
 
 ### Task 1a.1: header reader, receipt leaf and scheme 1
 
 **Files:**
-- Create: `crates/protocol/src/header.rs` (from `crates/execution/src/store/block.rs:15-18,121-167`), `crates/protocol/src/receipt.rs` (from `crates/execution/src/receipts.rs`, with its tests and `vectors/receipts-root.json`), `crates/protocol/src/state.rs` (`SCHEME_1`, `scheme1` from `crates/execution/src/state/mod.rs:82-…`).
+- Create: `crates/protocol/src/header.rs` (from `crates/execution/src/store/block.rs:15-18,121-167`), `crates/protocol/src/receipts.rs` (from `crates/execution/src/receipts.rs`, with its tests and `vectors/receipts-root.json`), `crates/protocol/src/state.rs` (`SCHEME_1`, `scheme1` from `crates/execution/src/state/mod.rs:82-…`).
 - Modify: `crates/protocol/Cargo.toml`, `crates/protocol/src/lib.rs`, `crates/protocol/README.md`; `crates/execution` and `crates/wallet` import from `kestrel_protocol` (re-exports removed, not kept); `fuzz/Cargo.toml`.
 - Modify: `.github/workflows/ci.yml` (job step `protocol_has_no_storage`).
 
 **Interfaces:**
-- Produces: `kestrel_protocol::header::{HEADER_PREFIX: usize = 249, HEADER_MAX: usize = 1_024, Header, Header::decode(&[u8]) -> Result<Header, HeaderError>, block_digest(&[u8]) -> Digest}`; `kestrel_protocol::receipt::{RECEIPT_BYTES, Receipt, Proof, leaf, tree, root, proof}`; `kestrel_protocol::state::{SCHEME_1, scheme1(&Digest) -> Digest}`. `HeaderError` replaces the two `Reject::Header*` variants, which `kestrel-execution` maps into `Reject`.
+- Produces: `kestrel_protocol::header::{HEADER_PREFIX: usize = 249, HEADER_MAX: usize = 1_024, HEADER_VERSION: u8 = 0x01, Header, Header::decode(&[u8]) -> Result<Header, HeaderError>, block_digest(&[u8]) -> Digest}`; `kestrel_protocol::receipts::{RECEIPT_BYTES, Receipt, Proof, leaf, tree, root, proof}`; `kestrel_protocol::state::{SCHEME_1, scheme1(&Digest) -> Digest}`. `HeaderError::{Length(usize), Version(u8)}`; `kestrel-execution`'s `decode_header` maps it onto its unchanged `Reject::{HeaderLength, HeaderVersion}`.
 
 - [ ] **Step 1:** move the code and its tests unchanged except paths; `git mv` the vector file.
 - [ ] **Step 2:** run `cargo nextest run -p kestrel-protocol -p kestrel-execution -p kestrel-wallet`. Expected: every moved test passes, including `receipts-root.json` and the wallet's proof vectors, byte for byte.
@@ -79,7 +80,7 @@
 - Create in `kestrel-consensus`: `crates/consensus/src/context.rs` with `canonical_context(bytes: &[u8]) -> Result<simplex::types::Context<…>, ContextError>` (decode with Commonware's codec, re-encode, compare bytes).
 
 **Interfaces:**
-- Consumes: 1a's `header`, `receipt` (BMT builder pattern), 1b's `Transaction`.
+- Consumes: 1a's `header`, `receipts` (BMT builder pattern), 1b's `Transaction`.
 - Produces: `limits::{BLOCK_MAX = 1_048_576, HEADER_M1 = 281, CONTEXT_MAX = 1_536, MAX_TXS = 392}`; `struct HeaderM1 { prefix: header::Header, context_digest: Digest, bytes: Vec<u8> }` with `decode`/`encode`; `struct Block { header: HeaderM1, context: Vec<u8>, txs: Vec<Transaction> }` with `decode(&[u8]) -> Result<Block, BlockError>`, `encode`, `digest() -> Digest` (`H("KESTREL-BLOCK", header)`); `tx_root(&[Vec<u8>]) -> Digest` (BMT over `H("KESTREL-TX-BYTES", exact tx)`); `context_digest(&[u8]) -> Digest` (zero for empty context). `MAX_TXS` is computed from the spec's formula in a `const` and asserted equal to 392.
 
 - [ ] **Step 1: failing tests:** `context_changes_digest`; `signature_bytes_change_digest` (via `tx_root`); `lengths_bounded_before_allocation` (`tx_count` 2³² − 1, `tx_len` 8,193, `header_len` 1,025, `context_len` 1,537); `tx_len_must_match_transaction`; `trailing_byte_rejected`; `max_txs_is_392`; `empty_block_round_trips`; `max_block_round_trips` (392 transfers fit `BLOCK_MAX`). In `kestrel-consensus`: `context_round_trips`, `context_noncanonical_rejected` (a varint re-encoded longer).
@@ -88,7 +89,7 @@
 - [ ] **Step 4:** vectors (empty block, one transfer, `MAX_TXS` transfers as a seed plus digest to keep the file small; each rejection), and the fuzz target.
 - [ ] **Step 5:** tests for `kestrel-protocol` and `kestrel-consensus`, clippy, fuzz build; commit.
 
-## PR 1d: the genesis body (P5, blocked on D-2)
+## PR 1d: the genesis body (P5, body part)
 
 ### Task 1d.1: decode and check the genesis body
 

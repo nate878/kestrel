@@ -15,10 +15,10 @@
 use super::{Error, FORMAT, Reader, bounded};
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_storage::{bmt, merkle::Location};
-use kestrel_execution::{
-    history::{self, INACTIVE_PEAKS},
+use kestrel_execution::history::{self, INACTIVE_PEAKS};
+use kestrel_protocol::{
+    header::{HEADER_MAX, HEADER_PREFIX, Header},
     receipts::{self, RECEIPT_BYTES, Receipt},
-    store::{HEADER_MAX, HEADER_PREFIX, Header},
 };
 
 /// The whole proof's bound (B1).

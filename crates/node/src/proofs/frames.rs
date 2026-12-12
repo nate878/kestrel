@@ -5,7 +5,7 @@
 use super::{Ingress, Reply};
 use commonware_runtime::{Clock, Supervisor};
 use commonware_utils::channel::oneshot;
-use kestrel_execution::store::Header;
+use kestrel_protocol::header::Header;
 use kestrel_wallet::frame::{self, Bundle, Kind, Status};
 use std::sync::atomic::Ordering;
 use tracing::error;

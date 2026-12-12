@@ -8,9 +8,12 @@ use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use commonware_storage::translator::EightCap;
 use kestrel_execution::{
     history::History,
+    state::{Changes, Key, Layout, State, Value},
+};
+use kestrel_protocol::{
+    header::{HEADER_PREFIX, Header, block_digest},
     receipts::{self, Receipt},
-    state::{Changes, Key, Layout, State, Value, scheme1},
-    store::{HEADER_PREFIX, Header, block_digest},
+    state::scheme1,
 };
 
 pub(crate) type Ctx = deterministic::Context;
