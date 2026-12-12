@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner verifies and merges S4 PR 3c (#34, store-side proof inputs; Codex round 1 applied, no further round) and files the upstream issue for F3. Then PR 3d: the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with the `expired`-then-success test. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
+**Next step:** the owner reviews the pruning-cadence PR (`s4/prune-cadence`) and S4 PR 3d (the node's proof-serving ingress, job limits, self-check and panic exit), and files the upstream issue for F3. Then PR 3d: the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with the `expired`-then-success test. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
 
 ## Done
 
@@ -350,6 +350,13 @@
   - New tests: `repeated_pruning_bounds_history_pins`; `interrupted_prune_reopens` (floor only, archive first, history first); `missing_retained_block_is_corrupt` (a test-only hook hides the archive's entry at the floor or the tip). `prune_during_proof_job` now also checks copied present and absent state proofs across pruning and later commits.
   - Simpler: kind 0 uses the block's own header as the anchor; the state proof selects the absence path from CW's `KeyNotFound`, without a separate lookup.
 
+- 2026-12-11: #34 (S4 PR 3c, store-side proof inputs) merged.
+- 2026-12-11: retention pruning once per epoch (owner's F3 decision; branch `s4/prune-cadence`):
+  - storage R3 and M3: `prune_retained` rounds down to a multiple of `PRUNE_PERIOD`. That is the epoch length L from M3, so pruning runs at the epoch boundary, and 2¹⁸ heights in M2's single epoch (owner's choice over keeping everything in M2).
+  - Tests first: `repeated_pruning_bounds_history_pins` now bounds pins to one per period plus one. In `archive_pruned_at_retention_boundary`, a boundary inside the first period prunes nothing.
+  - Design open question 6 (daily epochs) is decided. The M3 staking spec must keep epochs at about one day when block intervals vary (Up next).
+  - Wording: M2 is the friends testnet, M5 the public one.
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
@@ -370,7 +377,7 @@
 - **F1 (journal damage inside one section).** A checksum failure in synced signer-journal data is detected but repaired as a torn write. This is a time-boxed exception to "corruption stops the node": close it with an upstream Commonware fix or our own before M5 (decision 0004, upstream issue draft 1 in `docs/spec/consensus.md`).
 - **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
 - **F2 (no evidence for forks across views).** The signer spec's D4 covers conflicts within one view. The wallet's trust window needs any two finalizations of different blocks at one height to be slashable. The M3 staking spec owns it, together with evidence inclusion and historical stake liability. Checkpoints stay disabled until it is approved (wallet-trust spec C0, decision 0016). It must close before M5.
-- **F3 (CW persisted MMR keeps obsolete pins).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`); only `init_sync` trims them. Kestrel prunes the history MMR at most once per 1,024-block section, so the entries grow by one per section instead of one per block. At the 250 ms block-time target that is about 123,000 entries a year (about 5 MB of metadata), and CW rewrites the whole metadata blob on each prune, about every 4 minutes. That is acceptable for the testnet's first months, not for a year-long run. Owner: file `docs/research/cw-persisted-mmr-pins-issue.md` upstream; close F3 when a CW release trims the entries. If no release does so before M2's public testnet, decide between a vendored one-line patch and pruning less often.
+- **F3 (CW persisted MMR keeps obsolete pins): resolved by cadence (owner, 2026-12-11).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`). Kestrel prunes retention at most once per pruning period: the epoch boundary from M3 (about a day), and 2¹⁸ heights in M2's single epoch. Leftover pins stay under about 480 a year in M2 and about 365 a year from M3, without patching CW; blocks are kept up to one period beyond the retention boundary (about 8 days instead of 7 from M4). The upstream issue (`docs/research/cw-persisted-mmr-pins-issue.md`) stays filed, so the cadence limit can be dropped once a CW release trims the entries.
 
 ## Reminders
 
@@ -394,6 +401,7 @@
   - **M4:** trust updates and revocation;
   - **M4–M5:** old receipt proofs, 7-day retention and the phrase restore.
 - M3 staking spec: state and prove the accountability invariant (wallet-trust C0: fork evidence across views, evidence inclusion within 12 h, historical stake liability), and set L, about one day of blocks.
+- M3 staking spec, epoch length (owner, 2026-12-11; daily epochs decided, design open question 6): epochs are a fixed block count, but block intervals vary, about 0.3 s when busy and 2 s for idle heartbeats, so a fixed L would make an epoch last about 1 to 8 days. The staking spec must keep an epoch at about one day while staying compatible with Commonware's epocher, which needs each epoch's end height in advance: for example, set epoch e+1's end height at the start of epoch e from certified timestamps. That replaces wallet-trust's fixed `FixedEpocher` L (epoch(h) = ⌊h / L⌋) from M3, so the wallet-trust spec changes with it. Retention pruning follows the epoch boundary from M3 (storage R3).
 
 ## Open questions for the owner
 
@@ -403,6 +411,7 @@
 - Whether accounts can require a payment reference.
 - Fee payer and multisig: M3 or later?
 - Funding for the independent review before the public testnet (M5).
+- M3: how the staking spec keeps epochs at about one day when block intervals vary (see Up next, the M3 staking spec's epoch length).
 
 ## Production line count
 
