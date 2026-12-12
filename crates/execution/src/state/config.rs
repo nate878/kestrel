@@ -68,6 +68,10 @@ pub struct StorageParams {
     pub max_replay_blocks: usize,
     /// The boundary record's layout (G2).
     pub boundary_record: &'static str,
+    /// Kestrel's storage format version: everything else Kestrel writes or reads back that no
+    /// field here derives from the code (partition names, record keys and schemas, the header's
+    /// field offsets, the domain tags G4's replay checks). Any change to those bumps it.
+    pub format_version: u32,
     pub commonware: &'static str,
 }
 
@@ -107,6 +111,7 @@ pub const PINNED: StorageParams = StorageParams {
     max_entry_bytes: crate::store::MAX_ENTRY_BYTES,
     max_replay_blocks: crate::store::MAX_REPLAY_BLOCKS,
     boundary_record: "Metadata key 0: height u64, block digest, canonical state root, history leaves u64, history root",
+    format_version: 1,
     commonware: "2026.11.0 2a4fd93",
 };
 
