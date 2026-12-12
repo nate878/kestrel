@@ -460,10 +460,9 @@
     - Medium (tests): seeded removal and sync faults check that data are never left without a marker (the config-first order fails it), and unmarked data are refused in each of the 16 partitions.
     - Medium and Low (spec): Y1.5 restores what a retry loses and cites CW for the two-section tail; Q1 and Y5 restore durable removals, durable stores before the ID and the same-format redo split.
   - **Codex round 3:** no High. Test and wording findings are fixed: a marker repaired at `begin` itself, the creation window, a remove-fault test that is strict about the stale marker, and a sync-fault test. `State::sync` is now the handover's alone.
-  - **Owner question (Codex round 3, findings 1 and 2):** two double-fault windows remain open; decision 0029 lists them.
+  - **Owner decisions (2026-12-12, on #45):** both round-3 double-fault windows are accepted, since each ends in a stop or a refusal, never a wrong open; there is no copy-aware read of CW's copies, and 4c3's Codex rounds are done. The narrowing is accepted: a missing marker with data present is `NotFresh`, never destroyed. Decision 0029 records both.
     - A stop that tears the read's rewrite, followed by damage to the one good copy, stops the node as corruption.
     - A creation stopped between its ID's syncs, with that copy damaged, is refused rather than reopened.
-    - Neither opens wrong data. Closing them needs a copy-aware read of CW's two blobs: comparing them after `init` and rewriting only a divergent copy, which means parsing CW's version and CRC framing. Recommendation: accept the windows, and end the Codex rounds for 4c3.
   - **Spec style (owner, 2026-12-12):** Y5, Q1 and Y1.5 are trimmed to rules and their tests; Y5's rationale moved to decision 0029.
 - 2026-12-12: S4 PR 4d, T13 and serving a sync (branch `s4/t13-sync`, stacked on 4c3):
   - **Y6 (spec):** a member serves a sync from its committed stores, read under the store's shared lock. `Store::sync_offer` gives the published tip's header and its offer. `State` and `Store` are CW sync `Source`s, so the node's shared store serves through CW's own lock and option wrappers, and keeps serving X's operations after committing past X. Red, then green: `served_offer_syncs_while_the_member_commits`.
