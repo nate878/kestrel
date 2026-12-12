@@ -428,6 +428,12 @@
     - Medium (answered): b is R3's retention boundary from the runtime, so the archive and history hold no more than R3 keeps on every node. A cap in blocks would be a new limit, for the owner to decide.
     - Low: `HistorySync::append` applies any slice in MMR batches of at most 4,096.
   - **Codex round 3:** approved with two Low spec wording fixes, both applied: Y5.5 records the root Y1 verified, and the WAL failure row is scoped to G4's reads.
+  - **The handover's memory (owner, 2026-12-12):**
+    - **Where the blocks live:** headers and receipts are on disk in the archive, and the history's nodes on disk in its journal.
+    - **What grows with the span:** only CW's archive index, measured at about 31–42 bytes per block (CW documents 32–48 plus an 8-byte position).
+    - **What stays bounded:** one backfill response, one history chunk, the unsynced MMR nodes, the page caches and Y1's buffers.
+    - **The cap:** Y5 step 8 caps the span at `SPAN_MAX` = 2²² blocks, and the heap stays below 16 MiB + 64 bytes per block, under 300 MiB at the cap.
+    - **The test:** `handover_memory_is_bounded` measures this on Linux over real files with a test-only counting allocator, at spans of 131,072 and 393,216 blocks. Its peak-per-block check catches a finish that buffers every digest.
 
 ## Up next, in order
 
@@ -451,6 +457,7 @@
 - **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
 - **F2 (no evidence for forks across views).** The signer spec's D4 covers conflicts within one view. The wallet's trust window needs any two finalizations of different blocks at one height to be slashable. The M3 staking spec owns it, together with evidence inclusion and historical stake liability. Checkpoints stay disabled until it is approved (wallet-trust spec C0, decision 0016). It must close before M5.
 - **F3 (CW persisted MMR keeps obsolete pins): resolved by cadence (owner, 2026-12-11).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`). Kestrel prunes retention at most once per pruning period: the epoch boundary from M3 (about a day), and 2¹⁸ heights in M2's single epoch. Leftover pins stay under about 480 a year in M2 and about 365 a year from M3, without patching CW; blocks are kept up to one period beyond the retention boundary (about 8 days instead of 7 from M4). The upstream issue (`docs/research/cw-persisted-mmr-pins-issue.md`) stays filed, so the cadence limit can be dropped once a CW release trims the entries.
+- **F4 (open files at full retention).** CW keeps every section of a segmented journal open: the retained-block archive has two files per 1,024-block section, so RT1's window at 250 ms (about 2.4 million heights plus one pruning period) is about 5,200 files, besides the history's and QMDB's. Linux's usual soft limit is 1,024 per process (it is 1,048,576 on the development machine). It applies to every node in steady state, not only to the handover. Proposed for M1: the node raises its soft `RLIMIT_NOFILE` to the hard limit at startup and refuses to start if that is below what the retention window needs.
 
 ## Reminders
 
@@ -485,6 +492,7 @@
 - Fee payer and multisig: M3 or later?
 - Funding for the independent review before the public testnet (M5).
 - M3: how the staking spec keeps epochs at about one day when block intervals vary (see Up next, the M3 staking spec's epoch length).
+- Steady-state retention and `SPAN_MAX`: header timestamps need only increase, so the protocol does not bound the heights in RT1's 7-day window. The handover's span is capped at 2²² blocks, but R3's steady-state archive keeps whatever span the runtime's b gives, with the same index cost per block. Should the runtime's retention rule (M1/M4) keep b within `SPAN_MAX` as well?
 
 ## Production line count
 

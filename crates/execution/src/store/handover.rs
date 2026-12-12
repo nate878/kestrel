@@ -97,7 +97,8 @@ where
     S: Strategy,
 {
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
-    /// blocks from b. Refuses a directory that holds a configuration ID: it opens through G4.
+    /// blocks from b, at most [`SPAN_MAX`] of them. Refuses a directory that holds a
+    /// configuration ID: it opens through G4.
     /// The archive's held run is reused only if it is this X's and b's (Y5 step 2); anything
     /// else in the archive is destroyed.
     pub async fn begin(
@@ -108,6 +109,10 @@ where
     ) -> Result<Self, Error> {
         if b > x.height {
             return Err(Error::Handover("b is above X"));
+        }
+        // Y5 step 8: the span bounds the archive index, the one part of the heap that grows.
+        if x.height - b >= SPAN_MAX {
+            return Err(Error::Handover("the span is over SPAN_MAX"));
         }
         State::<E, T, S>::require_no_id(context.child("config"), layout).await?;
         let prefix = &layout.prefix;

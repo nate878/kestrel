@@ -119,6 +119,12 @@ fn measure(blocks: Vec<Retained>) -> (isize, isize) {
 
 #[test]
 fn handover_memory_is_bounded() {
+    if !cfg!(target_os = "linux") {
+        // Validators run on Linux (decision 0008); CW's tokio storage has another blob
+        // implementation elsewhere.
+        eprintln!("skipped: measured on Linux only");
+        return;
+    }
     if !heap::alone() {
         // The heap counts are the whole process's: other tests running beside this one would
         // be counted too. CI runs nextest, which gives every test its own process.
