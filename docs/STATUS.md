@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1's specs (branch `m1/specs`) are in Codex spec review, then wait for the owner's approval before any code: `docs/spec/protocol.md`, `execution.md`, `network.md` (M1 scope) and decision 0033's nine-PR plan. Owner decisions asked: O-N1 (the devnet's transport while S3 is parked; recommended: wait for S3 and build the devnet script last), O-E1 (fee constants), O-E2 and O-P1 (milestones for account deletion and key changes), and approval of the signer and consensus specs, both still pending. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12).
+**Next step:** M1's specs (branch `m1/specs`) are in Codex spec review, then wait for the owner's approval before any code: `docs/spec/protocol.md`, `execution.md`, `network.md` (M1 scope) and decision 0033's nine-PR plan. Owner decisions asked: O-N1 (the devnet's transport while S3 is parked; recommended: wait for S3), O-E1 (fee constants), O-E2 and O-P1 (milestones for account deletion and key changes), and approval of the signer and consensus specs, both still pending. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12).
 
 ## Done
 

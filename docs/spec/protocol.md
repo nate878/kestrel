@@ -9,7 +9,7 @@ The canonical bytes of what Kestrel signs, hashes, stores and sends beyond conse
 
 ## Scope
 
-**Covers:** the transaction (T), the header (H), the block (B), the genesis (G) and their limits (L).
+**Covers:** the transaction, the header, the block with its consensus context, the genesis, and their limits.
 
 **Does not cover (owned elsewhere):**
 - the composite signature, its context, message-hash IDs and addresses (crypto spec);
@@ -65,15 +65,17 @@ The HeaderV1 prefix (wallet-trust spec, 249 bytes), then:
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 249 | 4 | `proposer`: the leader's position in the committee record; `0xFFFFFFFF` in genesis |
+| 249 | 32 | `context_digest`: `H("KESTREL-CONTEXT", context bytes)`; zero in genesis |
 
-`tx_root` is the BMT root over the block's transaction IDs, in block order. M1's header is 253 bytes.
+`tx_root` is the BMT root over the block's transaction IDs, in block order. M1's header is 281 bytes.
 
 ### Block
 
-`header_len u16 ‖ header ‖ tx_count u32 ‖ (tx_len u32 ‖ transaction) × tx_count`
+`header_len u16 ‖ header ‖ context_len u16 ‖ context ‖ tx_count u32 ‖ (tx_len u32 ‖ transaction) × tx_count`
 
-The block digest hashes the header alone; the transactions are bound through `tx_root`, and a block's exact bytes through Commonware's coding commitment.
+- **The context** is Commonware's encoding of the `simplex::Context` the block was proposed under: the round, the leader's key and the parent's view and coding commitment (CW `consensus/src/simplex/types.rs:22-45`). Coded certification reads it back through `CertifiableBlock::context` when a node never verified the block itself (CW `marshal/coding/marshaled.rs:516-602`). Commonware requires the block digest to bind it (CW `consensus/src/lib.rs:96-104`), which it does through `context_digest`.
+- **Genesis** carries no context bytes (`context_len = 0`). Its `CertifiableBlock::context` is the fixed value round (0, 0), the committee's first member as leader, and parent (view 0, the all-zero commitment); Commonware never certifies genesis.
+- **What the digest binds:** the block digest hashes the header alone. The transactions are bound through `tx_root`, the context through `context_digest`, and a block's exact bytes through Commonware's coding commitment.
 
 ### Genesis
 
@@ -88,35 +90,41 @@ The block digest hashes the header alone; the transactions are bound through `tx
 | `account_count` | 4 |
 | accounts, in strictly ascending order of address hash: `addr_hash [32] ‖ balance u64 ‖ keys_flag ‖ keys [0 or 1,378]` | 41 + 0 or 1,378 each |
 
-`chain_id = H("KESTREL-CHAIN-ID", genesis body)`. M1 and M2 set L = 2⁶³, one epoch. The genesis header has height 0, epoch 0, `timestamp_ms = genesis_time_ms`, a zero parent, the empty BMT root for `tx_root` and `receipts_root`, the state root of the genesis accounts (execution spec), the history root of zero leaves, `next_committee = H("KESTREL-COMMITTEE", committee record)` and `proposer = 0xFFFFFFFF`.
+`chain_id = H("KESTREL-CHAIN-ID", genesis body)`. M1 and M2 set L = 2⁶³, one epoch. The genesis header has height 0, epoch 0, `timestamp_ms = genesis_time_ms`, a zero parent, the empty BMT root for `tx_root` and `receipts_root`, the state root of the genesis accounts (execution spec), the history root of zero leaves, `next_committee = H("KESTREL-COMMITTEE", committee record)` and a zero `context_digest`.
 
 ### Limits
 
 | Limit | Value |
 | --- | --- |
 | Block bytes, `BLOCK_MAX` | 1,048,576 |
-| Transaction bytes, `TX_MAX` | 8,192 |
+| Transaction bytes, `TX_MAX` | 8,192 in M1. M3 raises it for the rotate-consensus-key transaction, whose payload alone is 9,245 bytes (signer spec) |
 | Smallest transaction, `TX_MIN` | 2,662 (a transfer without keys) |
-| Transactions per block, `MAX_TXS` | ⌊`BLOCK_MAX` ÷ `TX_MIN`⌋ = 393 |
-| Header bytes | 253 in M1; at most 1,024 (wallet-trust) |
-| Genesis committee | 1 to 128 members (wallet-trust); accounts at most 2²⁰ |
+| Header bytes | 281 in M1; at most 1,024 (wallet-trust) |
+| Context bytes | at most 1,536; Commonware's encoding is at most 1,474 (two varints, a 1,344-byte key, a varint and a 100-byte commitment) |
+| Transactions per block, `MAX_TXS` | ⌊(`BLOCK_MAX` − 2 − 1,024 − 2 − 1,536 − 4) ÷ (`TX_MIN` + 4)⌋ = 392 |
+| Genesis | committee of 1 to 128 members (wallet-trust; consensus W1 further limits it); at most 2²⁰ accounts |
 
 ## Rules
 
-P1. Every decoder accepts only the layouts above: a known version and type, `keys_flag` 0 or 1, a `payload_len` equal to the type's size, a known suite, and no trailing bytes. Anything else is malformed.
+P1. Every decoder accepts only the layouts above: a known version and type, `keys_flag` 0 or 1, a `payload_len` equal to the type's size, a known suite, a context that decodes under Commonware's codec, and no trailing bytes. Anything else is malformed.
 - Proved by: vectors `vectors/protocol-transaction.json`, `protocol-block.json` (each rejection); fuzz targets `protocol_transaction_decode`, `protocol_block_decode` (no panic; anything accepted re-encodes to itself).
 
 P2. A length is checked against its limit before anything is allocated for it.
-- Proved by: unit test `lengths_bounded_before_allocation` (a `tx_count` of 2³² − 1, a `tx_len` over `TX_MAX` and a `header_len` over 1,024 are refused with no allocation).
+- Proved by: unit test `lengths_bounded_before_allocation` (a `tx_count` of 2³² − 1, a `tx_len` over `TX_MAX`, a `header_len` over 1,024, a `context_len` over 1,536 and an `account_count` over 2²⁰ are refused with no allocation).
 
 P3. A transaction ID hashes M, never the signature: two valid signatures of one M give one ID.
 - Proved by: unit test `tx_id_ignores_signature`; vector `vectors/protocol-transaction.json`.
 
-P4. `tx_root` is the BMT root over the transaction IDs in block order, and the block digest is `H("KESTREL-BLOCK", header)`.
-- Proved by: vector `vectors/protocol-block.json` (empty block, one transfer, `MAX_TXS` transfers).
+P4. `tx_root` is the BMT root over the transaction IDs in block order, `context_digest` hashes the context bytes, and the block digest is `H("KESTREL-BLOCK", header)`. Changing the context changes the digest.
+- Proved by: vector `vectors/protocol-block.json` (empty block, one transfer, `MAX_TXS` transfers); unit test `context_changes_digest`.
 
-P5. A genesis is canonical only with accounts in strictly ascending address-hash order, balances whose sum fits in a u64, a committee record that is valid for consensus (W1), one payout per member, and L ≥ 1.
-- Proved by: vector `vectors/protocol-genesis.json` (a valid genesis with its `chain_id` and genesis header; each rejection).
+P5. A genesis is canonical only with:
+- accounts in strictly ascending address-hash order, whose balances sum within a u64;
+- keys, where given, that hash to their account (crypto A1);
+- a committee record of epoch 0 with `activation_height` 1, valid for consensus (W1);
+- one payout per member;
+- L ≥ 1.
+- Proved by: vector `vectors/protocol-genesis.json` (a valid genesis with its `chain_id` and genesis header; one rejection per item).
 
 P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them, and the crate depends on no storage.
 - Proved by: review; `cargo tree -p kestrel-protocol` lists no Commonware storage or runtime crate (CI check `protocol_has_no_storage`).
@@ -136,18 +144,11 @@ Assumption: SHA-256 is collision resistant.
 
 ## Test plan
 
-| Rule | Tests |
-| --- | --- |
-| P1 | `vectors/protocol-transaction.json`, `protocol-block.json`, fuzz `protocol_transaction_decode`, `protocol_block_decode` |
-| P2 | `lengths_bounded_before_allocation` |
-| P3 | `tx_id_ignores_signature` |
-| P4 | `vectors/protocol-block.json` |
-| P5 | `vectors/protocol-genesis.json` |
-| P6 | `protocol_has_no_storage` |
+Each rule names its proving tests.
 
 ## Notes for other specs
 
-- **Storage:** the Limits row "Block contents" and O-S4 take `BLOCK_MAX`, `TX_MIN` and `MAX_TXS` from here: `MAX_RECEIPTS` = `MAX_TXS` + 1, counting the block's tip receipt (execution spec E4). The storage configuration ID changes with them, so M1's devnet starts from a fresh genesis.
+- **Storage:** the Limits row "Block contents" and O-S4 take `BLOCK_MAX`, `TX_MIN` and `MAX_TXS` from here: `MAX_RECEIPTS` = `MAX_TXS` + 1 = 393, counting the block's tip receipt (execution spec E4). The storage configuration ID changes with them, so M1's devnet starts from a fresh genesis.
 - **Wallet-trust:** `tx_type` transfer is `0x0001`; the provisional receipt is adopted unchanged (execution spec E4).
 - **Signer:** the rotate-consensus-key transaction is type `0x0012`.
 
@@ -158,3 +159,8 @@ Assumption: SHA-256 is collision resistant.
 ## Changelog
 
 - 2026-12-12: first draft for M1 (decision 0033).
+- 2026-12-12: after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`):
+  - the block carries Commonware's consensus context, bound by a header `context_digest` that replaces `proposer`;
+  - `MAX_TXS` counts the framing and is 392;
+  - the genesis checks and the bounds on `context_len` and `account_count` are explicit;
+  - `TX_MAX` is M1's value only.
