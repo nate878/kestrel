@@ -2,9 +2,16 @@
 //! keeps serving X's operations after it commits past X.
 
 use super::{tests::*, *};
-use crate::state::{Peer, scheme1, sync_fixtures::TestState};
+use crate::state::{
+    FETCH_BATCH, Peer, scheme1,
+    sync_fixtures::{TestState, chain_state},
+};
 use commonware_runtime::{Spawner as _, Supervisor as _};
-use commonware_utils::sync::AsyncRwLock;
+use commonware_storage::{
+    merkle::Location,
+    qmdb::sync::{Request, Response, Source as _},
+};
+use commonware_utils::{NZU64, sync::AsyncRwLock};
 use std::sync::Arc;
 
 /// The member's tip X, and the last block it commits.
@@ -65,5 +72,25 @@ fn served_offer_syncs_while_the_member_commits() {
             .tip()
             .header;
         assert_eq!(tip, header(&blocks[LAST as usize]));
+    });
+}
+
+/// Y6.3: however many operations a peer asks for, one reply holds at most `FETCH_BATCH`.
+#[test]
+fn served_batches_are_capped() {
+    run(|ctx| async move {
+        let state = chain_state(&ctx, "member", 70, true).await;
+        let offer = state.offer();
+        assert!(offer.range.end - offer.range.start > 2 * FETCH_BATCH);
+        let request = Request::Operations {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.start),
+            max_ops: NZU64!(u64::MAX),
+        };
+        let (response, _) = state.serve(request).await.unwrap();
+        let Response::Operations { operations, .. } = response else {
+            unreachable!("an operations request");
+        };
+        assert_eq!(operations.len() as u64, FETCH_BATCH);
     });
 }

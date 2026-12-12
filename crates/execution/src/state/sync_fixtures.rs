@@ -43,7 +43,7 @@ pub(super) async fn peer_state(ctx: &Ctx, prefix: &str, blocks: u64) -> TestStat
     chain_state(ctx, prefix, blocks, false).await
 }
 
-pub(super) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: bool) -> TestState {
+pub(crate) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: bool) -> TestState {
     let mut state = TestState::create(ctx.child("peer"), &layout(prefix), &genesis())
         .await
         .unwrap();
