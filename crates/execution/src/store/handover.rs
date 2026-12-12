@@ -4,21 +4,23 @@
 //! anywhere before the ID leaves a directory that refuses to open, and the handover is redone.
 
 use super::{
-    Error, Header, Retained, Store,
+    Boundary, Error, Header, Retained, Store,
     archive::BlockArchive,
     backfill::{Backfill, BackfillReject},
+    block::block_digest,
+    disk::{BoundaryStore, Wal},
 };
 use crate::{
-    history::SyncReject,
-    state::{Layout, State},
+    history::{History, SyncFailure, SyncReject, Target},
+    state::{Layout, State, scheme1},
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
+use std::collections::BTreeMap;
 
 /// The points a handover crash test stops at, after each durable step.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Backfilled,
@@ -63,20 +65,51 @@ where
     Refused(Handover<E>, State<E, T, S>, SyncReject),
 }
 
+fn corrupt(what: String) -> Error {
+    Error::Corrupt(what)
+}
+
 impl<E> Handover<E>
 where
     E: commonware_storage::Context + Spawner,
 {
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
     /// blocks from b. Refuses a directory that holds a configuration ID: it opens through G4.
+    /// The archive's held run is reused only if it is this X's and b's (Y5 step 2); anything
+    /// else in the archive is destroyed.
     pub async fn begin<T: OrderedTranslator, S: Strategy>(
         context: E,
         layout: &Layout<T, S>,
         x: Header,
         b: u64,
     ) -> Result<Self, Error> {
-        let _ = (context, layout, x, b);
-        Err(Error::Handover("not built yet"))
+        if b > x.height {
+            return Err(Error::Handover("b is above X"));
+        }
+        State::<E, T, S>::require_no_id(context.child("config"), layout).await?;
+        let prefix = layout.prefix.clone();
+        let mut archive = BlockArchive::init(context.child("archive"), &prefix).await?;
+        let backfill = match held_run(&archive, &x, b).await? {
+            Some(backfill) => backfill,
+            None => {
+                if !archive.is_empty() {
+                    archive.destroy().await?;
+                    archive = BlockArchive::init(context.child("archive_again"), &prefix).await?;
+                }
+                archive = archive.set_floor(b).await?;
+                Backfill::new(&x, b)
+            }
+        };
+        Ok(Self {
+            context,
+            prefix,
+            x,
+            b,
+            archive,
+            backfill,
+            #[cfg(test)]
+            stop: None,
+        })
     }
 
     /// The next height the backfill wants, or `None` once the archive holds b … X.height.
@@ -85,9 +118,18 @@ where
     }
 
     /// Y3 and Y5 step 2: checks one response and writes it to the archive, synced.
-    pub async fn backfill(self, blocks: Vec<Retained>) -> Result<Backfilled<E>, Error> {
-        let _ = blocks;
-        Err(Error::Handover("not built yet"))
+    pub async fn backfill(mut self, blocks: Vec<Retained>) -> Result<Backfilled<E>, Error> {
+        let accepted = match self.backfill.accept(blocks) {
+            Ok(accepted) => accepted,
+            Err(reject) => return Ok(Backfilled::Refused(self, reject)),
+        };
+        let blocks = accepted
+            .into_iter()
+            .map(|(header, block)| (header.height, header.digest, block))
+            .collect();
+        self.archive = self.archive.put_all(blocks).await?;
+        self.stop_at(Step::Backfilled)?;
+        Ok(Backfilled::Accepted(self))
     }
 
     /// Y5 steps 3–7, once the backfill is complete: the history from `pins` and the archive,
@@ -98,16 +140,133 @@ where
         state: State<E, T, S>,
         pins: Vec<Digest>,
     ) -> Result<Finished<E, T, S>, Error> {
-        let _ = (
-            layout,
-            state,
-            pins,
-            &self.context,
+        if self.backfill.next().is_some() {
+            return Err(Error::Handover("the backfill is not complete"));
+        }
+        if scheme1(&state.root()) != self.x.state_root {
+            return Err(Error::Handover("the synced state is not X's"));
+        }
+
+        // 3. The history from the pins at b and the digests of b … X.height − 1, which the
+        // archive holds (at most the retention window), then X's own leaf.
+        let mut digests = Vec::new();
+        for height in self.b..self.x.height {
+            digests.push(block_digest(&self.held(height).await?.header));
+        }
+        let target = Target {
+            height: self.x.height,
+            history_root: self.x.history_root,
+        };
+        let strategy = layout.strategy.clone();
+        let history = History::sync(
+            self.context.child("history"),
             &self.prefix,
-            self.x,
+            strategy,
+            target,
             self.b,
-        );
-        let _ = &self.archive;
-        Err(Error::Handover("not built yet"))
+            pins,
+            digests,
+        )
+        .await;
+        let history = match history {
+            Ok(history) => history,
+            Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, state, reject)),
+            Err(SyncFailure::Local(e)) => return Err(e.into()),
+        };
+        self.stop_at(Step::History)?;
+        let batch = history.stage(None, &self.x.digest);
+        let history = history.apply(&batch).await?;
+        self.stop_at(Step::Leaf)?;
+
+        // 4. X's synced boundary entry, in a WAL with nothing an earlier attempt left.
+        let x_block = self.held(self.x.height).await?;
+        let (mut wal, _) =
+            Wal::init(self.context.child("wal"), &self.prefix, u64::MAX, u64::MAX).await?;
+        if !wal.is_empty() {
+            wal.destroy().await?;
+            wal = Wal::init(
+                self.context.child("wal_again"),
+                &self.prefix,
+                u64::MAX,
+                u64::MAX,
+            )
+            .await?
+            .0;
+        }
+        let wal = wal.append_synced(self.x.height, x_block).await?;
+        self.stop_at(Step::Wal)?;
+
+        // 5. The boundary record for X. CW's state sync leaves its database durable.
+        let record = Boundary {
+            height: self.x.height,
+            digest: self.x.digest,
+            state_root: state.root(),
+            history_leaves: history.leaves(),
+            history_root: history.root()?,
+        };
+        let boundary = BoundaryStore::init(self.context.child("boundary"), &self.prefix)
+            .await?
+            .put(record)
+            .await?;
+        self.stop_at(Step::Boundary)?;
+
+        // 6. The configuration ID, last; 7. G4, like any restart.
+        drop((state, history, wal, boundary));
+        State::<E, T, S>::record_id(self.context.child("config_write"), layout).await?;
+        self.stop_at(Step::Id)?;
+        let Self {
+            context, archive, ..
+        } = self;
+        drop(archive);
+        let (store, _) = Store::open(context.child("open"), layout, &BTreeMap::new()).await?;
+        Ok(Finished::Open(store))
     }
+
+    /// Block `height` of the backfilled run; missing, it is corruption.
+    async fn held(&self, height: u64) -> Result<Retained, Error> {
+        self.archive.get(height).await?.ok_or_else(|| {
+            corrupt(format!(
+                "the retained-block archive lost block {height} during the handover"
+            ))
+        })
+    }
+
+    /// Stops here if a crash test asked to.
+    fn stop_at(&self, step: Step) -> Result<(), Error> {
+        #[cfg(test)]
+        if self.stop == Some(step) {
+            return Err(Error::HandoverStopped(step));
+        }
+        let _ = step;
+        Ok(())
+    }
+}
+
+/// The backfill that resumes a held run k … X.height for this X and b, or `None` if the
+/// archive holds anything else (Y5 step 2). The top entry is keyed by X's digest, and every
+/// entry was written at its own header's height, so the run ends at X.
+async fn held_run<E: commonware_storage::Context>(
+    archive: &BlockArchive<E>,
+    x: &Header,
+    b: u64,
+) -> Result<Option<Backfill>, Error> {
+    let (Some(k), Some(top)) = (archive.first(), archive.last()) else {
+        return Ok(None);
+    };
+    let ours = archive.floor() == Some(b)
+        && archive.held_through(k) == Some(top)
+        && archive.has_at(top, &x.digest).await?;
+    if !ours {
+        return Ok(None);
+    }
+    let lowest = archive
+        .get(k)
+        .await?
+        .ok_or_else(|| corrupt(format!("the retained-block archive lost block {k}")))?;
+    let header = Header::decode(&lowest.header)
+        .map_err(|r| corrupt(format!("retained block {k} does not decode: {r:?}")))?;
+    Ok(Some(Backfill::resume(
+        (k > b).then(|| (k - 1, header.parent)),
+        b,
+    )))
 }

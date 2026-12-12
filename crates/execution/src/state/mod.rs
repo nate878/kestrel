@@ -239,6 +239,11 @@ where
         Ok(state)
     }
 
+    /// Refuses a data directory that holds a configuration ID: it already opens (Q1, Y5).
+    pub(crate) async fn require_no_id(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
+        config::require_no_id(context, config_partition(&layout.prefix)).await
+    }
+
     /// Records the configuration ID: the last step of creating storage (Q1).
     pub(crate) async fn record_id(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
         config::write_id(context, config_partition(&layout.prefix), PINNED.id()).await

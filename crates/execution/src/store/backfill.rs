@@ -57,6 +57,12 @@ impl Backfill {
         }
     }
 
+    /// Resumes a backfill whose blocks from `next`'s height + 1 up to X are already held
+    /// (Y5 step 2): `next` is the height and digest the lowest held block names, or `None`.
+    pub(super) fn resume(next: Option<(u64, Digest)>, floor: u64) -> Self {
+        Self { next, floor }
+    }
+
     /// The next height wanted, or `None` once b is accepted.
     pub fn next(&self) -> Option<u64> {
         self.next.map(|(height, _)| height)

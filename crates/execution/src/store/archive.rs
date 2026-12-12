@@ -119,6 +119,39 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         Ok(self)
     }
 
+    /// Writes one backfill response's blocks, then syncs them all (Y5 step 2).
+    pub(super) async fn put_all(
+        mut self,
+        blocks: Vec<(u64, Digest, Retained)>,
+    ) -> Result<Self, Error> {
+        for (height, digest, block) in blocks {
+            let value = (block.header, block.receipts);
+            self.archive = self
+                .archive
+                .put(height, digest, &value)
+                .await
+                .map_err(archive_err("write the retained-block archive"))?;
+        }
+        self.archive = self
+            .archive
+            .sync()
+            .await
+            .map_err(archive_err("sync the retained-block archive"))?;
+        Ok(self)
+    }
+
+    /// Removes the archive and its floor (Y5 step 2: a run for another X or b).
+    pub(super) async fn destroy(self) -> Result<(), Error> {
+        self.floor
+            .destroy()
+            .await
+            .map_err(metadata_err("remove the retained-block floor"))?;
+        self.archive
+            .destroy()
+            .await
+            .map_err(archive_err("remove the retained-block archive"))
+    }
+
     pub(super) async fn get(&self, height: u64) -> Result<Option<Retained>, Error> {
         let value = self
             .archive

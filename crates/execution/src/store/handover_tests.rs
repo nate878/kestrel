@@ -1,12 +1,7 @@
 //! Y5: the handover from synced stores to a normal store, with a crash after every step; Y4: a
 //! young chain needs no data honest peers may prune.
 
-use super::{
-    disk::{BoundaryStore, Wal},
-    handover::Step,
-    tests::*,
-    *,
-};
+use super::{archive::BlockArchive, handover::Step, tests::*, *};
 use crate::state::{
     self, scheme1,
     sync_fixtures::{TestState, big_block, honest, offer_of},
@@ -14,20 +9,20 @@ use crate::state::{
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
 /// X's height, the retention boundary b, and the blocks per backfill response.
-const X: u64 = 12;
+pub(super) const X: u64 = 12;
 const B: u64 = 5;
 const BATCH: u64 = 3;
 
 /// A chain two blocks past X, so blocks X + 1 and X + 2 can follow the handover, and a peer
 /// holding it all. `big` blocks move QMDB's floor, so a pruned peer's state starts past 0.
-struct Chain {
+pub(super) struct Chain {
     label: &'static str,
-    blocks: Vec<Block>,
-    peer: TestStore,
+    pub(super) blocks: Vec<Block>,
+    pub(super) peer: TestStore,
     big: bool,
 }
 
-async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
+pub(super) async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
     let specs = (0..=X + 2)
         .map(|n| {
             let mut spec = Spec::seeded(n.saturating_sub(1) as usize, n);
@@ -55,7 +50,7 @@ async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
 }
 
 /// A peer's state at height `x`, pruned as far as QMDB allows if `big`.
-async fn peer_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) -> TestState {
+pub(super) async fn peer_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) -> TestState {
     let prefix = format!("{}-state-{attempt}", chain.label);
     let mut state = TestState::create(
         ctx.child("peer_state"),
@@ -262,31 +257,133 @@ fn handover_crash_at_each_step() {
     }
 }
 
-/// A held run for another X, or another b, is destroyed and backfilled again: a run above the
-/// new X would otherwise put a block above the boundary.
+/// What an earlier attempt left for another X, a lower b, or with a hole is not reused: the
+/// archive, the WAL and the history are rebuilt, so no block above X or below its floor, and
+/// no synced entry above X, survives.
 #[test]
 fn handover_restarts_with_another_x() {
+    // A handover to X + 1 stopped after its WAL entry, then one to X.
     run(|ctx| async move {
         let chain = chain(&ctx, "another", false).await;
-        for (n, (x, b)) in [(X + 1, B), (X, B + 1)].into_iter().enumerate() {
-            let l = layout("node");
-            let first =
-                Handover::begin(ctx.child("first"), &l, header(&chain.blocks[x as usize]), b)
-                    .await
-                    .unwrap();
-            let blocks = vec![chain.peer.retained(x).await.unwrap().unwrap()];
-            let Backfilled::Accepted(first) = first.backfill(blocks).await.unwrap() else {
-                unreachable!("an honest response was refused");
-            };
-            drop(first);
-            if n == 1 {
-                let (store, responses) = hand_over(&ctx, &chain, X, B, None, &format!("again{n}"))
-                    .await
-                    .unwrap();
-                assert_eq!(responses, responses_for(X, B));
-                assert_handed_over(&ctx, store, &chain, X, B).await;
-            }
+        let stopped = hand_over(&ctx, &chain, X + 1, B, Some(Step::Wal), "a").await;
+        assert!(matches!(stopped, Err(Error::HandoverStopped(Step::Wal))));
+        let (store, responses) = hand_over(&ctx, &chain, X, B, None, "b").await.unwrap();
+        assert_eq!(responses, responses_for(X, B));
+        assert_handed_over(&ctx, store, &chain, X, B).await;
+    });
+    // A run for X with a lower b: its floor would leave a hole below b.
+    run(|ctx| async move {
+        let chain = chain(&ctx, "lower", false).await;
+        let l = layout("node");
+        let x = header(&chain.blocks[X as usize]);
+        let first = Handover::begin(ctx.child("first"), &l, x, B - 1)
+            .await
+            .unwrap();
+        let blocks = vec![chain.peer.retained(X).await.unwrap().unwrap()];
+        let Backfilled::Accepted(first) = first.backfill(blocks).await.unwrap() else {
+            unreachable!("an honest response was refused");
+        };
+        drop(first);
+        let (store, responses) = hand_over(&ctx, &chain, X, B, None, "b").await.unwrap();
+        assert_eq!(responses, responses_for(X, B));
+        assert_handed_over(&ctx, store, &chain, X, B).await;
+    });
+    // A run for X and b with a hole, as torn writes across sections could leave.
+    run(|ctx| async move {
+        let chain = chain(&ctx, "hole", false).await;
+        let archive = BlockArchive::init(ctx.child("archive"), "node")
+            .await
+            .unwrap();
+        let archive = archive.set_floor(B).await.unwrap();
+        let mut held = Vec::new();
+        for height in [X, X - 2] {
+            let block = chain.peer.retained(height).await.unwrap().unwrap();
+            held.push((height, digest(&chain.blocks[height as usize]), block));
         }
+        drop(archive.put_all(held).await.unwrap());
+        let (store, responses) = hand_over(&ctx, &chain, X, B, None, "b").await.unwrap();
+        assert_eq!(responses, responses_for(X, B));
+        assert_handed_over(&ctx, store, &chain, X, B).await;
+    });
+}
+
+/// Backfills the whole run one block per response.
+async fn backfill_all(chain: &Chain, mut handover: Handover<Ctx>) -> Handover<Ctx> {
+    while let Some(next) = handover.next() {
+        let block = chain.peer.retained(next).await.unwrap().unwrap();
+        let Backfilled::Accepted(h) = handover.backfill(vec![block]).await.unwrap() else {
+            unreachable!("an honest response was refused");
+        };
+        handover = h;
+    }
+    handover
+}
+
+/// The node's own mistakes are refused, never blamed on a peer: b above X, finishing before
+/// the backfill is complete, or with a state that is not X's.
+#[test]
+fn handover_refuses_steps_out_of_order() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "order", false).await;
+        let l = layout("node");
+        let x = header(&chain.blocks[X as usize]);
+        let above = Handover::begin(ctx.child("above"), &l, x, X + 1).await;
+        assert!(matches!(above, Err(Error::Handover("b is above X"))));
+        let pins = chain.peer.history().pins(B).await.unwrap();
+        let early = Handover::begin(ctx.child("early"), &l, x, B).await.unwrap();
+        let state = sync_state(&ctx, &chain, X, "a").await;
+        let finished = early.finish(&l, state, pins.clone()).await;
+        assert!(matches!(
+            finished,
+            Err(Error::Handover("the backfill is not complete"))
+        ));
+        let handover = Handover::begin(ctx.child("late"), &l, x, B).await.unwrap();
+        let handover = backfill_all(&chain, handover).await;
+        let behind = sync_state(&ctx, &chain, X - 1, "b").await;
+        let finished = handover.finish(&l, behind, pins).await;
+        assert!(matches!(
+            finished,
+            Err(Error::Handover("the synced state is not X's"))
+        ));
+    });
+}
+
+/// A refused backfill response writes nothing and keeps the handover; refused pins keep the
+/// handover and the state. Both peers are dropped, and honest ones finish it.
+#[test]
+fn handover_drops_bad_peers_and_goes_on() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "bad", false).await;
+        let l = layout("node");
+        let state = sync_state(&ctx, &chain, X, "a").await;
+        let x = header(&chain.blocks[X as usize]);
+        let handover = Handover::begin(ctx.child("handover"), &l, x, B)
+            .await
+            .unwrap();
+        let skipped = vec![chain.peer.retained(X - 1).await.unwrap().unwrap()];
+        let handover = match handover.backfill(skipped).await.unwrap() {
+            Backfilled::Refused(h, reject) => {
+                assert_eq!(reject, BackfillReject::Chain { height: X });
+                h
+            }
+            Backfilled::Accepted(_) => unreachable!("a block off the chain was accepted"),
+        };
+        assert_eq!(handover.next(), Some(X));
+        let handover = backfill_all(&chain, handover).await;
+        let honest = chain.peer.history().pins(B).await.unwrap();
+        let mut wrong = honest.clone();
+        wrong[0] = digest(&chain.blocks[0]);
+        let (handover, state) = match handover.finish(&l, state, wrong).await.unwrap() {
+            Finished::Refused(handover, state, reject) => {
+                assert_eq!(reject, crate::history::SyncReject::Root);
+                (handover, state)
+            }
+            Finished::Open(_) => unreachable!("wrong pins were accepted"),
+        };
+        let Finished::Open(store) = handover.finish(&l, state, honest).await.unwrap() else {
+            unreachable!("an honest peer's pins were refused");
+        };
+        assert_handed_over(&ctx, store, &chain, X, B).await;
     });
 }
 
@@ -313,117 +410,6 @@ fn handover_refuses_a_directory_that_opens() {
             begun,
             Err(Error::State(state::Error::ConfigIdExists { .. }))
         ));
-    });
-}
-
-/// A store committed through X − 1 under `prefix`, closed.
-async fn store_below_x(ctx: &Ctx, chain: &Chain, prefix: &str) {
-    let store = TestStore::create(
-        ctx.child("create"),
-        &layout(prefix),
-        chain.blocks[0].clone(),
-    )
-    .await
-    .unwrap();
-    drop(extend(store, &chain.blocks[1..X as usize]).await);
-}
-
-fn retained(block: &Block) -> Retained {
-    Retained {
-        header: block.header.clone(),
-        receipts: block.receipts.clone(),
-    }
-}
-
-async fn opens_corrupt(ctx: &Ctx, prefix: &str, what: &str) {
-    let opened = TestStore::open(ctx.child("open"), &layout(prefix), &BTreeMap::new()).await;
-    assert!(
-        matches!(&opened, Err(Error::Corrupt(m)) if m.contains(what)),
-        "{prefix}: {:?}",
-        opened.err()
-    );
-}
-
-/// A synced boundary entry at h whose state is not at r_h is corrupt: its (empty) changes are
-/// never re-applied, even with the parent's state and WAL entry at hand.
-#[test]
-fn synced_entry_never_reapplied() {
-    run(|ctx| async move {
-        let chain = chain(&ctx, "reapply", false).await;
-        store_below_x(&ctx, &chain, "node").await;
-        let x = &chain.blocks[X as usize];
-        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
-            .await
-            .unwrap()
-            .0;
-        drop(wal.append_synced(X, retained(x)).await.unwrap());
-        let r_x = peer_state(&ctx, &chain, X, "r").await.root();
-        let boundary = BoundaryStore::init(ctx.child("boundary"), "node")
-            .await
-            .unwrap();
-        drop(
-            boundary
-                .put(Boundary {
-                    height: X,
-                    digest: digest(x),
-                    state_root: r_x,
-                    history_leaves: X + 1,
-                    history_root: header(&chain.blocks[X as usize + 1]).history_root,
-                })
-                .await
-                .unwrap(),
-        );
-        opens_corrupt(&ctx, "node", "synced boundary entry").await;
-    });
-}
-
-/// A synced boundary entry above the boundary is corrupt: it is never executed.
-#[test]
-fn synced_entry_above_boundary_is_corrupt() {
-    run(|ctx| async move {
-        let chain = chain(&ctx, "above", false).await;
-        store_below_x(&ctx, &chain, "node").await;
-        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
-            .await
-            .unwrap()
-            .0;
-        drop(
-            wal.append_synced(X, retained(&chain.blocks[X as usize]))
-                .await
-                .unwrap(),
-        );
-        opens_corrupt(&ctx, "node", "synced boundary entry").await;
-    });
-}
-
-/// A WAL entry of an unknown kind, or a synced entry with changes, is a malformed frame.
-#[test]
-fn wal_entry_kinds_decode_strictly() {
-    run(|ctx| async move {
-        let chain = chain(&ctx, "kinds", false).await;
-        let x = &chain.blocks[X as usize];
-        for (prefix, kind, block) in [
-            ("unknown", 2, x.clone()),
-            ("changes", 1, x.clone()),
-            ("executed", 0, x.clone()),
-        ] {
-            store_below_x(&ctx, &chain, prefix).await;
-            let wal = Wal::init(ctx.child("wal"), prefix, u64::MAX, u64::MAX)
-                .await
-                .unwrap()
-                .0;
-            drop(wal.append_raw(X, kind, block).await.unwrap());
-            if kind == 0 {
-                // The control: an executed block above the boundary replays.
-                let (store, _) =
-                    TestStore::open(ctx.child("open"), &layout(prefix), &BTreeMap::new())
-                        .await
-                        .unwrap();
-                assert_eq!(store.pending_blocks(), vec![(X, digest(x))]);
-            } else {
-                opens_corrupt(&ctx, prefix, "kind").await;
-            }
-        }
     });
 }
 

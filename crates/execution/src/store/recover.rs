@@ -3,6 +3,7 @@
 use super::{
     Block, Error, Header, Pending, Published, Reject, Retained, Store, Tip,
     archive::BlockArchive,
+    block::Kind,
     commit::{check_roots, check_size, reject_changes},
     disk::{BoundaryStore, Wal},
 };
@@ -119,7 +120,7 @@ where
             .ok_or_else(|| corrupt("boundary height overflows"))?;
         let (wal, replay) = Wal::init(context.child("wal"), prefix, h.saturating_sub(1), h).await?;
         let mut near = BTreeMap::new();
-        for (section, offset, bytes) in replay.near {
+        for (section, offset, _, bytes) in replay.near {
             let header = decode_at(section, &bytes)?;
             near.insert((header.height, header.digest), offset);
         }
@@ -128,7 +129,7 @@ where
                 "block {h} of the boundary record is not in the WAL"
             ))
         })?;
-        let block = wal.get(h, offset).await?;
+        let (kind, block) = wal.get(h, offset).await?;
         let header = decode_at(h, &block.header)?;
 
         // 1. The history MMR, opened whole: a complete leaf past h + 1, which no G2 step writes,
@@ -152,12 +153,18 @@ where
             )));
         }
 
-        // 2. QMDB: at r_h, or at h − 1 and re-apply h's batch from the WAL.
+        // 2. QMDB: at r_h, or at h − 1 and re-apply h's batch from the WAL. A synced boundary
+        // entry (Y5) is never re-applied: the state must already be at r_h.
         if state.root() != record.state_root {
+            if kind == Kind::Synced {
+                return Err(corrupt(format!(
+                    "block {h}'s synced boundary entry is never re-applied, and the state is not at its root"
+                )));
+            }
             let at_parent = match h.checked_sub(1) {
                 Some(p) => match near.get(&(p, header.parent)) {
                     Some(&o) => {
-                        let parent = wal.get(p, o).await?;
+                        let (_, parent) = wal.get(p, o).await?;
                         scheme1(&state.root()) == decode_at(p, &parent.header)?.state_root
                     }
                     None => false,
@@ -227,7 +234,8 @@ where
             .filter(|&(height, digest)| height == h && digest != record.digest)
             .collect();
         for (section, offset) in replay.later {
-            let block = store.wal.get(section, offset).await?;
+            // `Wal::init` refused a synced entry here: every later block is executed (G4 step 5).
+            let (_, block) = store.wal.get(section, offset).await?;
             let header = decode_at(section, &block.header)?;
             if store.pending.contains_key(&(section, header.digest)) {
                 continue;

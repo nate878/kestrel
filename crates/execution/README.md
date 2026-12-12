@@ -14,7 +14,7 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `State::sync(context, layout, state_root, peers)` is Y1. It takes each `Peer { offer, source }` in turn, up to `PEERS_MAX` (8):
   - **Checks:** `Offer { root, ops_root, witness, range }` is checked against the header's `state_root` (scheme 1 and the witness), along with the range's alignment (`CHUNK_OPS`) and the last commit at e − 1.
   - **Replay:** CW's Current sync replays through a window that holds requests more than `WINDOW` (8,192) operations past the contiguous prefix returned to the engine (s while the boundary request is outstanding), with a 10 s per-request timeout, `RETRIES_PER_PEER` (3) retries and a per-response bound. A response of the wrong kind, or longer than asked, is refused before it counts.
-  - **Install:** the database is installed only if its canonical root is r. The configuration ID is recorded last, so an interrupted sync resumes by calling it again.
+  - **Install:** the database is installed only if its canonical root is r. No configuration ID is recorded: the handover (`Handover`, Y5) records it last, so an interrupted sync resumes by calling it again (Y1.4).
   - **Result:** the state and each dropped peer's `Reject`. `SyncError::Failed` lists the reasons once every peer has been dropped. A peer's fault is never corruption. A local storage error, including a failed removal of a mismatched database, stops the sync as `SyncError::State`.
 - `PINNED` and `StorageParams::id`: the root-relevant parameters and the ID derived from them.
 
@@ -37,6 +37,16 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - `Store::published()` is the readers' handle on the tip (`Tip`); `Store::state()` and `Store::history()` are the committed stores.
 - `Store::retained(height)` reads a committed block's header bytes and receipts (`Retained`) from the retained-block archive (R3), a CW prunable archive keyed by height and digest; `retained_from()` is the lowest height held. `Store::prune_retained(b)` prunes below s, the multiple of `PRUNE_PERIOD` at or below min(b, the published tip): the archive (its durable floor raised to s first) and then the history MMR, each only if it still holds data below s. The period is 2¹⁸ heights in M2's single epoch and the epoch length from M3, so pruning runs at most once per period (about a day), which caps CW's persisted MMR pins (F3); a repeated call finishes an interrupted prune. The node supplies b. The floor never decreases.
 - `Backfill::new(x, b)` and `accept(blocks)` are Y3's headers and receipts. Each response holds 1 to `BACKFILL_BATCH` (256) blocks, newest first. Every block must hash to the digest the chain from X names and be one height below the block before, and its receipts must have the header's `receipts_root` and fit in a block. A response is accepted whole or refused whole (`BackfillReject`, which drops the peer). `next()` is the height wanted next, until b is accepted.
+- `Handover` is Y5, the handover from a sync to a normal `Store`:
+  - `Handover::begin(context, layout, x, b)` refuses a directory that holds a configuration ID. It reuses the archive's held run only if that run is this X's and b's, and otherwise destroys the archive and writes the floor b.
+  - `next()` and `backfill(blocks)` run Y3 into the archive, syncing each response. A refused response (`Backfilled::Refused`) writes nothing and hands the `Handover` back.
+  - `finish(layout, state, pins)`, after the backfill:
+    1. builds the history from the pins and the archive's digests, then appends X's leaf;
+    2. writes X's synced boundary entry to a WAL emptied of anything an earlier attempt left;
+    3. writes the boundary record;
+    4. records the configuration ID last;
+    5. opens the store through G4 (`Finished::Open`).
+    Refused pins (`Finished::Refused`) hand back the `Handover` and the state, so the node can retry with another peer's pins. The node's own mistakes are `Error::Handover`.
 - `Store::state_inputs(account)` and `Store::receipt_inputs(height)` copy a proof's inputs out of the store in one read at the published tip (P1, P4): the tip's header bytes as the anchor; for state, the canonical root and CW's present-value or absence proof (`StateInputs`, `StateEvidence`); for receipts, the block's header bytes and receipts and, below the tip, its history MMR proof at the tip's size (`ReceiptInputs`). A height above the tip, below the archive's floor and no longer held, or whose MMR leaf is pruned is `Expired`, never corruption. The job owns the copies, so later commits and pruning cannot affect it.
 - `Error::Corrupt` means the node halts; Commonware's corruption errors (WAL, MMR, QMDB, boundary record) map to it with their context, as do the retained-block archive's. `Block`, `Header` (the wallet-trust HeaderV1 prefix only) and the WAL entry are provisional until the execution and protocol specs (storage spec O-S4).
 
@@ -53,8 +63,10 @@ Owns the ledger, staking, fees and the canonical state root over Commonware QMDB
 - A delivered finalized block is acknowledged only after it is committed, and delivering it again changes nothing (G5).
 - The WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and `MAX_PENDING_BYTES` above the committed height, plus one delivered finalized block.
 - The WAL keeps blocks from h − 1 up, where h is the committed height.
+- A WAL entry has a kind: 0 for a block certified through G1, and 1 for a synced boundary entry, which holds X's header and receipts with no changes (Y5). A synced entry is never executed or re-applied. At restart the state must already be at its root, and a synced entry above the boundary, one with changes, or an unknown kind is corruption.
 - The retained-block archive holds every committed block from its durable floor to the committed height and nothing above it. Restart rewrites the committed block's entry from the WAL if a stop came before it was written, and halts on a missing floor record, an entry above the committed height, one at it that differs from the WAL's or is under another digest, or any hole from the floor up (R3, G4).
-- The storage configuration ID encodes the archive's layout, so a data directory created before the archive refuses to open; it is recreated, never backfilled (Q1).
+- The storage configuration ID encodes the archive's layout and the WAL entry's layout, so a data directory created before either refuses to open; it is recreated, never backfilled (Q1).
+- A handover writes the configuration ID only after every store holds X, so a stop part-way never opens; the handover is redone (Y5).
 - A certified block's header bytes and receipts are also held in memory until it commits, bounded with the WAL by `MAX_PENDING_BYTES`.
 - Corruption stops the node; it is never treated as missing data or as success.
 

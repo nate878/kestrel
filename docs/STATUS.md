@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner merges S4 PR 4a (#40, Y1 approved) and reviews PR 4b (history and backfill, Y2–Y3). Two owner decisions are open: how a synced node's stores are activated as a `Store` (needed by 4c), and moving the finalizations' backfill to M1. Then PR 4c (Y4 and T13), then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** the owner merges S4 PR 4b (#41) and reviews PR 4c (the sync handover, Y5, and Y4; stacked on 4b). T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). Then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -401,6 +401,21 @@
     - Low: each header's height is checked.
   - **Codex round 2:** three Mediums and one Low, all fixed test-first. Genesis goes through `init_sync` and the same rebuild as every sync; the node's own b, height and digest count are checked before CW; Y3's wording names X.
   - **Codex round 3:** approve with fixes, three Lows, all fixed. The digest iterator is fused; the spec wording is exact; a regression builds the round-2 state (a durable boundary ahead of the journal) and fails on the round-1 code.
+
+- 2026-12-12: S4 PR 4c, the sync handover (Y5) and young chains (Y4); branch `s4/sync-activate`, stacked on 4b. The owner chose option A and approved moving the finalizations' backfill to M1 (decision 0027).
+  - **`Handover`:** `begin` refuses a directory that opens, and resumes the archive's held run only if it is this X's and b's. `backfill` writes each verified response, synced. `finish` then:
+    1. builds the history from the pins and the archive, plus X's leaf;
+    2. writes X's synced boundary entry, the boundary record, and the configuration ID last;
+    3. opens the store through G4.
+  - **WAL entry kind:** 0 for a certified block, 1 for a synced boundary entry with no changes. G4 never re-applies a synced entry, one above the boundary is corruption, and so is an unknown kind. The configuration ID now covers the entry's layout, so the genesis vector's ID changed; its roots did not.
+  - **Y1.4:** `State::sync` no longer records the configuration ID.
+  - **Tests:**
+    - a crash after each handover step restarts and either redoes the handover, reusing the held run, or opens;
+    - leftovers from another X, a lower b or a hole are not reused;
+    - the node's own mistakes are refused;
+    - bad peers are dropped and the handover goes on;
+    - Y4 hands over with b = 0, no pins and a pruned peer.
+  - **Mutation checks:** removing any guard turns a test red. A redundant height check, and an explicit sync of the state before the ID (CW's state sync already leaves it durable), were dropped.
 
 ## Up next, in order
 

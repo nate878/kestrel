@@ -13,7 +13,7 @@ const CONFIG_ID_TAG: &[u8] = b"KESTREL-STORAGE-CONFIG";
 const CONFIG_ID_KEY: U64 = U64::new(0);
 
 /// Every root-relevant parameter of state scheme 1 and the history MMR, the retained-block
-/// archive's layout, and the Commonware version. Two nodes with the same ID compute the same
+/// archive's and WAL entry's layouts, and the Commonware version. Two nodes with the same ID compute the same
 /// roots from the same blocks, and a data directory opens only under the layout that wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StorageParams {
@@ -35,6 +35,8 @@ pub struct StorageParams {
     /// The retained-block archive (storage spec R3). A directory without it has another ID and
     /// is recreated, not backfilled.
     pub retained_blocks: &'static str,
+    /// The WAL entry's layout (storage spec O-S4): an older log refuses to open.
+    pub wal_entry: &'static str,
     pub commonware: &'static str,
 }
 
@@ -57,6 +59,7 @@ pub const PINNED: StorageParams = StorageParams {
     history_bagging: "ForwardFold",
     history_inactive_peaks: 0,
     retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
+    wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
     commonware: "2026.11.0 2a4fd93",
 };
 
@@ -65,7 +68,7 @@ impl StorageParams {
     /// big-endian length and its bytes; numbers as u64 big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 17] = [
+        let fields: [&[u8]; 18] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -82,6 +85,7 @@ impl StorageParams {
             self.history_bagging.as_bytes(),
             &numbers(self.history_inactive_peaks),
             self.retained_blocks.as_bytes(),
+            self.wal_entry.as_bytes(),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();
