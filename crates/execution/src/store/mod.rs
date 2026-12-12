@@ -25,6 +25,9 @@ mod disk;
 mod recover;
 #[cfg(test)]
 mod restart_tests;
+mod serve;
+#[cfg(test)]
+mod serve_tests;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +53,7 @@ pub use block::{
 };
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
+pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
 /// Why a block's certification answers failure (G1). Nothing is written.
 #[derive(Debug)]

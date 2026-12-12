@@ -1,0 +1,69 @@
+//! Proof inputs, copied out of the store in one read at the published tip (storage spec P1, P4,
+//! M4, R2, R3). The store is single-owner: these reads borrow it and G2 owns it, so a read never
+//! sees a commit half done, and a job that owns its copies is unaffected by later commits or
+//! pruning.
+
+use super::{Error, Retained, Store};
+use crate::{
+    history,
+    state::{AbsentProof, Key, PresentProof, Value},
+};
+use commonware_cryptography::sha256::Digest;
+use commonware_parallel::Strategy;
+use commonware_runtime::Spawner;
+use commonware_storage::translator::OrderedTranslator;
+
+/// The requested data is no longer, or not yet, available: answered `expired` (P2, P4). Never
+/// corruption.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expired;
+
+/// What a state proof is built from (P1, wallet-trust S1).
+#[derive(Clone, Debug)]
+pub struct StateInputs {
+    /// The published tip's header bytes: the header the proof is sent with.
+    pub anchor: Vec<u8>,
+    /// The canonical root the proof is against; scheme1 of it is the anchor's `state_root`.
+    pub qmdb_root: Digest,
+    pub evidence: StateEvidence,
+}
+
+#[derive(Clone, Debug)]
+pub enum StateEvidence {
+    Present(PresentProof, Value),
+    Absent(AbsentProof),
+}
+
+/// What a receipt proof is built from (P4, wallet-trust H1).
+#[derive(Clone, Debug)]
+pub struct ReceiptInputs {
+    /// The published tip t's header bytes: the anchor.
+    pub anchor: Vec<u8>,
+    /// The requested block's header bytes and receipts.
+    pub block: Retained,
+    /// Below t only (kind 1): the block's leaf proved in the history MMR at size t (M4).
+    pub history: Option<history::Proof>,
+}
+
+impl<E, T, S> Store<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// The inputs of a state proof for `account` at the published tip (P1).
+    pub async fn state_inputs(&self, account: &Key) -> Result<StateInputs, Error> {
+        let _ = account;
+        Err(Error::Corrupt("not built yet".into()))
+    }
+
+    /// The inputs of a receipt proof for the block at `height`, anchored at the published tip
+    /// (P4).
+    pub async fn receipt_inputs(
+        &self,
+        height: u64,
+    ) -> Result<Result<ReceiptInputs, Expired>, Error> {
+        let _ = height;
+        Ok(Err(Expired))
+    }
+}
