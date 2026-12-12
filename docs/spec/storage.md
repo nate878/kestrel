@@ -383,12 +383,16 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 
 Pass bar: the store's tip, state root, history root and leaf count are X's at the serving member, and its blocks are every member's b … X, nothing below b, so no refused peer's data were installed.
 
-**Measurements S4 reports.** These replace wallet-trust's estimates in its Sizes table:
-- the state proof size, present and absent, at 10⁴, 10⁶ and 10⁷ accounts, with keys stored apart and with keys in the leaf;
-- T1's total bytes at 7 and 19 validators live, and at 20 from signed fixtures;
-- the kind-1 receipt proof at 7 days of blocks;
-- proof build time and QMDB disk use at 10⁶ accounts, on the benchmark drive (rested, as the drive note requires);
-- the Limits table's final values.
+**Measurements S4 reports** (decision 0030). Ignored tests in `sim/src/measure/`, run by hand on the benchmark machine, never in CI or the nightly run. Their results replace wallet-trust's estimates in its Sizes table and fix the Limits table. Keys stored apart: each account holds a balance leaf and a key record; in the leaf: one record of both.
+1. State proof sizes, present and absent, at 10⁴, 10⁶ and 10⁷ accounts in both shapes; the wallet verifies every proof.
+   - Proved by: `measure_state_proof_sizes`, `measure_state_proof_sizes_at_ten_million`.
+2. T1's bytes at 7, 19 and 20 members from signed fixtures, under 1 MB at 20. Live T1, with epoch changes and handoff verification, is M3's (owner, 2026-12-12).
+   - Proved by: `measure_t1_fixture_bytes`.
+3. The kind-1 receipt proof of the oldest block of RT1's 7 days at 250 ms, which the wallet verifies.
+   - Proved by: `measure_kind1_receipt_proof`.
+4. At 10⁶ accounts, keys stored apart, on the benchmark drive (rested, as the drive note requires): resident memory at a restart, while proving and while applying a full block (owner, 2026-12-12); QMDB's disk use; proof build time from a cold and a warm page cache.
+   - Proved by: `measure_state_at_a_million_accounts`.
+5. The Limits table's final values.
 
 ## Open questions
 
@@ -401,6 +405,7 @@ Resolved by the owner on 2026-12-10 (decision 0024):
 
 ## Changelog
 
+- 2026-12-12 (S4 PR 5; owner decisions 2026-12-12): the measurements S4 reports are tests in `sim/src/measure/`. T1's bytes come from signed fixtures at 7, 19 and 20 members, and live T1 moves to M3. QMDB's resident memory at 10⁶ accounts joins them (decision 0030).
 - 2026-12-10: first draft (S4). Pinned-CW findings: QMDB root bagging is `BackwardFold` and fixed; Current proves only against the present root (Q6); `exclusion_proof` panics on an inconsistent log. Wallet-trust corrected for bagging and the receipt's account width.
 - 2026-12-10: owner decisions O-S1 to O-S3 (decision 0024).
 - 2026-12-10: revised after Codex round 1, which rejected the draft (`prompts/reviews/storage-spec-codex-findings.md`):
