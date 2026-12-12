@@ -1,13 +1,16 @@
 //! Storage spec, Measurements S4 reports (M-2): wallet-trust T1's bytes from signed fixtures,
-//! itemised as in wallet-trust's Sizes table: a 6-day-old checkpoint, its header and committee,
-//! 7 catch-up bundles (terminal header, finalization, next committee), then the proof reply
-//! carrying the latest header and finalization. Live T1, with epoch changes and handoff
+//! itemised as in wallet-trust's Sizes table: a checkpoint, its header and committee, 7 catch-up
+//! bundles (terminal header, finalization, next committee), then the proof reply carrying the
+//! latest header and finalization. The latest header is the first of the seventh epoch after
+//! the checkpoint's, about 7 days later, so a 6-day-old checkpoint needs no more. The wallet
+//! verifies each reply's proof against the state root of the header it carries. Live T1, with epoch changes and handoff
 //! verification, is M3's (owner, 2026-12-12; decision 0030).
 
 use commonware_codec::Encode as _;
 use commonware_consensus::simplex::types::{Finalization, Proposal, Subject};
 use commonware_consensus::types::{Epoch, Round, View};
 use commonware_cryptography::certificate::{Signers, Verifier as _};
+use commonware_cryptography::sha256::Digest;
 use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_parallel::Sequential;
 use commonware_runtime::Runner as _;
@@ -19,8 +22,10 @@ use kestrel_consensus::scheme::{CommitteeVerifier, Scheme};
 use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey, PRIVATE_KEY_LEN};
 use kestrel_crypto::context::{CompositeContext, CompositeRole, SlhContext, SlhRole};
 use kestrel_crypto::slh::{SlhPurpose, SlhSigningKey};
+use kestrel_execution::state::{Key, scheme1};
 use kestrel_execution::store::{Header, block_digest};
 use kestrel_wallet::frame::{Bundle, Kind, Reply, Status};
+use kestrel_wallet::proof::StateProof;
 use rand::{SeedableRng as _, rngs::StdRng};
 
 use super::state::{proof, sample};
@@ -35,7 +40,7 @@ const CATCH_UP: u64 = 7;
 /// Heights per epoch: about one day at 250 ms.
 const EPOCH: u64 = 345_600;
 
-/// The checkpoint's epoch: 6 days before the latest.
+/// The checkpoint's epoch: 7 epochs before the latest header's.
 const CHECKPOINT_EPOCH: u64 = 10;
 
 /// The state the proof is of, and the accounts and absent keys whose largest proof is counted.
@@ -181,7 +186,11 @@ fn checkpoint(epoch: u64, terminal: &[u8]) -> Vec<u8> {
 
 /// One committee size's bytes: the checkpoint with its header and committee, one catch-up
 /// bundle, and the final reply for each proof.
-fn bytes(n: usize, proofs: &[Vec<u8>; 2]) -> (usize, usize, [usize; 2]) {
+fn bytes(
+    n: usize,
+    proofs: &[(Key, Vec<u8>); 2],
+    state_root: &Digest,
+) -> (usize, usize, [usize; 2]) {
     let first = committee(n, CHECKPOINT_EPOCH + 1);
     let start = terminal(CHECKPOINT_EPOCH, &first.record);
     let start = checkpoint(CHECKPOINT_EPOCH, &start).len() + start.len() + first.record.len();
@@ -194,13 +203,14 @@ fn bytes(n: usize, proofs: &[Vec<u8>; 2]) -> (usize, usize, [usize; 2]) {
     }
     let latest_epoch = CHECKPOINT_EPOCH + CATCH_UP + 1;
     let latest = header(&Fields {
-        height: latest_epoch * EPOCH + EPOCH / 2,
+        height: latest_epoch * EPOCH,
         epoch: latest_epoch,
+        state_root: Some(state_root.0),
         ..Fields::default()
     });
     let fin = finalization(&committee(n, latest_epoch), latest_epoch, &latest);
-    let replies = proofs.clone().map(|proof| {
-        Reply {
+    let replies = proofs.clone().map(|(key, proof)| {
+        let frame = Reply {
             id: 1,
             status: Status::Proof {
                 proof,
@@ -212,35 +222,53 @@ fn bytes(n: usize, proofs: &[Vec<u8>; 2]) -> (usize, usize, [usize; 2]) {
             },
         }
         .encode(Kind::State)
-        .expect("a reply frame")
-        .len()
+        .expect("a reply frame");
+        verify(&frame, &key);
+        frame.len()
     });
     (start, bundles, replies)
 }
 
-/// M-2 at 7, 19 and 20 members: under 1 MB at 20.
+/// The wallet's check of a state reply: the proof verifies against the state root of the header
+/// the reply carries, for the account asked about.
+fn verify(frame: &[u8], key: &Key) {
+    let Reply {
+        status: Status::Proof { proof, bundle },
+        ..
+    } = Reply::decode(frame, Kind::State).expect("a reply frame")
+    else {
+        unreachable!("a proof reply");
+    };
+    let header = Header::decode(&bundle.expect("a bundle").header).expect("a HeaderV1");
+    StateProof::decode(&proof)
+        .expect("a state proof")
+        .verify(&header.state_root, key)
+        .expect("the wallet verifies the reply");
+}
+
+/// M-2 at 7, 19 and 20 members: under 1 MB at 20, for a balance and for an absence.
 #[test]
 #[ignore = "S4 measurement; run by hand (storage spec, Measurements S4 reports)"]
 fn measure_t1_fixture_bytes() {
     let dir = TempDir::new("t1");
-    let proofs = dir.runner().start(|ctx| async move {
+    let (proofs, state_root) = dir.runner().start(|ctx| async move {
         let state = build(&ctx, "t1", Shape::Apart, ACCOUNTS).await;
-        let mut largest = [Vec::new(), Vec::new()];
+        let mut largest = [(account(0), Vec::new()), (absent(0), Vec::new())];
         for s in 0..PROOFS {
-            let present = proof(&state, &account(sample(ACCOUNTS, s)), true).await;
-            let missing = proof(&state, &absent(s), false).await;
-            for (slot, p) in largest.iter_mut().zip([present, missing]) {
-                if p.len() > slot.len() {
-                    *slot = p;
+            let keys = [account(sample(ACCOUNTS, s)), absent(s)];
+            for ((slot, key), present) in largest.iter_mut().zip(keys).zip([true, false]) {
+                let p = proof(&state, &key, present).await;
+                if p.len() > slot.1.len() {
+                    *slot = (key, p);
                 }
             }
         }
-        largest
+        (largest, scheme1(&state.root()))
     });
     println!(
         "Largest of {PROOFS} proofs at {ACCOUNTS} accounts: balance {} bytes, absence {} bytes",
-        proofs[0].len(),
-        proofs[1].len()
+        proofs[0].1.len(),
+        proofs[1].1.len()
     );
     println!(
         "| Members | Checkpoint, header, committee | {CATCH_UP} bundles | Reply (balance) | Total \
@@ -248,7 +276,7 @@ fn measure_t1_fixture_bytes() {
     );
     println!("| --- | --- | --- | --- | --- | --- |");
     for n in [7, 19, 20] {
-        let (start, bundles, [balance, absence]) = bytes(n, &proofs);
+        let (start, bundles, [balance, absence]) = bytes(n, &proofs, &state_root);
         let totals = [start + bundles + balance, start + bundles + absence];
         println!(
             "| {n} | {start} | {bundles} | {balance} | {} | {} |",

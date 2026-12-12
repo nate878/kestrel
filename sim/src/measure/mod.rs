@@ -4,6 +4,7 @@
 //! runtime over real files, in a fresh directory under `std::env::temp_dir()` (`TMPDIR` picks
 //! the drive), since the deterministic runtime keeps its "disk" on the heap.
 
+mod million;
 mod receipt;
 mod state;
 mod t1;
@@ -169,6 +170,8 @@ pub struct Fields {
     pub epoch: u64,
     pub receipts_root: [u8; 32],
     pub history_root: [u8; 32],
+    /// The state root, or filler if `None`.
+    pub state_root: Option<[u8; 32]>,
     pub next_committee: [u8; 32],
 }
 
@@ -183,7 +186,7 @@ pub fn header(fields: &Fields) -> Vec<u8> {
     out.extend_from_slice(&filler("parent"));
     out.extend_from_slice(&filler("tx"));
     out.extend_from_slice(&fields.receipts_root);
-    out.extend_from_slice(&filler("state"));
+    out.extend_from_slice(&fields.state_root.unwrap_or_else(|| filler("state")));
     out.extend_from_slice(&fields.history_root);
     out.extend_from_slice(&fields.next_committee);
     assert_eq!(out.len(), kestrel_execution::store::HEADER_PREFIX);

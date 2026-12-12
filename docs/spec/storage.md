@@ -81,7 +81,7 @@ A CW `archive::prunable::Archive` (CW `storage/src/archive/prunable/mod.rs`): in
 
 ### Limits
 
-Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4's measurements keep every value. At 10⁶ accounts a state proof takes at most 1.4 ms from a cold page cache, so two jobs drain a full queue well inside the deadline. M1 rechecks them with the whole node.
+Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options. S4 keeps every value. Its measurements cover serial state-proof builds only (Measurements S4 reports). Queueing, receipt jobs, the self-check, framing and concurrent commits are M1's to measure with the whole node.
 
 | Limit | Value |
 | --- | --- |
@@ -390,7 +390,7 @@ Pass bar: the store's tip, state root, history root and leaf count are X's at th
    - Proved by: `measure_t1_fixture_bytes`.
 3. The kind-1 receipt proof of the oldest block of RT1's 7 days at 250 ms, which the wallet verifies.
    - Proved by: `measure_kind1_receipt_proof`.
-4. At 10⁶ accounts, keys stored apart, on the benchmark drive (rested, as the drive note requires): resident memory at a restart, while proving and while applying a full block (owner, 2026-12-12); QMDB's disk use; proof build time from a cold and a warm page cache; the state log's growth per balance update; and a restart's open time as built and after pruning (F5).
+4. At 10⁶ accounts, keys stored apart, on the benchmark drive (rested, as the drive note requires): resident memory at a restart, while proving and while applying the largest block G1 accepts (owner, 2026-12-12); QMDB's disk use; proof build time, each proof after the state's files are evicted from the page cache, and warm; the state log's growth per balance update; and the open time of one committed state as built and after pruning (F5).
    - Proved by: `measure_state_at_a_million_accounts`.
 5. The Limits table's final values.
 

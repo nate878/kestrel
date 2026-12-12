@@ -34,11 +34,21 @@ fn full_receipts(height: u64) -> Vec<Receipt> {
         .collect()
 }
 
-/// The encoded proof of the last receipt of the full block at `height`, against the anchor at
-/// height `leaves`, and its MMR digests, after the wallet verified it.
+/// The encoded proof of the receipt with the longest branch in the full block at `height`,
+/// against the anchor at height `leaves`, and its MMR digests, after the wallet verified it.
 async fn kind1(ctx: &tokio::Context, leaves: u64, height: u64) -> (usize, usize) {
     let receipts = full_receipts(height);
-    let index = receipts.len() as u32 - 1;
+    // The receipt with the longest BMT branch: CW omits a sibling a node is paired with itself,
+    // so the last receipt of an odd-sized level has a shorter branch.
+    let branch = |i: u32| {
+        receipts::proof(&receipts, i)
+            .expect("BMT proof")
+            .siblings
+            .len()
+    };
+    let index = (0..receipts.len() as u32)
+        .max_by_key(|&i| (branch(i), core::cmp::Reverse(i)))
+        .expect("receipts");
     let proved = header(&Fields {
         height,
         receipts_root: receipts::root(&receipts).0,

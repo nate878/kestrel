@@ -1,0 +1,41 @@
+# Codex findings: S4 PR 5, the measurements S4 reports
+
+## Round 1 (prompt `s4-pr5-measurements-codex.md`), verbatim
+
+**REQUEST CHANGES**
+
+1. **Medium (changes benchmark behaviour) — T1’s replies fail wallet verification.** The proofs verify against the database’s scheme-1 root, but the latest header in each reply contains a filler `state_root`. The wallet would reject both replies at S1. Set the header’s `state_root` from the measured database before signing it, then decode each encoded reply and verify its proof against the bundled header and requested account. [t1.rs:196](sim/src/measure/t1.rs:196) · [mod.rs:186](sim/src/measure/mod.rs:186)
+
+2. **Medium (changes benchmark behaviour) — The receipt size bound is too low.** The last receipt in a 403-receipt block needs only four BMT siblings because Commonware omits self-paired siblings. Receipt index 0 needs nine. With the same MMR paths and 249-byte header, that gives **1,619 B** and **2,067 B**, respectively. Measure and verify the longest branch, then scope the published bound to the fixture’s header width and anchor range. RT1 caps the retained span, so an older chain can have an anchor height above `2²²`. [receipt.rs:40](sim/src/measure/receipt.rs:40) · [wallet-trust.md:612](docs/spec/wallet-trust.md:612)
+
+3. **Medium (changes benchmark behaviour) — The cold proof timings mix cache states.** The test evicts once after QMDB opens, then runs 1,000 present proofs followed by 1,000 absence proofs. Open can populate QMDB’s own cache, early proofs warm the OS cache, and the absence pass inherits both effects. The restart uses a fresh process, but `dd` success confirms only that Linux accepted eviction advice. Sync the files before eviction, check page residency before timed open, and use independently prepared cold starts for each proof class. If retaining the current procedure, label the results as passes after an eviction request and rerun before publishing a cold latency bound. [state.rs:164](sim/src/measure/state.rs:164) · [state.rs:317](sim/src/measure/state.rs:317) · [Linux `posix_fadvise` documentation](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html)
+
+4. **Medium (changes benchmark behaviour) — The full-block fixture exceeds G1’s byte cap.** The 1,465 values plus their 32-byte keys alone total 2,109,600 bytes, exceeding the 2 MiB WAL-entry cap before framing, headers, or receipts. `State::stage` bypasses that cap, so the reported peak and latency describe a synthetic QMDB batch. Build a legal full-block fixture, assert `Block::entry_bytes() <= MAX_ENTRY_BYTES`, and rerun the phase. [state.rs:20](sim/src/measure/state.rs:20) · [state.rs:350](sim/src/measure/state.rs:350)
+
+5. **Medium (changes benchmark behaviour) — F5 attributes whole-directory growth to the state log and compares different workloads on restart.** The 912 B/update figure sums every partition’s logical file length. The projection is arithmetically correct at **47.28 GB/day** for 600 updates/s, but it inherits that attribution. The first restart also appends the large batch, and the second follows 100 more blocks and pruning. Measure `million-state-log` separately and time unpruned and pruned copies of the same committed state with an open-only child. Report the current 75.0 s and 57.8 s as observations from different snapshots until that comparison is available. [state.rs:276](sim/src/measure/state.rs:276) · [STATUS.md:536](docs/STATUS.md:536)
+
+6. **Medium (documentation only) — Rule 5 overstates what the benchmark establishes.** The 1.37 ms maximum comes from serial QMDB proof construction. It leaves queueing, receipt jobs, wallet self-checks, framing, and concurrent commits unmeasured. Keep the current constants as S4’s decision and remove the claim that the benchmark demonstrates a full queue drains within the deadline. The fresh child and `clear_refs=5` are sound for approximate phase RSS. The open reading is an immediate snapshot, and the 110–135 MiB estimate is baseline-subtracted child RSS. That supports the narrow conclusion that the measured QMDB workload alone cannot decide between 8 and 16 GB. [storage.md:84](docs/spec/storage.md:84) · [STATUS.md:496](docs/STATUS.md:496) · [Linux `/proc` documentation](https://www.kernel.org/doc/html/latest/filesystems/proc.html)
+
+7. **Low — T1’s byte accounting matches the Sizes list, but the scenario label is wrong.** The totals count the checkpoint, its header and committee, seven bundles, and one proof reply with the latest header and finalization exactly once. At the fixture’s cadence, the checkpoint is about **7.5 days** old, and each total covers one proof kind. Label the Sizes row accordingly, state how the under-1-MB check applies to each proof kind, and update the test-plan introduction to reflect decision 0030’s split between S4 fixtures and M3 live T1. [t1.rs:184](sim/src/measure/t1.rs:184) · [wallet-trust.md:615](docs/spec/wallet-trust.md:615)
+
+The standalone state and receipt proofs use the real wallet codecs and verify against the intended roots. The T1 layouts match the spec, including the 100-byte coding commitment, and the weighted verifier independently reconstructs the V2 finalize message. Dropping `10⁷` is consistent with rule 1 and decision 0030.
+
+The current CI and nightly commands exclude the measurements. The parent owns the temporary directory and attempts removal during ordinary panic unwinding, including when the child fails. The crate-level `cfg(test)` keeps the measurement `unwrap` and `expect` calls out of production builds. This was a static review. I checked the arithmetic and `git diff --check` and did not rerun the ignored benchmarks.
+## Round 1: responses
+
+No High. Every finding is fixed, and the measurements were re-run. The Mediums changed what the measurements report, not the node, so round 2 checks the fixes.
+
+1. **T1's replies, fixed.** The latest header carries the measured state's scheme-1 root. The test decodes each reply frame and the wallet verifies its proof against the bundled header's `state_root` for the account asked about. The byte counts are unchanged.
+2. **Receipt branch, fixed.** The receipt proved is the one with the longest BMT branch (index 0, nine siblings): 1,619 B at 7 days and 2,067 B at 2²² − 1. The Sizes row now names the 249-byte header and anchors below 2²², and says that each doubling of the chain adds at most two digests and a longer header adds its bytes.
+3. **Cold timings, fixed.** Each of 100 proofs per kind is built after its own eviction. The state's files are synced first, and `fincore` confirms no byte is left cached. Then come 1,000 warm proofs per kind, after one untimed pass over the same keys. Each restart opens from an evicted page cache, checked the same way.
+4. **Full block, fixed.** The block is a real `Block`: 403 receipts and 1,465 changes, of which as many are new key records (1,413) as keep `entry_bytes()` within `MAX_ENTRY_BYTES` (2,095,843 B, asserted).
+5. **F5's attribution and restarts, fixed.**
+   - Growth is counted over the state log's partitions alone: 911 B per update. Every other file added nothing.
+   - The restarts are open-only children over one committed state, before and after QMDB's prune: 112.1 s and 74.2 s from the evicted drive.
+   - The same run with the files in RAM separates the CPU part: 29.2 s and 19.6 s.
+   - The first run's 75.0 s and 57.8 s are reported as observations from other snapshots. The drive had taken about 14 GB of writes that day.
+   - The 10⁶ measurement moved to `sim/src/measure/million.rs`, to keep each file under 500 lines.
+6. **The Limits claim, fixed.** S4 keeps the values as its decision. The text says that S4 measured serial state-proof builds only, and that queueing, receipt jobs, the self-check, framing and concurrent commits are M1's. STATUS narrows the memory conclusion to "the measured QMDB workload alone does not decide between 8 and 16 GB".
+7. **T1's label, fixed.**
+   - The latest header is the first of the seventh epoch after the checkpoint's, about 7 days on, which covers a 6-day-old checkpoint. The Sizes row says so, and gives both totals at 20 members as each under 1 MB.
+   - The test plan's introduction states decision 0030's split: fixtures in S4, live T1 in M3.

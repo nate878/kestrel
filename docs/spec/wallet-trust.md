@@ -609,14 +609,14 @@ Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 o
 | Catching up one epoch (about one day): terminal header, finalization, committee (measured) | 22,285 B | 62,245 B |
 | Balance or absence proof at 10⁶ accounts, measured (keys stored apart from the balance leaf, as proposed to the execution spec; with keys in the leaf) | balance 983 B, absence 2,390 B; balance 2,358 B, absence 2,389 B | same |
 | Recent receipt proof, kind 0 (plus the anchor bundle unless held) | ≈ 0.6 KB | same |
-| Old receipt proof, kind 1, of the oldest block of 7 days at 4 blocks/s (measured) | 1,459 B (28 MMR digests); at most 1,907 B (42) for an anchor below 2²² blocks | same |
-| Saved proof | 0.6–1.9 KB | same |
+| Old receipt proof, kind 1, of the oldest block of 7 days at 4 blocks/s, longest BMT branch, 249-byte header (measured) | 1,619 B (28 MMR digests); at most 2,067 B (42) for an anchor below 2²² blocks. Each doubling of the chain adds at most two digests, and a longer header adds its bytes | same |
+| Saved proof | 0.6–2.1 KB | same |
 | Checkpoint; trust update | 7.9 KB; ≤ 7.9 KB | same |
-| S4 balance from a 6-day-old checkpoint: checkpoint, its header and committee, 7 catch-up bundles, latest header and finalization, proof (measured from signed fixtures; an absence adds 1.4 KB) | 187,439 B (19 members: 476,415 B) | 507,119 B |
+| S4 balance or absence from a checkpoint 7 epochs (about 7 days) before the latest header, which covers a 6-day-old one: checkpoint, its header and committee, 7 catch-up bundles, latest header and finalization, proof (measured from signed fixtures; the wallet verifies the reply) | balance 187,439 B, absence 188,846 B (19 members: 476,415 B, 477,822 B) | balance 507,119 B, absence 508,526 B: each under 1 MB |
 
 ## Test plan (spike S4)
 
-S4 builds the formats on Commonware's deterministic runtime in `sim/`, with live consensus at 7 and 19 validators (consensus spec W1 admits only n = 3f + 1), epochs compressed in time, and a public node. The 20-validator byte targets are measured with signed wallet fixtures: a 20-member committee signs the headers, finalizations and handoffs the wallet verifies, with no live consensus (storage spec). Byte counts are taken at the wallet's socket. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
+S4 builds the formats on Commonware's deterministic runtime in `sim/`, with live consensus at 7 and 19 validators (consensus spec W1 admits only n = 3f + 1), epochs compressed in time, and a public node. In S4, T1's bytes at 7, 19 and 20 members come from signed fixtures, and live T1 at 7 and 19 is M3's (decision 0030). The 20-validator byte targets are measured with signed wallet fixtures: a 20-member committee signs the headers, finalizations and handoffs the wallet verifies, with no live consensus (storage spec). Byte counts are taken at the wallet's socket. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
 
 | Test | What it does | Pass bar | Rules |
 | --- | --- | --- | --- |
