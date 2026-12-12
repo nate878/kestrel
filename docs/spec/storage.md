@@ -81,7 +81,7 @@ A CW `archive::prunable::Archive` (CW `storage/src/archive/prunable/mod.rs`): in
 
 ### Limits
 
-Testnet constants in the node crate, not configuration options; S4 tunes them and reports the values.
+Testnet constants in the node crate (the sync limits in the execution crate's `state` module), not configuration options; S4 tunes them and reports the values.
 
 | Limit | Value |
 | --- | --- |
@@ -95,7 +95,7 @@ Testnet constants in the node crate, not configuration options; S4 tunes them an
 | Receipts per block (bounds one BMT rebuild) | the block byte limit ÷ the smallest transaction (protocol spec) |
 | Sync: outstanding requests (CW `max_outstanding_requests`) | 4 |
 | Sync: operations per fetch (CW `fetch_batch_size`) | 1,024 |
-| Sync: bytes per response | 1,024 × the largest encoded operation, plus its range proof (B1's bounds) |
+| Sync: bytes per response | CW's `max_response_size` for 1,024 operations of at most `OP_MAX` = 4,166 bytes (an update with a 4,096-byte value), which allows 122 proof digests per operation (CW `qmdb/sync/source.rs:355-362`) |
 | Sync: fetch window | 8,192 operations past the contiguous prefix already returned to the engine; a request starting beyond it is held by the source until the prefix catches up |
 | Sync: fetched-but-unapplied bytes | at most 64 MiB, and at most (8,192 + 4 × 1,024) operations, whichever is lower |
 | Sync: per-request timeout | 10 s |
@@ -252,10 +252,10 @@ Y1. **State.**
    - the proof's leaf count is exactly e;
    - the operation is a `Commit` whose floor satisfies s ≤ floor < e. This proves every active operation lies in [s, e);
    - s is a multiple of 256 operations, one 32-byte bitmap chunk, so the pruned prefix holds whole chunks.
-3. **Replay, within a fetch window.** The node runs CW's Current sync to the target (o, [s, e)) within the Limits table. Kestrel's sync source holds any request that starts more than 8,192 operations past the contiguous prefix it has already returned to the engine, until that prefix catches up. The prefix is measured from the lowest operations request the engine has made: its journal tip when the sync started or resumed, since a resumed sync already holds operations past s. CW's engine asks for the next gap past its journal tip (CW `qmdb/sync/engine.rs:366-417`), so the gap at the prefix is always among the outstanding requests and progress continues. Short valid batches cannot widen the window. Fetched-but-unapplied operations therefore never exceed the Limits table's operation and byte caps. A sync interrupted by a crash resumes through CW's `init_sync` reuse cases with the same target.
+3. **Replay, within a fetch window.** The node runs CW's Current sync to the target (o, [s, e)) within the Limits table. Kestrel's sync source holds any request that starts more than 8,192 operations past the contiguous prefix it has already returned to the engine, until that prefix catches up. The prefix is measured from the lowest operations request the engine has made: its journal tip when the sync started or resumed, since a resumed sync already holds operations past s. While the engine's boundary request at s is outstanding, the prefix is s: the engine applies nothing before it holds the operation at s, and a resumed sync asks for the boundary again (CW `engine.rs:370-383`, `577-579`). A response of the wrong kind, or with more operations than its request asked for, is refused before it counts toward the prefix. CW's engine asks for the next gap past its journal tip (CW `qmdb/sync/engine.rs:366-417`), so the gap at the prefix is always among the outstanding requests and progress continues. Short valid batches cannot widen the window. Fetched-but-unapplied operations therefore never exceed the Limits table's operation and byte caps. A sync interrupted by a crash resumes through CW's `init_sync` reuse cases with the same target.
 4. **Install.** The node recomputes the rebuilt database's canonical root and installs the database only if it equals r. Otherwise the database is discarded, the peer is dropped, and the sync is retried from another peer within the retry limits. The storage configuration ID (Q1) is recorded only after the install, so an interrupted sync is resumed by syncing again.
-5. **Peers.** A request that fails or times out spends one of the peer's retries. Past them, after a response over its bound or one CW's engine refuses, or after a failed check of 1, 2 or 4, the peer is dropped and the next peer is tried, with the operations already verified kept. A peer's fault is never corruption: after the peer limit the sync fails and is reported.
-- Proved by: unit tests `sync_rejects_root_not_in_header`, `sync_rejects_bad_witness`, `sync_rejects_last_commit` (wrong leaf count, not a `Commit`, floor below s, floor at or above e), `sync_rejects_unaligned_start`, `sync_fetch_window_bounded` (a peer answering the engine's tip request just before its timeout and every other request at once with short valid batches; buffered operations and bytes never exceed the caps), `sync_rejects_rebuilt_root_mismatch`, `faulty_peers_dropped_and_next_tried` (an invalid operation proof, wrong pinned nodes, a failing and a stalled peer), `peer_dropped_after_its_retries`, `sync_fails_after_peer_limit` and `sync_resumes_after_interruption`; wallet-trust T9 (c), as `synced_state_matches_reference`.
+5. **Peers.** A request that fails or times out spends one of the peer's retries. Past them, after a response refused by 3, over its bound or refused by CW's engine, or after a failed check of 1, 2 or 4, the peer is dropped and the next peer is tried. The operations already verified stay in the sync's journal. The next peer reuses them when its range starts at the same s; otherwise CW may fetch them again (CW `qmdb/sync/journal.rs:21-33`), at most once per peer tried. A peer's fault is never corruption: after the peer limit the sync fails and is reported. A local storage error during the sync is the node's: the sync stops with it, and no peer is dropped for it.
+- Proved by: unit tests `sync_rejects_root_not_in_header`, `sync_rejects_bad_witness`, `sync_rejects_last_commit` (wrong leaf count, not a `Commit`, floor below s, floor at or above e), `sync_rejects_unaligned_start`, `sync_fetch_window_bounded` (a peer answering the engine's tip request, or its boundary request, just before the timeout and every other request at once with short valid batches; measured at the peer, operations and bytes fetched but not yet applicable never exceed the caps), `op_max_bounds_every_operation`, `sync_rejects_rebuilt_root_mismatch` (a failed removal is a local error), `faulty_peers_dropped_and_next_tried` (an invalid operation proof, wrong pinned nodes, a failing and a stalled peer, an over-long batch, a response of the wrong kind), `peer_dropped_after_its_retries`, `sync_fails_after_peer_limit`, `sync_resumes_after_interruption` (the half-synced directory does not open as state), `next_peer_resumes_verified_progress` and `local_storage_error_stops_sync`; wallet-trust T9 (c), as `synced_state_matches_reference`.
 
 Y2. **History.** With b the retention boundary at X:
 1. **X.height = 0** (genesis): the MMR is empty; it is created with the ordinary `init`, and no pins are fetched.
@@ -296,6 +296,7 @@ V2. When the pin moves (handshake spec P1), every S4 vector and T9 are re-run. N
 | A panic in a CW invariant check (Q7) | The process exits (P6) |
 | Storage configuration ID missing or different | The node refuses to start (Q1) |
 | A synced root, witness, range, pin or backfilled item fails its check; a peer fails or times out past its retries | Discarded; the peer is dropped and another tried within the limits; after the limits, the sync fails and is reported. Never corruption (Y1–Y3) |
+| A local storage error during a sync | The sync stops with it as a state error; no peer is dropped for it (Y1.5) |
 | Oversized frames, or frames over the aggregate rate or backlog | Dropped undecoded (P2) |
 | Invalid, expired or excess proof requests | `invalid`, `expired` or `busy`, before any storage lookup (P2, P3); except a receipt index past the block's receipts (`invalid`) and a block pruned after admission (`expired`), answered from inside the job (P4) |
 | A proof request for pruned or out-of-range history, found when building (CW `ElementPruned`, `RangeOutOfBounds`) | `expired` ("not available"); never corruption (P4) |
@@ -403,3 +404,7 @@ Resolved by the owner on 2026-12-10 (decision 0024):
   - Y1.3 measures the window's prefix from the engine's lowest operations request, so a resumed sync, which already holds operations past s, is not held forever;
   - Y1.4 records the configuration ID only after the install;
   - new Y1.5 states the peer rules: retries, dropping, keeping verified operations, never corruption.
+  - After Codex round 1:
+    - Y1.3 holds the prefix at s while the boundary request is outstanding, and refuses a response of the wrong kind, or one longer than asked, before counting it;
+    - Y1.5 says when verified operations are reused, and that a local storage error stops the sync;
+    - the bytes-per-response limit names CW's bound, and the Limits table says where the sync limits live.
