@@ -305,6 +305,8 @@ fn handover_restarts_with_another_x() {
     // A run for X and b with a hole, as torn writes across sections could leave.
     run(|ctx| async move {
         let chain = chain(&ctx, "hole", false).await;
+        let id = Some(state::PINNED.id());
+        state::State::<Ctx, EightCap, Sequential>::set_staging(ctx.child("mark"), "node", id).await;
         let archive = BlockArchive::init(ctx.child("archive"), "node")
             .await
             .unwrap();

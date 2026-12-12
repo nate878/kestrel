@@ -29,6 +29,8 @@ mod handover;
 #[cfg(test)]
 mod handover_fault_tests;
 #[cfg(test)]
+mod handover_marker_tests;
+#[cfg(test)]
 mod handover_memory_tests;
 #[cfg(test)]
 mod handover_tests;

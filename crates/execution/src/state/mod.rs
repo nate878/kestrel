@@ -251,6 +251,12 @@ where
         config::write_id(context, config_partition(&layout.prefix), PINNED.id()).await
     }
 
+    /// Sets or clears the staging marker in `prefix`'s directory (storage spec Y5 step 0).
+    #[cfg(test)]
+    pub(crate) async fn set_staging(context: E, prefix: &str, id: Option<[u8; 32]>) {
+        config::set_staging(context, config_partition(prefix), id).await;
+    }
+
     /// Opens existing state. Refuses before Commonware opens any database unless the stored
     /// configuration ID is this binary's (Q1).
     pub async fn open(context: E, layout: &Layout<T, S>) -> Result<Self, Error> {

@@ -16,6 +16,9 @@ pub(crate) const COMPRESSION: Option<u8> = None;
 /// The Metadata key holding the ID in the node's config partition.
 const CONFIG_ID_KEY: U64 = U64::new(0);
 
+/// The Metadata key holding the handover's staging marker beside the ID (storage spec Y5 step 0).
+const STAGING_KEY: U64 = U64::new(1);
+
 /// Every root-relevant parameter of state scheme 1 and the history MMR, the retained-block
 /// archive's and WAL entry's layouts, and the Commonware version. Two nodes with the same ID compute the same
 /// roots from the same blocks, and a data directory opens only under the layout that wrote it.
@@ -244,4 +247,19 @@ pub(super) async fn check_id<E: commonware_storage::Context>(
         }),
         Some(_) => Ok(()),
     }
+}
+
+/// Sets or clears the staging marker, as an unfinished handover under `id` would leave it.
+#[cfg(test)]
+pub(super) async fn set_staging<E: commonware_storage::Context>(
+    context: E,
+    partition: String,
+    id: Option<[u8; 32]>,
+) {
+    let mut store = id_store(context, partition).await.unwrap();
+    match id {
+        Some(id) => drop(store.put(STAGING_KEY, FixedBytes::new(id))),
+        None => drop(store.remove(&STAGING_KEY)),
+    }
+    drop(store.sync().await.unwrap());
 }
