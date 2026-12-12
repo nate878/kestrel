@@ -99,7 +99,7 @@ pub const PINNED: StorageParams = StorageParams {
     retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
     wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
     archive_section: crate::store::PRODUCTION_SECTION,
-    history_blob: crate::history::ITEMS_PER_BLOB,
+    history_blob: crate::history::PRODUCTION_ITEMS_PER_BLOB,
     state_section: super::PRODUCTION_ITEMS_PER_SECTION,
     store_page: crate::store::PAGE_SIZE as u64,
     history_page: crate::history::PAGE_SIZE as u64,
@@ -195,18 +195,32 @@ async fn id_store<E: commonware_storage::Context>(
         })
 }
 
-/// Refuses a data directory that already holds an ID.
+/// Refuses a data directory that already holds an ID, or a handover's staging marker (Q1).
 pub(super) async fn require_no_id<E: commonware_storage::Context>(
     context: E,
     partition: String,
 ) -> Result<(), Error> {
-    let store = id_store(context, partition).await?;
-    match store.get(&CONFIG_ID_KEY) {
-        Some(stored) => Err(Error::ConfigIdExists {
-            stored: bytes(stored),
-        }),
+    match staging(context, partition).await? {
+        Some(_) => Err(Error::NotFresh),
         None => Ok(()),
     }
+}
+
+/// Puts `id` under `key` and syncs twice, so both of CW's alternating copies hold it: one
+/// damaged copy then hides nothing behind an older one (Q1).
+async fn put_both<E: commonware_storage::Context>(
+    store: IdStore<E>,
+    key: U64,
+    id: [u8; 32],
+    op: &'static str,
+) -> Result<(), Error> {
+    let metadata = |source| Error::Metadata { op, source };
+    let store = store
+        .put_sync(key, FixedBytes::new(id))
+        .await
+        .map_err(metadata)?;
+    store.sync().await.map_err(metadata)?;
+    Ok(())
 }
 
 /// Refuses a data directory that holds an ID; otherwise returns the handover's staging marker,
@@ -231,14 +245,13 @@ pub(super) async fn write_staging<E: commonware_storage::Context>(
     id: [u8; 32],
 ) -> Result<(), Error> {
     let store = id_store(context, partition).await?;
-    store
-        .put_sync(STAGING_KEY, FixedBytes::new(id))
-        .await
-        .map_err(|e| Error::Metadata {
-            op: "write the handover's staging marker",
-            source: e,
-        })?;
-    Ok(())
+    put_both(
+        store,
+        STAGING_KEY,
+        id,
+        "write the handover's staging marker",
+    )
+    .await
 }
 
 /// Records `id` and syncs it. Called once genesis is committed.
@@ -253,14 +266,13 @@ pub(super) async fn write_id<E: commonware_storage::Context>(
             stored: bytes(stored),
         });
     }
-    store
-        .put_sync(CONFIG_ID_KEY, FixedBytes::new(id))
-        .await
-        .map_err(|e| Error::Metadata {
-            op: "write the storage configuration ID",
-            source: e,
-        })?;
-    Ok(())
+    put_both(
+        store,
+        CONFIG_ID_KEY,
+        id,
+        "write the storage configuration ID",
+    )
+    .await
 }
 
 /// Requires the stored ID to equal `id`. A missing ID (including both Metadata copies lost to

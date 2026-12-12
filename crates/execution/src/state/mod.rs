@@ -222,6 +222,17 @@ fn config_partition(prefix: &str) -> String {
     format!("{prefix}-state-config")
 }
 
+/// A data directory's staging marker, read where no configuration ID is (Y5 step 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Staging {
+    /// This binary's ID: an unfinished handover of this format.
+    Ours,
+    /// Another binary's ID: an unfinished handover of another format.
+    Stale,
+    /// No marker: no handover began here.
+    Missing,
+}
+
 /// The applied state of one node.
 pub struct State<E: commonware_storage::Context + Spawner, T: OrderedTranslator, S: Strategy> {
     db: Db<E, T, S>,
@@ -262,10 +273,15 @@ where
     }
 
     /// Refuses a data directory that holds a configuration ID: it already opens (Q1, Y5).
-    /// Otherwise, whether the handover's staging marker is this binary's ID (Y5 step 0).
-    pub(crate) async fn staged_here(context: E, layout: &Layout<T, S>) -> Result<bool, Error> {
-        let marker = config::staging(context, config_partition(&layout.prefix)).await?;
-        Ok(marker == Some(PINNED.id()))
+    /// Otherwise, what the handover's staging marker says (Y5 step 0).
+    pub(crate) async fn staging(context: E, layout: &Layout<T, S>) -> Result<Staging, Error> {
+        Ok(
+            match config::staging(context, config_partition(&layout.prefix)).await? {
+                None => Staging::Missing,
+                Some(id) if id == PINNED.id() => Staging::Ours,
+                Some(_) => Staging::Stale,
+            },
+        )
     }
 
     /// Writes this binary's ID as the handover's staging marker, synced (Y5 step 0).

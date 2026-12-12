@@ -171,8 +171,9 @@ pub enum Error {
     /// The node's own handover went wrong: a step out of order, or a store that is not X's
     /// (Y5). Never the peer's.
     Handover(&'static str),
-    /// A handover could not remove a partition an earlier attempt left (Y5 step 0).
-    Remove {
+    /// A handover could not list or remove a partition an earlier attempt left (Y5 step 0).
+    Partition {
+        op: &'static str,
         partition: String,
         source: commonware_runtime::Error,
     },
@@ -196,11 +197,12 @@ impl core::fmt::Display for Error {
             Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
             Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
             Self::Handover(what) => write!(f, "the sync handover failed: {what}"),
-            Self::Remove { partition, source } => {
-                write!(
-                    f,
-                    "remove the handover's leftover partition {partition}: {source}"
-                )
+            Self::Partition {
+                op,
+                partition,
+                source,
+            } => {
+                write!(f, "{op} {partition}: {source}")
             }
             #[cfg(test)]
             Self::Stopped(p) => write!(f, "stopped at {p:?}"),

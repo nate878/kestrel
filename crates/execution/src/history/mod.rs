@@ -83,7 +83,12 @@ fn merkle_err(op: &'static str) -> impl FnOnce(MerkleError) -> Error {
 
 /// Node-local tuning; none of it changes a root. Nodes per journal blob places them on disk, so
 /// it is in the storage configuration ID.
-pub(crate) const ITEMS_PER_BLOB: u64 = 1 << 16;
+pub(crate) const PRODUCTION_ITEMS_PER_BLOB: u64 = 1 << 16;
+#[cfg(not(test))]
+const ITEMS_PER_BLOB: u64 = PRODUCTION_ITEMS_PER_BLOB;
+/// Tests use 4,096, so pruning removes whole blobs without hundreds of thousands of nodes.
+#[cfg(test)]
+const ITEMS_PER_BLOB: u64 = 4_096;
 pub(crate) const PAGE_SIZE: u16 = 4_096;
 const PAGE_CACHE_PAGES: usize = 256;
 const IO_BUFFER: usize = 1 << 16;

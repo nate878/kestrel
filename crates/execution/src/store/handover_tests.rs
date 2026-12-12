@@ -7,7 +7,7 @@ use crate::state::{
     sync_fixtures::{TestState, big_block, honest, offer_of},
 };
 use commonware_parallel::Sequential;
-use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use commonware_runtime::{Runner as _, Storage as _, Supervisor as _, deterministic};
 use commonware_storage::translator::EightCap;
 
 pub(super) type TestHandover = Handover<Ctx, EightCap, Sequential>;
@@ -401,10 +401,9 @@ fn handover_refuses_a_span_over_the_cap() {
                 "{:?}",
                 over.err()
             );
-            let archive = BlockArchive::init(ctx.child("archive"), "node")
-                .await
-                .unwrap();
-            assert_eq!(archive.floor(), None);
+            // Nothing written: listing opens nothing.
+            let floor = ctx.scan("node-archive-floor").await.unwrap_or_default();
+            assert!(floor.is_empty());
         }
         let at_cap = Handover::begin(ctx.child("cap"), &l, at(SPAN_MAX + 4), 5)
             .await

@@ -8,10 +8,12 @@ use super::{
     *,
 };
 use crate::state;
+use commonware_parallel::Sequential;
 use commonware_runtime::{
     Blob as _, Runner as _, Storage as _, Supervisor as _,
     deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig},
 };
+use commonware_storage::translator::EightCap;
 use commonware_utils::probability;
 
 async fn refuses_to_open(ctx: &Ctx) {
@@ -132,6 +134,9 @@ fn handover_torn_writes_restart() {
 fn handover_replaces_the_whole_wal() {
     run(|ctx| async move {
         let chain = chain(&ctx, "wal", false).await;
+        // An earlier attempt of this format: its marker is this binary's (Y5 step 0).
+        let id = Some(state::PINNED.id());
+        state::State::<Ctx, EightCap, Sequential>::set_staging(ctx.child("mark"), "node", id).await;
         let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
             .await
             .unwrap();

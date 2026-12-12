@@ -230,7 +230,7 @@ fn handover_refuses_unmarked_data() {
 }
 
 /// Every write to the configuration partition is in both CW copies: one damaged copy hides
-/// neither the ID nor the marker, and both damaged is an error, never a missing ID.
+/// neither the ID nor the marker, and both damaged is corruption, never a missing ID.
 #[test]
 fn config_partition_survives_one_damaged_copy() {
     let cases: [&[&[u8]]; 3] = [&COPIES[..1], &COPIES[1..], &COPIES];
@@ -251,15 +251,13 @@ fn config_partition_survives_one_damaged_copy() {
                     Err(Error::State(state::Error::ConfigIdExists { .. }))
                 ));
             } else {
-                assert!(!matches!(
-                    opened,
-                    Err(Error::State(state::Error::ConfigIdMissing))
-                ));
-                assert!(opened.is_err());
-                assert!(matches!(
-                    begun,
-                    Err(Error::State(state::Error::Metadata { .. }))
-                ));
+                // Both damaged: corruption, which stops the node, never a missing ID.
+                assert!(
+                    matches!(opened, Err(Error::Corrupt(_))),
+                    "{:?}",
+                    opened.err()
+                );
+                assert!(matches!(begun, Err(Error::Corrupt(_))), "{:?}", begun.err());
             }
             assert!(holds(&ctx, "archive-values").await);
         });
@@ -273,7 +271,8 @@ fn config_partition_survives_one_damaged_copy() {
                 assert_eq!(responses, 0, "{copies:?}");
                 assert_handed_over(&ctx, store, &chain, X, B).await;
             } else {
-                assert!(begin(&ctx, &chain).await.is_err());
+                let begun = begin(&ctx, &chain).await;
+                assert!(matches!(begun, Err(Error::Corrupt(_))), "{:?}", begun.err());
                 assert!(holds(&ctx, "archive-values").await);
             }
         });

@@ -6,8 +6,8 @@
 //! fault is never corruption: past the limits the sync fails and is reported.
 
 use super::{
-    CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, State, VALUE_MAX, Value, config,
-    config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
+    CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, PINNED, State, VALUE_MAX, Value,
+    config, config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
 };
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_parallel::Strategy;
@@ -135,7 +135,17 @@ where
     where
         P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
     {
-        config::require_no_id(context.child("config"), config_partition(&layout.prefix)).await?;
+        // Another binary's unfinished handover is not this format's (Y5 step 0).
+        let partition = config_partition(&layout.prefix);
+        if let Some(stored) = config::staging(context.child("config"), partition).await?
+            && stored != PINNED.id()
+        {
+            return Err(Error::StagingMismatch {
+                stored,
+                expected: PINNED.id(),
+            }
+            .into());
+        }
         let mut dropped = Vec::new();
         for peer in peers.into_iter().take(PEERS_MAX) {
             match attempt(context.child("attempt"), layout, state_root, peer).await {
