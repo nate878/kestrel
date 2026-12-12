@@ -128,8 +128,8 @@ fn qmdb_config_pinned() {
         |p| p.retained_blocks = "",
         |p| p.wal_entry = "",
         |p| p.archive_section = 1_024,
-        |p| p.history_blob = 1 << 16,
-        |p| p.state_section = 1 << 16,
+        |p| p.history_blob = 4_096,
+        |p| p.state_section = 4_096,
         |p| p.store_page = 16_384,
         |p| p.history_page = 16_384,
         |p| p.state_page = 16_384,
@@ -143,7 +143,7 @@ fn qmdb_config_pinned() {
         |p| p.max_entry_bytes = 1 << 20,
         |p| p.max_replay_blocks = 98,
         |p| p.boundary_record = "",
-        |p| p.format_version = 2,
+        |p| p.format_version = 3,
         |p| p.commonware = "2026.12.0",
     ];
     for (i, m) in mutations.iter().enumerate() {
@@ -154,6 +154,11 @@ fn qmdb_config_pinned() {
     // The archive's section is the spec's, and divides M2's pruning period (R3).
     assert_eq!(PINNED.archive_section, 1 << 16);
     assert!(crate::store::PRODUCTION_PRUNE_PERIOD.is_multiple_of(PINNED.archive_section));
+    // F4: the history journal's blob and the state log's section hold 2¹⁶ items each, and the
+    // staging marker's key bumped the format version (owner, 2026-12-12).
+    assert_eq!(PINNED.history_blob, 1 << 16);
+    assert_eq!(PINNED.state_section, 1 << 16);
+    assert_eq!(PINNED.format_version, 2);
 
     // The fields are length-prefixed: moving bytes between neighbours changes the ID.
     let mut p = PINNED.clone();

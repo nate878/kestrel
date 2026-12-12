@@ -29,6 +29,10 @@ mod handover;
 #[cfg(test)]
 mod handover_fault_tests;
 #[cfg(test)]
+mod handover_marker_fault_tests;
+#[cfg(test)]
+mod handover_marker_tests;
+#[cfg(test)]
 mod handover_memory_tests;
 #[cfg(test)]
 mod handover_tests;
@@ -169,6 +173,12 @@ pub enum Error {
     /// The node's own handover went wrong: a step out of order, or a store that is not X's
     /// (Y5). Never the peer's.
     Handover(&'static str),
+    /// A handover could not list or remove a partition an earlier attempt left (Y5 step 0).
+    Partition {
+        op: &'static str,
+        partition: String,
+        source: commonware_runtime::Error,
+    },
     /// A test stopped the store at this point, as a crash would.
     #[cfg(test)]
     Stopped(Point),
@@ -189,6 +199,13 @@ impl core::fmt::Display for Error {
             Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
             Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
             Self::Handover(what) => write!(f, "the sync handover failed: {what}"),
+            Self::Partition {
+                op,
+                partition,
+                source,
+            } => {
+                write!(f, "{op} {partition}: {source}")
+            }
             #[cfg(test)]
             Self::Stopped(p) => write!(f, "stopped at {p:?}"),
             #[cfg(test)]
