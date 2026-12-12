@@ -1,22 +1,53 @@
 //! Y6: a live member serves a sync from its committed stores, read under its shared lock, and
-//! keeps serving X's operations after it commits past X.
+//! keeps serving X's operations when it commits between two requests.
 
 use super::{tests::*, *};
 use crate::state::{
-    FETCH_BATCH, Peer, scheme1,
+    FETCH_BATCH, Family, Op, Peer, scheme1,
     sync_fixtures::{TestState, chain_state},
 };
-use commonware_runtime::{Spawner as _, Supervisor as _};
+use commonware_cryptography::sha256::Digest;
+use commonware_runtime::Supervisor as _;
 use commonware_storage::{
     merkle::Location,
-    qmdb::sync::{Request, Response, Source as _},
+    qmdb::sync::{Request, Response, Source, source},
 };
-use commonware_utils::{NZU64, sync::AsyncRwLock};
-use std::sync::Arc;
+use commonware_utils::{
+    NZU64,
+    sync::{AsyncRwLock, Mutex},
+};
+use std::{collections::VecDeque, sync::Arc};
 
 /// The member's tip X, and the last block it commits.
 const X: u64 = 10;
 const LAST: u64 = 20;
+
+type SharedStore = AsyncRwLock<Option<TestStore>>;
+
+/// A member that commits its next block before serving each request.
+struct CommitsBetween {
+    shared: Arc<SharedStore>,
+    blocks: Mutex<VecDeque<Block>>,
+    commits: Mutex<usize>,
+}
+
+impl Source for CommitsBetween {
+    type Family = Family;
+    type Digest = Digest;
+    type Op = Op;
+    type Error = <SharedStore as Source>::Error;
+
+    async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        let next = self.blocks.lock().pop_front();
+        if let Some(block) = next {
+            let mut slot = self.shared.write().await;
+            let store = slot.take().unwrap();
+            *slot = Some(extend(store, &[block]).await);
+            *self.commits.lock() += 1;
+        }
+        self.shared.serve(request).await
+    }
+}
 
 #[test]
 fn served_offer_syncs_while_the_member_commits() {
@@ -33,28 +64,20 @@ fn served_offer_syncs_while_the_member_commits() {
         assert_eq!(x, header(&blocks[X as usize]));
         assert_eq!(scheme1(&offer.root), x.state_root);
 
-        // The member commits past X before the sync, and goes on committing during it.
-        let commit = |shared: Arc<AsyncRwLock<Option<TestStore>>>, blocks: Vec<Block>| async move {
-            for block in blocks {
-                let mut slot = shared.write().await;
-                let store = slot.take().unwrap();
-                *slot = Some(extend(store, &[block]).await);
-            }
-        };
-        commit(
-            shared.clone(),
-            blocks[X as usize + 1..X as usize + 5].to_vec(),
-        )
-        .await;
-        let rest = blocks[X as usize + 5..=LAST as usize].to_vec();
-        let committer = ctx.child("committer").spawn({
-            let shared = shared.clone();
-            move |_| commit(shared, rest)
+        // The member commits a block before each request it serves for X.
+        let source = Arc::new(CommitsBetween {
+            shared: shared.clone(),
+            blocks: Mutex::new(
+                blocks[X as usize + 1..=LAST as usize]
+                    .iter()
+                    .cloned()
+                    .collect(),
+            ),
+            commits: Mutex::new(0),
         });
-
         let peer = Peer {
             offer: offer.clone(),
-            source: shared.clone(),
+            source: source.clone(),
         };
         let (state, dropped) =
             TestState::sync(ctx.child("sync"), &layout("node"), &x.state_root, [peer])
@@ -62,7 +85,8 @@ fn served_offer_syncs_while_the_member_commits() {
                 .unwrap();
         assert!(dropped.is_empty(), "{dropped:?}");
         assert_eq!(state.root(), offer.root);
-        committer.await.unwrap();
+        let commits = *source.commits.lock();
+        assert!(commits >= 2, "only {commits} commits between requests");
         let tip = shared
             .read()
             .await
@@ -71,7 +95,7 @@ fn served_offer_syncs_while_the_member_commits() {
             .published()
             .tip()
             .header;
-        assert_eq!(tip, header(&blocks[LAST as usize]));
+        assert_eq!(tip, header(&blocks[X as usize + commits]));
     });
 }
 

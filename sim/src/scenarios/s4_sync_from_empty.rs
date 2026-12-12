@@ -13,8 +13,11 @@ use commonware_cryptography::sha256::Digest;
 use commonware_runtime::{Clock as _, Runner as _, Spawner as _, Supervisor as _, deterministic};
 use commonware_storage::qmdb::sync::{Request, Response, Source, source};
 use commonware_utils::sync::{AsyncRwLock, Mutex};
+use kestrel_execution::history::SyncReject;
 use kestrel_execution::state::{Family, Key, Offer, Op, Peer, Reject, scheme1};
-use kestrel_execution::store::{Backfilled, Finished, Handover, Header, Retained, retention};
+use kestrel_execution::store::{
+    BackfillReject, Backfilled, Finished, Handover, Header, Retained, retention,
+};
 use kestrel_node::proofs::{Reply, Request as Query, Service};
 use kestrel_wallet::proof::{Anchor, ReceiptProof, StateProof};
 
@@ -35,12 +38,15 @@ const STEP: Duration = Duration::from_millis(5);
 type Handing = Handover<deterministic::Context, exec::Translator, exec::Strategy>;
 
 /// A member's store served as a sync peer (Y6): each request waits `delay`, operations
-/// batches are cut to `cap`, and the operations served are counted.
+/// batches are cut to `cap`, and the operations served are counted. With `tamper_last`, the
+/// last-commit probe (one operation at e − 1) is answered with the operation at e − 2 and its
+/// proof.
 struct Served {
     store: Shared,
     context: deterministic::Context,
     delay: Duration,
     cap: Option<NonZeroU64>,
+    tamper_last: bool,
     ops: Arc<AtomicU64>,
 }
 
@@ -52,20 +58,28 @@ impl Source for Served {
 
     async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
         self.context.sleep(self.delay).await;
-        let request = match (request, self.cap) {
-            (
-                Request::Operations {
-                    size,
-                    start,
-                    max_ops,
-                },
-                Some(cap),
-            ) => Request::Operations {
+        let request = match request {
+            Request::Operations {
                 size,
                 start,
-                max_ops: max_ops.min(cap),
+                max_ops,
+            } if self.tamper_last && max_ops == NonZeroU64::MIN && *start + 1 == *size => {
+                Request::Operations {
+                    size,
+                    start: start - 1,
+                    max_ops,
+                }
+            }
+            Request::Operations {
+                size,
+                start,
+                max_ops,
+            } => Request::Operations {
+                size,
+                start,
+                max_ops: self.cap.map_or(max_ops, |cap| max_ops.min(cap)),
             },
-            (request, _) => request,
+            boundary => boundary,
         };
         let (response, feedback) = self.store.serve(request).await?;
         if let Response::Operations { operations, .. } = &response {
@@ -84,6 +98,7 @@ fn peer(context: &deterministic::Context, store: &Shared, offer: Offer, cap: u64
             context: context.child("peer"),
             delay: Duration::from_millis(20),
             cap: NonZeroU64::new(cap),
+            tamper_last: false,
             ops: Arc::new(AtomicU64::new(0)),
         }),
     }
@@ -91,6 +106,7 @@ fn peer(context: &deterministic::Context, store: &Shared, offer: Offer, cap: u64
 
 /// One backfill response from `store`: up to [`BATCH`] blocks from `next` down, never below b.
 async fn response(store: &Shared, next: u64, b: u64) -> Vec<Retained> {
+    assert!(next >= b, "block {next} below b = {b} was asked for");
     let slot = store.read().await;
     let member = slot.as_ref().expect("the member's store");
     let mut blocks = Vec::new();
@@ -133,8 +149,9 @@ async fn backfill(
     handover
 }
 
-/// Peers whose offers each fail one of Y1's checks: a wrong r, a bad witness, an unaligned
-/// start and a bad last commit. `other` is an honest offer at another height.
+/// Peers that each fail one of Y1's checks: a wrong r, a bad witness, an unaligned start, and
+/// an honest offer whose last-commit proof is for another operation. `other` is an honest
+/// offer at another height.
 fn faulty(
     context: &deterministic::Context,
     store: &Shared,
@@ -155,13 +172,19 @@ fn faulty(
             range: range.start + 1..range.end,
             ..x.clone()
         },
-        Offer {
-            range: range.start..range.end - 1,
-            ..x.clone()
-        },
+        x.clone(),
     ]
     .into_iter()
-    .map(|offer| peer(context, store, offer, 0))
+    .enumerate()
+    .map(|(i, offer)| {
+        let mut peer = peer(context, store, offer, 0);
+        if i == 3 {
+            Arc::get_mut(&mut peer.source)
+                .expect("a new peer")
+                .tamper_last = true;
+        }
+        peer
+    })
     .collect()
 }
 
@@ -201,7 +224,13 @@ fn t13_sync_from_empty_storage() {
 
         // X: member 0's published tip, and the offer at it (Y6.1).
         let store = members[0].store.clone();
-        let (x, offer) = store.read().await.as_ref().expect("member 0").sync_offer();
+        let (x, offer, history) = {
+            let slot = store.read().await;
+            let member = slot.as_ref().expect("member 0");
+            let (x, offer) = member.sync_offer();
+            let history = (member.history().root().expect("history root"), member.history().leaves());
+            (x, offer, history)
+        };
         assert_eq!(oracle.header_at(x.height).await, Some(x));
         let b = retention(x.height + 1 - WINDOW, x.height).b;
         let l = exec::layout("sync".into());
@@ -220,7 +249,7 @@ fn t13_sync_from_empty_storage() {
             }
         });
         wait(&context, Duration::from_secs(60), "state sync progress", || {
-            served.load(Ordering::Relaxed) >= 16
+            served.load(Ordering::Relaxed) >= 32
         })
         .await;
         task.abort();
@@ -237,6 +266,8 @@ fn t13_sync_from_empty_storage() {
         // Resumed: faulty peers are refused, and a short-batch peer completes the sync. Killed
         // mid-backfill.
         let progress = Arc::new(Mutex::new(Progress::default()));
+        let honest = peer(&context, &store, offer.clone(), 7);
+        let refetched = honest.source.ops.clone();
         let task = context.child("attempt_2").spawn({
             let (l, store, other, offer, progress) =
                 (l.clone(), store.clone(), other.clone(), offer.clone(), progress.clone());
@@ -245,13 +276,15 @@ fn t13_sync_from_empty_storage() {
                     .await
                     .expect("resume");
                 let mut peers = faulty(&context, &store, &offer, &other);
-                peers.push(peer(&context, &store, offer.clone(), 7));
+                peers.push(honest);
                 let dropped = handover.sync_state(peers).await.expect("the state sync");
-                assert_eq!(dropped.len(), 4, "{dropped:?}");
-                assert_eq!(dropped[0], Reject::RootNotInHeader);
-                assert_eq!(dropped[1], Reject::BadWitness);
-                assert_eq!(dropped[2], Reject::BadRange);
-                assert!(matches!(dropped[3], Reject::LastCommit(_) | Reject::Source(_)), "{dropped:?}");
+                let expected = [
+                    Reject::RootNotInHeader,
+                    Reject::BadWitness,
+                    Reject::BadRange,
+                    Reject::LastCommit("the proof does not verify against o"),
+                ];
+                assert_eq!(dropped, expected);
                 drop(backfill(&context, handover, &store, b, &progress).await);
                 unreachable!("the backfill ended before the kill");
             }
@@ -263,7 +296,11 @@ fn t13_sync_from_empty_storage() {
         task.abort();
         drop(task.await);
         let lowest = progress.lock().lowest.expect("a held run");
-        assert!(lowest > b, "the backfill finished first");
+        assert!(lowest > b + 1, "the backfill finished first");
+        // The killed sync's journal was within one undurable CW section, which Y1.5 lets CW
+        // lose: the resumed sync fetches at most the range once more, with its last commit.
+        let refetched = refetched.load(Ordering::Relaxed);
+        assert!(refetched <= total + 1, "{refetched} operations fetched for a range of {total}");
 
         // Resumed again: the state is reused, the held run too; a broken header chain and wrong
         // pins are refused.
@@ -273,13 +310,20 @@ fn t13_sync_from_empty_storage() {
         let honest = peer(&context, &store, offer.clone(), 0);
         let dropped = handover.sync_state([honest]).await.expect("state");
         assert!(dropped.is_empty(), "{dropped:?}");
-        assert_eq!(handover.next(), Some(lowest - 1), "the held run was not reused");
-        let mut broken = response(&store, lowest - 1, b).await;
-        broken.swap(0, 1);
+        let next = lowest - 1;
+        assert_eq!(handover.next(), Some(next), "the held run was not reused");
+        // The right block at `next`, then one at the right height whose digest is not the one
+        // its child names.
+        let mut broken = response(&store, next, b).await;
+        broken[1].header[56] ^= 1;
         handover = match handover.backfill(broken).await.expect("backfill") {
-            Backfilled::Refused(handover, _) => handover,
+            Backfilled::Refused(handover, reject) => {
+                assert_eq!(reject, BackfillReject::Chain { height: next - 1 });
+                handover
+            }
             Backfilled::Accepted(_) => unreachable!("a broken header chain was accepted"),
         };
+        assert_eq!(handover.next(), Some(next), "a refused response moved the backfill");
         let progress = Mutex::new(Progress::default());
         let handover = backfill(&context, handover, &store, b, &progress).await;
         let pins = store.read().await.as_ref().expect("member 0").history().pins(b).await;
@@ -287,21 +331,30 @@ fn t13_sync_from_empty_storage() {
         let mut wrong = pins.clone();
         wrong[0] = Digest::from([0xAB; 32]);
         let handover = match handover.finish(wrong).await.expect("finish") {
-            Finished::Refused(handover, _) => handover,
+            Finished::Refused(handover, reject) => {
+                assert_eq!(reject, SyncReject::Root);
+                handover
+            }
             Finished::Open(_) => unreachable!("wrong pins were accepted"),
         };
         let Finished::Open(synced) = handover.finish(pins).await.expect("finish") else {
             unreachable!("honest pins were refused");
         };
 
-        // The store is X's, and holds the members' blocks b … X.
+        // The store is X's: its tip, state root and history (X's leaf included) are member 0's
+        // at X, and it holds every member's blocks b … X and nothing below b.
         assert_eq!(synced.published().tip().header, x);
         assert_eq!(scheme1(&synced.state().root()), x.state_root);
+        let synced_history = (synced.history().root().expect("history root"), synced.history().leaves());
+        assert_eq!(synced_history, history);
+        assert_eq!(synced.retained_from(), Some(b));
         let mut oldest = None;
         for height in b..=x.height {
             let held = synced.retained(height).await.expect("archive").expect("held");
-            let member = response(&store, height, height).await.remove(0);
-            assert_eq!(held, member, "block {height}");
+            for (i, member) in members.iter().enumerate() {
+                let theirs = response(&member.store, height, height).await.remove(0);
+                assert_eq!(held, theirs, "block {height}, member {i}");
+            }
             if oldest.is_none() && !held.receipts.is_empty() {
                 oldest = Some((height, held.receipts[0]));
             }

@@ -134,8 +134,9 @@ where
     }
 }
 
-/// Y6.2: a state serves CW's sync requests from its database. Each request names its size, so
-/// it keeps serving an earlier offer after later commits, until it prunes those operations.
+/// Y6.2–Y6.3: a state serves CW's sync requests from its database. Each request names its
+/// size, so a commit between two requests changes no reply. A batch is cut to [`FETCH_BATCH`],
+/// so one read is bounded whatever a peer asks.
 impl<E, T, S> Source for State<E, T, S>
 where
     E: commonware_storage::Context + Spawner,
@@ -148,6 +149,18 @@ where
     type Error = QmdbError;
 
     async fn serve(&self, request: Request<Family>) -> sync::source::Result<Self> {
+        let request = match request {
+            Request::Operations {
+                size,
+                start,
+                max_ops,
+            } => Request::Operations {
+                size,
+                start,
+                max_ops: max_ops.min(NZU64!(FETCH_BATCH)),
+            },
+            boundary => boundary,
+        };
         self.db.serve(request).await
     }
 }

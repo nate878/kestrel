@@ -468,9 +468,12 @@
 - 2026-12-12: S4 PR 4d, T13 and serving a sync (branch `s4/t13-sync`, stacked on 4c3):
   - **Y6 (spec):** a member serves a sync from its committed stores, read under the store's shared lock. `Store::sync_offer` gives the published tip's header and its offer. `State` and `Store` are CW sync `Source`s, so the node's shared store serves through CW's own lock and option wrappers, and keeps serving X's operations after committing past X. Red, then green: `served_offer_syncs_while_the_member_commits`.
   - **T13 (`sim/` `s4_sync_from_empty.rs`):** seven members execute the chain and share their stores as the node does. An empty node hands over to member 0's tip X = 72, with b = 49.
-    - Killed mid-state-sync and mid-backfill, it resumes, reusing its held run.
+    - Killed mid-state-sync and mid-backfill, it resumes, reusing its held run; the state sync refetches at most its range.
     - It refuses a wrong r, a bad witness, an unaligned start, a bad last commit, a broken header chain and wrong pins; one-operation batches only slow it.
     - It opens at X with the members' blocks b … X, and serves a kind-1 receipt proof and a tip state proof through the node's proof service that the wallet verifies. `sim` now depends on `kestrel-node` and `kestrel-wallet` (path crates only).
+  - **Codex round 1:** request changes; fixed (`prompts/reviews/s4-pr4d-t13-codex-findings.md`).
+    - Medium (behaviour): every served batch is cut to `FETCH_BATCH`. The request queue and serving deadline come with M1's wiring.
+    - Medium (tests): T13 requires each rejection's exact reason, compares the history root and leaf count and every member's blocks, and bounds the state sync's refetch after the kill. Its 190-operation journal lies within the undurable tail Y1.5 lets CW lose, so reuse is left to `sync_resumes_after_interruption`.
   - **Found by T13:** the sim's synthetic receipts had no version byte, so the node's own check refused their proofs (P5) and dropped the reply. The fixture now writes the wallet's version byte, as the execution crate's fixtures do.
 - 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, after 4c). Owner decisions of 2026-12-12:
   - **Retention cap (R3):** `prune_retained` raises the retention rule's b so a node keeps at most `SPAN_MAX` heights, and returns `Retention { b, capped }` for the node's alarm (wired in M1). `retention(b, tip)` is the same cap, which a syncing node applies at X, so its span at any honest node's tip is within `SPAN_MAX`. Wallet-trust RT1 notes the cap.
