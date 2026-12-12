@@ -160,6 +160,21 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         Ok(Self { mmr })
     }
 
+    /// Appends `digests` as leaves, one synced batch per 4,096 (tests only: long chains).
+    #[cfg(test)]
+    pub(crate) async fn append_all(mut self, digests: &[Digest]) -> Result<Self, Error> {
+        let h = hasher();
+        for chunk in digests.chunks(4_096) {
+            let mut batch = self.mmr.new_batch();
+            for digest in chunk {
+                batch = batch.add(&h, digest);
+            }
+            let batch = batch.merkleize(self.mmr.mem(), &h);
+            self = self.apply(&batch).await?;
+        }
+        Ok(self)
+    }
+
     /// Prunes the leaves below `below`, keeping the pinned nodes the root and every retained
     /// leaf's proof need (M3).
     pub async fn prune(self, below: u64) -> Result<Self, Error> {

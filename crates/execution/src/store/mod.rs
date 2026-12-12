@@ -29,6 +29,8 @@ mod handover;
 #[cfg(test)]
 mod handover_fault_tests;
 #[cfg(test)]
+mod handover_memory_tests;
+#[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
 mod prune_tests;
@@ -68,7 +70,7 @@ pub use block::{
 };
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
-pub use handover::{Backfilled, Finished, Handover};
+pub use handover::{Backfilled, Finished, Handover, SPAN_MAX};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
 /// Retention pruning moves only to a multiple of this many heights, so it runs at most once per

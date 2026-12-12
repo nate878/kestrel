@@ -21,6 +21,10 @@ use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::{qmdb::sync::Source, translator::OrderedTranslator};
 use std::collections::BTreeMap;
 
+/// The most blocks a handover keeps, X.height − b + 1 (storage spec Y5 step 8, Limits): CW's
+/// archive index is the one part of its heap that grows with the span.
+pub const SPAN_MAX: u64 = 1 << 22;
+
 /// The points a handover crash test stops at, after each durable step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {

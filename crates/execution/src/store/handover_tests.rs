@@ -376,6 +376,36 @@ fn handover_refuses_steps_out_of_order() {
     });
 }
 
+/// Y5 step 8: b must keep the span X.height − b + 1 within `SPAN_MAX`. A larger span is the
+/// node's mistake, refused before anything is written; exactly `SPAN_MAX` begins.
+#[test]
+fn handover_refuses_a_span_over_the_cap() {
+    run(|ctx| async move {
+        let l = layout("node");
+        let at = |height: u64| {
+            let zero = Digest::from([0; 32]);
+            let bytes = header_bytes(height, &zero, (&zero, &zero, &zero), HEADER_PREFIX);
+            Header::decode(&bytes).unwrap()
+        };
+        for (height, b) in [(SPAN_MAX, 0), (SPAN_MAX + 6, 5)] {
+            let over = Handover::begin(ctx.child("over"), &l, at(height), b).await;
+            assert!(
+                matches!(over, Err(Error::Handover("the span is over SPAN_MAX"))),
+                "{:?}",
+                over.err()
+            );
+            let archive = BlockArchive::init(ctx.child("archive"), "node")
+                .await
+                .unwrap();
+            assert_eq!(archive.floor(), None);
+        }
+        let at_cap = Handover::begin(ctx.child("cap"), &l, at(SPAN_MAX + 4), 5)
+            .await
+            .unwrap();
+        assert_eq!(at_cap.next(), Some(SPAN_MAX + 4));
+    });
+}
+
 /// A refused backfill response writes nothing and keeps the handover; refused pins keep the
 /// handover and its synced state. Both peers are dropped, and honest ones finish it.
 #[test]

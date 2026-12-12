@@ -54,7 +54,10 @@ pub(super) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: b
     state
 }
 
-pub(crate) fn offer_of(state: &TestState) -> Offer {
+pub(crate) fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
+where
+    E: commonware_storage::Context + Spawner,
+{
     let db = &state.db;
     Offer {
         root: db.root(),
@@ -65,7 +68,12 @@ pub(crate) fn offer_of(state: &TestState) -> Offer {
 }
 
 /// An honest peer: its offer and its database as the source.
-pub(crate) fn honest(state: TestState) -> (Peer<TestDb>, Digest) {
+pub(crate) fn honest<E>(
+    state: State<E, EightCap, Sequential>,
+) -> (Peer<Db<E, EightCap, Sequential>>, Digest)
+where
+    E: commonware_storage::Context + Spawner,
+{
     let offer = offer_of(&state);
     let header_root = scheme1(&offer.root);
     let peer = Peer {
