@@ -21,7 +21,7 @@ The owner approved M1's goal on 2026-12-12: every component on one PC under Comm
 - **Submission:** M1's client sends each transaction to every validator. There is no gossip, and M2's public nodes forward to the next two leaders.
 - **Embedded context:** each block carries Commonware's consensus context, bound into its digest, because coded certification verifies a block it never saw proposed against that context (protocol spec, Block). The leader, and so the tip payout, come from it.
 - **Block spacing:** a block's timestamp is at least 50 ms after its parent's (execution BV1), which bounds the recent-block window to 12,000 blocks. It caps an idle chain at 20 blocks a second, against the design's 250 ms target under load.
-- **Retention:** M1's nodes keep the last hour of committed blocks (wallet-trust RT0), which covers V2's 10-minute window. A syncing node's b at X is the lowest height whose header is within 1 hour of X's, found as Y3 backfills headers newest first.
+- **Retention:** M1's nodes keep the last 72,000 heights, which is at least one hour under BV1's 50 ms spacing (wallet-trust RT0) and covers V2's window. A syncing node's b at X is X.height − 12,000, which covers V2's window, so it never asks for a header below a serving peer's floor while X is within 60,000 heights of that peer's tip. Its retention grows to 72,000 heights as it runs.
 - **Queued input:** every channel has burst 1, so Commonware's queues hold at most 320 MiB of frames at M1's largest devnet (network C2). This needs no second network and no change to Commonware.
 - **Transport:** the devnet's real processes need the hybrid handshake, which is S3's. Network spec O-N1 asks the owner to choose; the recommendation is to wait for S3.
 
@@ -35,9 +35,10 @@ Each pull request is one concern of about 400 lines of logic, and builds and pas
 4. **Transaction pool and admission:** network T2–T5, feeding pull request 3's builder.
 5. **Signer crate:** the signer record, K0 for epoch 0 from genesis, K1, K2, K3, K5 and K6's retirement. Rotation stays in M3.
 6. **Node assembly under the deterministic runtime:** the application (AP1–AP4), marshal's delivery into `Store::deliver` and catch-up by marshal's backfill (STATUS item 7), and the engine with the signer. The consensus channels and their limits (C1, C2, PS1) are in place from the start. Before it serves or votes, the node runs G4's recovery and G5's delivery, checks its genesis (D2), and keeps RT0's hour. Sim scenarios: `m1_transfers_finalize`, `m1_catch_up`, `m1_certify_after_wal_sync`, `m1_committee_clock_jump`, and a kill and whole-committee restart.
-7. **Client channels and state sync:** the transaction channel, sync serving's frames, queue and deadline (storage Y6), state sync, and the proof channel with `certified` from marshal (STATUS item 6). Sim scenarios: `m1_flooded_peer`, `m1_client_cannot_vote`, `m1_state_sync`.
-8. **CLI and devnet:** `kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh` (D1–D4), gated on O-N1.
-9. **Characterization:** STATUS item 9, whose workload definition is the only one.
+7. **Client channels:** the transaction channel and the proof channel with `certified` from marshal (STATUS item 6). Sim scenarios: `m1_flooded_peer`, `m1_client_cannot_vote`.
+8. **State sync:** sync serving's frames, queue and deadline (storage Y6, network C3) and the syncing node's handover. Sim scenario: `m1_state_sync`, including a sync at the exact pruned floor.
+9. **CLI and devnet:** `kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh` (D1–D4), gated on O-N1.
+10. **Characterization:** STATUS item 9, whose workload definition is the only one.
 
 The rest of S5 runs once the devnet runs (decision 0028).
 

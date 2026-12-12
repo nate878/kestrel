@@ -13,7 +13,7 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 - `docs/spec/protocol.md`
 - `docs/spec/execution.md`
 - `docs/spec/network.md`
-- `docs/decisions/0033-m1-scope.md`, which holds the scope and the nine-PR plan.
+- `docs/decisions/0033-m1-scope.md`, which holds the scope and the ten-PR plan.
 
 Check them against the existing specs they must agree with:
 - `docs/spec/wallet-trust.md`: HeaderV1, the committee record, the provisional receipt, H5, L, B1;

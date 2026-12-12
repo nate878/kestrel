@@ -22,7 +22,7 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 - **Client**: a non-validator peer that may only submit transactions and request proofs. In M1 it is the devnet's load client.
 - **Envelope hash**: SHA-256 over a transaction's exact bytes, signature included. It is used only to drop exact duplicates, never as an ID.
 - **Frame limit**: the largest frame a channel accepts. Commonware applies one message limit, `MAX_MESSAGE`, to every channel. The channel's own limit is checked when Kestrel takes the frame from the channel, before decoding.
-- **`max_peers`**: Commonware's `max_peers_per_set`. In M1 it is the committee plus 4 clients, at most 23.
+- **`max_peers`**: Commonware's `max_peers_per_set`. In M1 it is the committee plus 4 clients, at most 23, and the node tracks a single peer set.
 
 ## State and formats
 
@@ -32,11 +32,11 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 | --- | --- | --- |
 | votes | Commonware's largest vote | 256/s |
 | certificates | Commonware's largest certificate at n = 127 | 64/s |
-| resolver | as certificates | 64/s |
+| resolver | Commonware's resolver response around a certificate at n = 127 (CW `simplex/limits.rs:14-20`) | 64/s |
 | block shards | Commonware's largest shard of a `BLOCK_MAX` block | 64/s |
 | backfill | marshal's largest message for a `BLOCK_MAX` block with its certificate (CW `marshal/limits.rs`) | 16/s |
-| sync | 1,048,576 (storage Y6 splits replies to fit) | 16/s |
-| proofs | 128-byte requests; replies up to `REPLY_MAX` (storage P2) | storage P2 |
+| sync | requests 1,024; replies 1,048,576 (storage Y6 splits replies to fit) | 16/s |
+| proofs | requests 128 (storage P2); replies up to `REPLY_MAX` | 16/s, and 200/s across peers (storage P2) |
 | transactions | `TX_MAX` | 512/s |
 
 Commonware's own limits come from its size helpers (`max_encode_size`) under Kestrel's configuration. `MAX_MESSAGE` is the largest frame limit. A test computes all of them, so they cannot drift.
@@ -51,8 +51,11 @@ C1. Each Commonware component runs on its own channel, with the frame limit and 
 - A frame over its channel's limit is dropped undecoded.
 - Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
-C2. Every channel's burst is 1, so Commonware's queue for it holds `max_peers` frames (CW `p2p/src/authenticated/channels.rs:207-236`), each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
-- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's backfill framing included, and the bound holds).
+C2. Every channel's burst is 1, so Commonware's authenticated transport queues at most `max_peers` frames for it (CW `p2p/src/authenticated/channels.rs:207-236`), each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
+- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); CI job `devnet_smoke` (a flooding peer on real transport leaves each validator's memory within the bound). Commonware's simulated network queues without bound (CW `p2p/src/simulated/network.rs:1414-1443`), so the simulation proves liveness under flooding, not the memory bound.
+
+C3. A sync server answers one request per peer at a time. A reply not sent within 5 s is dropped, and the requester asks another peer.
+- Proved by: unit test `sync_serving_bounded`.
 
 ### Peer set (PS)
 
@@ -70,7 +73,7 @@ T1. In M1, the client sends each transaction to every validator. Validators neve
 T2. Before any signature check, a validator checks a transaction against its published tip's state and drops one that:
 - fails to decode;
 - has another `chain_id`;
-- repeats an envelope hash in its cache;
+- repeats an envelope hash in its cache (an envelope enters the cache only once its transaction enters the verification queue, so a drop at capacity never blocks a retry);
 - names a `recent` block that the validator does not know or that is past its window (execution V2);
 - has a nonce outside [account nonce, account nonce + 64), computed with saturating arithmetic;
 - would give its sender more than 64 pending transactions.
@@ -98,15 +101,12 @@ D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus 
 It writes into a temporary directory and renames it into place last, so an interrupted init leaves nothing usable. It refuses any non-loopback address.
 - Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_leaves_nothing`.
 
-D2. `kestrel node start` runs, in order, each step durable before the next:
-1. it creates the stores from genesis (`Store::create`), or opens them and checks that genesis gives their chain ID;
-2. it creates the signer record, or opens it and checks its chain ID;
-3. it writes the epoch-0 handoff (signer K0);
-4. it starts the engine.
-A restart after a crash resumes at the first step not done. A signer record without stores is corruption. It resumes an existing key only with an intact journal and signer record (signer K1). A damaged journal stops it (signer K2), and a retired key never votes.
-- Proved by: unit tests `start_refuses_other_genesis`, `first_start_resumes_at_each_step` (a crash after each step); sim scenarios `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
+D2. A node is provisioned once, then started any number of times.
+- **Provisioning,** while the data directory has no `provisioned` record: the node removes any partial stores or signer record, then creates the stores from genesis (`Store::create`), the signer record and the epoch-0 handoff (signer K0). It then writes and syncs the `provisioned` record, a Commonware `Metadata` partition holding the chain ID. Nothing has voted before that record exists, so starting again from scratch is safe.
+- **Every start after that:** the node opens the stores and checks their chain ID against the record, then applies signer K1 before the engine starts. So a lost signer record or journal retires the key (K1) and never looks like a fresh start. A damaged journal stops it (signer K2), and a retired key never votes.
+- Proved by: unit tests `start_refuses_other_genesis`, `provisioning_restarts_cleanly` (a crash inside and between each provisioning step); sim scenarios `retire_on_lost_signer_record_after_voting`, `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
 
-D3. `scripts/devnet.sh n` runs `kestrel devnet init`, starts n `kestrel node start` processes and the load client, and stops every process on exit.
+D3. `scripts/devnet.sh n dir` runs `kestrel devnet init` only if `dir` does not exist, starts n `kestrel node start` processes from `dir` and the load client, and stops every process on exit. Run again with the same `dir`, it restarts the same devnet.
 - Proved by: CI job `devnet_smoke` (n = 4: transfers finalize within 60 s; one node is killed with kill -9 and restarted, and rejoins; the devnet stops and starts again, and resumes).
 
 D4. Validator links in the devnet use the transport that O-N1 settles. Until then the devnet script is not built (decision 0033).
@@ -154,14 +154,4 @@ Each rule names its proving tests.
 ## Changelog
 
 - 2026-12-12: first draft for M1 (decision 0033).
-- 2026-12-12: after Codex's spec review:
-  - every channel's frame limit, rate and backlog is pinned, within 256 MiB together;
-  - the verification queue and both caches are bounded;
-  - pool eviction holds both caps;
-  - each devnet gets fresh consensus keys, sizes follow W1, and start checks the genesis and journal;
-  - M2 forwarding is out of scope.
-- 2026-12-12: after round 2:
-  - the channel table matches Commonware's transport: one message limit, a queue of `max_peers` × burst, and waiting on rate;
-  - burst 1 on every channel bounds queued input to 320 MiB;
-  - T2 names its state, and T3 caps each peer's share;
-  - D2 orders first start and resumes after a crash at each step.
+- 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).

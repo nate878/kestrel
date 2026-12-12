@@ -138,14 +138,16 @@ AP2. `verify(context, block)` answers:
 - **pending** while the block's parent is not yet certified here, while BV2's window is not met, or while the WAL is at its speculative bound.
 An I/O error stops the node (storage spec, Failure handling).
 
-This holds on the live path and on certification from the embedded context. On the latter, Commonware passes the block's own context. It rests on the notarization's 2f + 1 voters, at least f + 1 of them honest and checking that context live (CW `marshal/coding/marshaled.rs:521-525`). So every finalize vote, the proposer's included (AP1), rests on G1 (consensus B3).
+This holds on the live path and on certification from the embedded context. On the latter, Commonware passes the block's own context. It rests on the notarization's 2f + 1 voters, at least f + 1 of them honest and checking that context live (CW `marshal/coding/marshaled.rs:521-525`). Commonware's inferred re-proposal shortcut (`marshaled.rs:569-592`) applies only at an epoch boundary, and M1's single epoch has none. Because `tx_root` hashes exact bytes (protocol P4), the block `Store::certify` makes durable under a header digest is exactly the candidate's. So every finalize vote, the proposer's included (AP1), rests on G1 (consensus B3).
 - Proved by: sim scenario `m1_certify_after_wal_sync`. The harness's B3 check runs at every finalize release: on the proposer's path, on the embedded-context path, with a WAL sync that is blocked or fails, with a `verify` cancelled mid-certification, and with a crash before commit or before marshal's acknowledgement. Unit test `verify_verdicts` covers one case per verdict, including a wrong embedded round and a wrong parent view.
 
-AP3. A finalized block from marshal goes to `Store::finalize` when this node certified it, and otherwise to `Store::deliver` (storage G5). The node acknowledges marshal's update only after the call succeeds. At restart, `Store::open` recovers (G4). None of them reads a clock. All `Store` calls run on one task, in arrival order.
+AP3. Every finalized block from marshal goes to `Store::deliver` (storage G5), which commits a block already in the WAL without executing it again. The node acknowledges marshal's update only after the call succeeds. At restart, `Store::open` recovers (G4). None of them reads a clock. All `Store` calls run on one task, in arrival order, and that task never waits. Waits for a parent, the clock or WAL space happen before a call is queued.
 - Proved by: sim scenario `m1_catch_up`.
 
-AP4. A watcher sleeps 1 s at a time on the runtime's timer, which is monotonic under Tokio and simulated under the deterministic runtime, and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep, the node abstains for 60 s of the timer: `verify` stays pending and `propose` returns nothing. Then it resumes. The design's "stops voting until it is back in range" becomes a fixed pause, so a jump on every node at once cannot halt the chain.
-- Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward, and finality resumes after the pause).
+AP4. A watcher sleeps 1 s at a time on the runtime's timer, which is monotonic under Tokio and simulated under the deterministic runtime, and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep, the node abstains for 60 s of the timer: `verify` stays pending and `propose` returns nothing. Then it resumes. The design's "stops voting until it is back in range" becomes a fixed pause, so a forward jump on every node at once cannot halt the chain.
+- **What the pause gates:** the pause gates what BV2 gates: `verify`, and so the finalize vote on any block not yet verified, and proposals. A vote on a block verified before the jump was judged with the good clock and goes out unchanged.
+- **A backward step on every node:** proposals then wait until the clocks pass the last block's time (BP1), because block time never goes back.
+- Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward and finality resumes after the pause; every clock steps 1 minute back and finality resumes once the clocks pass the last block's time).
 
 ### Block production (BP)
 
@@ -194,20 +196,12 @@ Each rule names its proving tests.
 ## Open questions
 
 - **O-E1 (owner, economics):** proposed values: 1 KSTL = 10⁹ base units; `fee_per_byte` = 1,000; `sig_fee` = 100,000; `creation_fee` = 30,000,000, about 10 transfers' fees. A plain transfer then costs 2,762,000 base units, about 0.0028 KSTL.
+- **O-E3 (owner, storage format; blocks M1's pull request 2):** the WAL's speculative bound can halt the chain. Storage G1 caps the WAL at 32 certified blocks above the committed height, and every verified proposal is certified (AP1, AP2), notarized or not. If 32 proposals at one height time out before one finalizes, as in a long partition, every honest WAL is full. After the partition heals, no node can verify a new proposal, and no block can finalize to free space. The WAL is a Commonware journal pruned by height, so it cannot drop one entry.
+  - **(a) Recommended:** count the bound per height instead: at most 4 entries at any one height and 32 heights. A fifth certified block at a height replaces that height's oldest entry that is not an ancestor of it, by rewriting the height's section. This is safe because B3 needs durability only when the finalize vote leaves. A replaced block that later finalizes comes back through marshal and G5, which certify it without the bound.
+  - **(b) Certify only notarized blocks:** write the WAL from Commonware's `certify` rather than from `verify`. Coded marshal does not tell the application which call it is serving (`marshaled.rs:339`), so this needs a Commonware patch.
 - **O-E2 (owner):** which milestone deletes accounts that have been empty for a day (design, Account lifecycle). M1 never deletes.
 
 ## Changelog
 
 - 2026-12-12: first draft for M1 (decision 0033).
-- 2026-12-12: after Codex's spec review:
-  - the application contract (AP): verification gated on G1 on both paths, clock reads confined to verification, and clock-jump abstention;
-  - V2 independent of local finality, bounded through a 50 ms minimum block spacing (BV1, BP1);
-  - the leader and payout come from the embedded context;
-  - tips are credited once at the block's end, and `fee_paid` is the whole cost;
-  - record consistency and nonce overflow are explicit.
-- 2026-12-12: after round 2:
-  - the proposer's own block passes G1 inside `propose`;
-  - `verify` answers false only for permanent invalidity and stays pending for time, parent and WAL bounds;
-  - AP3 routes missed blocks through `Store::deliver`;
-  - AP4 is a fixed 60 s pause on the runtime's timer;
-  - V2's lookup has parent links and its missing-entry cases.
+- 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).
