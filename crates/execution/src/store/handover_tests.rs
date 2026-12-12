@@ -10,10 +10,10 @@ use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
 /// X's height, the retention boundary b, and the blocks per backfill response.
 pub(super) const X: u64 = 12;
-const B: u64 = 5;
+pub(super) const B: u64 = 5;
 const BATCH: u64 = 3;
 
-/// A chain two blocks past X, so blocks X + 1 and X + 2 can follow the handover, and a peer
+/// A chain three blocks past X, so blocks X + 1 and X + 2 can follow the handover, and a peer
 /// holding it all. `big` blocks move QMDB's floor, so a pruned peer's state starts past 0.
 pub(super) struct Chain {
     label: &'static str,
@@ -23,7 +23,7 @@ pub(super) struct Chain {
 }
 
 pub(super) async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
-    let specs = (0..=X + 2)
+    let specs = (0..=X + 3)
         .map(|n| {
             let mut spec = Spec::seeded(n.saturating_sub(1) as usize, n);
             if big && n > 0 {
@@ -70,7 +70,7 @@ pub(super) async fn peer_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) 
 }
 
 /// Y1 into the node's directory, from an honest peer at `x`.
-async fn sync_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) -> TestState {
+pub(super) async fn sync_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) -> TestState {
     let (peer, root) = honest(peer_state(ctx, chain, x, attempt).await);
     assert_eq!(root, header(&chain.blocks[x as usize]).state_root);
     let (state, dropped) = TestState::sync(ctx.child("sync"), &layout("node"), &root, [peer])
@@ -80,13 +80,13 @@ async fn sync_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) -> TestStat
     state
 }
 
-fn responses_for(x: u64, b: u64) -> usize {
+pub(super) fn responses_for(x: u64, b: u64) -> usize {
     (x - b + 1).div_ceil(BATCH) as usize
 }
 
 /// The handover to X = `x` with boundary `b`, from honest peers, stopping after `stop`.
 /// Returns the store and how many backfill responses it asked for.
-async fn hand_over(
+pub(super) async fn hand_over(
     ctx: &Ctx,
     chain: &Chain,
     x: u64,
@@ -125,7 +125,7 @@ async fn hand_over(
 
 /// The store is at X = `x` of `chain`, holding blocks b … x; blocks x + 1 and x + 2 then
 /// commit through G1–G3, and the store reopens through G4 after each.
-async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chain, x: u64, b: u64) {
+pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chain, x: u64, b: u64) {
     let at = |store: &TestStore, h: u64| {
         let block = &chain.blocks[h as usize];
         assert_eq!(store.published().tip().header, header(block));
@@ -158,14 +158,16 @@ async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chain, x: u64, 
     };
     let mut store = reopen(store, 0).await;
     at(&store, x);
+    // G5: X delivered again is the committed block, answered without executing anything.
+    store = deliver(store, &chain.blocks[x as usize]).await;
+    at(&store, x);
     for (n, height) in [x + 1, x + 2].into_iter().enumerate() {
-        if height as usize + 1 >= chain.blocks.len() {
-            break;
-        }
         store = extend(store, &chain.blocks[height as usize..=height as usize]).await;
         store = reopen(store, n + 1).await;
         at(&store, height);
     }
+    // G2 step 5 pruned X's synced entry once X + 2 committed.
+    assert_eq!(store.wal.oldest(), Some(x + 1));
 }
 
 #[test]
@@ -308,7 +310,7 @@ fn handover_restarts_with_another_x() {
 }
 
 /// Backfills the whole run one block per response.
-async fn backfill_all(chain: &Chain, mut handover: Handover<Ctx>) -> Handover<Ctx> {
+pub(super) async fn backfill_all(chain: &Chain, mut handover: Handover<Ctx>) -> Handover<Ctx> {
     while let Some(next) = handover.next() {
         let block = chain.peer.retained(next).await.unwrap().unwrap();
         let Backfilled::Accepted(h) = handover.backfill(vec![block]).await.unwrap() else {
@@ -368,6 +370,19 @@ fn handover_drops_bad_peers_and_goes_on() {
             }
             Backfilled::Accepted(_) => unreachable!("a block off the chain was accepted"),
         };
+        assert_eq!(handover.next(), Some(X));
+        // A valid prefix with a bad tail is refused whole: nothing of it is written, so a
+        // handover begun again still wants X.
+        let mut tail = Vec::new();
+        for height in [X, X - 2] {
+            tail.push(chain.peer.retained(height).await.unwrap().unwrap());
+        }
+        let Backfilled::Refused(handover, reject) = handover.backfill(tail).await.unwrap() else {
+            unreachable!("a response with a bad tail was accepted");
+        };
+        assert_eq!(reject, BackfillReject::Chain { height: X - 1 });
+        drop(handover);
+        let handover = Handover::begin(ctx.child("again"), &l, x, B).await.unwrap();
         assert_eq!(handover.next(), Some(X));
         let handover = backfill_all(&chain, handover).await;
         let honest = chain.peer.history().pins(B).await.unwrap();

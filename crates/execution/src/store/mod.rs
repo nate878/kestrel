@@ -27,6 +27,8 @@ mod crash_tests;
 mod disk;
 mod handover;
 #[cfg(test)]
+mod handover_fault_tests;
+#[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
 mod prune_tests;

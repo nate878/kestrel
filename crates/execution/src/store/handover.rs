@@ -41,6 +41,9 @@ pub struct Handover<E: commonware_storage::Context + Spawner> {
     backfill: Backfill,
     #[cfg(test)]
     pub(crate) stop: Option<Step>,
+    /// Runs when the handover reaches this step, without stopping it (fault injection).
+    #[cfg(test)]
+    pub(crate) fault: Option<(Step, Box<dyn Fn() + Send + Sync>)>,
 }
 
 /// What one backfill response did.
@@ -109,6 +112,8 @@ where
             backfill,
             #[cfg(test)]
             stop: None,
+            #[cfg(test)]
+            fault: None,
         })
     }
 
@@ -234,8 +239,15 @@ where
     /// Stops here if a crash test asked to.
     fn stop_at(&self, step: Step) -> Result<(), Error> {
         #[cfg(test)]
-        if self.stop == Some(step) {
-            return Err(Error::HandoverStopped(step));
+        {
+            if let Some((at, fault)) = &self.fault
+                && *at == step
+            {
+                fault();
+            }
+            if self.stop == Some(step) {
+                return Err(Error::HandoverStopped(step));
+            }
         }
         let _ = step;
         Ok(())
