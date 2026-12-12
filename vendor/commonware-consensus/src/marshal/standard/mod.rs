@@ -2564,6 +2564,53 @@ mod tests {
         assert!(interrupted >= partitions.len() as u64, "{interrupted}");
     }
 
+    // Kestrel Patch 6: a verify-stage write that stores nothing, below the view prune floor or
+    // in a pruned epoch, reports not durable, so the finalize gate cannot resolve on it.
+    #[test_traced("WARN")]
+    fn test_put_verified_below_floor_not_durable() {
+        let executor = deterministic::Runner::timed(Duration::from_secs(10));
+        executor.start(|context| async move {
+            let cfg = cache::Config {
+                partition_prefix: "test-cache-below-floor".to_string(),
+                prunable_items_per_section: NZU64!(10),
+                replay_buffer: NonZeroUsize::new(1024).unwrap(),
+                key_write_buffer: NonZeroUsize::new(1024).unwrap(),
+                value_write_buffer: NonZeroUsize::new(1024).unwrap(),
+                key_page_cache: CacheRef::new(PAGE_SIZE, PAGE_CACHE_SIZE),
+            };
+            let epoch = Epoch::new(1);
+            let block = |seed: &[u8], height: u64| {
+                ready(make_raw_block(Sha256::hash(&[seed]), Height::new(height), 100))
+            };
+            let mgr = cache::Manager::<_, Standard<B>, S>::init(context.child("cache"), cfg, ())
+                .await;
+
+            // Control: a write at a retained view is stored and durable.
+            let kept = block(b"kept", 50);
+            let (mgr, handle) = mgr
+                .put_verified(Round::new(epoch, View::new(50)), kept.digest(), &kept)
+                .await;
+            assert!(handle.await.is_ok(), "a stored write must report durable");
+
+            // Below the view floor: nothing is stored, and the write is not durable.
+            let mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
+            let low = block(b"low", 10);
+            let (mgr, handle) = mgr
+                .put_verified(Round::new(epoch, View::new(10)), low.digest(), &low)
+                .await;
+            assert!(matches!(handle.await, Err(commonware_runtime::Error::Aborted)));
+            assert!(!mgr.has_verified(Round::new(epoch, View::new(10)), &low.digest()).await);
+
+            // A pruned epoch: nothing is stored, and the write is not durable.
+            let mgr = mgr.prune_by_view(Round::new(Epoch::new(2), View::zero())).await;
+            let late = block(b"late", 60);
+            let (_mgr, handle) = mgr
+                .put_verified(Round::new(epoch, View::new(60)), late.digest(), &late)
+                .await;
+            assert!(matches!(handle.await, Err(commonware_runtime::Error::Aborted)));
+        });
+    }
+
     // The certify barrier folds in notarization durability via
     // `start_sync_notarizations`: the handle it returns covers a notarization
     // write accepted earlier (whose own handle was dropped unawaited), so

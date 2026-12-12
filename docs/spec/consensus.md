@@ -60,7 +60,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | `0003-local-certificates.patch` | Patch 3 | `simplex/actors/voter/actor.rs`, `simplex/actors/resolver/ingress.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/mod.rs` |
 | `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
 | `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/voter/actor.rs`, `simplex/actors/voter/ingress.rs`, `simplex/actors/voter/state.rs`; new `simplex/kestrel_test.rs` |
-| `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs` |
+| `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs`; its test in `marshal/standard/mod.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 

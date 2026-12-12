@@ -6,7 +6,7 @@ use crate::{
 use commonware_codec::{CodecShared, Read};
 use commonware_cryptography::{Digestible, certificate::Scheme};
 use commonware_macros::boxed;
-use commonware_runtime::{Clock, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef};
+use commonware_runtime::{Clock, Error, Handle, Metrics, Spawner, Storage, buffer::paged::CacheRef};
 use commonware_storage::{
     archive::{self, Archive as _, Identifier, MultiArchive as _, prunable},
     metadata::{self, Metadata},
@@ -376,6 +376,9 @@ where
     /// returned handle vouches only for the old one. A digest already stored
     /// at this view is not duplicated, and the covering handle reports the
     /// durability of its existing write.
+    ///
+    /// Kestrel Patch 6: a write that stores nothing, because the view is below the prune floor
+    /// or the epoch is pruned, reports not durable (`Error::Aborted`) instead of durable.
     pub(crate) async fn put_verified(
         mut self,
         round: Round,
@@ -393,7 +396,7 @@ where
                     Ok(exists) => exists,
                     Err(e) => panic!("failed to check verified blocks: {e}"),
                 };
-                let handle;
+                let mut handle;
                 if exists {
                     (cache.verified_blocks, handle) = Self::handle_start_result(
                         cache.verified_blocks.start_sync().await,
@@ -408,11 +411,16 @@ where
                         .await;
                     (cache.verified_blocks, handle) =
                         Self::handle_start_result(result, round, "verified");
+                    match cache.verified_blocks.has_at(view, &digest).await {
+                        Ok(true) => {}
+                        Ok(false) => handle = Handle::ready(Err(Error::Aborted)),
+                        Err(e) => panic!("failed to check verified blocks: {e}"),
+                    }
                 }
                 (cache, handle)
             })
             .await;
-        (self, handle.unwrap_or_else(|| Handle::ready(Ok(()))))
+        (self, handle.unwrap_or_else(|| Handle::ready(Err(Error::Aborted))))
     }
 
     /// Add a block to the height-indexed certified archive, whether or not the block is certified.
