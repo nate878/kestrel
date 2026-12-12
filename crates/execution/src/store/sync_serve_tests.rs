@@ -162,6 +162,36 @@ fn pruned_offer_syncs_while_the_member_commits() {
     });
 }
 
+/// Y6.2 with Q8: once a prune passes the operations a historical request names, the request is
+/// refused, so the syncing node tries another peer; nothing panics.
+#[test]
+fn served_request_refused_after_state_prune() {
+    run(|ctx| async move {
+        let mut state = chain_state(&ctx, "member", 10, false).await;
+        let offer = state.offer();
+        for n in 11..=70 {
+            let batch = state.stage(None, &big_block(n, false)).await.unwrap();
+            state = state.apply(batch).await.unwrap();
+        }
+        let state = state.prune().await.unwrap();
+        assert!(
+            state.retained().start > offer.range.start,
+            "the prune passed X's start"
+        );
+        let request = Request::Operations {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.start),
+            max_ops: NZU64!(FETCH_BATCH),
+        };
+        assert!(state.serve(request).await.is_err());
+        let boundary = Request::Boundary {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.start),
+        };
+        assert!(state.serve(boundary).await.is_err());
+    });
+}
+
 /// Y6.3: however many operations a peer asks for, one reply holds at most `FETCH_BATCH`.
 #[test]
 fn served_batches_are_capped() {

@@ -315,6 +315,8 @@ pub(crate) struct Hooks {
     pub fault: Option<(Point, Box<dyn Fn() + Send + Sync>)>,
     /// R3's retention cap, smaller than [`SPAN_MAX`] so a test can reach it.
     pub retain_max: Option<u64>,
+    /// How many times `prune_retained` pruned the state (Q8).
+    pub state_prunes: u64,
 }
 
 /// One node's durable chain storage.
@@ -371,10 +373,12 @@ where
     }
 
     /// Prunes below s, the multiple of [`PRUNE_PERIOD`] at or below `b` as [`retention`] gives
-    /// it at the published tip (at most the tip's parent), once per period: the archive (its durable floor raised to s first) and then the
-    /// history MMR, each only if it still holds data below s. So every block from s up is kept,
-    /// a prune interrupted between them is completed, and CW's persisted MMR pins grow by one
-    /// entry per period (R3, M3, F3). The node supplies `b` from its retention rule; it is first
+    /// it at the published tip (at most the tip's parent), once per period. While the archive
+    /// or the history MMR still holds data below s, it prunes the state log to QMDB's inactivity
+    /// floor (Q8), then the archive (its durable floor raised to s first), then the history MMR.
+    /// So every block from s up is kept, a prune interrupted part-way is completed by the next
+    /// call, CW's persisted MMR pins grow by one entry per period (R3, M3, F3), and the state log
+    /// a restart replays stays bounded (F5). The node supplies `b` from its retention rule; it is first
     /// raised to keep at most [`SPAN_MAX`] heights, and the returned [`Retention`] says whether
     /// it was, for the node's alarm.
     pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
@@ -382,6 +386,13 @@ where
         let start = retention.b / PRUNE_PERIOD * PRUNE_PERIOD;
         let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
             && self.archive.first().is_none_or(|first| start <= first);
+        if !archive_done || self.history.oldest() < start {
+            self.state = self.state.prune().await?;
+            #[cfg(test)]
+            {
+                self.hooks.state_prunes += 1;
+            }
+        }
         if !archive_done {
             self.archive = self.archive.prune(start).await?;
         }

@@ -1,7 +1,7 @@
-//! R3, M3: retention pruning runs at most once per archive section, which bounds Commonware's
+//! R3, M3, Q8: retention pruning runs at most once per period, which bounds Commonware's
 //! persisted MMR pins (one entry per prune, never removed: an upstream issue), a prune
-//! interrupted between the two stores, in either order, reopens and completes, and retention is
-//! capped at `SPAN_MAX` heights.
+//! interrupted between the stores, in any order, reopens and completes, retention is capped at
+//! `SPAN_MAX` heights, and each period's prune bounds the state log.
 
 use super::{
     serve::Expired,
@@ -64,23 +64,67 @@ fn repeated_pruning_bounds_history_pins() {
     });
 }
 
-/// A prune stopped part-way reopens: with only the floor raised, with the archive pruned and
-/// not the history MMR (this store's order), and with the history MMR pruned and not the
-/// archive (the other order). Each retained block either verifies or is expired, and the next
-/// prune completes it.
+/// Blocks 0 … n, each updating the same 256 accounts (genesis creates them), so a few blocks
+/// cross a state log section in tests.
+async fn busy(ctx: &Ctx, n: u64) -> Vec<Block> {
+    let specs = (0..=n)
+        .map(|b| Spec {
+            parent: b.saturating_sub(1) as usize,
+            changes: (0..ACCOUNTS)
+                .map(|i| (key(i), Some(h("balance", b << 16 | i).to_vec())))
+                .collect(),
+            receipts: block_receipts(b),
+            header_len: HEADER_PREFIX,
+        })
+        .collect();
+    build_custom(ctx, "ref", specs).await
+}
+
+const ACCOUNTS: u64 = 256;
+
+/// The state log's first operation after a prune to QMDB's sync boundary: the start of the
+/// section holding it.
+fn pruned_start(state_boundary: u64) -> u64 {
+    state_boundary / state::ITEMS_PER_SECTION * state::ITEMS_PER_SECTION
+}
+
+/// A prune stopped part-way reopens, with a certified child of the tip pending: after the state
+/// alone (Q8's first step), after the state and the archive's floor, after the state and the
+/// archive (this store's order), and with the history MMR pruned and nothing else (another
+/// order). The state's log has crossed a section, so its prune removes one. The WAL replays the
+/// child, each retained block either verifies or is expired, the next prune completes, and the
+/// child then finalizes.
 #[test]
 fn interrupted_prune_reopens() {
-    for case in ["floor only", "archive first", "history first"] {
+    for case in [
+        "state only",
+        "state and floor",
+        "state and archive",
+        "history first",
+    ] {
         run(move |ctx| async move {
-            let blocks = build(&ctx, "ref", &linear(11)).await;
-            let mut store = committed(&ctx, &blocks, 9).await;
+            let blocks = busy(&ctx, 11).await;
+            let store = committed(&ctx, &blocks, 9).await;
+            let mut store = certify(store, &blocks[10]).await;
+            if case != "history first" {
+                store.state = store.state.prune().await.unwrap();
+                let start = store.state.retained().start;
+                assert!(start > 0, "{case}: the state's prune removed a section");
+                assert_eq!(start, pruned_start(store.state.boundary()), "{case}");
+            }
             match case {
-                "floor only" => store.archive = store.archive.set_floor(8).await.unwrap(),
-                "archive first" => store.archive = store.archive.prune(8).await.unwrap(),
-                _ => store.history = store.history.prune(8).await.unwrap(),
+                "state and floor" => store.archive = store.archive.set_floor(8).await.unwrap(),
+                "state and archive" => store.archive = store.archive.prune(8).await.unwrap(),
+                "history first" => store.history = store.history.prune(8).await.unwrap(),
+                _ => {}
             }
             drop(store);
             let store = reopen(&ctx, "open").await;
+            assert_eq!(
+                store.pending_blocks(),
+                vec![(10, digest(&blocks[10]))],
+                "{case}"
+            );
             for h in 0..=9 {
                 match store.receipt_inputs(h).await.unwrap() {
                     Ok(inputs) => assert!(receipts_verify(&inputs, h), "{case}: block {h}"),
@@ -88,9 +132,12 @@ fn interrupted_prune_reopens() {
                 }
             }
             let store = store.prune_retained(9).await.unwrap().0;
-            let store = extend(store, &blocks[10..12]).await;
+            let store = finalize(store, &blocks[10]).await;
+            let store = extend(store, &blocks[11..12]).await;
+            let root = store.state().root();
             drop(store);
             let store = reopen(&ctx, "open2").await;
+            assert_eq!(store.state().root(), root, "{case}");
             assert_eq!(store.retained_from(), Some(8), "{case}");
             assert_eq!(store.history.oldest(), 8, "{case}");
             for h in 8..=11 {
@@ -165,5 +212,60 @@ fn prune_retained_applies_the_cap() {
             assert!(receipts_verify(&receipt(&store, h).await, h), "block {h}");
         }
         assert_eq!(store.receipt_inputs(15).await.unwrap().err(), Some(Expired));
+    });
+}
+
+/// Q8 (F5): each period's prune also prunes the state to QMDB's sync boundary, its inactivity
+/// floor rounded down to a bitmap chunk, and so the log to the start of the section holding it.
+/// Right after it, the log holds at most 3n + 1 operations past the floor for n active keys
+/// (CW's `Proportional`), plus less than one section from that rounding. The state is pruned
+/// exactly once per period, with a certified child pending each time, which then finalizes. The
+/// store reopens at the same root holding the same log.
+#[test]
+fn state_log_bounded_across_periods() {
+    const BLOCKS: u64 = 6 * PRUNE_PERIOD;
+    run(|ctx| async move {
+        let blocks = busy(&ctx, BLOCKS).await;
+        let bound = 3 * ACCOUNTS + state::ITEMS_PER_SECTION;
+        let mut store = committed(&ctx, &blocks, 0).await;
+        let mut periods = 0;
+        for b in &blocks[1..] {
+            store = certify(store, b).await;
+            let (floor, prunes) = (store.archive.floor(), store.hooks.state_prunes);
+            let tip = tip_height(&store);
+            store = store.prune_retained(tip).await.unwrap().0;
+            let retained = store.state.retained();
+            if store.archive.floor() == floor {
+                assert_eq!(
+                    store.hooks.state_prunes, prunes,
+                    "state pruned outside a period"
+                );
+            } else {
+                periods += 1;
+                assert_eq!(
+                    store.hooks.state_prunes, periods,
+                    "one state prune a period"
+                );
+                assert_eq!(retained.start, pruned_start(store.state.boundary()));
+                let held = retained.end - retained.start;
+                assert!(
+                    held <= bound,
+                    "{held} operations held after a prune, bound {bound}"
+                );
+            }
+            store = finalize(store, b).await;
+        }
+        let retained = store.state.retained();
+        assert!(periods >= 5, "{periods} periods");
+        assert!(
+            retained.end > 4 * bound,
+            "{} operations in all",
+            retained.end
+        );
+        let root = store.state().root();
+        drop(store);
+        let store = reopen(&ctx, "open").await;
+        assert_eq!(store.state().root(), root);
+        assert_eq!(store.state.retained(), retained);
     });
 }
