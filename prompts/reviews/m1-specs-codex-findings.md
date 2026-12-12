@@ -394,3 +394,42 @@ I checked 0034’s Commonware citations against the vendor and the checksum-matc
 | 2 | Medium | The 64-height check does not bound a rebuild; proposal rebuilds and walks under way; a lagging voter | **Fixed, with the claim narrowed.** The check runs before a rebuild and at each fetched ancestor, on both `propose` and `verify`, and stops a walk under way. It caps how far commits trail marshal's known finality, not the rebuild. The gap to the committee's finality and its unfinalized depth stay decision 0034's residual. A lagging voter catches up through Simplex's own certificate paths; draining G5 behind it is marked unverified and tested (`m1_deep_rebuild`). |
 | 3 | Medium | Proofs and sync offers at a repaired tip | **Fixed.** Y6, P1 and P4 answer replies that need the tip's finalization only at a committed block with its own; at a repaired tip they answer `busy` until one is published. |
 | 4 | Low | PR 6's startup text; the kind-1 encoding; the design's invariant 3 | **Applied.** Kind 1 is X's header, receipts and verified finalization, checked at G4. Invariant 3 says the block is durable before its finalize vote is released. |
+
+## Round 11 (commit 02392e1), verbatim
+
+## Verdict — Reject
+
+Round 10 removes the explicit wait for X’s acknowledgement, but AP3 can still deadlock after a successful floor install. Separately, G5 can commit a block whose covering certificate is unavailable on the next restart. [Execution AP3](docs/spec/execution.md#the-application-ap) · [Storage G5](docs/spec/storage.md#certification-commit-and-publication-g)
+
+| Severity | Spec and rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | AP3, Y5, 0034 constraint 1 | At cursor X−1, `get_anchor` returns **X−1** if marshal still stores the predecessor. AP3 waits for X and never starts the voter that would release X’s acknowledgement. An unconditional equality check also fails after the cursor advances beyond X. | [Floor install](vendor/commonware-consensus/src/marshal/core/actor.rs#L1423), [anchor semantics](vendor/commonware-consensus/src/marshal/core/floor.rs#L14), [vendored predecessor-retention test](vendor/commonware-consensus/src/marshal/mocks/harness.rs#L3974) | Check the durable cursor and X’s identity separately. At X−1, use marshal’s durable delivery of X as evidence before enabling G5 commits and acknowledgements. On later starts, accept a cursor beyond X after checking it against G4 and the startup certificate. |
+| High | AP3, G5, G4 recovery | A torn marshal sync can preserve a resolver-delivered block and lose its certificate. On restart marshal can dispatch the surviving block. G5 commits it before the voter reports finality. A second crash then leaves AP3 with a committed tip above every locally available certificate, which it calls corruption. `Latest` reads the certificate archive, so searching down cannot find the missing proof. | [Resolver delivery](vendor/commonware-consensus/src/marshal/core/actor.rs#L1755), [split-sync recovery](vendor/commonware-consensus/src/marshal/core/actor.rs#L2144), [`Latest`](vendor/commonware-consensus/src/marshal/core/actor.rs#L2266) | Require recoverable finality evidence covering a delivery before G5 commits it. Fetch an existing certificate or certified descendant when needed, with a bounded recovery path. |
+| Medium | AP3, Y5 | The fallback for pruned X has no trigger. `set_floor` enqueues the request and exposes no terminal “peers pruned X” result. Y5 also refuses to reuse the now-openable directory. | [`set_floor`](vendor/commonware-consensus/src/marshal/core/mailbox.rs#L1031), [floor fetch](vendor/commonware-consensus/src/marshal/core/actor.rs#L1295), [Y5](docs/spec/storage.md#state-sync-y) | Bound the startup wait and specify how to stage a newer verified handover in a fresh directory while preserving signer state. |
+| Medium | AP5, 0034 constraint 4, Network input | The 64-height check now covers both paths and in-flight walks. It only measures local commit lag behind local marshal finality. Each walk can still accumulate an ancestry layer per height, and four outstanding acknowledgements can stall G5. Decision 0034 still claims the lagging voter can vote its way out. | [AP5](docs/spec/execution.md#the-application-ap), [dispatch window](vendor/commonware-consensus/src/marshal/core/actor.rs#L1924), [0034 liveness](docs/decisions/0034-unfinalized-blocks-in-marshal.md#pruning-and-the-finalize-votes-release) | Bound rebuild allocations and establish recovery with existing certificates when the window fills, without requiring new finality. |
+
+On ordinary delivery, G1 plus marshal’s proposer and verifier gates satisfy **Finalizing** and **B3** at release. The voter publishes before reporting finalization, so acknowledgement-driven pruning follows release. G2 syncs the WAL before publication. Before the boundary record, G4 checks and durably removes h+1 for redelivery. After the record, G4 completes the commit and G5 checks any duplicate against the retained archive. [Storage G1–G5](docs/spec/storage.md#certification-commit-and-publication-g) · [Voter publication order](vendor/commonware-consensus/src/simplex/actors/voter/actor.rs#L1066)
+
+0034 establishes live ancestry recovery and crash-safe Kestrel WAL reclamation, with 4/6 MiB of WAL payload and at most one commit replay. The literal parent-retention constraint fails for stale forks. The residual is a height gap that can persist across intermittent finalization. Whole-stack bytes, replay and catch-up progress remain **unverified**. Existing APIs support the handover fix. Whether the remaining recovery and resource requirements need a Commonware patch is **unverified**. I checked the Commonware citations against the vendor and checksum-matched published pin. Alto’s local snapshots support the behavioral comparison. Its exact revision and dependency version are **unverified**.
+
+The repaired-tip `busy` behavior, PR 6 startup reference, kind-1 contents and design durability line are aligned. O-N1(a), AP4, the M3 fee revisit and deferrals, and both approvals with signer O1 open agree. 0033’s earlier “approval pending” sentence and “bounded index” wording still need alignment. [Decision 0033](docs/decisions/0033-m1-scope.md)
+
+### Missing tests
+
+- Install X with X−1 still archived, then restart before acknowledging X and again after the cursor advances beyond X.
+- Preserve the resolver-delivered block but lose its certificate in a split sync, then crash again after redelivery and check startup.
+- Exhaust the X fetch deadline and complete a newer handover with signer state preserved.
+- Exercise both deep rebuild paths with stale marshal finality, a full acknowledgement window and no new finality.
+## Round 11 responses
+
+Both Highs are confirmed against the pinned source. They are left open for the owner's decision.
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | Handover start at cursor X − 1: `get_anchor` returns X − 1 while marshal still stores it | **Confirmed** (`marshal/core/floor.rs:14-40`: the anchor is the processed block when it is stored). Open: owner decision on the approach. |
+| 2 | High | A torn marshal sync keeps a block without its finalization; G5 commits it, and a later start finds no certificate at or above the committed tip | **Confirmed.** Commonware documents this case itself (`marshal/core/actor.rs:2142-2145`: "an unclean shutdown during the concurrent sync of both archives can leave a block durable without its finalization"). Open: owner decision on the approach. |
+| 3 | Medium | No trigger or fresh-directory path when peers have pruned X | Open, follows the decision. |
+| 4 | Medium | Rebuild allocations and a full acknowledgement window behind a lagging voter | Open, follows the decision. |
+| 5 | Low | Decision 0033's "approval pending" sentence and "bounded index" wording | Open, applied with the next fixes. |
+
+Rounds 7–11 each found a High in the same place: marshal prunes on finalizations it learns of independently of the voter. Without a patch, Kestrel's only lever is to hold marshal's acknowledgements until the voter reports a finalization (execution AP3). That ties delivery and startup to the voter, and each fix adds a Kestrel rule. Marshal has no application hook to hold view pruning (`actor.rs:2650-2672`; `mailbox.rs:1050-1063` prunes finalized heights only).

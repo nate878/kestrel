@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** PR #50, M1's specs, waits for the owner's merge after one more Codex round. It holds `docs/spec/protocol.md`, `execution.md` and `network.md` (M1 scope), decision 0033's ten-PR plan and decision 0034. The owner settled every open question on 2026-12-12 (decision 0033). Then M1 PR 1, the protocol crate. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
+**Next step:** PR #50, M1's specs, waits for an owner decision. Codex rounds 7–11 each found a High where marshal's pruning meets the voter (round 11: two). The choice is between a small marshal patch and more Kestrel startup rules; see the round-11 responses in `prompts/reviews/m1-specs-codex-findings.md`. It holds `docs/spec/protocol.md`, `execution.md` and `network.md` (M1 scope), decision 0033's ten-PR plan and decision 0034. The owner settled every open question on 2026-12-12 (decision 0033). Then M1 PR 1, the protocol crate. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
 
 ## Done
 
