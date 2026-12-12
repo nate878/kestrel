@@ -2,15 +2,19 @@
 //! aggregate rate, checks against values in memory, then a bounded queue), and the [`Service`]'s
 //! builders answer them (P3–P5): each job copies its inputs out of the store at the published
 //! tip, builds the proof in the wallet's format, and verifies it as the wallet would before
-//! it is sent. The transport (CW's authenticated p2p, with the frame bound and channel backlog)
-//! and the request and reply frames come later; here requests and replies are typed.
+//! it is sent. Requests arrive and replies leave as the frames of wallet-trust's Proof request
+//! and reply ([`frames`]); the transport (CW's authenticated p2p, with the frame bound and
+//! channel backlog) and the anchor's finalization come with the node's wiring (M1).
 
 mod build;
+mod frames;
 mod ingress;
 mod service;
 
 #[cfg(test)]
 mod build_tests;
+#[cfg(test)]
+mod frame_tests;
 #[cfg(test)]
 mod ingress_tests;
 #[cfg(test)]
@@ -18,16 +22,20 @@ mod service_tests;
 #[cfg(test)]
 mod tests;
 
+pub use frames::{Certified, Pending, Received};
 pub use ingress::Ingress;
+/// A decoded proof request: a state proof for an account at the published tip (P1, S1), or
+/// receipt `index` of the block at `height` (P4, H1).
+pub use kestrel_wallet::frame::Query as Request;
 pub use service::{Job, Service};
 
 use commonware_utils::{NZU32, sync::AsyncRwLock};
 use core::{fmt, num::NonZeroU32, time::Duration};
-use kestrel_execution::{state::Key, store::Store};
+use kestrel_execution::store::Store;
 use std::sync::Arc;
 
 /// A proof request frame's bound (wallet-trust B1); a larger frame is dropped undecoded.
-pub const FRAME_MAX: usize = 128;
+pub const FRAME_MAX: usize = kestrel_wallet::frame::REQUEST_MAX;
 /// Frames admitted for decoding each second, all peers together (P2).
 pub const ADMITTED_PER_SECOND: NonZeroU32 = NZU32!(200);
 /// Proof jobs queued; a request beyond it is answered `busy` (P3).
@@ -36,15 +44,6 @@ pub const QUEUE: usize = 64;
 pub const BUILDERS: usize = 2;
 /// A job's deadline from admission; past it, it is dropped and answered `busy` (P3).
 pub const DEADLINE: Duration = Duration::from_secs(2);
-
-/// A decoded proof request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Request {
-    /// A state proof for `account` at the published tip (P1, wallet-trust S1).
-    State { account: Key },
-    /// A receipt proof for receipt `index` of the block at `height` (P4, wallet-trust H1).
-    Receipt { height: u64, index: u32 },
-}
 
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Eq)]

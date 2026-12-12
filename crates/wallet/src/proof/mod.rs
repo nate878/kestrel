@@ -4,7 +4,7 @@
 //! checks a response's size by encoding it (storage spec P3).
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod receipt;
 #[cfg(test)]
 mod receipt_tests;
@@ -67,16 +67,16 @@ impl core::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// A cursor over untrusted bytes. Every read is bounds-checked; nothing panics.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
 }
 
 impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
+    pub(crate) fn new(bytes: &'a [u8]) -> Self {
         Self { bytes }
     }
 
-    fn take(&mut self, n: usize, what: &'static str) -> Result<&'a [u8], Error> {
+    pub(crate) fn take(&mut self, n: usize, what: &'static str) -> Result<&'a [u8], Error> {
         if self.bytes.len() < n {
             return Err(Error::Malformed(what));
         }
@@ -85,34 +85,34 @@ impl<'a> Reader<'a> {
         Ok(head)
     }
 
-    fn array<const N: usize>(&mut self, what: &'static str) -> Result<[u8; N], Error> {
+    pub(crate) fn array<const N: usize>(&mut self, what: &'static str) -> Result<[u8; N], Error> {
         let mut out = [0u8; N];
         out.copy_from_slice(self.take(N, what)?);
         Ok(out)
     }
 
-    fn u8(&mut self, what: &'static str) -> Result<u8, Error> {
+    pub(crate) fn u8(&mut self, what: &'static str) -> Result<u8, Error> {
         Ok(self.array::<1>(what)?[0])
     }
 
-    fn u16(&mut self, what: &'static str) -> Result<u16, Error> {
+    pub(crate) fn u16(&mut self, what: &'static str) -> Result<u16, Error> {
         Ok(u16::from_be_bytes(self.array(what)?))
     }
 
-    fn u32(&mut self, what: &'static str) -> Result<u32, Error> {
+    pub(crate) fn u32(&mut self, what: &'static str) -> Result<u32, Error> {
         Ok(u32::from_be_bytes(self.array(what)?))
     }
 
-    fn u64(&mut self, what: &'static str) -> Result<u64, Error> {
+    pub(crate) fn u64(&mut self, what: &'static str) -> Result<u64, Error> {
         Ok(u64::from_be_bytes(self.array(what)?))
     }
 
     /// The rest of the input, consuming it.
-    fn rest(&mut self) -> &'a [u8] {
+    pub(crate) fn rest(&mut self) -> &'a [u8] {
         core::mem::take(&mut self.bytes)
     }
 
-    fn finish(&self) -> Result<(), Error> {
+    pub(crate) fn finish(&self) -> Result<(), Error> {
         if self.bytes.is_empty() {
             Ok(())
         } else {
@@ -122,7 +122,7 @@ impl<'a> Reader<'a> {
 }
 
 /// A length that must fit its field and its bound.
-fn bounded(len: usize, max: usize, what: &'static str) -> Result<usize, Error> {
+pub(crate) fn bounded(len: usize, max: usize, what: &'static str) -> Result<usize, Error> {
     if len > max {
         Err(Error::TooLarge { what, len, max })
     } else {
