@@ -424,6 +424,8 @@ Two specs come first, because each changes what gets signed or stored: signer re
 | S4 Storage and wallet proofs | Canonical state root over QMDB; tip state proofs (balance and absence) and historical receipt proofs; handoff-chain verification from a pinned checkpoint; live consensus at 7 and 19 validators, 20-member byte targets from signed wallet fixtures | From a checkpoint up to 6 days old, the wallet proves a balance using under 1 MB and verifies a 6-day-old receipt after one-hour signature pruning |
 | S5 Validator setup | Flush-latency and lying-drive tests, NAT detection, Commonware's vote journal, the one-machine-per-key check on Linux and on Windows under WSL2 | A crash injected at every flush point never produces a double vote; a whole-committee power loss, simultaneous restart, Windows host sleep and wake under WSL2, and filesystem rollback all end in a safe restart or a safe halt |
 
+S5 is split around M1 (decision 0028): its flush-latency and power-loss checks run before M1; the rest of S5 runs once M1's devnet runs.
+
 **Milestones** (each starts only with the owner's approval; safety-critical changes get an independent review)
 
 1. M1 Local devnet: every component on one PC under Commonware's deterministic simulation.
