@@ -107,8 +107,15 @@ pub enum Error {
         stored: [u8; 32],
     },
     /// `create` found a database that already holds operations: an earlier `create` stopped
-    /// after committing genesis and before recording the ID. Wipe the data directory.
+    /// after committing genesis and before recording the ID, or a handover's staging marker.
+    /// Wipe the data directory.
     NotFresh,
+    /// `sync` found another binary's staging marker: that handover's files are not this
+    /// format's (storage spec Y5 step 0).
+    StagingMismatch {
+        stored: [u8; 32],
+        expected: [u8; 32],
+    },
     /// A value outside `VALUE_MIN..=VALUE_MAX` bytes was staged (Q1).
     ValueLength {
         key: Key,
@@ -134,6 +141,10 @@ impl core::fmt::Display for Error {
                 write!(f, "the storage configuration ID differs from this binary's")
             }
             Self::ConfigIdExists { .. } => write!(f, "the data directory already holds state"),
+            Self::StagingMismatch { .. } => write!(
+                f,
+                "the data directory holds another storage format's unfinished handover"
+            ),
             Self::NotFresh => write!(
                 f,
                 "an earlier create stopped part-way; wipe the data directory"

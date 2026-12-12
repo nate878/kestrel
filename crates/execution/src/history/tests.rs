@@ -3,7 +3,7 @@
 use super::*;
 use commonware_cryptography::Hasher as _;
 use commonware_parallel::Sequential;
-use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use commonware_runtime::{Runner as _, Storage as _, Supervisor as _, deterministic};
 use commonware_storage::merkle::Position;
 use serde_json::{Value as Json, json};
 
@@ -137,7 +137,14 @@ fn history_prune_keeps_root_and_proofs() {
     run(|ctx| async move {
         let hist = append(open(&ctx, "a").await, 0, LEAVES).await;
         let root = hist.root().unwrap();
+        let blobs = ctx.scan("node-history-nodes-blobs").await.unwrap();
+        assert!(blobs.len() >= 3, "{} blobs", blobs.len());
         let hist = hist.prune(KEEP).await.unwrap();
+        let blobs = ctx.scan("node-history-nodes-blobs").await.unwrap();
+        assert!(
+            !blobs.contains(&0u64.to_be_bytes().to_vec()),
+            "the first blob is kept"
+        );
         assert_eq!(hist.root().unwrap(), root);
         for height in KEEP..LEAVES {
             let proof = hist.proof(LEAVES, height).await.unwrap();
