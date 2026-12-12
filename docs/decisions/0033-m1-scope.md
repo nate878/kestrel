@@ -38,6 +38,7 @@ The owner approved M1's goal on 2026-12-12: every component on one PC under Comm
 
 Each pull request is one concern of about 400 lines of logic, and builds and passes on its own.
 
+0. **Patch 6** (consensus D1, decision 0034): vendored with its test, and `kestrel-sim` run for any liveness change.
 1. **Protocol crate:** encodings with the embedded context, vectors and fuzz targets. It also moves the HeaderV1 reader, the receipt leaf and scheme 1 into `kestrel-protocol` (STATUS item 8).
 2. **Ledger:** account records, V1–V6 and E and F, receipts, and genesis state from the genesis body. V2 walks the block's ancestry directly. `Store::certify` executes real blocks and writes nothing durable (decision 0034). The kind-0 WAL entry, written at commit, and the records follow the execution spec, which changes the configuration ID.
 3. **Recent-block index and block building:** V2's index of the last hour, rebuilt at restart from the retained archive and marshal's ancestry, and BP1–BP2, building from a slice of transactions.
@@ -45,7 +46,7 @@ Each pull request is one concern of about 400 lines of logic, and builds and pas
 5. **Signer crate:** the signer record, K0 for epoch 0 from genesis, K1, K2, K3, K5 and K6's retirement. Rotation stays in M3.
 6. **Node assembly under the deterministic runtime:** the application (AP1–AP6), marshal's delivery into `Store::deliver` and catch-up by marshal's backfill (STATUS item 7), and the engine with the signer. The consensus channels and their limits (C1, C2, PS1) are in place from the start. Before it serves or votes, the node runs G4's recovery and checks its genesis (D2). It then starts Simplex by AP6 and runs G5's delivery, keeping RT0's hour. Sim scenarios: `m1_transfers_finalize`, `m1_catch_up`, `m1_finalize_after_execution`, `m1_committee_clock_jump`, and a kill and whole-committee restart.
 7. **Client channels:** the transaction channel and the proof channel with `certified` from marshal (STATUS item 6a). Sim scenarios: `m1_flooded_peer`, `m1_client_cannot_vote`.
-8. **State sync:** sync serving's frames, queue and deadline (storage Y6, network C3), with Y1's batches split to fit C1's 1 MiB reply; target and peer selection; and the syncing node's handover, after which X's finalization starts marshal and Simplex (execution AP6). Sim scenario: `m1_state_sync`, including a sync at the exact pruned floor and a maximum-size reply. PR 7's flood scenario covers the channels that exist then, and PR 8 adds sync's.
+8. **State sync:** sync serving's frames, queue and deadline (storage Y6, network C3), with Y1's batches split to fit C1's 1 MiB reply; target and peer selection; and the syncing node's handover, after which X's finalization starts marshal and Simplex (execution AP6). Sim scenario: `m1_state_sync`, including a sync at the exact pruned floor, a maximum-size reply, and a kind-1 finalization naming another header, which halts (decision 0034's residuals). PR 7's flood scenario covers the channels that exist then, and PR 8 adds sync's.
 9. **CLI and devnet:** `kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh` (D1–D4), after S3's handshake lands.
 10. **Characterization:** STATUS item 9, whose workload definition is the only one.
 

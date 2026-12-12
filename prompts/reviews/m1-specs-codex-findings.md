@@ -476,3 +476,13 @@ This is the last round: the specs' budget is spent, and round 11 found a High in
 | 2 | Medium (normal path) | "Durable in `finalized_blocks` or never finalizable" omits blocks finalized and then pruned by the archive's height retention | **Open.** Wording: such a block is already finalized, and so cannot be finalized again. Applied with the owner's answer to 1. |
 | 3 | Medium (edge case) | Bind the kind-1 certificate to X's header before using it as a floor | **Open.** Restart edge case; the owner's rule 7 leaves it to PR 8's simulation (`m1_state_sync`). |
 | 4 | Low | B3 evidence; PR 7's STATUS pointer; 6a's committee record; acknowledge on success | **Applied**, except the B3 evidence, which follows the answer to 1. |
+
+## Round 12, resolved by the owner (2026-12-12)
+
+| # | Response |
+| --- | --- |
+| 1 | **Patch 6 approved** (consensus D1): marshal's verify-stage write reports not durable when it stores nothing, so certification never succeeds for an unstored block. B3 stays checked at certification. If the simulation shows a liveness cost, the fallback is a recorded residual. |
+| 2 | **Applied:** decision 0034 adds "or already finalized and pruned by height retention". |
+| 3 | **Deferred, approved:** PR 8's `m1_state_sync` checks that a kind-1 finalization naming another header halts. |
+
+No further spec rounds on #50 (over budget). Patch 6's code is reviewed in its own pull request, with a budget of three rounds.

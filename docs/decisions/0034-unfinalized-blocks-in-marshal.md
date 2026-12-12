@@ -46,15 +46,17 @@ The guarantees below are for live ancestry: blocks above the last finalized view
 ### Pruning and the finalize vote
 The owner's reading of marshal, verified at the pin on 2026-12-12:
 - **The gate:** marshal resolves the finalize gate only once the block is valid and durable (`marshaled.rs:499-507`; for a node's own proposal, `gates.rs:224-255`).
-- **View pruning:** `prune_by_view` has one call, in `witness_round` (`actor.rs:2650-2667`), which returns unless the witnessed height is processed. It prunes views more than `view_retention` behind the *previously* witnessed round, whose block is synced and processed. A candidate written below that floor is skipped with a successful handle (`actor.rs:1315-1320`), and the same argument covers it.
-- **So:** a pruned view's block is either on the finalized chain at or below a processed height, and so durable in `finalized_blocks` (marshal dispatches only archived blocks, `actor.rs:584-586`), or off it and never finalizable, by Simplex's safety with at most f faulty.
+- **View pruning:** `prune_by_view` has one call, in `witness_round` (`actor.rs:2650-2667`), which returns unless the witnessed height is processed. It prunes views more than `view_retention` behind the *previously* witnessed round, whose block is synced and processed. A candidate written below that floor stores nothing. At the pin its handle still reports success (`actor.rs:1315-1320`); consensus Patch 6 makes it report failure, so certification never succeeds for it (Codex round 12, owner, 2026-12-12).
+- **So:** a pruned view's block is either on the finalized chain at or below a processed height, and so durable in `finalized_blocks` (marshal dispatches only archived blocks, `actor.rs:584-586`) or already finalized and pruned by height retention, or off it and never finalizable, by Simplex's safety with at most f faulty.
 - **State-sync floor:** installing X also prunes by height below X (`actor.rs:2740-2752`). Blocks below X are already finalized, and the voter starts at X's finalization (execution AP6), so it builds no finalize vote below X (`state.rs:774-778`).
-- **B3's check:** at certification, as B3 states: the block is executed and in marshal's cache or finalized archive. A check at each release would also flag a losing fork pruned after certification, which can never be finalized.
+- **B3's check:** at certification, as B3 states: the block is executed and in marshal's cache or finalized archive, which Patch 6 makes true for every successful certification. A check at each release would also flag a losing fork pruned after certification, which can never be finalized (owner, 2026-12-12).
 - **Restart floor:** marshal keeps the newest finalization at or below its processed height (`mailbox.rs:1050-1063`, `actor.rs:2740-2745`). A torn sync can keep a block without its finalization (`actor.rs:2142-2145`), and Simplex then starts from an older one, never rolling back below a journaled one (`voter/actor.rs:1135-1145`). Marshal takes X's finalization as `Start::Floor`, and its durable progress supersedes it on later starts (`marshal/config.rs:16-27`).
 
-No Commonware patch, acknowledgement hold or startup wait is needed. The ordering rules of Codex rounds 7–10 are removed.
+No acknowledgement hold or startup wait is needed, and the ordering rules of Codex rounds 7–10 are removed. The one Commonware change is Patch 6.
 
-Residual: if peers have pruned X's block before marshal fetches it at a handover start, the node waits, and the operator syncs to a newer X. Tested in PR 8 (`m1_state_sync`).
+Residuals, both tested in PR 8 (`m1_state_sync`, owner, 2026-12-12):
+- If peers have pruned X's block before marshal fetches it at a handover start, the node waits, and the operator syncs to a newer X.
+- A kind-1 finalization that names a block other than X's header must halt the node.
 
 ## Alternatives considered
 - **Per-height replacement in Kestrel's WAL:** unsafe (Codex round 4), and a new mechanism.
@@ -66,4 +68,4 @@ Residual: if peers have pruned X's block before marshal fetches it at a handover
 - **Storage format:** the WAL's contents change, which changes the configuration ID. M1 starts from a fresh genesis anyway.
 - **PR 2:** it changes S4's `Store::certify` to write nothing durable and moves the WAL write into the commit. `Store::open` stops taking finalizations from consensus (G4 step 6), and G5 accepts duplicates across marshal's acknowledgement window.
 - **The design:** its WAL lines and clock pause are aligned with this decision and decision 0033.
-- **Consensus B3:** unchanged. Its harness checks at certification, against marshal's cache or finalized archive.
+- **Consensus B3:** unchanged. Its harness checks at certification, against marshal's cache or finalized archive. Patch 6 (consensus D1) makes a skipped write fail certification.
