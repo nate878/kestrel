@@ -1,0 +1,255 @@
+//! R3 and G4 step 3: the retained-block archive holds every committed block, is pruned at the
+//! retention boundary, and is checked and repaired on restart.
+
+use super::{archive::BlockArchive, tests::*, *};
+use crate::state::{self, PINNED};
+use commonware_runtime::{Runner as _, Storage as _, Supervisor as _, deterministic};
+use commonware_storage::metadata::{Config as MetadataConfig, Metadata};
+use commonware_utils::sequence::{FixedBytes, U64};
+
+/// The storage configuration ID of the layout before the retained-block archive (S4 PR 3a).
+const PRE_ARCHIVE_ID: &str = "a20312d77261cef7fbaf30b890227d6c7e595273406c1c0cb6e51a08414954c4";
+
+fn retained(b: &Block) -> Retained {
+    Retained {
+        header: b.header.clone(),
+        receipts: b.receipts.clone(),
+    }
+}
+
+async fn assert_holds(store: &TestStore, blocks: &[Block], heights: std::ops::RangeInclusive<u64>) {
+    for h in heights {
+        assert_eq!(
+            store.retained(h).await.unwrap(),
+            Some(retained(&blocks[h as usize])),
+            "block {h}"
+        );
+    }
+}
+
+/// The archive holds exactly blocks from its floor through `tip`, and nothing above.
+pub(super) async fn assert_archive(store: &TestStore, blocks: &[Block], tip: u64) {
+    let from = store.retained_from().unwrap_or(0);
+    assert_holds(store, blocks, from..=tip).await;
+    assert_eq!(store.archive.last(), Some(tip));
+    assert_eq!(store.retained(tip + 1).await.unwrap(), None);
+}
+
+async fn open_node(ctx: &Ctx, label: &'static str) -> Result<TestStore, Error> {
+    TestStore::open(ctx.child(label), &layout("node"), &BTreeMap::new())
+        .await
+        .map(|(store, _)| store)
+}
+
+/// Commits blocks 1 and 2, then certifies and finalizes block 3, stopping after its QMDB commit
+/// and before its archive write. Returns the storage that crash leaves.
+fn crash_before_archive() -> deterministic::Checkpoint {
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(4)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        let store = extend(store, &blocks[1..3]).await;
+        let mut store = certify(store, &blocks[3]).await;
+        store.hooks.stop = Some(Point::AfterState);
+        let stopped = store.finalize(digest(&blocks[3])).await;
+        assert!(matches!(stopped, Err(Error::Stopped(Point::AfterState))));
+    });
+    checkpoint
+}
+
+#[test]
+fn archive_holds_every_committed_block() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        let store = extend(store, &blocks[1..6]).await;
+        // Certified, not finalized: not committed, so not archived.
+        let store = certify(store, &blocks[6]).await;
+        assert_holds(&store, &blocks, 0..=5).await;
+        assert_eq!(store.retained(6).await.unwrap(), None);
+        // A lookup outside the retained range is nothing, not an error.
+        assert_eq!(store.retained(1_000).await.unwrap(), None);
+        drop(store);
+        let store = open_node(&ctx, "open").await.unwrap();
+        assert_holds(&store, &blocks, 0..=5).await;
+    });
+}
+
+#[test]
+fn archive_pruned_at_retention_boundary() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(12)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        let store = extend(store, &blocks[1..11]).await;
+        // Sections of four heights in tests: b = 6 keeps section 4–7 and up.
+        let store = store.prune_retained(6).await.unwrap();
+        assert_eq!(store.retained_from(), Some(4));
+        assert_eq!(store.retained(3).await.unwrap(), None);
+        assert_holds(&store, &blocks, 4..=10).await;
+        // A boundary past the tip prunes only below the tip's section: the tip stays.
+        let store = store.prune_retained(100).await.unwrap();
+        assert_eq!(store.retained_from(), Some(8));
+        assert_holds(&store, &blocks, 8..=10).await;
+        // A lower boundary later never lowers the durable floor: the reopen below would
+        // otherwise find a hole between it and the tip.
+        let store = store.prune_retained(2).await.unwrap();
+        assert_eq!(store.archive.floor(), Some(10));
+        let store = extend(store, &blocks[11..13]).await;
+        assert_holds(&store, &blocks, 8..=12).await;
+        drop(store);
+        let store = open_node(&ctx, "open").await.unwrap();
+        assert_eq!(store.retained_from(), Some(8));
+        assert_holds(&store, &blocks, 8..=12).await;
+    });
+}
+
+/// A stop between the QMDB commit and the archive write: restart rewrites block 3's entry from
+/// the WAL.
+#[test]
+fn restart_rewrites_missing_archive_entry() {
+    deterministic::Runner::from(crash_before_archive()).start(|ctx| async move {
+        let blocks = build(&ctx, "ref2", &linear(4)).await;
+        let store = open_node(&ctx, "open").await.unwrap();
+        assert_eq!(tip_height(&store), 3);
+        assert_holds(&store, &blocks, 0..=3).await;
+        let store = extend(store, &blocks[4..5]).await;
+        assert_holds(&store, &blocks, 0..=4).await;
+    });
+}
+
+/// An archive entry above the boundary: no G2 step writes one, so the node halts.
+#[test]
+fn restart_halts_on_archive_ahead_of_boundary() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(4)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        drop(extend(store, &blocks[1..4]).await);
+        let archive = BlockArchive::init(ctx.child("tamper"), "node")
+            .await
+            .unwrap();
+        drop(
+            archive
+                .put(4, digest(&blocks[4]), retained(&blocks[4]))
+                .await
+                .unwrap(),
+        );
+        assert!(matches!(
+            open_node(&ctx, "open").await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}
+
+/// An archive entry at the boundary other than the committed block, under either digest, or
+/// the committed block's own bytes under another digest, is corruption.
+#[test]
+fn restart_halts_on_wrong_archive_entry() {
+    // (block whose digest is the key, block whose bytes are the value)
+    for (key, value) in [(4, 4), (3, 4), (4, 3)] {
+        deterministic::Runner::from(crash_before_archive()).start(move |ctx| async move {
+            let blocks = build(&ctx, "ref2", &linear(4)).await;
+            let archive = BlockArchive::init(ctx.child("tamper"), "node")
+                .await
+                .unwrap();
+            drop(
+                archive
+                    .put(3, digest(&blocks[key]), retained(&blocks[value]))
+                    .await
+                    .unwrap(),
+            );
+            assert!(
+                matches!(open_node(&ctx, "open").await, Err(Error::Corrupt(_))),
+                "key {key}, value {value}"
+            );
+        });
+    }
+}
+
+/// A hole below the boundary is corruption, even though the boundary's own entry is intact.
+/// Commonware reports a lost section that has a validation marker, so the markers go too: what
+/// is left is what a truncation in an unmarked section leaves, which only the floor-to-h check
+/// sees.
+#[test]
+fn restart_halts_on_archive_hole() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(9)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        drop(extend(store, &blocks[1..10]).await);
+        // Heights 4–7 are the second section of four.
+        for partition in ["node-archive-keys", "node-archive-values"] {
+            ctx.remove(partition, Some(&4u64.to_be_bytes()))
+                .await
+                .unwrap();
+        }
+        ctx.remove("node-archive-sections", None).await.unwrap();
+        let r = open_node(&ctx, "open").await;
+        assert!(
+            matches!(&r, Err(Error::Corrupt(why)) if why.contains("hole")),
+            "{:?}",
+            r.err()
+        );
+    });
+}
+
+/// A data directory created before the archive has the old configuration ID: it refuses to
+/// open, before any database opens, and is recreated rather than backfilled.
+#[test]
+fn pre_archive_directory_refused() {
+    let old: [u8; 32] =
+        std::array::from_fn(|i| u8::from_str_radix(&PRE_ARCHIVE_ID[2 * i..2 * i + 2], 16).unwrap());
+    assert_ne!(PINNED.id(), old);
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        drop(extend(store, &blocks[1..3]).await);
+        let cfg = MetadataConfig {
+            partition: "node-state-config".into(),
+            codec_config: (),
+        };
+        let ids = Metadata::<_, U64, FixedBytes<32>>::init(ctx.child("old_id"), cfg)
+            .await
+            .unwrap();
+        drop(
+            ids.put_sync(U64::new(0), FixedBytes::new(old))
+                .await
+                .unwrap(),
+        );
+        assert!(matches!(
+            open_node(&ctx, "open").await,
+            Err(Error::State(state::Error::ConfigIdMismatch { .. }))
+        ));
+    });
+}
+
+/// b past a tip that starts a section: only the tip's section is kept, and the store reopens
+/// (its floor is the tip) and extends.
+#[test]
+fn archive_pruned_at_a_section_start_tip() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(10)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        let store = extend(store, &blocks[1..9]).await;
+        let store = store.prune_retained(100).await.unwrap();
+        assert_eq!(store.retained_from(), Some(8));
+        assert_eq!(store.retained(7).await.unwrap(), None);
+        assert_archive(&store, &blocks, 8).await;
+        drop(store);
+        let store = open_node(&ctx, "open").await.unwrap();
+        assert_archive(&store, &blocks, 8).await;
+        let store = extend(store, &blocks[9..11]).await;
+        assert_archive(&store, &blocks, 10).await;
+    });
+}

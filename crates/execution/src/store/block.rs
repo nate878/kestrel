@@ -54,14 +54,24 @@ pub(super) type EntryCfg = (
     (RangeCfg<usize>, ()),
 );
 
+/// The header's and receipts' codec bounds, shared by the WAL entry and the retained-block
+/// archive (R3).
+pub(super) fn header_cfg() -> (RangeCfg<usize>, ()) {
+    (RangeCfg::new(HEADER_PREFIX..=HEADER_MAX), ())
+}
+
+pub(super) fn receipts_cfg() -> (RangeCfg<usize>, ()) {
+    (RangeCfg::new(0..=MAX_RECEIPTS), ())
+}
+
 pub(super) fn entry_cfg() -> EntryCfg {
     (
-        (RangeCfg::new(HEADER_PREFIX..=HEADER_MAX), ()),
+        header_cfg(),
         (
             RangeCfg::new(0..=MAX_CHANGES),
             ((), (RangeCfg::new(VALUE_MIN..=VALUE_MAX), ())),
         ),
-        (RangeCfg::new(0..=MAX_RECEIPTS), ()),
+        receipts_cfg(),
     )
 }
 

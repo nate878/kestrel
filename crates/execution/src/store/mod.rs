@@ -7,6 +7,9 @@
 //! record (G2) and published only after both stores commit (G3). [`Store::open`] recovers both
 //! stores to the boundary before replaying the WAL and publishing (G4).
 
+mod archive;
+#[cfg(test)]
+mod archive_tests;
 mod block;
 #[cfg(test)]
 mod bounds_tests;
@@ -39,6 +42,8 @@ use std::{
     sync::Arc,
 };
 
+use archive::BlockArchive;
+pub use archive::Retained;
 pub use block::{
     BLOCK_BYTES, Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_ENTRY_BYTES,
     MAX_PENDING_BLOCKS, MAX_PENDING_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, block_digest,
@@ -86,6 +91,10 @@ pub enum Error {
         op: &'static str,
         source: commonware_storage::journal::Error,
     },
+    Archive {
+        op: &'static str,
+        source: commonware_storage::archive::Error,
+    },
     /// `create` found a data directory that is not empty.
     NotFresh,
     /// `create` was given a genesis block that fails certification.
@@ -104,6 +113,7 @@ impl core::fmt::Display for Error {
             Self::History(e) => write!(f, "{e}"),
             Self::Metadata { op, source } => write!(f, "{op}: {source}"),
             Self::Wal { op, source } => write!(f, "{op}: {source}"),
+            Self::Archive { op, source } => write!(f, "{op}: {source}"),
             Self::NotFresh => write!(f, "the data directory is not empty; wipe it"),
             Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
             Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
@@ -180,9 +190,11 @@ struct Pending<S: Strategy> {
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).
     history_next: (u64, Digest),
+    /// What G2 step 4 archives (R3).
+    retained: Retained,
 }
 
-/// The points a crash test stops at: before and after G1 step 3 and each of G2 steps 1–4.
+/// The points a crash test stops at: before and after G1 step 3 and each of G2 steps 1–5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
     BeforeWal,
@@ -191,6 +203,7 @@ pub enum Point {
     AfterBoundary,
     AfterHistory,
     AfterState,
+    AfterArchive,
     AfterPublish,
 }
 
@@ -218,6 +231,7 @@ where
     history: History<E, S>,
     boundary: BoundaryStore<E>,
     wal: Wal<E>,
+    archive: BlockArchive<E>,
     /// The committed block; equal to the published tip outside `commit`.
     applied: Header,
     published: Published,
@@ -247,6 +261,24 @@ where
 
     pub fn history(&self) -> &History<E, S> {
         &self.history
+    }
+
+    /// The committed block at `height` from the retained-block archive, if it is held (R3).
+    pub async fn retained(&self, height: u64) -> Result<Option<Retained>, Error> {
+        self.archive.get(height).await
+    }
+
+    /// The lowest height the retained-block archive holds.
+    pub fn retained_from(&self) -> Option<u64> {
+        self.archive.first()
+    }
+
+    /// Prunes the retained-block archive below m = min(`b`, the published tip): the durable
+    /// floor is raised to m first, then whole sections below m's are removed, so every block
+    /// from m up is kept (R3). The node supplies `b`.
+    pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
+        self.archive = self.archive.prune(b.min(self.applied.height)).await?;
+        Ok(self)
     }
 
     /// The certified, unfinalized blocks, by (height, digest).

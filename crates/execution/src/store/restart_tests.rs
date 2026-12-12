@@ -1,7 +1,7 @@
 //! G4 after Codex round 1: stores ahead of the boundary, WAL lineage, finalizations from
 //! consensus, pruning resumed on open, torn writes inside syncs, malformed WAL frames.
 
-use super::{tests::*, *};
+use super::{archive_tests::assert_archive, tests::*, *};
 use crate::history::History;
 use commonware_codec::RangeCfg;
 use commonware_parallel::Sequential;
@@ -122,21 +122,24 @@ fn restart_before_pruning_resumes_it() {
 }
 
 /// Points where the next sync fails and the crash keeps a random prefix of its unsynced
-/// writes: the WAL append, the boundary record, the MMR append and the QMDB commit.
-const TORN: [Point; 4] = [
+/// writes: the WAL append, the boundary record, the MMR append, the QMDB commit and the archive
+/// write.
+const TORN: [Point; 5] = [
     Point::BeforeWal,
     Point::BeforeBoundary,
     Point::AfterBoundary,
     Point::AfterHistory,
+    Point::AfterState,
 ];
 
+/// Block 3 tears inside the first archive section; block 4 is the first write into a new one.
 #[test]
 fn torn_writes_inside_syncs_restart() {
-    for point in TORN {
+    for (point, target) in TORN.into_iter().flat_map(|p| [(p, 3usize), (p, 4)]) {
         let (_, checkpoint) =
-            deterministic::Runner::default().start_and_recover(|ctx| async move {
-                let blocks = build(&ctx, "ref", &linear(5)).await;
-                let mut store = committed(&ctx, &blocks, 2).await;
+            deterministic::Runner::default().start_and_recover(move |ctx| async move {
+                let blocks = build(&ctx, "ref", &linear(7)).await;
+                let mut store = committed(&ctx, &blocks, target - 1).await;
                 let faults = ctx.storage_fault_config();
                 store.hooks.fault = Some((
                     point,
@@ -150,29 +153,32 @@ fn torn_writes_inside_syncs_restart() {
                         });
                     }),
                 ));
-                let failed = match store.certify(blocks[3].clone()).await {
+                let failed = match store.certify(blocks[target].clone()).await {
                     Err(e) => e,
-                    Ok((store, _)) => match store.finalize(digest(&blocks[3])).await {
+                    Ok((store, _)) => match store.finalize(digest(&blocks[target])).await {
                         Err(e) => e,
                         Ok(_) => unreachable!("{point:?}: no sync failed"),
                     },
                 };
                 assert!(!matches!(failed, Error::Corrupt(_)), "{point:?}: {failed}");
             });
-        deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        deterministic::Runner::from(checkpoint).start(move |ctx| async move {
             *ctx.storage_fault_config().write() = FaultConfig::default();
-            let blocks = build(&ctx, "ref2", &linear(6)).await;
-            let (store, unresolved) = open(&ctx, "open", &[(3, digest(&blocks[3]))])
+            let blocks = build(&ctx, "ref2", &linear(7)).await;
+            let t = target as u64;
+            let (store, unresolved) = open(&ctx, "open", &[(t, digest(&blocks[target]))])
                 .await
                 .unwrap();
             let store = if unresolved.is_empty() {
                 store
             } else {
-                deliver(store, &blocks[3]).await
+                deliver(store, &blocks[target]).await
             };
-            assert_eq!(tip_height(&store), 3, "{point:?}");
-            let store = extend(store, &blocks[4..6]).await;
-            assert_eq!(store.published().tip().header, header(&blocks[5]));
+            assert_eq!(tip_height(&store), t, "{point:?} at {target}");
+            assert_archive(&store, &blocks, t).await;
+            let store = extend(store, &blocks[target + 1..target + 3]).await;
+            assert_eq!(store.published().tip().header, header(&blocks[target + 2]));
+            assert_archive(&store, &blocks, t + 2).await;
         });
     }
 }

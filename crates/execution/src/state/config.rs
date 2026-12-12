@@ -12,8 +12,9 @@ const CONFIG_ID_TAG: &[u8] = b"KESTREL-STORAGE-CONFIG";
 /// The Metadata key holding the ID in the node's config partition.
 const CONFIG_ID_KEY: U64 = U64::new(0);
 
-/// Every root-relevant parameter of state scheme 1 and the history MMR, and the Commonware
-/// version. Two nodes with the same ID compute the same roots from the same blocks.
+/// Every root-relevant parameter of state scheme 1 and the history MMR, the retained-block
+/// archive's layout, and the Commonware version. Two nodes with the same ID compute the same
+/// roots from the same blocks, and a data directory opens only under the layout that wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StorageParams {
     pub qmdb: &'static str,
@@ -31,6 +32,9 @@ pub struct StorageParams {
     pub history_hasher: &'static str,
     pub history_bagging: &'static str,
     pub history_inactive_peaks: usize,
+    /// The retained-block archive (storage spec R3). A directory without it has another ID and
+    /// is recreated, not backfilled.
+    pub retained_blocks: &'static str,
     pub commonware: &'static str,
 }
 
@@ -52,6 +56,7 @@ pub const PINNED: StorageParams = StorageParams {
     history_hasher: "merkle::hasher::Standard<Sha256>",
     history_bagging: "ForwardFold",
     history_inactive_peaks: 0,
+    retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
     commonware: "2026.11.0 2a4fd93",
 };
 
@@ -60,7 +65,7 @@ impl StorageParams {
     /// big-endian length and its bytes; numbers as u64 big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 16] = [
+        let fields: [&[u8]; 17] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -76,6 +81,7 @@ impl StorageParams {
             self.history_hasher.as_bytes(),
             self.history_bagging.as_bytes(),
             &numbers(self.history_inactive_peaks),
+            self.retained_blocks.as_bytes(),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();

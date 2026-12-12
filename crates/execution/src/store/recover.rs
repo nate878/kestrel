@@ -1,7 +1,8 @@
 //! Creating a node's storage from genesis, and G4's restart.
 
 use super::{
-    Block, Error, Header, Pending, Published, Reject, Store, Tip,
+    Block, Error, Header, Pending, Published, Reject, Retained, Store, Tip,
+    archive::BlockArchive,
     commit::{check_roots, check_size, reject_changes},
     disk::{BoundaryStore, Wal},
 };
@@ -52,7 +53,12 @@ where
             History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
         let boundary = BoundaryStore::init(context.child("boundary"), prefix).await?;
         let (wal, _) = Wal::init(context.child("wal"), prefix, 0, 0).await?;
-        if history.leaves() != 0 || boundary.get().is_some() || !wal.is_empty() {
+        let archive = BlockArchive::init(context.child("archive"), prefix).await?;
+        if history.leaves() != 0
+            || boundary.get().is_some()
+            || !wal.is_empty()
+            || !archive.is_empty()
+        {
             return Err(Error::NotFresh);
         }
 
@@ -74,10 +80,15 @@ where
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
+            retained: Retained {
+                header: genesis.header.clone(),
+                receipts: genesis.receipts.clone(),
+            },
         };
 
         let config = context.child("config_write");
-        let mut store = Self::assemble(state, history, boundary, wal, header);
+        let archive = archive.set_floor(0).await?;
+        let mut store = Self::assemble(state, history, boundary, wal, archive, header);
         store.wal = store.wal.append(0, genesis).await?;
         store = store.commit(pending).await?;
         State::record_id(config, layout).await?;
@@ -172,11 +183,43 @@ where
             )));
         }
 
-        // 3. Both stores are at h: finish G2 step 4's pruning if a stop cut it short.
-        let mut store = Self::assemble(state, history, boundary, wal, header);
+        // 3. The retained-block archive (R3): a floor at or below h, nothing above h, h's entry
+        // under its digest and as the WAL holds it (rewritten if a stop came before G2 step 4
+        // finished), and every height from the floor through h.
+        let mut archive = BlockArchive::init(context.child("archive"), prefix).await?;
+        let floor = archive
+            .floor()
+            .ok_or_else(|| corrupt("no retained-block floor record"))?;
+        if archive.last().is_some_and(|last| last > h) {
+            return Err(corrupt(format!(
+                "the retained-block archive holds a block above {h}"
+            )));
+        }
+        let retained = Retained {
+            header: block.header,
+            receipts: block.receipts,
+        };
+        match archive.get(h).await? {
+            Some(entry) => {
+                if entry != retained || !archive.has_at(h, &record.digest).await? {
+                    return Err(corrupt(format!(
+                        "the retained-block archive's block {h} differs from the WAL's"
+                    )));
+                }
+            }
+            None => archive = archive.put(h, record.digest, retained).await?,
+        }
+        if archive.held_through(floor) != Some(h) {
+            return Err(corrupt(format!(
+                "the retained-block archive has a hole between its floor {floor} and block {h}"
+            )));
+        }
+
+        // 4. Both stores are at h: finish G2 step 5's pruning if a stop cut it short.
+        let mut store = Self::assemble(state, history, boundary, wal, archive, header);
         store.wal = store.wal.prune(h.saturating_sub(1)).await?;
 
-        // 4. Replay certified blocks above h in height order. A block whose parent is the
+        // 5. Replay certified blocks above h in height order. A block whose parent is the
         // committed block or a replayed one is executed again; one whose parent is a sibling of
         // a committed block, or a descendant of one, is stale; any other parent is missing.
         let mut stale: BTreeSet<(u64, Digest)> = near
@@ -205,7 +248,7 @@ where
             }
         }
 
-        // 5. Sort consensus's finalizations: committed, replayed, stale or not held.
+        // 6. Sort consensus's finalizations: committed, replayed, stale or not held.
         let mut unresolved = BTreeMap::new();
         for (&height, &digest) in finalized {
             let committed = if height == h {
@@ -231,7 +274,7 @@ where
                 unresolved.insert(height, digest);
             }
         }
-        // 6. Publish: the handle exists only once `open` returns.
+        // 7. Publish: the handle exists only once `open` returns.
         Ok((store.advance().await?, unresolved))
     }
 
@@ -240,6 +283,7 @@ where
         history: History<E, S>,
         boundary: BoundaryStore<E>,
         wal: Wal<E>,
+        archive: BlockArchive<E>,
         applied: Header,
     ) -> Self {
         Self {
@@ -247,6 +291,7 @@ where
             history,
             boundary,
             wal,
+            archive,
             applied,
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
