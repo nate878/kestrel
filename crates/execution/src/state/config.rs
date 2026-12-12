@@ -60,6 +60,14 @@ pub struct StorageParams {
     pub header_max: usize,
     pub max_receipts: usize,
     pub max_changes: usize,
+    /// The other bounds a stored frame is read or replayed with: the header's version, the
+    /// receipt's width, the WAL entry's bytes and the WAL blocks G4 reads at restart.
+    pub header_version: u8,
+    pub receipt_bytes: usize,
+    pub max_entry_bytes: usize,
+    pub max_replay_blocks: usize,
+    /// The boundary record's layout (G2).
+    pub boundary_record: &'static str,
     pub commonware: &'static str,
 }
 
@@ -94,6 +102,11 @@ pub const PINNED: StorageParams = StorageParams {
     header_max: crate::store::HEADER_MAX,
     max_receipts: crate::store::MAX_RECEIPTS,
     max_changes: crate::store::MAX_CHANGES,
+    header_version: crate::store::HEADER_VERSION,
+    receipt_bytes: crate::receipts::RECEIPT_BYTES,
+    max_entry_bytes: crate::store::MAX_ENTRY_BYTES,
+    max_replay_blocks: crate::store::MAX_REPLAY_BLOCKS,
+    boundary_record: "Metadata key 0: height u64, block digest, canonical state root, history leaves u64, history root",
     commonware: "2026.11.0 2a4fd93",
 };
 

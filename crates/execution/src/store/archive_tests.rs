@@ -155,6 +155,34 @@ fn restart_halts_on_archive_ahead_of_boundary() {
     });
 }
 
+/// A floor at h − 1 reopens, but a floor raised to the boundary h is corruption: R3 always
+/// keeps the tip's parent (G4 step 3).
+#[test]
+fn restart_halts_on_floor_at_h() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(5)).await;
+        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+            .await
+            .unwrap();
+        drop(extend(store, &blocks[1..6]).await);
+        for (floor, opens) in [(4, true), (5, false)] {
+            let archive = BlockArchive::init(ctx.child("tamper"), "node")
+                .await
+                .unwrap();
+            drop(archive.set_floor(floor).await.unwrap());
+            let r = open_node(&ctx, "open").await.err();
+            if opens {
+                assert!(r.is_none(), "floor {floor}: {r:?}");
+            } else {
+                assert!(
+                    matches!(&r, Some(Error::Corrupt(why)) if why.contains("floor")),
+                    "floor {floor}: {r:?}"
+                );
+            }
+        }
+    });
+}
+
 /// An archive entry at the boundary other than the committed block, under either digest, or
 /// the committed block's own bytes under another digest, is corruption.
 #[test]

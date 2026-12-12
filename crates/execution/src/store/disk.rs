@@ -101,7 +101,7 @@ pub(super) const IO_BUFFER: usize = 1 << 16;
 /// The most WAL blocks `open` reads from the boundary's parent up. Above the committed height
 /// the WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and one delivered finalized
 /// block (G1, G5), so each section from the boundary's parent up holds at most that many.
-pub(super) const MAX_REPLAY_BLOCKS: usize = 3 * (MAX_PENDING_BLOCKS + 1);
+pub(crate) const MAX_REPLAY_BLOCKS: usize = 3 * (MAX_PENDING_BLOCKS + 1);
 
 /// The write-ahead log: one CW segmented journal section per block height.
 pub(super) struct Wal<E: commonware_storage::Context> {

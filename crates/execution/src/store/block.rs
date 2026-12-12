@@ -15,7 +15,7 @@ use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
 /// HeaderV1's fixed prefix and the whole header's bound (wallet-trust, HeaderV1).
 pub const HEADER_PREFIX: usize = 249;
 pub const HEADER_MAX: usize = 1_024;
-const HEADER_VERSION: u8 = 0x01;
+pub(crate) const HEADER_VERSION: u8 = 0x01;
 const BLOCK_TAG: &[u8] = b"KESTREL-BLOCK";
 
 /// Provisional bounds (storage spec O-S4), derived from the design until the protocol and
