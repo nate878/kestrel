@@ -30,6 +30,8 @@ mod restart_tests;
 mod serve;
 #[cfg(test)]
 mod serve_tests;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
@@ -56,6 +58,16 @@ pub use block::{
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
+
+/// Retention pruning moves only to a multiple of this many heights, so it runs at most once per
+/// period (R3). That bounds CW's persisted MMR pins, one entry per prune (F3). In M2, a
+/// stand-in for the epoch boundary (M2 has one epoch); from M3, the epoch length L. A multiple
+/// of the archive's section.
+#[cfg(not(test))]
+pub(crate) const PRUNE_PERIOD: u64 = 1 << 18;
+#[cfg(test)]
+pub(crate) const PRUNE_PERIOD: u64 = 8;
+const _: () = assert!(PRUNE_PERIOD.is_multiple_of(archive::SECTION));
 
 /// Why a block's certification answers failure (G1). Nothing is written.
 #[derive(Debug)]
@@ -281,13 +293,13 @@ where
         self.archive.first()
     }
 
-    /// Prunes below s, the archive section start at or below min(`b`, the published tip), once
-    /// per section: the archive (its durable floor raised to s first) and then the history MMR,
-    /// each only if it still holds data below s, so every block from s up is kept and a prune
-    /// interrupted between them is completed (R3, M3). Pruning once per section bounds CW's persisted MMR pins, which grow by one entry per
-    /// prune (upstream). The node supplies `b`.
+    /// Prunes below s, the multiple of [`PRUNE_PERIOD`] at or below min(`b`, the published
+    /// tip), once per period: the archive (its durable floor raised to s first) and then the
+    /// history MMR, each only if it still holds data below s. So every block from s up is kept,
+    /// a prune interrupted between them is completed, and CW's persisted MMR pins grow by one
+    /// entry per period (R3, M3, F3). The node supplies `b`.
     pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
-        let start = b.min(self.applied.height) / archive::SECTION * archive::SECTION;
+        let start = b.min(self.applied.height) / PRUNE_PERIOD * PRUNE_PERIOD;
         let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
             && self.archive.first().is_none_or(|first| start <= first);
         if !archive_done {

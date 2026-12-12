@@ -3,7 +3,6 @@
 //! interrupted between the two stores, in either order, reopens and completes.
 
 use super::{
-    archive::SECTION,
     serve::Expired,
     serve_tests::{committed, receipt, receipts_verify},
     tests::*,
@@ -35,8 +34,8 @@ async fn reopen(ctx: &Ctx, label: &'static str) -> TestStore {
         .0
 }
 
-/// Pruning requested after every block writes at most one pin entry per section pruned past,
-/// plus one, not one per block.
+/// Pruning requested after every block writes at most one pin entry per pruning period passed
+/// (an epoch from M3), plus one, not one per block or per archive section.
 #[test]
 fn repeated_pruning_bounds_history_pins() {
     const TIP: u64 = 32;
@@ -51,7 +50,10 @@ fn repeated_pruning_bounds_history_pins() {
         assert_eq!(store.archive.floor(), Some(TIP));
         drop(store);
         let pins = history_pins(&ctx).await;
-        assert!(pins <= (TIP / SECTION + 1) as usize, "{pins} pin entries");
+        assert!(
+            pins <= (TIP / PRUNE_PERIOD + 1) as usize,
+            "{pins} pin entries"
+        );
         let store = reopen(&ctx, "open").await;
         assert!(receipts_verify(&receipt(&store, TIP).await, TIP));
     });
