@@ -1,0 +1,160 @@
+# Spec: protocol formats
+
+Status: draft (M1)
+Owner approval: pending
+
+## Purpose
+
+The canonical bytes of what Kestrel signs, hashes, stores and sends beyond consensus's own messages: the transaction, the header, the block and the genesis. Each has exactly one encoding, and every decoder rejects any other, so two honest nodes never disagree about what a block or a transaction is.
+
+## Scope
+
+**Covers:** the transaction (T), the header (H), the block (B), the genesis (G) and their limits (L).
+
+**Does not cover (owned elsewhere):**
+- the composite signature, its context, message-hash IDs and addresses (crypto spec);
+- votes, certificates and the coding commitment (consensus spec);
+- the committee record, finalizations as served, receipts and proof frames (wallet-trust spec);
+- what a transaction does, account records, fees and block validity (execution spec);
+- the WAL, the archive and the configuration ID (storage spec);
+- network frames and channels (network spec);
+- transaction types other than transfer, which only have reserved numbers here (later milestones).
+
+## Definitions
+
+- **H(tag, x)**, **block digest**, **L**, **committee record**, **composite**: as in the wallet-trust spec.
+- **Integers** are unsigned and big-endian, at fixed widths. There are no varints outside Commonware's own encodings.
+- **BMT root**: Commonware's binary Merkle tree root, `H(leaf_count ‖ tree_root)` with position-hashed leaves; an empty list has the root of zero leaves (CW `storage/src/bmt/mod.rs:1-15`, `104-121`).
+
+## State and formats
+
+### Transaction
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 1 | `version = 0x01` |
+| 1 | 32 | `chain_id` |
+| 33 | 2 | `tx_type` (table below) |
+| 35 | 32 | `sender`: the sender's address hash (crypto spec, Addresses) |
+| 67 | 8 | `nonce` |
+| 75 | 32 | `recent`: the block digest of a recent block (execution spec V2) |
+| 107 | 8 | `max_fee_per_byte` |
+| 115 | 8 | `tip` |
+| 123 | 1 | `keys_flag`: 0 no keys, 1 first-send keys follow |
+| 124 | 0 or 1,378 | `keys`: `suite u16 = 0x0001 ‖ composite public key [1,344] ‖ recovery fingerprint [32]` |
+| k | 4 | `payload_len`; must equal the type's payload size |
+| k + 4 | payload_len | `payload` |
+| m | 2 | `auth_suite = 0x0001` |
+| m + 2 | 2,484 | `signature`: composite, role `tx`, over M |
+
+**M**, the signed message, is every byte before `signature`. The transaction ID is the crypto spec's I1 over M, with role `tx`.
+
+| `tx_type` | Name | Payload | M1 |
+| --- | --- | --- | --- |
+| `0x0001` | transfer | `recipient [32] ‖ amount u64 ‖ reference u64` (48 bytes) | yes |
+| `0x0002`–`0x0005` | delegate, undelegate, redelegate, withdraw | reserved | no (M3) |
+| `0x0010`–`0x0012` | validator register, validator update, rotate consensus key (signer spec) | reserved | no (M3) |
+| `0x0020`, `0x0021` | change keys, replace recovery key | reserved | no (O-P1) |
+| `0x0100`–`0x01FF` | privacy, aggregated authorization, fee payer, multisig | reserved | no |
+
+A transfer is 2,662 bytes, or 4,040 with first-send keys.
+
+### Header
+
+The HeaderV1 prefix (wallet-trust spec, 249 bytes), then:
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 249 | 4 | `proposer`: the leader's position in the committee record; `0xFFFFFFFF` in genesis |
+
+`tx_root` is the BMT root over the block's transaction IDs, in block order. M1's header is 253 bytes.
+
+### Block
+
+`header_len u16 ‖ header ‖ tx_count u32 ‖ (tx_len u32 ‖ transaction) × tx_count`
+
+The block digest hashes the header alone; the transactions are bound through `tx_root`, and a block's exact bytes through Commonware's coding commitment.
+
+### Genesis
+
+| Field | Size |
+| --- | --- |
+| `version = 0x01` | 1 |
+| `genesis_time_ms` | 8 |
+| `epoch_length` L | 8 |
+| `fee_per_byte`, `sig_fee`, `creation_fee` (execution spec F) | 8 each |
+| committee record of epoch 0 (wallet-trust spec) | 19 + 1,354 × count |
+| `payouts`: one address hash per member, in committee order | 32 × count |
+| `account_count` | 4 |
+| accounts, in strictly ascending order of address hash: `addr_hash [32] ‖ balance u64 ‖ keys_flag ‖ keys [0 or 1,378]` | 41 + 0 or 1,378 each |
+
+`chain_id = H("KESTREL-CHAIN-ID", genesis body)`. M1 and M2 set L = 2⁶³, one epoch. The genesis header has height 0, epoch 0, `timestamp_ms = genesis_time_ms`, a zero parent, the empty BMT root for `tx_root` and `receipts_root`, the state root of the genesis accounts (execution spec), the history root of zero leaves, `next_committee = H("KESTREL-COMMITTEE", committee record)` and `proposer = 0xFFFFFFFF`.
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| Block bytes, `BLOCK_MAX` | 1,048,576 |
+| Transaction bytes, `TX_MAX` | 8,192 |
+| Smallest transaction, `TX_MIN` | 2,662 (a transfer without keys) |
+| Transactions per block, `MAX_TXS` | ⌊`BLOCK_MAX` ÷ `TX_MIN`⌋ = 393 |
+| Header bytes | 253 in M1; at most 1,024 (wallet-trust) |
+| Genesis committee | 1 to 128 members (wallet-trust); accounts at most 2²⁰ |
+
+## Rules
+
+P1. Every decoder accepts only the layouts above: a known version and type, `keys_flag` 0 or 1, a `payload_len` equal to the type's size, a known suite, and no trailing bytes. Anything else is malformed.
+- Proved by: vectors `vectors/protocol-transaction.json`, `protocol-block.json` (each rejection); fuzz targets `protocol_transaction_decode`, `protocol_block_decode` (no panic; anything accepted re-encodes to itself).
+
+P2. A length is checked against its limit before anything is allocated for it.
+- Proved by: unit test `lengths_bounded_before_allocation` (a `tx_count` of 2³² − 1, a `tx_len` over `TX_MAX` and a `header_len` over 1,024 are refused with no allocation).
+
+P3. A transaction ID hashes M, never the signature: two valid signatures of one M give one ID.
+- Proved by: unit test `tx_id_ignores_signature`; vector `vectors/protocol-transaction.json`.
+
+P4. `tx_root` is the BMT root over the transaction IDs in block order, and the block digest is `H("KESTREL-BLOCK", header)`.
+- Proved by: vector `vectors/protocol-block.json` (empty block, one transfer, `MAX_TXS` transfers).
+
+P5. A genesis is canonical only with accounts in strictly ascending address-hash order, balances whose sum fits in a u64, a committee record that is valid for consensus (W1), one payout per member, and L ≥ 1.
+- Proved by: vector `vectors/protocol-genesis.json` (a valid genesis with its `chain_id` and genesis header; each rejection).
+
+P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them, and the crate depends on no storage.
+- Proved by: review; `cargo tree -p kestrel-protocol` lists no Commonware storage or runtime crate (CI check `protocol_has_no_storage`).
+
+## Failure handling
+
+A malformed transaction is refused where it arrives (network spec), and a block holding one is invalid (execution spec). A malformed header, block or genesis read back from the node's own storage is corruption and stops the node.
+
+## Security argument
+
+- **One meaning per byte string:** exact decoding and no trailing bytes (P1) mean two nodes cannot read one block differently.
+- **Identity:** IDs hash the signed message only (P3), so a second valid signature encoding never creates a second transaction.
+- **Chain binding:** `chain_id` appears in M and in the signature context (crypto C1), so a transaction from another chain or reset never verifies.
+- **Bounds:** every length is bounded before allocation (P2).
+
+Assumption: SHA-256 is collision resistant.
+
+## Test plan
+
+| Rule | Tests |
+| --- | --- |
+| P1 | `vectors/protocol-transaction.json`, `protocol-block.json`, fuzz `protocol_transaction_decode`, `protocol_block_decode` |
+| P2 | `lengths_bounded_before_allocation` |
+| P3 | `tx_id_ignores_signature` |
+| P4 | `vectors/protocol-block.json` |
+| P5 | `vectors/protocol-genesis.json` |
+| P6 | `protocol_has_no_storage` |
+
+## Notes for other specs
+
+- **Storage:** the Limits row "Block contents" and O-S4 take `BLOCK_MAX`, `TX_MIN` and `MAX_TXS` from here: `MAX_RECEIPTS` = `MAX_TXS` + 1, counting the block's tip receipt (execution spec E4). The storage configuration ID changes with them, so M1's devnet starts from a fresh genesis.
+- **Wallet-trust:** `tx_type` transfer is `0x0001`; the provisional receipt is adopted unchanged (execution spec E4).
+- **Signer:** the rotate-consensus-key transaction is type `0x0012`.
+
+## Open questions
+
+- **O-P1 (owner):** which milestone builds change keys and replace recovery key. Neither is needed by M1's devnet or M2's `send`, `receive` and `balance`.
+
+## Changelog
+
+- 2026-12-12: first draft for M1 (decision 0033).
