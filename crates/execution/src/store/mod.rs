@@ -30,6 +30,8 @@ mod restart_tests;
 mod serve;
 #[cfg(test)]
 mod serve_tests;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 

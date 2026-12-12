@@ -27,9 +27,10 @@ jobs:
           # Commonware's runtime storage does not build on Windows (decision 0008): Windows
           # validators run under WSL2, so crates on Commonware's runtime are Linux-only here.
           # The wallet verifies QMDB proofs, which pulls in the runtime, so it runs under WSL2
-          # too until upstream splits verification from it (decision 0019).
+          # too until upstream splits verification from it (decision 0019). The node runs on
+          # Commonware's runtime and storage, so it is Linux-only here as well.
           - os: windows-latest
-            exclude: --exclude kestrel-consensus --exclude kestrel-execution --exclude kestrel-sim --exclude kestrel-wallet
+            exclude: --exclude kestrel-consensus --exclude kestrel-execution --exclude kestrel-node --exclude kestrel-sim --exclude kestrel-wallet
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

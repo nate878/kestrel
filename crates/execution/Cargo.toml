@@ -21,6 +21,10 @@ commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
 
+[features]
+# Block and store fixtures (`store::testing`) for other crates' tests.
+test-utils = []
+
 [dev-dependencies]
 commonware-runtime = { version = "=2026.11.0", features = ["test-utils"] }
 serde_json = "1"
