@@ -97,19 +97,32 @@ where
     pub async fn run(self) -> Result<(), Halt> {
         let jobs = Arc::new(AsyncMutex::new(self.jobs));
         let (done, mut finished) = mpsc::channel(BUILDERS);
+        let mut builders = Vec::with_capacity(BUILDERS);
         for _ in 0..BUILDERS {
             let (jobs, store, done) = (jobs.clone(), self.store.clone(), done.clone());
             let disabled = self.disabled.clone();
-            self.context
-                .child("builder")
-                .spawn(move |context| async move {
-                    let result = builder(context, jobs, store, disabled).await;
-                    let _ = done.send(result).await;
-                });
+            builders.push(
+                self.context
+                    .child("builder")
+                    .spawn(move |context| async move {
+                        let result = builder(context, jobs, store, disabled).await;
+                        let _ = done.send(result).await;
+                    }),
+            );
         }
-        drop(done);
+        drop((done, jobs));
         while let Some(result) = finished.recv().await {
-            result?;
+            if let Err(halt) = result {
+                // Stop every builder before returning, so none keeps serving. Their queue then
+                // closes, and the ingress answers every request `busy`.
+                for builder in &builders {
+                    builder.abort();
+                }
+                for builder in builders {
+                    let _ = builder.await;
+                }
+                return Err(halt);
+            }
         }
         Ok(())
     }
@@ -138,15 +151,22 @@ where
             fault,
         } = job;
         if let Some(answer) = serve(&context, &store, &disabled, request, admitted, fault).await? {
+            // Checked again just before sending, without a lock (P5).
+            let answer = if disabled.load(Ordering::Acquire) {
+                Reply::Busy
+            } else {
+                answer
+            };
             let _ = reply.send(answer);
         }
     }
 }
 
-/// Whether a job admitted at `admitted` is past its deadline.
+/// Whether a job admitted at `admitted` is past its deadline at `now`; a clock that went
+/// backwards since admission counts as late (P3).
 pub(super) fn late(now: SystemTime, admitted: SystemTime) -> bool {
     now.duration_since(admitted)
-        .is_ok_and(|waited| waited > DEADLINE)
+        .map_or(true, |waited| waited > DEADLINE)
 }
 
 /// What a job copies out of the store in its one read at the published tip (P1, P4).
@@ -174,6 +194,7 @@ where
     if disabled.load(Ordering::Acquire) || late(context.current(), admitted) {
         return Ok(Some(Reply::Busy));
     }
+    store_fault(fault)?;
     let inputs = {
         let slot = store.read().await;
         let Some(store) = slot.as_ref() else {
@@ -192,7 +213,7 @@ where
             }
         }
     };
-    inject(fault);
+    inject(fault, disabled);
     let built = match inputs {
         Inputs::Expired => Ok(Reply::Expired),
         Inputs::State(inputs, account) => build::state(*inputs, &account),
@@ -219,14 +240,26 @@ fn read(e: kestrel_execution::store::Error) -> Halt {
     Halt(format!("reading proof inputs: {e}"))
 }
 
-/// Runs a test fault that panics (P6).
+/// Runs a test fault while a job is built: a panic (P6), or serving disabled meanwhile (P5).
 #[allow(clippy::panic)]
-fn inject(fault: Option<Fault>) {
+fn inject(fault: Option<Fault>, disabled: &AtomicBool) {
     #[cfg(test)]
-    if fault == Some(Fault::Panic) {
-        panic!("{}", PANIC_FAULT);
+    match fault {
+        Some(Fault::Panic) => panic!("{}", PANIC_FAULT),
+        Some(Fault::DisableWhileBuilding) => disabled.store(true, Ordering::Release),
+        _ => {}
+    }
+    let _ = (fault, disabled);
+}
+
+/// A test fault standing for a store error while reading a job's inputs (P5).
+fn store_fault(fault: Option<Fault>) -> Result<(), Halt> {
+    #[cfg(test)]
+    if fault == Some(Fault::StoreError) {
+        return Err(Halt("test fault: a store error".into()));
     }
     let _ = fault;
+    Ok(())
 }
 
 /// Applies a test fault that alters a receipt after it is read (P5).

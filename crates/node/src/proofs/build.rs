@@ -28,11 +28,11 @@ pub(super) fn state(inputs: StateInputs, account: &Key) -> Result<Reply, Refused
     // The wallet's encoder refuses anything past B1 (P3).
     let bytes = proof
         .encode()
-        .map_err(|e| halt("encode a state proof", e))?;
+        .map_err(|e| refuse("encode a state proof", e))?;
     let header = decode_header(&anchor)?;
     StateProof::decode(&bytes)
         .and_then(|p| p.verify(&header.state_root, account))
-        .map_err(|e| halt("self-check a state proof", e))?;
+        .map_err(|e| refuse("self-check a state proof", e))?;
     Ok(Reply::Proof {
         anchor,
         proof: bytes,
@@ -69,10 +69,10 @@ pub(super) fn receipt(inputs: ReceiptInputs, height: u64, index: u32) -> Result<
     };
     let bytes = proof
         .encode()
-        .map_err(|e| halt("encode a receipt proof", e))?;
+        .map_err(|e| refuse("encode a receipt proof", e))?;
     ReceiptProof::decode(&bytes)
         .and_then(|p| p.verify(&header, height))
-        .map_err(|e| halt("self-check a receipt proof", e))?;
+        .map_err(|e| refuse("self-check a receipt proof", e))?;
     Ok(Reply::Proof {
         anchor,
         proof: bytes,
@@ -89,6 +89,6 @@ fn decode_header(anchor: &[u8]) -> Result<Header, Refused> {
 }
 
 /// A proof built from present, consistent inputs that fails here is not sent (P5).
-fn halt(what: &str, e: kestrel_wallet::proof::Error) -> Refused {
+fn refuse(what: &str, e: kestrel_wallet::proof::Error) -> Refused {
     Refused(format!("{what}: {e}"))
 }

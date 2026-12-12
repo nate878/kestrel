@@ -13,7 +13,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Invariants
 
-- Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. A store error while reading inputs stops the node. A builder panic stops the process.
+- Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. The disabled flag is re-checked immediately before each reply is sent. A store error while reading inputs stops both builders before `run` returns it (the ingress then answers `busy`), and stops the node. A job's 2 s deadline is checked when a builder takes it; a clock that went backwards counts as late. A builder panic stops the process.
 - Validator links are always encrypted and authenticated with the hybrid X25519 + ML-KEM-768 handshake, binding chain ID and version.
 - Network input never causes unbounded queues, retries or allocations.
 - Public nodes never carry votes; they only submit payments and serve blocks, certificates and proofs.
