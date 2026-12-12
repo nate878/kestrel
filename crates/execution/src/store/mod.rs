@@ -45,6 +45,8 @@ mod serve;
 #[cfg(test)]
 mod serve_tests;
 #[cfg(test)]
+mod sync_serve_tests;
+#[cfg(test)]
 mod synced_entry_tests;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod testing;
