@@ -8,9 +8,10 @@ Storage G1 wrote every certified block to Kestrel's WAL and capped the WAL at 32
 
 The owner's decision: no new mechanism. Adopt how Commonware's marshal and alto store unfinalized blocks at the pin. Vote safety stays in the vote journal, and unfinalized blocks need not be durable when they can be fetched again.
 
-## What Commonware does at the pin (v2026.11.0, `2a4fd93`; vendored consensus)
+## What Commonware does at the pin (v2026.11.0, `2a4fd93`; line numbers are the vendored consensus copy's)
 - **Marshal persists the candidate block itself.** Coded marshal starts a durable store of each candidate block while the application verifies it. It resolves the finalize gate only when the block is both valid and durable (`marshal/coding/marshaled.rs:415-422`, `499-507`). For a node's own proposal, the gate resolves once marshal has persisted the staged block (`marshal/application/gates.rs:224-255`).
-- **The cache is pruned by view only after finalization.** Verified and notarized blocks sit in per-epoch prunable archives indexed by view (`marshal/core/cache.rs:51-79`). Certified blocks, including ancestors fetched during optimistic verification, sit in a height-indexed one (`cache.rs:62-65`). Marshal prunes the view archives only below `view_retention` views before a finalization round. It does so only once the application has processed that finalization's height (`marshal/core/actor.rs:2658-2667`), after the raised floor is synced (`actor.rs:2646-2649`).
+- **The cache is pruned by view only after finalization.** Verified and notarized blocks sit in per-epoch prunable archives indexed by view (`marshal/core/cache.rs:51-79`). Certified blocks, including ancestors fetched during optimistic verification, sit in a height-indexed one (`cache.rs:62-65`). Marshal prunes the view archives only below `view_retention` views before the *previously* witnessed finalization round. It does so only once the application has processed that finalization's height (`marshal/core/actor.rs:2658-2667`). The height-indexed archive is pruned only below a durable floor (`actor.rs:2740-2752`), not by ordinary pruning.
+- **No finalize vote at or below the last finalized view.** The voter constructs none there (`simplex/actors/voter/state.rs:774-778`).
 - **Ancestors are fetched again.** Verification receives an ancestry stream that marshal serves from its cache or from peers (`marshaled.rs:465-469`).
 - **Votes are journaled.** Simplex syncs its vote journal before any vote leaves (`simplex/actors/voter/actor.rs:1025-1029`).
 - **Alto** (commit `5988e17`, built on Commonware 2026.9.0) keeps nothing on the application side for unfinalized blocks:
@@ -26,15 +27,20 @@ The owner's decision: no new mechanism. Adopt how Commonware's marshal and alto 
 - **Restart (G4):** recovery redoes at most h's commit. It replays no speculative blocks, and marshal delivers the finalized blocks above h again (G5).
 
 ### The four constraints (execution spec O-E3)
-1. **Never drop a block whose finalize vote may still leave.** The durable copy a finalize vote rests on is marshal's. The gate waits for it (`marshaled.rs:499-507`, `gates.rs:224-255`), and marshal keeps it until a finalization above it has been processed (`actor.rs:2658-2667`). Kestrel evicts only memory. A vote already released was journaled first (`voter/actor.rs:1025-1029`), and its block is still in marshal's cache.
-2. **Never drop a parent of a retained block.** Kestrel retains no durable unfinalized blocks, so G4 never meets a broken WAL lineage. The WAL's only block's parent is the committed block, since G2 commits in parent order. In memory, a child whose parent state was evicted executes the parent chain again from blocks marshal serves (`marshaled.rs:465-469`). Marshal keeps those ancestors because they sit above the last processed finalization (`cache.rs:62-65`, `actor.rs:2658-2667`).
-3. **Crash-safe reclamation.** Kestrel reclaims only memory, plus WAL entries below the committed height, as G2 step 5 already does. Marshal's pruning is Commonware's own, done after its floor is durable (`actor.rs:2646-2649`).
+The guarantees below are for live ancestry: blocks above the last finalized view. A block on a fork below it can never be finalized, and the voter sends no finalize vote there (`state.rs:774-778`). Recovery has three separate parts:
+- Kestrel's WAL replays at most one commit (G4);
+- marshal recovers its own cache and delivery cursor;
+- Simplex recovers votes and certifications from its journal.
+
+1. **Never drop a block whose finalize vote may still leave.** The durable copy a finalize vote rests on is marshal's. The gate waits for it (`marshaled.rs:499-507`, `gates.rs:224-255`). Marshal keeps it at least until a later finalization has been witnessed and processed, and prunes only `view_retention` views behind the one before (`actor.rs:2658-2667`). By then the voter will not finalize at or below that view (`state.rs:774-778`). Kestrel evicts only memory. A vote already released was journaled first (`voter/actor.rs:1025-1029`).
+2. **Never drop a parent of a retained block.** Kestrel retains no durable unfinalized blocks, so G4 never meets a broken WAL lineage. The WAL's only block's parent is the committed block, since G2 commits in parent order. In memory, a child whose ancestors' states are missing gets them executed again from blocks marshal serves (`marshaled.rs:465-469`; execution AP5). Live ancestry sits above the last processed finalization, which marshal has not pruned. View pruning can leave a stale fork's child without its parent, and such a child is never needed.
+3. **Crash-safe reclamation.** Kestrel reclaims only memory, plus WAL entries below the committed height, as G2 step 5 already does. Its removal of an uncommitted entry at h + 1 is checked and synced before anything is appended (G4 step 5). Marshal's pruning is Commonware's own.
 4. **Bounded bytes and replay, and progress.**
-   - **Kestrel's durable bytes for unfinalized blocks:** none. The WAL holds the entries at h − 1 and h, at most 4 MiB.
+   - **Kestrel's durable bytes for unfinalized blocks:** none. The WAL holds the entries at h − 1 and h, at most 4 MiB, and briefly h + 1 during a commit or recovery, at most 6 MiB.
    - **Memory:** at most 32 cached executed states. While a verification executes a chain again, it also holds one layer per height above the committed tip.
    - **Replay:** a restart redoes at most one commit.
    - **Progress:** no Kestrel bound refuses or delays certification for space, so the halt in O-E3 cannot occur. Liveness is Simplex's own.
-   - **Residual:** unfinalized depth, and so the transient layers, is bounded only by how long finalization stalls. Simplex sets no limit on views past finalization (`simplex/config.rs:161-263`), and marshal's cache grows with it too. This is Commonware's own exposure, and it needs f + 1 honest votes per block, not network input alone.
+   - **Residual:** unfinalized depth, and so the transient layers, is bounded only by how long finalization stalls. Simplex sets no limit on views past finalization (`simplex/config.rs:161-263`). Marshal's cache also grows during a stall. It stores candidates before validating them (`marshaled.rs:415-422`), so not all of its bytes carry honest votes. A bound on the whole cache is unverified at the pin. This is Commonware's own exposure, unchanged by Kestrel.
 
 No Commonware patch is needed.
 

@@ -195,3 +195,37 @@ Four rounds; the review stops here for the owner's decisions. Rounds 1–3 found
 Before another round:
 - the owner settles O-E3, which changes execution AP1–AP3 and storage G1;
 - the owner settles O-N1 and the AP4 deviation.
+
+## Round 5 (commit 30ce079, after the owner decisions and decision 0034), verbatim
+
+## Verdict: Reject
+
+The owner’s design meets the **Finalizing** hard rule and consensus **B3** in M1. The application executes and validates, coded marshal supplies the durable block before the finalize vote, and G2 syncs the WAL before publication. No Commonware patch is needed for that ordering. The blockers are restart redelivery, rebuilding evicted execution state, and the scope of 0034’s retention guarantees. [Marshal’s finalize gate](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:499) · [Proposer gate](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/application/gates.rs:224)
+
+| Severity | Spec and rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | Storage G4–G5, execution AP3 | G5 handles duplicates only at h and h−1. Marshal can dispatch several blocks and lose a batch of acknowledgements before its cursor syncs. After three commits, restart can redeliver h−2. | Marshal pipelines delivery and persists drained acknowledgements together. The coded harness allows four pending acknowledgements. [Dispatch](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/actor.rs:1930) · [Ack sync](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/actor.rs:578) · [Harness](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/coded/node.rs:216) | Pin M1 to one pending acknowledgement, or validate and acknowledge duplicates across the configured replay window. Make `Update::Block` the sole delivery path. |
+| High | Execution V2, AP1–AP3, storage Q3/G1 | AP2 waits for a locally certified parent whose execution state may have been evicted or lost at restart. Simplex can restore certification from its journal without calling the app again. Even a cached immediate parent can have missing QMDB ancestor handles. | [AP2](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/execution.md:136) · [Certification replay](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:1180) | Fetch ancestry outside the store task, rebuild missing layers for propose and verify, and hold all unapplied ancestor handles through merkleization. Recheck the branch against the current committed tip. |
+| Medium | 0034 constraints 1–4 | Ordinary pruning uses the **previous** witnessed finalization and runs before the current cursor sync. The voter fences new finalize votes at its finalized view. View pruning can leave stale children without their parents. Ordinary pruning also leaves the height-indexed cache alone, so cache growth can outlast a stall. Candidates can be stored before validation, so the honest-vote argument does not cover all cache bytes. | [Pruning](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/actor.rs:2658) · [Height pruning](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/marshal/core/actor.rs:2740) · [Vote fence](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/vendor/commonware-consensus/src/simplex/actors/voter/state.rs:774) | State the guarantee for live ancestry and distinguish Kestrel WAL replay from marshal and vote-journal recovery. A whole-cache bound is unverified on the pin. Removing the WAL admission cap removes the old progress failure. |
+| Medium | Storage G2, G4–G5, Limits | Before the next boundary record, marshal’s durable delivery permits discarding h+1 and redelivering it. After the record, G4 can finish h+1 from the WAL before acknowledging its duplicate. The spec leaves durable tail removal implicit and 0034’s 4 MiB omits the third entry. | [G2–G5](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/storage.md:159) | Validate the tail and remove it durably before reappend. State 4 MiB of steady-state payload and 6 MiB during commit or recovery. Align G5’s invalid-block outcome with BV3’s halt. |
+| Low | 0033 PR3, storage G4 tests, 0034 citations | PR3 still rebuilds V2’s index from the WAL. G4’s prose still names speculative replay tests. The vote-journal citation matches the vendored assertion, while upstream uses different line numbers. | [PR3](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0033-m1-scope.md:43) · [G4 tests](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/storage.md:188) | Use archive plus marshal ancestry, synchronize the test lists, and label vendored line numbers. |
+
+O-N1(a), AP4, the M3 fee revisit and O-E2/O-P1 deferrals, and both approvals with signer O1 open match 0033. The plan still uses the broader clock-pause wording. Local Alto snapshots support the application comparison. Alto’s exact commit and dependency version are **unverified**.
+
+### Missing tests
+
+- Crash after three commits before marshal’s acknowledgement cursor syncs.
+- Crash during WAL-tail removal, then redeliver and verify exactly one entry.
+- Restart with a journal-certified parent and an empty execution cache. Repeat with an evicted grandparent.
+- Heal after more than 32 stalled views and check live ancestry and durability at finalize release.
+## Round 5 responses
+
+Codex confirms that decision 0034 meets the Finalizing hard rule and B3, with no Commonware patch.
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | Marshal can deliver again up to `max_pending_acks` blocks, but G5 accepted duplicates only at h and h − 1 | **Fixed.** Confirmed (`marshal/config.rs:41-46`, `125-128`; the sim uses 4). G5 step 1 and G4 step 6 accept a block in [h − `max_pending_acks`, h] whose digest is the committed one in the retained archive, and halt on any other. M1 sets 4. `Update::Block` is the only delivery path (AP3). Test `redelivery_across_the_ack_window`. |
+| 2 | High | AP2 waited for a "locally certified" parent whose state may be evicted, lost, or restored by Simplex from its journal | **Fixed.** New AP5: `propose` and `verify` never assume a cached parent state. They fetch ancestry from marshal outside the `Store` task, and G1 executes the missing ancestors, holding every unapplied layer. AP2 is pending while ancestry is being fetched, and false for a branch that does not descend from the committed block. Scenario `m1_restart_with_empty_cache`. |
+| 3 | Medium | 0034's constraints overstated pruning and cache bounds | **Fixed.** The guarantees are scoped to live ancestry. Pruning is behind the *previously* witnessed finalization, the voter's finalize fence is cited (`state.rs:774-778`), and the height-indexed cache is pruned only below a floor. Candidates are stored before validation, and a whole-cache bound is unverified. Kestrel WAL, marshal and vote-journal recovery are separated. |
+| 4 | Medium | Tail removal implicit; WAL sizes; G5's invalid-block outcome | **Fixed.** G4 step 5 checks the h + 1 entry and syncs its removal before any append. WAL sizes are 4 MiB in steady state and 6 MiB during a commit or recovery. G5 halts on a finalized block that fails G1, matching BV3. |
+| 5 | Low | PR 3 rebuilds from the WAL; stale G4 test names; vendored line numbers | **Applied.** |

@@ -135,8 +135,8 @@ AP1. `propose(context)` builds on the parent the context names (BP) and embeds t
 
 AP2. `verify(context, block)` answers:
 - **true** only once BV1 and BV2 hold, the embedded context equals the context Commonware passes, and `Store::certify` has executed the block and checked its roots;
-- **false** only for a block that is permanently invalid: BV1 or V fails, or a root differs;
-- **pending** while the block's parent is not yet certified here, or while BV2's window is not met.
+- **false** only for a block that is permanently invalid: BV1 or V fails, a root differs, or its branch does not descend from the committed block;
+- **pending** while its ancestry back to the committed block is still being fetched (AP5), or while BV2's window is not met.
 An I/O error stops the node (storage spec, Failure handling).
 
 This holds on the live path and on certification from the embedded context. On the latter, Commonware passes the block's own context. It rests on the notarization's 2f + 1 voters, at least f + 1 of them honest and checking that context live (CW `marshal/coding/marshaled.rs:521-525`). Commonware's inferred re-proposal shortcut (`marshaled.rs:569-592`) applies only at an epoch boundary, and M1's single epoch has none. Commonware resolves the finalize gate only when `verify` is true and marshal's copy of the block is durable (CW `marshaled.rs:499-507`; decision 0034). Because `tx_root` hashes exact bytes (protocol P4), the block executed under a header digest is exactly the candidate marshal stored. So every finalize vote, the proposer's included (AP1), rests on G1 and a durable block (consensus B3).
@@ -150,6 +150,10 @@ AP4. A watcher sleeps 1 s at a time on the runtime's timer, which is monotonic u
 - **A late wake:** a timer wake more than 1 s late looks like a forward jump and also pauses the node. A node stalled that long should not vote on clock-judged blocks either.
 - **A backward step on every node:** proposals then wait until the clocks pass the last block's time (BP1), because block time never goes back.
 - Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward and finality resumes after the pause; every clock steps 1 minute back and finality resumes once the clocks pass the last block's time).
+
+
+AP5. `propose` and `verify` never assume the parent's executed state is cached. It may have been evicted, or lost in a restart. Simplex can also restore a parent's certification from its journal without asking the application again (CW `simplex/actors/voter/actor.rs:1180-1183`, vendored). When a state is missing, they take the ancestry from marshal's stream back to the committed block, outside the `Store` task (CW `marshal/coding/marshaled.rs:465-469`). Then storage G1 executes the missing ancestors in order and holds every unapplied layer until the block's roots are computed.
+- Proved by: sim scenario `m1_restart_with_empty_cache` (a restart with a journal-certified parent and an empty cache, then again with an evicted grandparent); unit test `evicted_state_executed_again`.
 
 ### Block production (BP)
 
@@ -169,7 +173,7 @@ D1. Execution uses no floating point, no clock and no hash-map iteration order. 
 | Event | Behaviour |
 | --- | --- |
 | Proposal fails BV1, V or a root | `verify` answers false; the voter times out the view |
-| Outside BV2's window, parent not certified | `verify` stays pending (AP2) |
+| Outside BV2's window, ancestry still being fetched | `verify` stays pending (AP2) |
 | A storage error | Stops the node (storage spec, Failure handling) |
 | Clock jump | The node abstains for 60 s (AP4) |
 | Finalized block fails execution | Corruption: the node stops (BV3) |
