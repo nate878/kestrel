@@ -86,12 +86,12 @@ fn archive_pruned_at_retention_boundary() {
             .await
             .unwrap();
         let store = extend(store, &blocks[1..11]).await;
-        // Sections of four heights in tests: b = 6 keeps section 4–7 and up.
+        // Pruning periods of eight heights in tests: b = 6 is inside the first, so nothing is
+        // pruned yet.
         let store = store.prune_retained(6).await.unwrap();
-        assert_eq!(store.retained_from(), Some(4));
-        assert_eq!(store.retained(3).await.unwrap(), None);
-        assert_holds(&store, &blocks, 4..=10).await;
-        // A boundary past the tip prunes only below the tip's section: the tip stays.
+        assert_eq!(store.retained_from(), Some(0));
+        assert_holds(&store, &blocks, 0..=10).await;
+        // A boundary past the tip prunes only below the tip's period: the tip stays.
         let store = store.prune_retained(100).await.unwrap();
         assert_eq!(store.retained_from(), Some(8));
         assert_holds(&store, &blocks, 8..=10).await;

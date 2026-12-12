@@ -531,7 +531,7 @@ The biggest risk is the Commonware patches, because they touch consensus; everyt
 3. Launch committee and the state budget the sustained-load test must pass (proposed: 7 validators and 1 million accounts, about 1.5 GB of state).
 4. Whether accounts can set a "reference required" flag (stops lost deposits to exchanges; proven on Solana and Stellar; a format change, so decided before launch).
 5. Whether fee payer and native multisig ship in M3 or wait for mainnet.
-6. Whether to confirm daily epochs (delegation changes take up to a day; wallet records stay small).
+6. Decided (owner, 2026-12-11): daily epochs (delegation changes take up to a day; wallet records stay small). Because block intervals vary, the M3 staking spec keeps each epoch at about one day (STATUS).
 
 ## Sources
 
