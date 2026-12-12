@@ -109,7 +109,7 @@ where
 fn qmdb_config_pinned() {
     // Each root-relevant parameter is in the ID.
     let base = PINNED.id();
-    let mutations: [fn(&mut StorageParams); 18] = [
+    let mutations: [fn(&mut StorageParams); 21] = [
         |p| p.qmdb = "qmdb::current::ordered::fixed",
         |p| p.merkle_family = "merkle::mmb",
         |p| p.hasher = "Blake3",
@@ -127,6 +127,9 @@ fn qmdb_config_pinned() {
         |p| p.history_inactive_peaks = 1,
         |p| p.retained_blocks = "",
         |p| p.wal_entry = "",
+        |p| p.archive_section = 1_024,
+        |p| p.history_blob = 1 << 16,
+        |p| p.state_section = 1 << 16,
         |p| p.commonware = "2026.12.0",
     ];
     for (i, m) in mutations.iter().enumerate() {
@@ -134,6 +137,10 @@ fn qmdb_config_pinned() {
         m(&mut p);
         assert_ne!(p.id(), base, "parameter {i} is not in the ID");
     }
+    // The archive's section is the spec's, and divides M2's pruning period (R3).
+    assert_eq!(PINNED.archive_section, 1 << 16);
+    assert!(crate::store::PRODUCTION_PRUNE_PERIOD.is_multiple_of(PINNED.archive_section));
+
     // The fields are length-prefixed: moving bytes between neighbours changes the ID.
     let mut p = PINNED.clone();
     p.qmdb = "qmdb::current::ordered::variablemerkle::mmr";

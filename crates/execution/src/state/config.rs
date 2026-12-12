@@ -37,6 +37,12 @@ pub struct StorageParams {
     pub retained_blocks: &'static str,
     /// The WAL entry's layout (storage spec O-S4): an older log refuses to open.
     pub wal_entry: &'static str,
+    /// The sizes that place data on disk: node-local, but a directory read with other sizes
+    /// is misread. Heights per archive section, nodes per history journal blob, operations
+    /// per state log section.
+    pub archive_section: u64,
+    pub history_blob: u64,
+    pub state_section: u64,
     pub commonware: &'static str,
 }
 
@@ -60,6 +66,9 @@ pub const PINNED: StorageParams = StorageParams {
     history_inactive_peaks: 0,
     retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
     wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
+    archive_section: crate::store::PRODUCTION_SECTION,
+    history_blob: crate::history::ITEMS_PER_BLOB,
+    state_section: super::ITEMS_PER_SECTION,
     commonware: "2026.11.0 2a4fd93",
 };
 

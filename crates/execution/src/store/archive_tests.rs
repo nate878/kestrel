@@ -88,16 +88,16 @@ fn archive_pruned_at_retention_boundary() {
         let store = extend(store, &blocks[1..11]).await;
         // Pruning periods of eight heights in tests: b = 6 is inside the first, so nothing is
         // pruned yet.
-        let store = store.prune_retained(6).await.unwrap();
+        let store = store.prune_retained(6).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
         assert_holds(&store, &blocks, 0..=10).await;
         // A boundary past the tip prunes only below the tip's period: the tip stays.
-        let store = store.prune_retained(100).await.unwrap();
+        let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(8));
         assert_holds(&store, &blocks, 8..=10).await;
         // A lower boundary later never lowers the durable floor: the reopen below would
         // otherwise find a hole between it and the tip.
-        let store = store.prune_retained(2).await.unwrap();
+        let store = store.prune_retained(2).await.unwrap().0;
         assert_eq!(store.archive.floor(), Some(8));
         let store = extend(store, &blocks[11..13]).await;
         assert_holds(&store, &blocks, 8..=12).await;
@@ -242,7 +242,7 @@ fn archive_pruned_at_a_section_start_tip() {
             .await
             .unwrap();
         let store = extend(store, &blocks[1..9]).await;
-        let store = store.prune_retained(100).await.unwrap();
+        let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(8));
         assert_eq!(store.retained(7).await.unwrap(), None);
         assert_archive(&store, &blocks, 8).await;
