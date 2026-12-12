@@ -321,6 +321,18 @@ fn invalid_key_account() -> Vec<u8> {
     out
 }
 
+/// An unknown key suite is refused even when the keys after it are cut.
+#[test]
+fn key_suite_refused_before_keys_are_read() {
+    let g = genesis(8);
+    let (k, suite_at) = (keyed_index(&g), account_at(&g, keyed_index(&g)) + 41);
+    let bytes = set(g.encode(), suite_at, &2u16.to_be_bytes());
+    assert_eq!(
+        Genesis::decode(&bytes[..suite_at + 2]),
+        Err(GenesisError::KeySuite { index: k, suite: 2 })
+    );
+}
+
 /// P2: an `account_count` over 512 is refused before anything is allocated.
 #[test]
 fn account_count_bounded_before_allocation() {

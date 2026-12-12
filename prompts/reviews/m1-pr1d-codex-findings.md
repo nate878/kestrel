@@ -46,3 +46,28 @@ Fuzz formatting: the new target's one-line `let … else` matches the existing t
 Tests: protocol 36 passed. The fuzz targets `protocol_transaction_decode` and `protocol_genesis_decode` ran 30 s each (13.9M and 15.9M runs) with no finding. Clippy is clean.
 
 Rules: none added. One test case was removed (`one-payout-short`) and two were added (`payouts-cut`, `key-invalid`).
+
+## Round 2 (commit 5b78e3a), verbatim
+
+**Verdict: approve.** All round-one fixes hold.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| — | — | No findings | — | — |
+
+- `Genesis::decode` and `encode` match the Genesis table and D-2’s body checks. The decoder bounds the committee and account counts before allocating, uses `checked_add` for balances, and rejects trailing bytes. I reproduced the published `chain_id` and verified that Commonware `2a4fd93` hashes the tag followed by the exact body bytes. The address helper preserves the A1 preimage and `wallet_account` output. [Genesis codec](/home/nate/kestrel-wt/review/crates/protocol/src/genesis.rs:110) · [A1 helper](/home/nate/kestrel-wt/review/crates/crypto/src/address.rs:34)
+- I replayed all 18 published rejection edits. `key-invalid` isolates the invalid key: its sole account has the correct A1 hash for the supplied bytes, and the composite decoder rejects the Ed25519 identity as small-order. Both decoders check the suite before `Keys::read`, and the transaction test covers a cut immediately after the unsupported suite. `payouts-cut` fails inside the payout field. The fuzz target checks exact re-encoding, and its nightly input cap is one byte above the 902,614-byte maximum. [Rejection cases](/home/nate/kestrel-wt/review/crates/protocol/src/genesis_tests.rs:173) · [Transaction regression](/home/nate/kestrel-wt/review/crates/protocol/src/tx_tests.rs:97) · [Nightly cap](/home/nate/kestrel-wt/review/.github/workflows/nightly.yml:48)
+- The W1 split is safe in this diff. There is no production consumer of the genesis decoder, and `Scheme::new` requires an `AdmittedCommittee`. **Unverified:** PR 2’s admission before trusting genesis state. [Consensus scheme](/home/nate/kestrel-wt/review/crates/consensus/src/scheme.rs:180)
+
+**Missing tests**
+
+- Optional: mirror the transaction regression in genesis by cutting immediately after an unsupported suite and asserting `KeySuite`.
+
+**Anything to simplify**
+
+- None. The shared key reader and writer each have two callers.
+
+Cached test binaries passed 36 protocol and 52 crypto unit tests. Workspace formatting and `git diff --check` passed. **Unverified:** a fresh build, Clippy, and fuzz execution from this read-only checkout.
+## Round 2 responses
+
+Codex approves with no findings (2 of 3 rounds used). The optional missing test is added without another round: `key_suite_refused_before_keys_are_read` cuts a genesis body right after an unknown key suite and asserts `KeySuite`. Protocol tests: 37 passed, and Clippy is clean.
