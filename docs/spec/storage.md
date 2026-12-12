@@ -222,7 +222,7 @@ P1. **One state, one header.** A state proof is built against the published tip,
 P2. **Ingress bounded before decoding; requests checked before any lookup.** In this order:
 1. The transport drops any proof request frame over 128 bytes, undecoded.
 2. Frames wait in CW's bounded channel backlog (256, all peers together). An aggregate token bucket admits at most 200 per second across all peers, on top of the per-peer rate. Frames beyond either are dropped undecoded.
-3. An admitted frame is decoded exactly (wallet-trust B1). It is checked only against values held in memory: the retention boundary b and the published tip's height. The answer is `invalid` for a malformed request, and `expired` for a height outside [b, tip].
+3. An admitted frame is decoded exactly (wallet-trust, Proof request and reply; B1). It is checked only against values held in memory: the retention boundary b and the published tip's height. The answer is `invalid` for a malformed request, and `expired` for a height outside [b, tip].
 4. Only then is it queued as a job (P3).
 
 Every storage lookup, including the receipt count and index bound (answered `invalid` from inside the job), happens inside a job.
@@ -390,3 +390,4 @@ Resolved by the owner on 2026-12-10 (decision 0024):
 - 2026-12-11: S4 PR 3b, Codex round 1 (owner): the archive's floor is a durable record, raised before pruning, and restart requires every height from the floor through h (no holes); an existing entry at h must also be under the record's digest; the configuration ID encodes the archive's layout, so a directory created before the archive refuses to open and is recreated (no backfill); G4 states the full commit order; R3's rounding is from the clamped boundary min(b, tip).
 - 2026-12-11: S4 PR 3c (store-side proof inputs): P4 pins inputs by copying them out of the store when a job starts (the job owns them), instead of the store skipping data a job holds; P1's one step is a read of the single-owner store; pruning the archive also prunes the history MMR below the same m (M3, R3).
 - 2026-12-11: S4 PR 3c, Codex round 1 (owner): retention pruning runs at most once per archive section, both stores at the section start, which bounds CW's persisted-pin growth (one entry per prune; open upstream item); interrupted prunes in either order reopen; G2 describes exclusive store ownership as P1 does; kind 0 uses the block's own header as the anchor.
+- 2026-12-11: P2 step 3 decodes the request frame wallet-trust now specifies (draft, decision 0026).
