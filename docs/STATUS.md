@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner reviews S4 PR 4a (state sync, Y1) and its Y1 spec correction. Next, stacked: PR 4b (history and backfill, Y2–Y3), then PR 4c (Y4 and T13), then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** the owner merges S4 PR 4a (#40, Y1 approved) and reviews PR 4b (history and backfill, Y2–Y3). Two owner decisions are open: how a synced node's stores are activated as a `Store` (needed by 4c), and moving the finalizations' backfill to M1. Then PR 4c (Y4 and T13), then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -388,6 +388,19 @@
     - Mediums: `OP_MAX` now counts the update's next key; the window refuses wrong-kind and over-long responses before counting them; local storage errors and a failed cleanup stop the sync instead of dropping the peer; Y1.5 now says when verified operations are reused.
     - The spec corrections join the pending Y1 approval.
   - **Codex round 2:** approve with fixes. The Medium (the test's buffer measure) is fixed with a peer-side upper bound and a control without the window: 8,224 operations with it, 35,275 without, against a cap of 12,288. Two spec-wording Lows are fixed.
+
+- 2026-12-12: S4 PR 4b, history and backfill (Y2, Y3 headers and receipts; branch `s4/sync-history`, stacked on 4a).
+  - **History:** `History::sync` builds the history MMR from a peer's pins at b and the verified digests, and checks X's leaf count and root. Bad pins drop the peer and are never corruption: CW refuses a wrong count, and a wrong value gives a wrong root.
+  - **Backfill:** `Backfill` checks responses of 1 to 256 blocks newest first, hung from X by parent digests, with their receipts roots.
+  - **Not built here:**
+    - Writing the synced pieces into a `Store` that G4 opens ("activation") is not specified yet: G4 needs block X in the WAL, and X's changes cannot be verified. It is an owner decision before 4c.
+    - The finalizations' backfill needs marshal's finalization store, so it is proposed for M1's node wiring.
+  - **Codex round 1:** one High, one Medium and one Low, all fixed test-first.
+    - High: an earlier sync's held peak could hide a wrong pin of the right count. Nothing is reused now: the MMR is destroyed and rebuilt from the pins.
+    - Medium: the pin count is checked before storage is touched, so CW's errors are local.
+    - Low: each header's height is checked.
+  - **Codex round 2:** three Mediums and one Low, all fixed test-first. Genesis goes through `init_sync` and the same rebuild as every sync; the node's own b, height and digest count are checked before CW; Y3's wording names X.
+  - **Codex round 3:** approve with fixes, three Lows, all fixed. The digest iterator is fused; the spec wording is exact; a regression builds the round-2 state (a durable boundary ahead of the journal) and fails on the round-1 code.
 
 ## Up next, in order
 

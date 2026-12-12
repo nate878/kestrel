@@ -13,8 +13,13 @@ use commonware_storage::merkle::{
 use commonware_utils::{NZU16, NZU64, NZUsize};
 use std::sync::Arc;
 
+mod sync;
+#[cfg(test)]
+mod sync_tests;
 #[cfg(test)]
 mod tests;
+
+pub use sync::{SyncFailure, SyncReject, Target};
 
 pub type Family = mmr::Family;
 /// A merkleized, unapplied run of leaves chained on the persisted MMR (M2).
@@ -39,6 +44,12 @@ pub enum Error {
     /// The requested leaf is pruned or past the requested size, or the size is past the MMR's:
     /// the request is answered "not available" and is never corruption (storage spec P4).
     Unavailable { leaves: u64, height: u64 },
+    /// A history sync to a header at `height` needs b < height within CW's range, or b = 0
+    /// at genesis (Y2).
+    SyncRange { b: u64, height: u64 },
+    /// A history sync needs exactly the digests of b … X.height − 1 (Y2.2). `got` counts at
+    /// most one past `expected`: the digest that showed the suffix too long.
+    SyncDigests { expected: u64, got: u64 },
 }
 
 impl core::fmt::Display for Error {
@@ -47,6 +58,18 @@ impl core::fmt::Display for Error {
             Self::Merkle { op, source } => write!(f, "{op}: {source}"),
             Self::Unavailable { leaves, height } => {
                 write!(f, "no proof of leaf {height} at size {leaves} is available")
+            }
+            Self::SyncRange { b, height } => {
+                write!(
+                    f,
+                    "a history sync from {b} to height {height} is out of range"
+                )
+            }
+            Self::SyncDigests { expected, got } if got > expected => {
+                write!(f, "a history sync needs {expected} digests, not more")
+            }
+            Self::SyncDigests { expected, got } => {
+                write!(f, "a history sync needs {expected} digests, not {got}")
             }
         }
     }

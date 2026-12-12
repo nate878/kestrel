@@ -10,6 +10,9 @@
 mod archive;
 #[cfg(test)]
 mod archive_tests;
+mod backfill;
+#[cfg(test)]
+mod backfill_tests;
 mod block;
 #[cfg(test)]
 mod bounds_tests;
@@ -51,6 +54,7 @@ use std::{
 
 use archive::BlockArchive;
 pub use archive::Retained;
+pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
 pub use block::{
     BLOCK_BYTES, Block, HEADER_MAX, HEADER_PREFIX, Header, MAX_CHANGES, MAX_ENTRY_BYTES,
     MAX_PENDING_BLOCKS, MAX_PENDING_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, block_digest,
