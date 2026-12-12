@@ -19,6 +19,7 @@ mod forge;
 mod harness;
 mod l3;
 mod ledger;
+mod measure;
 mod meter;
 mod network;
 mod node;

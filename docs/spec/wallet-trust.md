@@ -599,28 +599,28 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 
 ## Sizes
 
-Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 of 20). A full set of signers is the maximum. State proofs are estimates for 1 million accounts that S4 replaces with measurements.
+Equal weights; a certificate carries the minimum quorum of signers (5 of 7, 14 of 20). A full set of signers is the maximum. Rows marked measured are S4's (storage spec, Measurements S4 reports): state proofs are the largest of 1,000 at 10⁶ accounts, and every measured proof verified. The rest follow from the layouts.
 
 | Item | 7 validators | 20 validators |
 | --- | --- | --- |
 | Committee record (validator set on the device) | 9.5 KB | 27.1 KB |
-| Finalization (quorum, maximum) | 12.5 KB, 17.5 KB | 34.9 KB, 49.8 KB |
+| Finalization (quorum, measured; maximum) | 12,539 B; 17.5 KB | 34,897 B; 49.8 KB |
 | Latest header with its finalization | 12.8 KB | 35.1 KB |
-| Catching up one epoch (about one day): terminal header, finalization, committee | 22.3 KB | 62.2 KB |
-| Balance or absence proof (keys stored apart from the balance leaf, as proposed to the execution spec; with keys in the leaf) | ≈ 1.7 KB; ≈ 3.1 KB | same |
+| Catching up one epoch (about one day): terminal header, finalization, committee (measured) | 22,285 B | 62,245 B |
+| Balance or absence proof at 10⁶ accounts, measured (keys stored apart from the balance leaf, as proposed to the execution spec; with keys in the leaf) | balance 983 B, absence 2,390 B; balance 2,358 B, absence 2,389 B | same |
 | Recent receipt proof, kind 0 (plus the anchor bundle unless held) | ≈ 0.6 KB | same |
-| Old receipt proof, kind 1, 7 days at 4 blocks/s (≈ 43 MMR digests) | ≈ 2.0 KB | same |
-| Saved proof | 0.6–2.0 KB | same |
+| Old receipt proof, kind 1, of the oldest block of 7 days at 4 blocks/s, longest BMT branch, 249-byte header (measured) | 1,619 B (28 MMR digests); at most 2,067 B (42) for an anchor below 2²² blocks. Each doubling of the chain adds at most two digests, and a longer header adds its bytes | same |
+| Saved proof | 0.6–2.1 KB, with a 249-byte header and an anchor below 2²² blocks; a longer header or an older anchor adds to the kind-1 end, as above | same |
 | Checkpoint; trust update | 7.9 KB; ≤ 7.9 KB | same |
-| S4 balance from a 6-day-old checkpoint: checkpoint, its header and committee, 7 catch-up bundles, latest header and finalization, proof | ≈ 0.19 MB | ≈ 0.51 MB |
+| S4 seven-epoch fixture totals, a balance or an absence: a checkpoint 7 epochs (7 days at 4 blocks/s) before the latest header, with its header and committee; 7 catch-up bundles; and the proof reply, which carries the latest header and finalization. That is one epoch more than T1's 6-day-old checkpoint, for margin, and beyond C3's 153-hour window, so not a chain the wallet would adopt. Quorums are equal-weight minimum quorums, headers fixed-width, proofs the largest of 100 sampled; live T1 is M3's. Summed in-process from signed fixtures: the finalizations pass the wallet's weighted verifier, the checkpoint's signature verifies, and the wallet verifies the reply's proof against the header it carries | balance 187,439 B, absence 188,846 B (19 members: 476,415 B, 477,822 B) | balance 507,119 B and absence 508,526 B, each under 1 MB |
 
 ## Test plan (spike S4)
 
-S4 builds the formats on Commonware's deterministic runtime in `sim/`, with live consensus at 7 and 19 validators (consensus spec W1 admits only n = 3f + 1), epochs compressed in time, and a public node. The 20-validator byte targets are measured with signed wallet fixtures: a 20-member committee signs the headers, finalizations and handoffs the wallet verifies, with no live consensus (storage spec). Byte counts are taken at the wallet's socket. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
+S4 builds the formats on Commonware's deterministic runtime in `sim/`, with live consensus at 7 and 19 validators (consensus spec W1 admits only n = 3f + 1), epochs compressed in time, and a public node. In S4, T1's bytes at 7, 19 and 20 members are summed in-process from signed fixtures, with no live consensus and no socket (decision 0030). The quorum finalizations pass the wallet's weighted verifier, the checkpoint's signature verifies, and the wallet verifies each reply's proof against the header the reply carries. The wallet's handoff checks, byte counts at the wallet's socket, and live T1 at 7 and 19 are M3's. C0 is assumed in T1 and T4, since its proof belongs to the staking spec.
 
 | Test | What it does | Pass bar | Rules |
 | --- | --- | --- | --- |
-| T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators (signed fixtures), also reported at 7 and 19 live | C2–C4, E1–E5, S1, S2 |
+| T1 Balance from an old checkpoint | Checkpoint 6 days old; 6 epoch changes since then, each changing weights and one key; prove an existing balance and an absent account | Both verify; total bytes received < 1 MB at 20 validators for the balance and for the absence, each; also reported at 7 and 19, from signed fixtures in S4 and live in M3 (decision 0030) | C2–C4, E1–E5, S1, S2 |
 | T2 Old receipt after pruning | Payment at day 0; certificates pruned after 1 hour; at day 6, a phrase-only restore fetches the receipt | Kind-1 proof verifies against the newest header; after one hour no node still holds the old block's original signatures or its non-terminal finalization (both asserted) | H1, RT1–RT6 |
 | T3 Forged handoff | Terminal bundles with: wrong committee digest; weight Q − 1; a duplicate signer; a signer outside the committee; another chain's ID; another epoch in the round; another header's digest in the payload; an unsorted, duplicate-key or zero-weight committee; a wrong activation height; a non-terminal header carrying `next_committee`; a header whose epoch is not ⌊height / L⌋; a terminal header without `next_committee`; a committee carried at a height other than last(e); then non-monotonic anchors: a lower height, the same height with another digest, and a higher height with a timestamp not above the anchor's | Every case rejected (the same-height case raises the alarm); committed state unchanged | E1–E4, C5, B1 |
 | T4 Stale and conflicting checkpoints | (a) older than the window; (b) below the stored checkpoint; (c) two for one epoch with different digests; (d) one conflicting with a held terminal anchor; (e) signed by a revoked key; (f) case c where the conflicting one is lower than the stored checkpoint; (g) a newer checkpoint while the anchor is usable; (h) the anchor is usable, every node withholds the next handoff bundle, and a valid newer checkpoint is served | a, b, e refused; c, d, f alarm; g stored, not adopted; h anchor kept, C4's message, nothing shown verified | C2–C5, A3, A4 |

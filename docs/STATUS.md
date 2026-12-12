@@ -2,7 +2,7 @@
 
 **Milestone:** the spikes before M1. S4 finishes with PRs 4c3, 4d and 5; then only S5's flush-latency and power-loss checks; then M1. The rest of S5 runs after M1 runs (owner, 2026-12-12; decision 0028).
 
-**Next step:** PR 4c3 (#45: the handover's staging marker, and 65,536-item history blobs and state log sections; owner decisions of 2026-12-12 on #43) has finished its Codex rounds and waits for the owner's merge. PR 4d (#46: T13, the 7-validator sync from empty storage in `sim/`, with Y6's serving side) is stacked on 4c3 and ready for the owner's merge after two Codex rounds. Then PR 5 (the pass-bar measurements, with QMDB's peak memory at about 1M synthetic accounts). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** PR 4c3 (#45) and PR 4d (#46) are merged. PR 5 (#47, the measurements S4 reports) waits for the owner's merge after four Codex rounds; the owner accepted the in-RAM result with swap on, as qualified (2026-12-12). F5's fix (#48, the store prunes its state log once per period) is stacked on PR 5. Then S5 part 1, its flush-latency and power-loss checks (decision 0028), then M1. S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -475,6 +475,46 @@
     - Medium (tests): T13 requires each rejection's exact reason, compares the history root and leaf count and every member's blocks, and bounds the state sync's refetch after the kill. Its 190-operation journal lies within the undurable tail Y1.5 lets CW lose, so reuse is left to `sync_resumes_after_interruption`.
   - **Codex round 2:** approve with fixes; no High or behaviour-changing Medium, so the rounds end. Applied: T13 counts the boundary operation and checks that the second restart reuses the synced state; Y6 states when a historical request stays serviceable and both reply limits; a pruned member (s > 0) serves while committing (`pruned_offer_syncs_while_the_member_commits`).
   - **Found by T13:** the sim's synthetic receipts had no version byte, so the node's own check refused their proofs (P5) and dropped the reply. The fixture now writes the wallet's version byte, as the execution crate's fixtures do.
+- 2026-12-12: S4 PR 5, the measurements S4 reports (branch `s4/pass-bar`, stacked on 4d). Owner decisions of 2026-12-12 (decision 0030):
+  - T1's bytes come from signed fixtures; live T1 is M3's.
+  - QMDB's resident memory is measured at 10⁶ accounts.
+  - 10⁷ accounts is not run, since no pass bar needs it.
+
+  The measurements are ignored tests in `sim/src/measure/`, run by hand in the dev profile, where dependencies are at opt-level 2. The wallet verifies every proof whose size is reported, and T1's replies; M-4's timed proofs are built and discarded. Results:
+  - **State proofs:** the largest of 1,000. The estimates were 1.7 KB with keys stored apart and 3.1 KB with keys in the leaf.
+
+    | Accounts | Keys stored apart: balance, absence | Keys in the leaf: balance, absence |
+    | --- | --- | --- |
+    | 10⁴ | 724 B, 2,131 B | 2,099 B, 2,130 B |
+    | 10⁶ | 983 B, 2,390 B | 2,358 B, 2,389 B |
+
+    - An absence proof carries a neighbouring record, often a 1,408-byte key record.
+    - From 10⁴ to 10⁶ accounts, a balance proof grew by about 8 digests, about one per doubling of operations. So 10⁷ would add about 4 more; this is an estimate, not a measurement.
+  - **T1, seven-epoch fixture totals:** the checkpoint is 7 epochs, about 7 days, before the latest header, one epoch more than T1's 6 days for margin. The fixtures use equal-weight minimum quorums, fixed-width headers and the largest of 100 sampled proofs. Each proof case's total is under 1 MB at 20 members, and the wallet verifies each reply against the header it carries. Live T1 is M3's.
+    - A balance: 187,439 B at 7 members, 476,415 B at 19 and 507,119 B at 20.
+    - An absence adds 1,407 B.
+    - Quorum finalizations are 12,539 B at 7 and 34,897 B at 20, as estimated.
+  - **Kind-1 receipt proof**, with the longest BMT branch and a 249-byte header: 1,619 B (28 MMR digests) for the oldest block of a 7-day-old chain. At most 2,067 B (42 digests) for any anchor below 2²² blocks. The estimate was 2.0 KB.
+  - **10⁶ accounts, keys stored apart (2 × 10⁶ records), in RAM on tmpfs** (owner, 2026-12-12: the result is the in-RAM run). Swap (zram) was on. The run fails if `pswpin` or `pswpout` moves, or if any file is not wholly resident at the start and end of each phase; neither happened. Sizes are logical file lengths.
+    - **Resident memory:** 14 MiB before opening. A restart peaks at 120 MiB as built and 111 MiB once pruned. Proving peaks at 112 MiB, and the near-cap batch at 135 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
+    - **Warm proof build:** for a balance, a median of 0.12 ms, with p99 0.14 ms and max 0.15 ms. For an absence: 0.12, 0.15 and 0.15 ms.
+    - **Near-cap batch**, on the pruned state after 100 ordinary blocks: G1's largest change and receipt counts (1,465 changes and 403 receipts), with 1,413 new key records, in a block entry of 2,095,843 of 2,097,152 bytes. QMDB staging and application take 50.4 ms (43.3 ms in the previous run).
+    - **Disk:** 4,410 MiB as built, in 89 state log sections (178 files). After QMDB's prune of the same state: 1,965 MiB, in 40 sections (80 files).
+    - **Restart of one committed state:** opens in 20.8 s as built and 12.6 s after QMDB's prune (20.9 s and 12.8 s in the previous run). An earlier run in RAM, without the swap check and with other work running, took 28.0 s and 18.1 s.
+    - **Log growth:** 911 bytes per balance update over 14,998 updates on the pruned state, all of it in the state log. The store never prunes the log (F5).
+  - **Earlier drive runs:** one consumer SSD, degrading under sustained writes; these are not a pass bar.
+    - **Restart:** one committed state opened in 112.1 s as built and 74.2 s after pruning, with none of its files in the page cache. The day's first run, on other snapshots, opened in 75.0 s and 57.8 s.
+    - **Proofs, page-cache cold with QMDB open:** a median of 1.34 ms, with max 2.66 ms. Warm, the median is 0.70 ms.
+    - **The near-cap batch:** 75.5 ms.
+  - **Limits table:** every value is kept. S4's proof-timing measurements cover serial state-proof builds; M1 measures queueing, receipt jobs and concurrency with the whole node.
+  - **Codex round 1:** request changes; no High. Six Mediums and a Low, all in the measurements and their wording, were fixed and re-measured (`prompts/reviews/s4-pr5-measurements-codex-findings.md`):
+    - T1's replies verify;
+    - the receipt proof takes its longest branch;
+    - each cold proof follows its own checked eviction;
+    - the block is within G1;
+    - F5 compares one state, and counts the state log alone;
+    - the Limits claim is narrowed;
+    - T1's label is corrected.
 - 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, after 4c). Owner decisions of 2026-12-12:
   - **Retention cap (R3):** `prune_retained` raises the retention rule's b so a node keeps at most `SPAN_MAX` heights, and returns `Retention { b, capped }` for the node's alarm (wired in M1). `retention(b, tip)` is the same cap, which a syncing node applies at X, so its span at any honest node's tip is within `SPAN_MAX`. Wallet-trust RT1 notes the cap.
   - **Archive sections (F4):** 1,024 → 65,536 heights, a divisor of M2's pruning period. Under the cap the archive needs at most 136 files, against about 5,200 before. The handover's memory test still passes: the open store's index grows about 56 bytes per block.
@@ -489,7 +529,7 @@
    - **Pending from PR 5c:** T11's L3 recovery latency from T3–T6 and T5/T6 restart times (sampled by the harness, no Patch 5 change), and T10's comparison with unpatched CW broadcasts (needs a second vendored build). T7 waits for the node's epoch driver (M1/M3; owner: no simulation-only driver).
 2. Spike S1 part 2 (real home PCs): not started; needs the owner's machines, operators and regions (see the consensus spec). It includes pacing block and shard traffic below each validator's measured uplink with Commonware's per-channel quotas, so votes do not queue behind it, measured on a saturated home link (owner, 2026-12-10). Measure peaks, not only averages (owner, 2026-12-10): per-validator upload per second (peak and p99), the leader's burst size per proposal, how long votes queue behind shards, and how long the uplink stays saturated. M6 (batch spreading) stays unless that evidence says otherwise.
 3. Spike S3 (handshake), **parked until Commonware releases #6030 and #6031** (check each session: `gh release list -R commonwarexyz/monorepo`). Then the Codex spec review of the handshake spec (`prompts/reviews/handshake-spec-codex.md`), the pin bump (its own PR, owner approval: re-vendor consensus, move the simulation's imports to `simplex::marshal`), then the code PRs. Watch CW #6034 (O-H5) and #6169 (hybrid KEM upstream).
-4. Spike S4 (storage and wallet proofs), in five owner-merged PRs: (1) state, merged; (2) history MMR, receipt BMT, the boundary record and G1–G5, with crash tests, merged; (3) proof serving, split in three: (3a) the wallet's proof formats, verifiers and vectors, in review; (3b) the retained-block archive (R3), merged; (3c) store-side proof inputs at the published tip (P4), merged; (3d) the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with an end-to-end `expired` reply followed by a successful request to the same node, in review; (3e) the proof request and reply frames: spec merged (#37), code in review; (4) sync, split in three: (4a) state, Y1 with T9 (c), in review; (4b) history and backfill, Y2–Y3; (4c) young chains, Y4, and the handover, merged (#42), with 4c2's retention bounds (#43, merged) and 4c3's staging marker (in review); (4d) T13, the 7-validator sync from empty storage in `sim/`; (5) the pass-bar measurements, with QMDB's peak memory for a state of about 1M synthetic accounts, so S4 answers whether a node needs 8 or 16 GB (owner, 2026-12-12). Codex prompts for 2–4. PR 3b was split from the proof inputs (now 3c) to keep each PR to one concern.
+4. Spike S4 (storage and wallet proofs), in five owner-merged PRs: (1) state, merged; (2) history MMR, receipt BMT, the boundary record and G1–G5, with crash tests, merged; (3) proof serving, split in three: (3a) the wallet's proof formats, verifiers and vectors, in review; (3b) the retained-block archive (R3), merged; (3c) store-side proof inputs at the published tip (P4), merged; (3d) the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with an end-to-end `expired` reply followed by a successful request to the same node, in review; (3e) the proof request and reply frames: spec merged (#37), code in review; (4) sync, split in three: (4a) state, Y1 with T9 (c), in review; (4b) history and backfill, Y2–Y3; (4c) young chains, Y4, and the handover, merged (#42), with 4c2's retention bounds (#43, merged) and 4c3's staging marker (in review); (4d) T13, the 7-validator sync from empty storage in `sim/`; (5) the pass-bar measurements, with QMDB's peak memory for a state of about 1M synthetic accounts, so S4 answers whether a node needs 8 or 16 GB (owner, 2026-12-12), in review. Codex prompts for 2–4. Then F5's fix, in its own small PR before M1 (owner, 2026-12-12). The store prunes its state log to QMDB's inactivity floor on the existing once-per-period retention schedule, with no new mechanism. Its tests come first: the log's size and the open time stay bounded as operations grow. Then open time is measured again at 10⁶ accounts. PR 3b was split from the proof inputs (now 3c) to keep each PR to one concern.
 5. Spike S5, split around M1 (decision 0028):
    - **Before M1:** the flush-latency checks, and the power-loss checks: a crash at every flush point never double-votes, and a whole-committee power loss and simultaneous restart end in a safe restart or a safe halt.
    - **After M1 runs:** the rest: lying-drive tests, NAT detection, the one-machine-per-key check, Windows host sleep and wake under WSL2, and filesystem rollback, on Linux and on Windows under WSL2.
@@ -508,8 +548,13 @@
 - **F3 (CW persisted MMR keeps obsolete pins): resolved by cadence (owner, 2026-12-11).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`). Kestrel prunes retention at most once per pruning period: the epoch boundary from M3 (about a day), and 2¹⁸ heights in M2's single epoch. Leftover pins grow by about 480 a year in M2 at the 250 ms target (more if blocks come faster), without patching CW; from M3, the bound is derived from the epoch length L once it is fixed (storage spec R3); blocks are kept up to one period beyond the retention boundary (about 8 days instead of 7 from M4). The upstream issue (`docs/research/cw-persisted-mmr-pins-issue.md`) stays filed, so the cadence limit can be dropped once a CW release trims the entries.
 - **F4 (open files at full retention).** CW keeps every section of a segmented journal open, and Linux's usual soft limit is 1,024 files per process (1,048,576 on the development machine). It applies to every node in steady state, not only to the handover.
   - **The archive (owner, 2026-12-12; PR 4c2):** sections grow from 1,024 to 65,536 heights, and retention is capped at `SPAN_MAX` heights (R3). So the archive needs at most 68 sections, 136 files (about 84 at 7 days at 250 ms), down from about 5,200.
-  - **History and state log (owner, 2026-12-12; PR 4c3):** 65,536 items per file, up from 4,096. The history holds about two nodes per retained block, so it needs about 140 files under the cap (about 82 at 7 days at 250 ms), down from about 2,200. The state log's sections grow with its retained operations; PR 5 measures them with QMDB's memory at about 1M accounts.
+  - **History and state log (owner, 2026-12-12; PR 4c3):** 65,536 items per file, up from 4,096. The history holds about two nodes per retained block, so it needs about 140 files under the cap (about 82 at 7 days at 250 ms), down from about 2,200. The state log's sections grow with its retained operations: 40 (80 files) at 10⁶ accounts (2 × 10⁶ records) once pruned, as M-4 observed. Unpruned they grow without bound (F5).
   - **Backup (owner, for M1):** the node raises its soft `RLIMIT_NOFILE` to the hard limit at startup, and refuses to start if that is below what the retention window needs.
+- **F5 (the state log is never pruned; found by PR 5).** The store never prunes QMDB's state log.
+  - **Growth:** about 911 bytes per balance update. At the simulation's loaded rate of 300 payments a second (600 balance updates), that is about 47 GB a day.
+  - **Restart time:** in RAM, one committed snapshot of 10⁶ accounts opened in 20.8 s as built and 12.6 s after QMDB's prune. How open time scales as operations accumulate is the F5 PR's to test.
+  - **Fix (owner, 2026-12-12):** in its own small PR after PR 5, before M1. QMDB's own pruning to its inactivity floor, on the existing once-per-period retention schedule; no new mechanism.
+  - **Tests first:** the log's size and the open time stay bounded as operations grow. Then open time is measured again at 10⁶ accounts.
 
 ## Reminders
 
