@@ -409,7 +409,6 @@ Resolved by the owner on 2026-12-10 (decision 0024):
     - Y1.5 says when verified operations are reused, and that a local storage error stops the sync;
     - the bytes-per-response limit names CW's bound, and the Limits table says where the sync limits live.
   - After Codex round 2:
-  - After Codex round 3: Y2.1 and Y2.3 describe the rebuild and the streamed digest count exactly.
     - Y1.3 says when CW asks for the boundary, and that only a fresh sync applies nothing before it;
     - Y1.4 and Y1.5 say that only the journal's contiguous run is reused, and that a failed discard stops the sync.
 - 2026-12-12 (S4 PR 4b):
@@ -418,3 +417,4 @@ Resolved by the owner on 2026-12-10 (decision 0024):
   - owner approval pending: the finalizations' backfill moves to M1's node wiring, with marshal.
   - After Codex round 1: Y2.3 rebuilds the MMR from the pins every time, since a reused peak could hide a wrong pin, and checks the pin count before touching storage, so CW's errors are local; Y3 also checks each header's height.
   - After Codex round 2: Y2.1 goes through `init_sync`'s reset instead of `init`; Y2.3 checks the node's b, height and digest count before CW; Y3 names X as the first header.
+  - After Codex round 3: Y2.1 and Y2.3 describe the rebuild and the streamed digest count exactly.
