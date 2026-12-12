@@ -1,45 +1,34 @@
 //! Signer spec, S5 part 1 (decision 0032): power loss in the simulation.
 //!
-//! P1 runs T1 by power loss. At each flush point that exists before M1, one member halts and
-//! loses power alone while the others run on. The flush points are the vote journal's sync,
+//! P1 runs T1 by power loss. At each flush point that exists before M1, one member halts and,
+//! within 1 ms, loses power alone while the others run on. The flush points are the vote journal's sync,
 //! before and after, and the block store's write and sync. Its storage becomes what a power cut
 //! leaves: the synced contents, plus the write in flight lost, kept as a proper prefix, or kept
 //! as a subset of its bytes. The tear is built from the exact write and checked byte for byte
 //! before the member restarts.
 //!
 //! P2 runs T4. The whole committee loses power at a random moment, through the deterministic
-//! runtime's crash with Commonware's random tears. It restarts together or one by one.
+//! runtime's crash, with each of Commonware's retention policies; a tear depends on the moment.
+//! It restarts together or one by one.
 //!
 //! In both, the ledger of released votes spans the loss. Each node's synced blocks are reset to
 //! what its storage holds afterwards, so B3 judges later finalizes against what survived.
 
-use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use commonware_codec::Encode as _;
-use commonware_consensus::Viewable as _;
 use commonware_consensus::simplex::kestrel_test;
-use commonware_consensus::simplex::types::Artifact;
 use commonware_consensus::types::View;
-use commonware_cryptography::certificate::Verifier as _;
-use commonware_runtime::buffer::paged::CacheRef;
 use commonware_runtime::deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig};
-use commonware_runtime::{
-    Blob as _, Clock as _, ReadOptions, Runner as _, Storage as _, Supervisor as _, WriteOptions,
-};
-use commonware_storage::journal::segmented::variable::{Config as JConfig, Journal};
-use commonware_utils::{NZU16, NZUsize, probability};
-use kestrel_consensus::scheme::Scheme;
+use commonware_runtime::{Clock as _, Runner as _, Supervisor as _};
+use commonware_utils::{NZUsize, probability};
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 
 use crate::committee::Validators;
-use crate::harness::{EPOCH, Sim, runner};
+use crate::harness::{Sim, runner};
 use crate::l3;
-use crate::ledger::{D, Ledger};
+use crate::ledger::Ledger;
 use crate::network::Home;
-use crate::node;
 
 const N: usize = 7;
 
@@ -53,146 +42,12 @@ const REVOTE: Duration = Duration::from_secs(10);
 /// storage before its sync.
 const WRITE_BUFFER: NonZeroUsize = NZUsize!(64);
 
-/// What a power cut leaves of a write in flight.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Tear {
-    Lost,
-    Prefix,
-    Subset,
-}
+mod storage;
 
-/// A storage partition, blob by blob.
-type Blobs = Vec<(Vec<u8>, Vec<u8>)>;
-
-/// `old` with the write that made `new` from it torn as `tear` leaves it. The write spans from
-/// the first byte where they differ to the end of `new`. A prefix keeps its first half, and a
-/// subset keeps its even bytes; every other byte stays as `old` had it, or zero past its end.
-fn torn(old: &[u8], new: &[u8], tear: Tear) -> Vec<u8> {
-    let start = old
-        .iter()
-        .zip(new)
-        .position(|(a, b)| a != b)
-        .unwrap_or(old.len().min(new.len()));
-    let half = start + (new.len().saturating_sub(start)) / 2;
-    // A subset ends at its last kept byte, as CW's crash retention leaves a file.
-    let last_even = start + (new.len().saturating_sub(start + 1)) / 2 * 2 + 1;
-    let (len, kept): (usize, &dyn Fn(usize) -> bool) = match tear {
-        Tear::Lost => (old.len(), &|_| false),
-        Tear::Prefix => (old.len().max(half), &|i| i < half),
-        Tear::Subset => (old.len().max(last_even), &|i| (i - start) % 2 == 0),
-    };
-    (0..len)
-        .map(|i| {
-            if i >= start && i < new.len() && kept(i) {
-                new[i]
-            } else {
-                old.get(i).copied().unwrap_or(0)
-            }
-        })
-        .collect()
-}
-
-/// Every blob of `old` and `new`, with the write between them torn as `tear` leaves it.
-fn torn_blobs(old: &Blobs, new: &Blobs, tear: Tear) -> Blobs {
-    let names: BTreeSet<&Vec<u8>> = old.iter().chain(new).map(|(n, _)| n).collect();
-    let find = |set: &Blobs, name: &Vec<u8>| {
-        set.iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, b)| b.clone())
-            .unwrap_or_default()
-    };
-    names
-        .into_iter()
-        .map(|name| (name.clone(), torn(&find(old, name), &find(new, name), tear)))
-        .collect()
-}
-
-/// A partition's synced contents, blob by blob; empty if the partition is missing.
-async fn durable(sim: &Sim, partition: &str) -> Blobs {
-    let names = sim.context.scan(partition).await.unwrap_or_default();
-    names
-        .into_iter()
-        .map(|name| {
-            let bytes = sim
-                .context
-                .logical_blob(partition, &name)
-                .unwrap_or_default();
-            (name, bytes)
-        })
-        .collect()
-}
-
-/// Replaces a stopped member's `partition` with `blobs`, each written and synced.
-async fn install(sim: &Sim, partition: &str, blobs: &Blobs) {
-    let _ = sim.context.remove(partition, None).await;
-    for (name, bytes) in blobs {
-        let (blob, _) = sim.context.open(partition, name).await.expect("open blob");
-        blob.write_at(0, bytes.clone(), WriteOptions::default())
-            .await
-            .expect("write blob");
-        blob.sync().await.expect("sync blob");
-    }
-}
-
-/// What the voter's journal replays from `blobs`: each artifact's view and encoding, through
-/// CW's journal with the voter's configuration. It runs on a scratch copy, because replay
-/// repairs a torn tail in place.
-async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<(View, Vec<u8>)> {
-    static COPIES: AtomicUsize = AtomicUsize::new(0);
-    let n = COPIES.fetch_add(1, Ordering::Relaxed);
-    let partition = format!("s5-replay-{n}");
-    install(sim, &partition, blobs).await;
-    let label: &'static str = Box::leak(format!("s5_replay_{n}").into_boxed_str());
-    let scheme: Scheme = sim.validators.scheme(0);
-    let mut replay = Journal::<_, Artifact<Scheme, D>>::init(
-        sim.context.child(label),
-        JConfig {
-            partition: partition.clone(),
-            compression: None,
-            codec_config: scheme.certificate_codec_config(),
-            page_cache: CacheRef::new(NZU16!(1024), NZUsize!(10)),
-            write_buffer: WRITE_BUFFER,
-            replay_buffer: NZUsize!(1024 * 1024),
-        },
-        ReadOptions::DONT_CACHE,
-    )
-    .await
-    .expect("open the journal copy");
-    let mut out = Vec::new();
-    while let Some(item) = replay.next().await {
-        let (_, _, _, artifact) = item.expect("replay the journal copy");
-        out.push((artifact.view(), artifact.encode().to_vec()));
-    }
-    drop(replay);
-    let _ = sim.context.remove(&partition, None).await;
-    out
-}
-
-/// The latest view in `node`'s durable journal: a vote there, sent again after a restart, is
-/// not a new one.
-async fn journaled_view(sim: &Sim, node: usize) -> View {
-    let blobs = durable(sim, &journal(node)).await;
-    let entries = replayed(sim, &blobs).await;
-    entries.iter().map(|(v, _)| *v).max().unwrap_or_default()
-}
-
-fn blocks(node: usize) -> String {
-    format!("blocks-{node}")
-}
-
-fn journal(node: usize) -> String {
-    node::partition(node, EPOCH)
-}
-
-/// The blocks `node`'s store holds whole: each blob that holds its own digest.
-async fn whole_blocks(sim: &Sim, node: usize) -> BTreeSet<D> {
-    durable(sim, &blocks(node))
-        .await
-        .into_iter()
-        .filter(|(name, bytes)| name == bytes)
-        .filter_map(|(name, _)| <[u8; 32]>::try_from(name.as_slice()).ok().map(D::from))
-        .collect()
-}
+use storage::{
+    Blobs, Tear, blocks, durable, install, journal, journaled_view, replayed, torn, torn_blobs,
+    whole_blocks,
+};
 
 /// A healthy committee with the small journal buffer, finalized to view 5.
 async fn committee(context: deterministic::Context, seed: u64) -> Sim {
