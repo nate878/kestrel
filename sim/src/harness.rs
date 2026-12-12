@@ -2,6 +2,7 @@
 //! ends with (consensus spec "Checked in every scenario").
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,6 +67,8 @@ pub struct Sim {
     pub refuse: Refusal,
     /// Each member's inbound filter, kept across restarts.
     pub inbound: Vec<Inbound>,
+    /// The voter journal's write buffer (`node::Spec::write_buffer`).
+    pub write_buffer: NonZeroUsize,
 }
 
 impl Sim {
@@ -105,6 +108,7 @@ impl Sim {
             certify_delay: Duration::ZERO,
             refuse: Refusal::default(),
             inbound: (0..n).map(|_| Inbound::default()).collect(),
+            write_buffer: node::WRITE_BUFFER,
         }
     }
 
@@ -141,6 +145,7 @@ impl Sim {
                 floor: self.floor.clone(),
                 certify_delay: self.certify_delay,
                 refuse: self.refuse.clone(),
+                write_buffer: self.write_buffer,
             },
             vote,
             certificate,

@@ -2,6 +2,7 @@
 //! Patches 3 and 4) over Kestrel's `Scheme`, CW's mock application and reporter, and a block
 //! store the B3 check reads.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -85,7 +86,13 @@ pub struct Spec<'a, L> {
     pub certify_delay: Duration,
     /// The view from which the application refuses certification (`Refusal`).
     pub refuse: Refusal,
+    /// The voter journal's write buffer. A small one sends each append to storage before its
+    /// sync, as an operating system may write unsynced pages back (S5 P1).
+    pub write_buffer: NonZeroUsize,
 }
+
+/// The voter journal's write buffer unless a scenario needs appends to reach storage unsynced.
+pub const WRITE_BUFFER: NonZeroUsize = NZUsize!(1024 * 1024);
 
 /// The view from which every node's application refuses certification, shared by the run's
 /// nodes: the L3 recovery check by nullification (consensus spec "L3 recovery checks"). None by
@@ -177,6 +184,7 @@ pub fn start<L: elector::Config<Scheme>>(
         floor,
         certify_delay,
         refuse,
+        write_buffer,
     } = spec;
     let key = validators.keys[index].clone();
     let scheme = validators.scheme(index);
@@ -246,7 +254,7 @@ pub fn start<L: elector::Config<Scheme>>(
                         budget: SkipBudget::Participants,
                     }),
                 replay_buffer: NZUsize!(1024 * 1024),
-                write_buffer: NZUsize!(1024 * 1024),
+                write_buffer,
                 page_cache: CacheRef::new(NZU16!(1024), NZUsize!(10)),
                 forward: ForwardPolicy::Disabled,
                 track_historical_votes: false,
