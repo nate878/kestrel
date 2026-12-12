@@ -454,6 +454,11 @@
     - Medium: creation refuses any staging marker, and `State::sync` another binary's, before opening a store.
     - Medium: the tests seed CW's legacy partitions, show store by store that the garbage would stop an opener, and check that a failed removal or marker write leaves a retry that removes everything.
     - Low: tests use 4,096-node history blobs, so the prune test removes a blob.
+  - **Codex round 2:** request changes; fixed test-first:
+    - High: a stop between the ID's two syncs left one copy without it, and a store reopened from the other copy could still be wiped after damage to that copy. Every read of the configuration partition that finds a key now syncs twice first, which with CW's full rewrite after `init` puts the adopted map in both copies. Decision 0029 lists the one remaining window, damage before any read, and why each state it can show is safe.
+    - Medium: a marker left in one copy by a failed second sync is rewritten to both by the retry's read, before any data.
+    - Medium (tests): seeded removal and sync faults check that data are never left without a marker (the config-first order fails it), and unmarked data are refused in each of the 16 partitions.
+    - Medium and Low (spec): Y1.5 restores what a retry loses and cites CW for the two-section tail; Q1 and Y5 restore durable removals, durable stores before the ID and the same-format redo split.
   - **Spec style (owner, 2026-12-12):** Y5, Q1 and Y1.5 are trimmed to rules and their tests; Y5's rationale moved to decision 0029.
 - 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, after 4c). Owner decisions of 2026-12-12:
   - **Retention cap (R3):** `prune_retained` raises the retention rule's b so a node keeps at most `SPAN_MAX` heights, and returns `Retention { b, capped }` for the node's alarm (wired in M1). `retention(b, tip)` is the same cap, which a syncing node applies at X, so its span at any honest node's tip is within `SPAN_MAX`. Wallet-trust RT1 notes the cap.
