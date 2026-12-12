@@ -140,3 +140,5 @@ No High.
 2. **The T1 module, fixed:** the fixture includes seven catch-up bundles, one more than the live T1 scenario.
 3. **The Limits introduction, fixed:** "S4's proof-timing measurements cover serial state-proof builds", in the spec and in STATUS.
 4. **F5's restart line, fixed:** STATUS reports the one snapshot's 20.8 s and 12.6 s, and leaves scaling to the F5 PR.
+
+**Owner, 2026-12-12:** accept the swap-on result as qualified. No swap-off rerun. The rounds end here.
