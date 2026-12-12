@@ -36,11 +36,18 @@ The guarantees below are for live ancestry: blocks above the last finalized view
 2. **Never drop a parent of a retained block.** Kestrel retains no durable unfinalized blocks, so G4 never meets a broken WAL lineage. The WAL's only block's parent is the committed block, since G2 commits in parent order. In memory, a child whose ancestors' states are missing gets them executed again from blocks marshal serves (`marshaled.rs:465-469`; execution AP5). Live ancestry sits above the last processed finalization, which marshal has not pruned. View pruning can leave a stale fork's child without its parent, and such a child is never needed.
 3. **Crash-safe reclamation.** Kestrel reclaims only memory, plus WAL entries below the committed height, as G2 step 5 already does. Its removal of an uncommitted entry at h + 1 is checked and synced before anything is appended (G4 step 5). Marshal's pruning is Commonware's own.
 4. **Bounded bytes and replay, and progress.**
-   - **Kestrel's durable bytes for unfinalized blocks:** none. The WAL holds the entries at h − 1 and h, at most 4 MiB, and briefly h + 1 during a commit or recovery, at most 6 MiB.
-   - **Memory:** at most 32 cached executed states. While a verification executes a chain again, it also holds one layer per height above the committed tip.
-   - **Replay:** a restart redoes at most one commit.
+   - **Kestrel's durable bytes for unfinalized blocks:** none. The WAL's payload is the entries at h − 1 and h, at most 4 MiB, and briefly h + 1 during a commit or recovery, at most 6 MiB.
+   - **Memory:** at most 32 cached executed states. While a verification executes a chain again, it also holds one layer per height above this node's committed block. That depth includes how far this node's commits lag the committee's finalizations, so a lagging node rebuilds more.
+   - **Replay:** Kestrel's own restart redoes at most one commit. Bytes and replay for the whole stack, including marshal's cache and the vote journal, are Commonware's and unverified here.
    - **Progress:** no Kestrel bound refuses or delays certification for space, so the halt in O-E3 cannot occur. Liveness is Simplex's own.
-   - **Residual:** unfinalized depth, and so the transient layers, is bounded only by how long finalization stalls. Simplex sets no limit on views past finalization (`simplex/config.rs:161-263`). Marshal's cache also grows during a stall. It stores candidates before validating them (`marshaled.rs:415-422`), so not all of its bytes carry honest votes. A bound on the whole cache is unverified at the pin. This is Commonware's own exposure, unchanged by Kestrel.
+   - **Residual:** unfinalized depth, and so the transient layers, is bounded only by how long finalization stalls. Simplex sets no limit on views past finalization (`simplex/config.rs:161-263`). Marshal's cache also grows during a stall, and it stores candidates before validating them (`marshaled.rs:415-422`), so not all of its bytes carry honest votes. Its height-indexed part is pruned only below a floor, so it can keep data after finality resumes. A bound on the whole cache is unverified at the pin. This is Commonware's own exposure, unchanged by Kestrel.
+
+### Pruning and the finalize vote's release
+Marshal witnesses finalizations from its resolver independently of the voter (`marshal/core/actor.rs:1755-1760`). The voter checks its own finalized view when it builds a finalize vote (`state.rs:774-778`), then waits for its journal sync before release (`voter/actor.rs:1025-1029`). So marshal could prune a block between those two steps. Every block that pruning can remove is one of two kinds:
+- **Finalized:** a finalized block at or below marshal's processed height. Marshal dispatches only archived blocks (`actor.rs:584-586`), and prunes only after the finalization's height is processed (`actor.rs:2658-2660`). So the block is in marshal's finalized archive, and Kestrel has committed it.
+- **Never finalizable:** a block below a finalized view that is not on the finalized chain. By Simplex's safety it can never be finalized, so a finalize vote for it is never among a finalization's signers.
+
+B3 is about a finalization's signers holding the block, so neither kind breaks it. Sim scenario `finalize_release_during_marshal_prune` holds a finalize release in its journal sync while marshal catches up and prunes. It checks that every finalization's signers held the block, in marshal's cache or its finalized archive. If B3's per-release harness check fires there on a never-finalizable block, that is reported to the owner before B3's test changes.
 
 No Commonware patch is needed.
 
@@ -52,5 +59,6 @@ No Commonware patch is needed.
 ## Consequences
 - **Storage spec:** G1, G2, G4, G5, the Limits table and the failure table change.
 - **Storage format:** the WAL's contents change, which changes the configuration ID. M1 starts from a fresh genesis anyway.
-- **PR 2:** it changes S4's `Store::certify` to write nothing durable and moves the WAL write into the commit.
+- **PR 2:** it changes S4's `Store::certify` to write nothing durable and moves the WAL write into the commit. `Store::open` stops taking finalizations from consensus (G4 step 6), and G5 accepts duplicates across marshal's acknowledgement window.
+- **The design:** its WAL lines and clock pause are aligned with this decision and decision 0033.
 - **Consensus B3:** unchanged. Its harness already reads marshal's cache as the coded stack's block store.
