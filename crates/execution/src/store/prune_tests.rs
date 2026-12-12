@@ -85,6 +85,7 @@ fn interrupted_prune_reopens() {
             drop(store);
             let store = reopen(&ctx, "open2").await;
             assert_eq!(store.retained_from(), Some(8), "{case}");
+            assert_eq!(store.history.oldest(), 8, "{case}");
             for h in 8..=11 {
                 assert!(
                     receipts_verify(&receipt(&store, h).await, h),

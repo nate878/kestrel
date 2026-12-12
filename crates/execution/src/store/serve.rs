@@ -6,7 +6,7 @@
 use super::{Error, Retained, Store};
 use crate::{
     history,
-    state::{AbsentProof, Key, PresentProof, Value},
+    state::{self, AbsentProof, Key, PresentProof, QmdbError, Value},
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
@@ -54,12 +54,14 @@ where
     /// The inputs of a state proof for `account` at the published tip (P1).
     pub async fn state_inputs(&self, account: &Key) -> Result<StateInputs, Error> {
         let anchor = self.anchor().await?;
-        let evidence = match self.state.get(account).await? {
-            Some(_) => {
-                let (proof, value) = self.state.prove_present(account).await?;
-                StateEvidence::Present(proof, value)
-            }
-            None => StateEvidence::Absent(self.state.prove_absent(account).await?),
+        // CW answers `KeyNotFound` exactly when the key holds no current value.
+        let evidence = match self.state.prove_present(account).await {
+            Ok((proof, value)) => StateEvidence::Present(proof, value),
+            Err(state::Error::Qmdb {
+                source: QmdbError::KeyNotFound,
+                ..
+            }) => StateEvidence::Absent(self.state.prove_absent(account).await?),
+            Err(e) => return Err(e.into()),
         };
         Ok(StateInputs {
             anchor,
@@ -86,17 +88,18 @@ where
             }
             return Ok(Err(Expired));
         };
-        let history = if height == tip {
-            None
+        // Kind 0: the tip is its own anchor. Kind 1: proved at the tip's size (M4).
+        let (anchor, history) = if height == tip {
+            (block.header.clone(), None)
         } else {
             match self.history.proof(tip, height).await {
-                Ok(proof) => Some(proof),
+                Ok(proof) => (self.anchor().await?, Some(proof)),
                 Err(history::Error::Unavailable { .. }) => return Ok(Err(Expired)),
                 Err(e) => return Err(e.into()),
             }
         };
         Ok(Ok(ReceiptInputs {
-            anchor: self.anchor().await?,
+            anchor,
             block,
             history,
         }))

@@ -159,6 +159,7 @@ fn prune_during_proof_job() {
         );
         // Sections of four in tests: b past the tip 9 prunes both stores below 8, once.
         let store = store.prune_retained(100).await.unwrap();
+        assert_eq!(store.history.oldest(), 8);
         let store = extend(store, &blocks[10..12]).await;
         assert!(receipts_verify(&kind1, 2));
         assert!(receipts_verify(&kind0, 9));

@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner reviews S4 PR 3c (store-side proof inputs, branch `s4/proof-inputs`; Codex prompt `prompts/reviews/s4-pr3c-proof-inputs-codex.md`). Then PR 3d: the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with the `expired`-then-success test. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
+**Next step:** the owner verifies and merges S4 PR 3c (#34, store-side proof inputs; Codex round 1 applied, no further round) and files the upstream issue for F3. Then PR 3d: the node's ingress and job limits, self-check and panic exit (P1–P3, P5, P6), with the `expired`-then-success test. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
 
 ## Done
 
@@ -344,6 +344,11 @@
   - `Expired` for a height above the tip, below the archive's floor and no longer held, or whose MMR leaf is pruned. A block from the floor through the tip that the archive does not hold is corruption: an invariant check, unreachable while CW's in-memory index is right, so no test reaches it.
   - `prune_retained(b)` now prunes the history MMR below the same m (M3, R3).
   - Tests first (red commit in the PR): `receipt_inputs_at_published_tip`, `inputs_at_published_tip_across_commit` (the anchor during a commit), `prune_during_proof_job`. Each verifies the inputs as the wallet would, with CW's verifiers. Removing each new branch turns a test red, except the invariant check above.
+- 2026-12-11: S4 PR 3c, Codex round 1: approve with fixes (`prompts/reviews/s4-pr3c-proof-inputs-codex-findings.md`, verbatim). Applied, failing tests first:
+  - Retention pruning runs at most once per 1,024-block archive section, both stores at the section start, each only if it still holds data below it. This bounds CW's persisted-pin growth (open finding F3): with pruning requested after every block, 32 blocks left 32 pin entries before the fix and at most 9 after. A repeated call finishes a prune interrupted between the two stores. Upstream issue draft: `docs/research/cw-persisted-mmr-pins-issue.md`.
+  - The spec's G2 describes exclusive store ownership, as P1 does.
+  - New tests: `repeated_pruning_bounds_history_pins`; `interrupted_prune_reopens` (floor only, archive first, history first); `missing_retained_block_is_corrupt` (a test-only hook hides the archive's entry at the floor or the tip). `prune_during_proof_job` now also checks copied present and absent state proofs across pruning and later commits.
+  - Simpler: kind 0 uses the block's own header as the anchor; the state proof selects the absence path from CW's `KeyNotFound`, without a separate lookup.
 
 ## Up next, in order
 
@@ -365,6 +370,7 @@
 - **F1 (journal damage inside one section).** A checksum failure in synced signer-journal data is detected but repaired as a torn write. This is a time-boxed exception to "corruption stops the node": close it with an upstream Commonware fix or our own before M5 (decision 0004, upstream issue draft 1 in `docs/spec/consensus.md`).
 - **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
 - **F2 (no evidence for forks across views).** The signer spec's D4 covers conflicts within one view. The wallet's trust window needs any two finalizations of different blocks at one height to be slashable. The M3 staking spec owns it, together with evidence inclusion and historical stake liability. Checkpoints stay disabled until it is approved (wallet-trust spec C0, decision 0016). It must close before M5.
+- **F3 (CW persisted MMR keeps obsolete pins).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`); only `init_sync` trims them. Kestrel prunes the history MMR at most once per 1,024-block section, so the entries grow by one per section instead of one per block. At the 250 ms block-time target that is about 123,000 entries a year (about 5 MB of metadata), and CW rewrites the whole metadata blob on each prune, about every 4 minutes. That is acceptable for the testnet's first months, not for a year-long run. Owner: file `docs/research/cw-persisted-mmr-pins-issue.md` upstream; close F3 when a CW release trims the entries. If no release does so before M2's public testnet, decide between a vendored one-line patch and pruning less often.
 
 ## Reminders
 

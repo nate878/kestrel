@@ -281,14 +281,21 @@ where
         self.archive.first()
     }
 
-    /// Prunes the retained-block archive below m = min(`b`, the published tip): the durable
-    /// floor is raised to m first, then whole sections below m's are removed, so every block
-    /// from m up is kept (R3); the history MMR is pruned below m too (M3). The node supplies
-    /// `b`.
+    /// Prunes below s, the archive section start at or below min(`b`, the published tip), once
+    /// per section: the archive (its durable floor raised to s first) and then the history MMR,
+    /// each only if it still holds data below s, so every block from s up is kept and a prune
+    /// interrupted between them is completed (R3, M3). Pruning once per section bounds CW's persisted MMR pins, which grow by one entry per
+    /// prune (upstream). The node supplies `b`.
     pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
-        let m = b.min(self.applied.height);
-        self.archive = self.archive.prune(m).await?;
-        self.history = self.history.prune(m).await?;
+        let start = b.min(self.applied.height) / archive::SECTION * archive::SECTION;
+        let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
+            && self.archive.first().is_none_or(|first| start <= first);
+        if !archive_done {
+            self.archive = self.archive.prune(start).await?;
+        }
+        if self.history.oldest() < start {
+            self.history = self.history.prune(start).await?;
+        }
         Ok(self)
     }
 
