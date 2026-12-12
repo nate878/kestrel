@@ -109,10 +109,12 @@ fn history_sync_rejects_bad_pins() {
             (short, SyncReject::Pins),
             (long, SyncReject::Pins),
         ] {
-            match sync(&ctx, "synced", x, 24, bad).await {
-                Err(SyncFailure::Peer(reject)) => assert_eq!(reject, why),
-                other => panic!("{why:?}: {:?}", other.map(|h| h.leaves())),
-            }
+            let result = sync(&ctx, "synced", x, 24, bad).await;
+            assert!(
+                matches!(result, Err(SyncFailure::Peer(reject)) if reject == why),
+                "{why:?}: {:?}",
+                result.map(|h| h.leaves())
+            );
         }
         let synced = sync(&ctx, "synced", x, 24, pins).await.unwrap();
         assert_eq!(target(&synced), x);

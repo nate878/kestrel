@@ -115,7 +115,7 @@ fn backfill_rejects_receipts_root_mismatch() {
             Err(BackfillReject::ReceiptsRoot { height: 4 })
         );
         let mut many = down(&blocks, 6, 6);
-        let receipt: Receipt = many[0].receipts[0].clone();
+        let receipt: Receipt = many[0].receipts[0];
         many[0].receipts = vec![receipt; MAX_RECEIPTS + 1];
         assert_eq!(
             backfill.accept(many),

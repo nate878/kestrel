@@ -46,12 +46,15 @@ pub struct Backfill {
 impl Backfill {
     /// Backfills from X, already verified through its certificate, down to `floor` (b).
     pub fn new(x: &Header, floor: u64) -> Self {
-        todo!("red: backfill")
+        Self {
+            next: (floor <= x.height).then_some((x.height, x.digest)),
+            floor,
+        }
     }
 
     /// The next height wanted, or `None` once b is accepted.
     pub fn next(&self) -> Option<u64> {
-        todo!("red: backfill")
+        self.next.map(|(height, _)| height)
     }
 
     /// Checks one response, newest first, and returns its blocks with their headers. Nothing
@@ -60,6 +63,36 @@ impl Backfill {
         &mut self,
         blocks: Vec<Retained>,
     ) -> Result<Vec<(Header, Retained)>, BackfillReject> {
-        todo!("red: backfill")
+        if blocks.is_empty() || blocks.len() > BACKFILL_BATCH {
+            return Err(BackfillReject::Count(blocks.len()));
+        }
+        let mut next = self.next;
+        let mut accepted = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let header = Header::decode(&block.header)
+                .map_err(|r| BackfillReject::Header(format!("{r:?}")))?;
+            let Some((height, digest)) = next else {
+                return Err(BackfillReject::BelowFloor {
+                    height: header.height,
+                });
+            };
+            // The digest covers the header's bytes, its height included.
+            if header.digest != digest {
+                return Err(BackfillReject::Chain { height });
+            }
+            if block.receipts.len() > MAX_RECEIPTS {
+                return Err(BackfillReject::TooManyReceipts {
+                    height,
+                    count: block.receipts.len(),
+                });
+            }
+            if receipts::root(&block.receipts) != header.receipts_root {
+                return Err(BackfillReject::ReceiptsRoot { height });
+            }
+            next = (height > self.floor).then(|| (height - 1, header.parent));
+            accepted.push((header, block));
+        }
+        self.next = next;
+        Ok(accepted)
     }
 }

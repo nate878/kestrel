@@ -41,7 +41,10 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
     /// What a peer supplies for a sync from `b`: the pinned nodes at b, in
     /// `Family::nodes_to_pin(b)` order (Y2.2). Pins below the pruning boundary are unavailable.
     pub async fn pins(&self, b: u64) -> Result<Vec<Digest>, Error> {
-        todo!("red: history sync")
+        self.mmr
+            .pinned_nodes_at(Location::new(b))
+            .await
+            .map_err(|source| proof_error(source, self.leaves(), b))
     }
 
     /// Y2: syncs the history MMR under `prefix` to `target` from the peer's `pins` at `b`,
@@ -57,11 +60,65 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         pins: Vec<Digest>,
         digests: impl IntoIterator<Item = Digest>,
     ) -> Result<Self, SyncFailure> {
-        todo!("red: history sync")
+        if target.height == 0 {
+            // Y2.1: genesis carries the root of no leaves, and needs no pins.
+            if !pins.is_empty() {
+                return Err(SyncFailure::Peer(SyncReject::Pins));
+            }
+            let history = Self::init(context, prefix, strategy)
+                .await
+                .map_err(SyncFailure::Local)?;
+            return history.check(target).await;
+        }
+        let range =
+            NonEmptyRange::new(Location::new(b)..Location::new(target.height)).map_err(|_| {
+                SyncFailure::Local(Error::SyncRange {
+                    b,
+                    height: target.height,
+                })
+            })?;
+        let cfg = full::SyncConfig {
+            config: config(prefix, strategy),
+            range,
+            pinned_nodes: Some(pins),
+        };
+        let mmr = full::Merkle::init_sync(context.child("history"), cfg)
+            .await
+            .map_err(|source| match source {
+                // CW checks the pins' count; any pin it then finds missing is the peer's too.
+                MerkleError::InvalidPinnedNodes | MerkleError::MissingNode(_) => {
+                    SyncFailure::Peer(SyncReject::Pins)
+                }
+                source => SyncFailure::Local(merkle_err("sync the history MMR")(source)),
+            })?;
+        let mut history = Self { mmr };
+        let held = history.leaves().saturating_sub(b);
+        let mut digests = digests
+            .into_iter()
+            .skip(usize::try_from(held).unwrap_or(usize::MAX))
+            .peekable();
+        let h = hasher();
+        while digests.peek().is_some() {
+            let mut batch = history.mmr.new_batch();
+            for digest in digests.by_ref().take(APPEND_CHUNK) {
+                batch = batch.add(&h, &digest);
+            }
+            let batch = batch.merkleize(history.mmr.mem(), &h);
+            history = history.apply(&batch).await.map_err(SyncFailure::Local)?;
+        }
+        history.check(target).await
     }
 
     /// Y2.3: X.height leaves with root X.`history_root`, or the MMR is discarded.
     async fn check(self, target: Target) -> Result<Self, SyncFailure> {
-        todo!("red: history sync")
+        let root = self.root().map_err(SyncFailure::Local)?;
+        if self.leaves() == target.height && root == target.history_root {
+            return Ok(self);
+        }
+        self.mmr
+            .destroy()
+            .await
+            .map_err(|e| SyncFailure::Local(merkle_err("discard a mismatched history sync")(e)))?;
+        Err(SyncFailure::Peer(SyncReject::Root))
     }
 }
