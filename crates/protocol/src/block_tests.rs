@@ -121,6 +121,18 @@ fn max_block_round_trips() {
     assert!(matches!(keyed.encode(), Err(BlockError::TooLong(_))));
 }
 
+/// A block of exactly `BLOCK_MAX` bytes is read: 390 transfers, two with first-send keys and a
+/// 459-byte context.
+#[test]
+fn exact_block_max_round_trips() {
+    let mut txs = vec![transfer(false); MAX_TXS - 2];
+    txs.extend([transfer(true), transfer(true)]);
+    let b = block(&[0xc0; 459], txs);
+    let bytes = b.encode().unwrap();
+    assert_eq!(bytes.len(), BLOCK_MAX);
+    assert_eq!(Block::decode(&bytes), Ok(b));
+}
+
 /// P2: each length is refused on its value, before anything is allocated for it. The
 /// transaction decoder allocates nothing at all.
 #[test]
@@ -181,6 +193,18 @@ fn tx_len_must_match_transaction() {
         Err(BlockError::Tx {
             index: 0,
             error: TxError::Trailing(1)
+        })
+    );
+    // A frame of exactly `TX_MAX` is read, and its transaction refused for the padding.
+    let mut padded = one[..TX_LEN_AT].to_vec();
+    padded.extend_from_slice(&(TX_MAX as u32).to_be_bytes());
+    padded.extend_from_slice(&transfer(false).encode());
+    padded.resize(TX_LEN_AT + 4 + TX_MAX, 0);
+    assert_eq!(
+        Block::decode(&padded),
+        Err(BlockError::Tx {
+            index: 0,
+            error: TxError::Trailing(TX_MAX - TX_MIN)
         })
     );
     let mut shorter = set(one, TX_LEN_AT, &(TX_MIN as u32 - 1).to_be_bytes());

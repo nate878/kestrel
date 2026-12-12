@@ -47,20 +47,16 @@ impl Header {
         if bytes[0] != HEADER_VERSION {
             return Err(HeaderError::Version(bytes[0]));
         }
-        let digest_at = |at: usize| -> Digest {
-            let mut d = [0u8; 32];
-            d.copy_from_slice(&bytes[at..at + 32]);
-            Digest::from(d)
-        };
-        let mut height = [0u8; 8];
-        height.copy_from_slice(&bytes[33..41]);
+        // The length is checked, so the prefix never runs short.
+        let p = HeaderM1::read_prefix(&mut Reader::new(&bytes[1..]))
+            .map_err(|_| HeaderError::Length(bytes.len()))?;
         Ok(Self {
-            height: u64::from_be_bytes(height),
-            parent: digest_at(57),
-            receipts_root: digest_at(121),
-            state_root: digest_at(153),
-            history_root: digest_at(185),
-            next_committee: digest_at(217),
+            height: p.height,
+            parent: p.parent,
+            receipts_root: p.receipts_root,
+            state_root: p.state_root,
+            history_root: p.history_root,
+            next_committee: p.next_committee,
             digest: block_digest(bytes),
         })
     }
@@ -99,11 +95,17 @@ impl HeaderM1 {
             return Err(HeaderError::Version(bytes[0]));
         }
         // The length is checked, so no read runs short.
-        Self::read(&mut Reader::new(&bytes[1..])).map_err(|_| HeaderError::Length(bytes.len()))
+        let short = |_: Short| HeaderError::Length(bytes.len());
+        let mut r = Reader::new(&bytes[1..]);
+        let mut header = Self::read_prefix(&mut r).map_err(short)?;
+        header.context_digest = Digest::from(r.array::<32>().map_err(short)?);
+        Ok(header)
     }
 
-    /// The fields after `version`, in order (struct fields are evaluated as written).
-    fn read(r: &mut Reader<'_>) -> Result<Self, Short> {
+    /// Every HeaderV1 prefix field after `version`, in order: the one statement of the prefix
+    /// layout that both readers use (struct fields are evaluated as written). `context_digest`
+    /// is left zero.
+    fn read_prefix(r: &mut Reader<'_>) -> Result<Self, Short> {
         Ok(Self {
             chain_id: ChainId(r.array()?),
             height: r.u64()?,
@@ -115,7 +117,7 @@ impl HeaderM1 {
             state_root: Digest::from(r.array::<32>()?),
             history_root: Digest::from(r.array::<32>()?),
             next_committee: Digest::from(r.array::<32>()?),
-            context_digest: Digest::from(r.array::<32>()?),
+            context_digest: Digest::from([0; 32]),
         })
     }
 
