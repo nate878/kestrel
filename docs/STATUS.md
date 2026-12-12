@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** #42 (S4 PR 4c: the sync handover, Y5, and Y4) merges once CI is green (owner, 2026-12-12; #41 merged). The owner reviews PR 4c2 (retention capped at `SPAN_MAX`, 65,536-height archive sections, the on-disk sizes in the configuration ID; owner decisions of 2026-12-12). T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). Then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** the owner reviews PR 4c2 (retention capped at `SPAN_MAX`, 65,536-height archive sections, the on-disk sizes in the configuration ID; owner decisions of 2026-12-12). T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). Then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -443,10 +443,11 @@
       - a resumed run;
       - a smaller retry.
       Every peak is at most 21.7 MB, against a bound of at least 67 MB. A finish that buffers every digest fails the history check: 33 bytes per block, against a limit of 8.
-- 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, stacked on 4c). Owner decisions of 2026-12-12:
+- 2026-12-12: #42 (S4 PR 4c) merged after green CI (owner).
+- 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, after 4c). Owner decisions of 2026-12-12:
   - **Retention cap (R3):** `prune_retained` raises the retention rule's b so a node keeps at most `SPAN_MAX` heights, and returns `Retention { b, capped }` for the node's alarm (wired in M1). `retention(b, tip)` is the same cap, which a syncing node applies at X, so its span at any honest node's tip is within `SPAN_MAX`. Wallet-trust RT1 notes the cap.
   - **Archive sections (F4):** 1,024 → 65,536 heights, a divisor of M2's pruning period. Under the cap the archive needs at most 136 files, against about 5,200 before. The handover's memory test still passes: the open store's index grows about 56 bytes per block.
-  - **Configuration ID:** it now encodes the archive's section, the history journal's blob and the state log's section, since a directory read with other sizes is misread. The genesis vector's ID changes; existing directories are recreated (pre-launch).
+  - **Configuration ID:** it now encodes the archive's section, the history journal's blob, the state log's section, each paged journal's page size and the compression, since a directory read with other values is misread. The genesis vector's ID changes; existing directories are recreated (pre-launch).
   - Tests: `retention_capped_at_span_max`, `prune_retained_applies_the_cap` (red in `248db20`), and `qmdb_config_pinned` extended.
 
 ## Up next, in order

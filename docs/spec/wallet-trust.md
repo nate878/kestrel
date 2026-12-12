@@ -482,7 +482,7 @@ Windows are measured by certified time against the newest finalized header, neve
 RT0 (M2). Every validator and public node keeps, for the last hour, every block's header, finalization and receipts. Public nodes also keep an index from account to (height, index) of each receipt naming it as sender or recipient. Recent receipt proofs (kind 0) are therefore always available.
 - Proved by: `kestrel-node` test `recent_receipt_proof_served`.
 
-RT1 (M4–M5). They keep, for every finalized block from the last 7 days plus 1 hour, the header and its receipts. A node keeps at most `SPAN_MAX` = 2²² heights (storage spec R3; owner, 2026-12-12): if the window would hold more, it keeps the newest `SPAN_MAX` and raises an alarm, and a request for an older receipt is answered `expired` (P4).
+RT1 (M4–M5). They keep, for every finalized block from the last 7 days plus 1 hour, the header and its receipts. A node keeps at most `SPAN_MAX` = 2²² heights (storage spec R3; owner, 2026-12-12): if the window would hold more, its b is raised so that b … tip is `SPAN_MAX` heights and the node raises an alarm, and a request for a receipt below b may be answered `expired` (P4). RT1's wider window phases in from RT0's (storage spec R3), so no node is asked for blocks it has already pruned.
 
 RT2. They keep the history MMR nodes needed to prove any RT1 block against the current `history_root`: those blocks' nodes plus the pinned nodes of the pruned prefix (CW `storage/src/merkle/mem.rs:27-36`).
 
