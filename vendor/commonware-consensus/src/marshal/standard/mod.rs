@@ -2606,19 +2606,30 @@ mod tests {
                 .await;
             assert!(handle.await.is_ok());
 
-            // Prune to view 40: a write at 40 is stored, a write at 39 stores nothing and is not
+            // Prune to view 45 with 10-item sections: the archive's own floor is 40, and the guard
+            // uses 45. A write at 45 is stored; writes at 44 and 39 store nothing and are not
             // durable, for both writes.
-            mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
-            let (at, below) = (block(b"at", 40), block(b"below", 39));
+            mgr = mgr.prune_by_view(Round::new(epoch, View::new(45))).await;
+            let (at, below) = (block(b"at", 45), block(b"below", 39));
             let handle;
             (mgr, handle) = mgr
-                .put_verified(Round::new(epoch, View::new(40)), at.digest(), &at)
+                .put_verified(Round::new(epoch, View::new(45)), at.digest(), &at)
                 .await;
             assert!(handle.await.is_ok());
             assert!(
-                mgr.has_verified(Round::new(epoch, View::new(40)), &at.digest())
+                mgr.has_verified(Round::new(epoch, View::new(45)), &at.digest())
                     .await
             );
+            let in_section = block(b"in-section", 44);
+            let handle;
+            (mgr, handle) = mgr
+                .put_verified(
+                    Round::new(epoch, View::new(44)),
+                    in_section.digest(),
+                    &in_section,
+                )
+                .await;
+            assert!(aborted(handle.await));
             let handle;
             (mgr, handle) = mgr
                 .put_verified(Round::new(epoch, View::new(39)), below.digest(), &below)

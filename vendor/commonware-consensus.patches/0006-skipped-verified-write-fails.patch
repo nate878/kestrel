@@ -8,15 +8,34 @@ D1. The cache manager's put_verified and put_notarized store nothing for a block
     recovery through Mailbox::certified, could resolve on a block that was never stored. The
     manager now records the round it last pruned to (view_floor), and both writes below it, or
     in a pruned epoch, return a handle that resolves to Error::Aborted, which Durable::durable
-    maps to false without panicking. After a restart the floor starts at zero, as the archive's
-    own prune floor does. Durable::durable's debug line names both causes.
+    maps to false without panicking. The recorded round is at or above the archives' own
+    section-aligned floor, so the guard is the stricter of the two; marshal needs no view below
+    the round it pruned to. After a restart it starts at zero, as the archive's floor does, and
+    the persisted epoch floor still rejects writes into pruned epochs. Durable::durable's comment
+    and debug line, and gates::resolve's comment, name both causes of a failed durability.
 
 New test: marshal::standard::tests::test_put_verified_below_floor_not_durable.
 
 No upstream test is adapted or excepted.
 
+diff --git a/src/marshal/application/gates.rs b/src/marshal/application/gates.rs
+index f2bdf7f..5c2b373 100644
+--- a/src/marshal/application/gates.rs
++++ b/src/marshal/application/gates.rs
+@@ -261,8 +261,9 @@ impl<D: Digest, B: Clone> Gates<D, B> {
+ ///
+ /// `verdict` is the application validity (`None` when verification stopped early). A false verdict
+ /// is a live rejection that needs no durability. A true verdict requires the store to be durable;
+-/// `durable` is false only when the marshal actor is gone at shutdown (a real sync failure panics
+-/// at its source), so a true-but-not-durable result abandons the gate. Returns the verdict to
++/// `durable` is false when the marshal actor is gone at shutdown, or, with Kestrel Patch 6, when the
++/// block write was skipped below the view floor (a real sync failure panics at its source), so a
++/// true-but-not-durable result abandons the gate. Returns the verdict to
+ /// publish, or `None` to leave the gate unresolved.
+ pub(crate) const fn resolve(verdict: Option<bool>, durable: bool) -> Option<bool> {
+     match verdict {
 diff --git a/src/marshal/core/cache.rs b/src/marshal/core/cache.rs
-index 863186d..e356629 100644
+index 863186d..2d3787f 100644
 --- a/src/marshal/core/cache.rs
 +++ b/src/marshal/core/cache.rs
 @@ -6,7 +6,9 @@ use crate::{
@@ -30,18 +49,21 @@ index 863186d..e356629 100644
  use commonware_storage::{
      archive::{self, Archive as _, Identifier, MultiArchive as _, prunable},
      metadata::{self, Metadata},
-@@ -140,6 +142,10 @@ where
+@@ -140,6 +142,13 @@ where
  
      /// A map from epoch to its cache
      caches: BTreeMap<Epoch, Cache<R, V, S>>,
 +
-+    /// Kestrel Patch 6: the round the view-indexed archives were last pruned to. A block write
-+    /// below it stores nothing and reports not durable.
++    /// Kestrel Patch 6: the round marshal last asked the view-indexed archives to prune to. A
++    /// block write below it reports not durable without being stored. The archives' own floor is
++    /// section-aligned and so at or below this round: the guard is the stricter of the two, and
++    /// marshal needs no view below the round it pruned to. It starts at zero after a restart,
++    /// where the persisted epoch floor still rejects writes into pruned epochs.
 +    view_floor: Round,
  }
  
  impl<R, V, S> Manager<R, V, S>
-@@ -175,6 +181,7 @@ where
+@@ -175,6 +184,7 @@ where
              block_codec_config,
              metadata,
              caches: BTreeMap::new(),
@@ -49,7 +71,7 @@ index 863186d..e356629 100644
          }
      }
  
-@@ -376,12 +383,18 @@ where
+@@ -376,12 +386,18 @@ where
      /// returned handle vouches only for the old one. A digest already stored
      /// at this view is not duplicated, and the covering handle reports the
      /// durability of its existing write.
@@ -68,7 +90,7 @@ index 863186d..e356629 100644
          let view = round.view().get();
          let handle;
          (self, handle) = self
-@@ -412,7 +425,10 @@ where
+@@ -412,7 +428,10 @@ where
                  (cache, handle)
              })
              .await;
@@ -80,7 +102,7 @@ index 863186d..e356629 100644
      }
  
      /// Add a block to the height-indexed certified archive, whether or not the block is certified.
-@@ -458,12 +474,18 @@ where
+@@ -458,12 +477,18 @@ where
      }
  
      /// Add a notarized block to the prunable archive and start syncing it.
@@ -99,7 +121,7 @@ index 863186d..e356629 100644
          let view = round.view().get();
          let handle;
          (self, handle) = self
-@@ -479,7 +501,10 @@ where
+@@ -479,7 +504,10 @@ where
                  (cache, handle)
              })
              .await;
@@ -111,7 +133,7 @@ index 863186d..e356629 100644
      }
  
      /// Returns a handle covering every write accepted by the round's verified-block
-@@ -705,6 +730,7 @@ where
+@@ -705,6 +733,7 @@ where
      /// Every epoch below the round's epoch is destroyed. The round's epoch is pruned in whole
      /// sections, so entries just below the round's view, in the section that holds it, can remain.
      pub(crate) async fn prune_by_view(mut self, round: Round) -> Self {
@@ -120,10 +142,24 @@ index 863186d..e356629 100644
          let new_floor = round.epoch();
          let old_epochs: Vec<Epoch> = self
 diff --git a/src/marshal/core/durability.rs b/src/marshal/core/durability.rs
-index 3ebdf1d..bb0d875 100644
+index 3ebdf1d..f8911b4 100644
 --- a/src/marshal/core/durability.rs
 +++ b/src/marshal/core/durability.rs
-@@ -37,7 +37,10 @@ impl Durable for Handle<()> {
+@@ -20,9 +20,10 @@ pub(crate) trait Durable {
+     /// Resolves `true` once the sync is durable. A real sync failure panics (annotated
+     /// with `name` and `round`) rather than resolving: converting it into a `false`
+     /// verdict would let consensus treat lost local state as a live rejection. Resolves
+-    /// `false` only when the runtime is shutting down (the handle was closed or aborted
+-    /// before the sync resolved), so the caller reports "not durable" and abandons the
+-    /// work.
++    /// `false` when the runtime is shutting down (the handle was closed or aborted before
++    /// the sync resolved), or, with Kestrel Patch 6, when a block write was skipped below
++    /// the view floor or in a pruned epoch, so the caller reports "not durable" and abandons
++    /// the work.
+     fn durable(self, round: Round, name: &'static str) -> impl Future<Output = bool> + Send;
+ }
+ 
+@@ -37,7 +38,10 @@ impl Durable for Handle<()> {
          match self.await {
              Ok(()) => true,
              Err(Error::Closed | Error::Aborted) => {
@@ -136,10 +172,10 @@ index 3ebdf1d..bb0d875 100644
              }
              Err(e) => panic!("failed to sync {name} at {round}: {e}"),
 diff --git a/src/marshal/standard/mod.rs b/src/marshal/standard/mod.rs
-index 1056b37..d0ba87e 100644
+index 1056b37..86a9349 100644
 --- a/src/marshal/standard/mod.rs
 +++ b/src/marshal/standard/mod.rs
-@@ -2564,6 +2564,93 @@ mod tests {
+@@ -2564,6 +2564,104 @@ mod tests {
          assert!(interrupted >= partitions.len() as u64, "{interrupted}");
      }
  
@@ -185,19 +221,30 @@ index 1056b37..d0ba87e 100644
 +                .await;
 +            assert!(handle.await.is_ok());
 +
-+            // Prune to view 40: a write at 40 is stored, a write at 39 stores nothing and is not
++            // Prune to view 45 with 10-item sections: the archive's own floor is 40, and the guard
++            // uses 45. A write at 45 is stored; writes at 44 and 39 store nothing and are not
 +            // durable, for both writes.
-+            mgr = mgr.prune_by_view(Round::new(epoch, View::new(40))).await;
-+            let (at, below) = (block(b"at", 40), block(b"below", 39));
++            mgr = mgr.prune_by_view(Round::new(epoch, View::new(45))).await;
++            let (at, below) = (block(b"at", 45), block(b"below", 39));
 +            let handle;
 +            (mgr, handle) = mgr
-+                .put_verified(Round::new(epoch, View::new(40)), at.digest(), &at)
++                .put_verified(Round::new(epoch, View::new(45)), at.digest(), &at)
 +                .await;
 +            assert!(handle.await.is_ok());
 +            assert!(
-+                mgr.has_verified(Round::new(epoch, View::new(40)), &at.digest())
++                mgr.has_verified(Round::new(epoch, View::new(45)), &at.digest())
 +                    .await
 +            );
++            let in_section = block(b"in-section", 44);
++            let handle;
++            (mgr, handle) = mgr
++                .put_verified(
++                    Round::new(epoch, View::new(44)),
++                    in_section.digest(),
++                    &in_section,
++                )
++                .await;
++            assert!(aborted(handle.await));
 +            let handle;
 +            (mgr, handle) = mgr
 +                .put_verified(Round::new(epoch, View::new(39)), below.digest(), &below)

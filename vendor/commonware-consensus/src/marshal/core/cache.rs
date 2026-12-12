@@ -143,8 +143,11 @@ where
     /// A map from epoch to its cache
     caches: BTreeMap<Epoch, Cache<R, V, S>>,
 
-    /// Kestrel Patch 6: the round the view-indexed archives were last pruned to. A block write
-    /// below it stores nothing and reports not durable.
+    /// Kestrel Patch 6: the round marshal last asked the view-indexed archives to prune to. A
+    /// block write below it reports not durable without being stored. The archives' own floor is
+    /// section-aligned and so at or below this round: the guard is the stricter of the two, and
+    /// marshal needs no view below the round it pruned to. It starts at zero after a restart,
+    /// where the persisted epoch floor still rejects writes into pruned epochs.
     view_floor: Round,
 }
 

@@ -261,8 +261,9 @@ impl<D: Digest, B: Clone> Gates<D, B> {
 ///
 /// `verdict` is the application validity (`None` when verification stopped early). A false verdict
 /// is a live rejection that needs no durability. A true verdict requires the store to be durable;
-/// `durable` is false only when the marshal actor is gone at shutdown (a real sync failure panics
-/// at its source), so a true-but-not-durable result abandons the gate. Returns the verdict to
+/// `durable` is false when the marshal actor is gone at shutdown, or, with Kestrel Patch 6, when the
+/// block write was skipped below the view floor (a real sync failure panics at its source), so a
+/// true-but-not-durable result abandons the gate. Returns the verdict to
 /// publish, or `None` to leave the gate unresolved.
 pub(crate) const fn resolve(verdict: Option<bool>, durable: bool) -> Option<bool> {
     match verdict {
