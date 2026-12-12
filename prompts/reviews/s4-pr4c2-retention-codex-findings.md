@@ -133,3 +133,29 @@ Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `b77821e`, in diff m
 - **Low, conflicting bounds: fixed.**
   - R3 says CW adds an entry for every peak it pins that it had not pinned before.
   - The extra retention from M3 includes up to one archive section, in R3 and RT1.
+
+## Round 5
+
+Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `1e9d6c0`, in diff mode over `b77821e..HEAD`, asked for defects that matter only. The review, verbatim:
+
+> **Verdict — request changes.**
+>
+> The format version completes the ID rule for initialized stores, and the encoding documentation matches all 35 fields. I reproduced the genesis ID. The cap and report, tip-parent clamp, 65,536-height sections, and G4 floor check match their tests on static review. I did not run the Rust suite.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | `store/handover.rs:118–125`, Y5 | An interrupted handover can reopen files written under an older format. | The final ID is absent during handover. `begin` opens the archive before checking whether it can reuse it. CW v2026.11.0 rejects old 1,024-height sections whose records map to different sections at 65,536, so the retry fails before reaching cleanup. | Check a durable staging format marker before opening staged stores. Require a fresh directory on mismatch. |
+> | Medium | Y4 | The young-chain rule can select a span that handover rejects. | Genesis can still be inside RT1’s time window when `X.height == SPAN_MAX`. Y4 selects `b = 0`, yielding `SPAN_MAX + 1` blocks, while R3 selects `b = 1`. | Make Y4’s no-pins path conditional on the effective R3 boundary being zero. |
+> | Low | `docs/STATUS.md:475`, F3 | The M3 pin budget still contradicts the corrected R3 rule. | At `L = 345,600`, the first prune adds five peak keys. The first 365 epoch boundaries yield 2,064 distinct keys. | Remove the M3 estimate and derive it once `L` is fixed. |
+
+### Responses
+
+- **Medium, an interrupted handover under an older format: confirmed. Documented now; the robust fix is an owner question.**
+  - Without an ID, `begin` opens the leftover archive to decide whether to reuse it. A leftover written with 1,024-height sections, or under any other format, can fail to open, and the node stops.
+  - It stops rather than misreading anything, so no rule is broken. Today the operator wipes the directory, as for an interrupted creation (Q1). Y5 step 2 now says so.
+  - No node exists yet (the node runtime is M1), so no directory holds such leftovers.
+  - The fix the review suggests is a new mechanism: a staging format marker written before any store, with stores discarded on a mismatch. Per the minimal-mechanisms rule it goes to the owner (STATUS).
+- **Medium, Y4 at `X.height = SPAN_MAX`: confirmed, fixed in the spec.**
+  - Y4's young chain is now exactly the case where R3's b at X is 0: genesis inside the window and X.height below `SPAN_MAX`.
+  - The code already agreed. `retention(0, SPAN_MAX)` is 1, capped, and `retention(0, SPAN_MAX - 1)` is 0 (`retention_capped_at_span_max`). `begin` refuses the span over the cap (`handover_refuses_a_span_over_the_cap`).
+- **Low, STATUS F3's M3 estimate: fixed.** It now says the bound is derived from L once L is fixed.
