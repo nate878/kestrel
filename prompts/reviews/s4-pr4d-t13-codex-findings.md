@@ -38,3 +38,34 @@ The offer and header are same-commit under the shared guard. Commits take the wr
    - Y6 scopes what a member serves (state operations, pins, retained headers and receipts) and leaves finalizations to M1.
    - Y6 says a request names its size, and that the store does not prune its state yet. `Store` never calls `State::prune`, so there is no expiry to test before that lands.
    - `served_offer_syncs_while_the_member_commits` now commits a block before each request it serves for X, through a wrapping `Source`, and asserts at least two such commits.
+
+## Round 2 (prompt `s4-pr4d-t13-codex-r2.md`), verbatim
+
+**APPROVE WITH FIXES**
+
+1. **Medium · test and spec only.** T13’s `total + 1` refetch check counts the last-commit probe and ordinary batches, but omits the operation in a `Boundary` reply. That omission matters when `s > 0`. The check also covers only the honest peer after the first abort, so the restart after the backfill abort can refetch the whole state range despite the comment saying it reuses state. Count one operation per `Boundary` reply, state that `total + 1` covers the first restart’s honest peer including its probe, and assert that the restart after the backfill abort requests no replay batches. [Scenario counter](sim/src/scenarios/s4_sync_from_empty.rs:84) · [Restart assertions](sim/src/scenarios/s4_sync_from_empty.rs:300) · [T13 step 1](docs/spec/storage.md:380)
+
+2. **Low · spec and test coverage.** Y6.2’s “a commit between two requests for X changes no reply” is broader than the test, which shows that a sync to X still completes across commits. State that a historical request remains serviceable while the commit at `size − 1`, the requested operations, and the required proof nodes and boundary pins are available. In Y6.3, state the reply limits explicitly: up to 1,024 operations for `Operations`, and one operation plus up to 64 state pins for `Boundary`. Keep the interleaved-commit test and add a nonzero-boundary case that verifies the reply and pins against X’s operations root after another commit. [Y6.2–3](docs/spec/storage.md:304) · [Serving test](crates/execution/src/store/sync_serve_tests.rs:53)
+
+3. **Low · documentation.** The simulator README still says one-operation batches only slow the sync. That attempt is aborted. Say that the one-operation peer drives the interrupted attempt and the seven-operation peer completes the resumed sync. [Simulator README](sim/README.md:49)
+
+The production cap is correct at CW `2a4fd93`. The engine accepts a valid nonempty short batch and schedules the remaining gap using the actual reply length. The boundary request has no caller-controlled count, and its pins come from `Family::nodes_to_pin(start)`. I found no unbounded response shape. [CW engine](/home/nate/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-storage-2026.11.0/src/qmdb/sync/engine.rs:367) · [CW boundary serving](/home/nate/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-storage-2026.11.0/src/qmdb/sync/source.rs:576)
+
+T13 checks all six rejection reasons, the unchanged cursor after the broken chain, the serving member’s applied history root and leaf count, and every retained block against all seven members. The refetch explanation is sound for this fixture. Its interrupted replay fits inside one 65,536-operation section, and CW syncs the replay journal at completion. CW’s general durability rule allows loss from the tail and its predecessor. [Production section size](crates/execution/src/state/mod.rs:173) · [CW journal durability](/home/nate/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-storage-2026.11.0/src/journal/contiguous/variable.rs:6)
+
+Both diff checks passed. The read-only workspace blocked the T13 build before the test could run.
+
+## Round 2: responses
+
+No High and no behaviour-changing Medium, so the rounds end here (owner's rule, 2026-12-12). Every finding is applied:
+1. **Medium (tests and spec), fixed.**
+   - `Served` counts one operation per `Boundary` reply.
+   - The bound after the first kill is the range, plus the last commit, plus the boundary operation when s > 0.
+   - After the second kill, the honest peer may serve the last commit only (measured: at most one operation). The completed state is reused whole.
+   - T13 step 1 states both restarts.
+2. **Low, fixed.**
+   - Y6.2 names when a historical request stays serviceable.
+   - Y6.3 states both reply limits: 1,024 operations, or one operation and the pins at s (at most 64).
+   - The new `pruned_offer_syncs_while_the_member_commits` syncs from a pruned member (s > 0) that applies a block before each request it serves: the boundary, the probe and the operations.
+3. **Low, fixed.** The sim README describes which peer drives which attempt.
+

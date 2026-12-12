@@ -4,7 +4,7 @@
 use super::{tests::*, *};
 use crate::state::{
     FETCH_BATCH, Family, Op, Peer, scheme1,
-    sync_fixtures::{TestState, chain_state},
+    sync_fixtures::{TestState, big_block, chain_state},
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
@@ -96,6 +96,69 @@ fn served_offer_syncs_while_the_member_commits() {
             .tip()
             .header;
         assert_eq!(tip, header(&blocks[X as usize + commits]));
+    });
+}
+
+type SharedState = AsyncRwLock<Option<TestState>>;
+
+/// A pruned state that applies one more block before serving each request.
+struct PrunedCommitsBetween {
+    shared: Arc<SharedState>,
+    next: Mutex<u64>,
+    commits: Mutex<usize>,
+}
+
+impl Source for PrunedCommitsBetween {
+    type Family = Family;
+    type Digest = Digest;
+    type Op = Op;
+    type Error = <SharedState as Source>::Error;
+
+    async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        let n = {
+            let mut next = self.next.lock();
+            *next += 1;
+            *next
+        };
+        {
+            let mut slot = self.shared.write().await;
+            let state = slot.take().unwrap();
+            let batch = state.stage(None, &big_block(n, false)).await.unwrap();
+            *slot = Some(state.apply(batch).await.unwrap());
+        }
+        *self.commits.lock() += 1;
+        self.shared.serve(request).await
+    }
+}
+
+/// Y6.2 with s > 0: a member whose state is pruned serves the boundary (one operation and the
+/// pins at s) and the operations for X's offer, committing before each request.
+#[test]
+fn pruned_offer_syncs_while_the_member_commits() {
+    run(|ctx| async move {
+        let blocks = 70;
+        let state = chain_state(&ctx, "member", blocks, false).await;
+        let state = state.prune().await.unwrap();
+        let offer = state.offer();
+        assert!(offer.range.start > 0, "nothing was pruned");
+        let source = Arc::new(PrunedCommitsBetween {
+            shared: Arc::new(AsyncRwLock::new(Some(state))),
+            next: Mutex::new(blocks),
+            commits: Mutex::new(0),
+        });
+        let peer = Peer {
+            offer: offer.clone(),
+            source: source.clone(),
+        };
+        let x_root = scheme1(&offer.root);
+        let (synced, dropped) =
+            TestState::sync(ctx.child("sync"), &layout("node"), &x_root, [peer])
+                .await
+                .unwrap();
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(synced.root(), offer.root);
+        let commits = *source.commits.lock();
+        assert!(commits >= 3, "only {commits} commits between requests");
     });
 }
 

@@ -82,10 +82,11 @@ impl Source for Served {
             boundary => boundary,
         };
         let (response, feedback) = self.store.serve(request).await?;
-        if let Response::Operations { operations, .. } = &response {
-            self.ops
-                .fetch_add(operations.len() as u64, Ordering::Relaxed);
-        }
+        let served = match &response {
+            Response::Operations { operations, .. } => operations.len() as u64,
+            Response::Boundary { .. } => 1,
+        };
+        self.ops.fetch_add(served, Ordering::Relaxed);
         Ok((response, feedback))
     }
 }
@@ -298,9 +299,10 @@ fn t13_sync_from_empty_storage() {
         let lowest = progress.lock().lowest.expect("a held run");
         assert!(lowest > b + 1, "the backfill finished first");
         // The killed sync's journal was within one undurable CW section, which Y1.5 lets CW
-        // lose: the resumed sync fetches at most the range once more, with its last commit.
+        // lose: after the first kill, the honest peer serves at most the range once more, its
+        // last commit and, when s > 0, the boundary operation.
         let refetched = refetched.load(Ordering::Relaxed);
-        assert!(refetched <= total + 1, "{refetched} operations fetched for a range of {total}");
+        assert!(refetched <= total + 2, "{refetched} operations fetched for a range of {total}");
 
         // Resumed again: the state is reused, the held run too; a broken header chain and wrong
         // pins are refused.
@@ -308,8 +310,12 @@ fn t13_sync_from_empty_storage() {
             .await
             .expect("resume");
         let honest = peer(&context, &store, offer.clone(), 0);
+        let fetched = honest.source.ops.clone();
         let dropped = handover.sync_state([honest]).await.expect("state");
         assert!(dropped.is_empty(), "{dropped:?}");
+        // The completed state sync is reused whole: only its last commit is fetched again.
+        let fetched = fetched.load(Ordering::Relaxed);
+        assert!(fetched <= 1, "{fetched} operations fetched for a synced state");
         let next = lowest - 1;
         assert_eq!(handover.next(), Some(next), "the held run was not reused");
         // The right block at `next`, then one at the right height whose digest is not the one
