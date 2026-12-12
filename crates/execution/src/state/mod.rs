@@ -9,7 +9,7 @@ mod config;
 mod root_tests;
 mod sync;
 #[cfg(test)]
-mod sync_fixtures;
+pub(crate) mod sync_fixtures;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]

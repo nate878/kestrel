@@ -40,10 +40,18 @@ fn synced_state_matches_reference() {
             reference = reference.apply(batch).await.unwrap();
             assert_eq!(synced.root(), reference.root(), "block {n}");
         }
-        // The synced directory now opens like any other.
+        // Y1.4: the sync records no configuration ID, so the directory opens only once the
+        // handover (Y5) records it.
         drop(synced);
+        assert!(matches!(
+            TestState::open(ctx.child("reopen"), &layout("synced")).await,
+            Err(Error::ConfigIdMissing)
+        ));
+        TestState::record_id(ctx.child("id"), &layout::<EightCap>("synced"))
+            .await
+            .unwrap();
         assert!(
-            TestState::open(ctx.child("reopen"), &layout("synced"))
+            TestState::open(ctx.child("reopen2"), &layout("synced"))
                 .await
                 .is_ok()
         );

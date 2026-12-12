@@ -25,6 +25,9 @@ mod corrupt_tests;
 #[cfg(test)]
 mod crash_tests;
 mod disk;
+mod handover;
+#[cfg(test)]
+mod handover_tests;
 #[cfg(test)]
 mod prune_tests;
 mod recover;
@@ -61,6 +64,7 @@ pub use block::{
 };
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
+pub use handover::{Backfilled, Finished, Handover};
 pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
 /// Retention pruning moves only to a multiple of this many heights, so it runs at most once per
@@ -123,9 +127,15 @@ pub enum Error {
     BadGenesis(Reject),
     /// The stores disagree with the boundary record or the WAL: the node halts (Q4, G4).
     Corrupt(String),
+    /// The node's own handover went wrong: a step out of order, or a store that is not X's
+    /// (Y5). Never the peer's.
+    Handover(&'static str),
     /// A test stopped the store at this point, as a crash would.
     #[cfg(test)]
     Stopped(Point),
+    /// A test stopped the handover after this step, as a crash would.
+    #[cfg(test)]
+    HandoverStopped(handover::Step),
 }
 
 impl core::fmt::Display for Error {
@@ -139,8 +149,11 @@ impl core::fmt::Display for Error {
             Self::NotFresh => write!(f, "the data directory is not empty; wipe it"),
             Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
             Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
+            Self::Handover(what) => write!(f, "the sync handover failed: {what}"),
             #[cfg(test)]
             Self::Stopped(p) => write!(f, "stopped at {p:?}"),
+            #[cfg(test)]
+            Self::HandoverStopped(s) => write!(f, "handover stopped after {s:?}"),
         }
     }
 }

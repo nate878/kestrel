@@ -1,7 +1,7 @@
 //! The storage boundary record (G2) and the write-ahead log of certified blocks (G1).
 
 use super::{
-    Error, MAX_PENDING_BLOCKS,
+    Error, MAX_PENDING_BLOCKS, Retained,
     block::{Block, Entry, entry_cfg},
     corrupt,
 };
@@ -196,6 +196,25 @@ impl<E: commonware_storage::Context> Wal<E> {
         size.0 += 1;
         size.1 += bytes;
         Ok(Self { journal, sizes })
+    }
+
+    /// Appends X's synced boundary entry at `height` and syncs it (Y5 step 4): kind 1, its
+    /// header and receipts, no changes. It is never executed or re-applied (G4).
+    pub(super) async fn append_synced(self, height: u64, block: Retained) -> Result<Self, Error> {
+        let _ = (height, block);
+        Err(Error::Handover("not built yet"))
+    }
+
+    /// Appends an entry of any kind, as a damaged or foreign log would hold (tests only).
+    #[cfg(test)]
+    pub(super) async fn append_raw(
+        self,
+        height: u64,
+        kind: u8,
+        block: Block,
+    ) -> Result<Self, Error> {
+        let _ = (height, kind, block);
+        Err(Error::Handover("not built yet"))
     }
 
     /// Blocks and entry bytes the log holds above `height`.
