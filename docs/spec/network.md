@@ -21,34 +21,38 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 
 - **Client**: a non-validator peer that may only submit transactions and request proofs. In M1 it is the devnet's load client.
 - **Envelope hash**: SHA-256 over a transaction's exact bytes, signature included. It is used only to drop exact duplicates, never as an ID.
-- **Frame limit**: the largest frame a channel accepts. A longer frame is dropped before decoding.
+- **Frame limit**: the largest frame a channel accepts. Commonware applies one message limit, `MAX_MESSAGE`, to every channel. The channel's own limit is checked when Kestrel takes the frame from the channel, before decoding.
+- **`max_peers`**: Commonware's `max_peers_per_set`. In M1 it is the committee plus 4 clients, at most 23.
 
 ## State and formats
 
 ### Channels
 
-| Channel | Frame limit | Per-peer rate | Backlog (all peers) |
-| --- | --- | --- | --- |
-| votes | Commonware's largest vote encoding | 256/s | 1,024 |
-| certificates | Commonware's largest certificate at n = 127 | 64/s | 64 |
-| resolver | as certificates | 64/s | 64 |
-| block shards | Commonware's largest shard of a `BLOCK_MAX` block | 64/s | 64 |
-| backfill | `BLOCK_MAX` + 4,096 | 16/s | 16 |
-| sync | 1,048,576 (storage Y6 splits replies to fit) | 16/s | 16 |
-| proofs | 128-byte requests (storage P2) | storage P2 | 256, and 200/s across peers (storage P2) |
-| transactions | `TX_MAX` | 64/s | 1,024 |
+| Channel | Frame limit | Per-peer rate, burst 1 |
+| --- | --- | --- |
+| votes | Commonware's largest vote | 256/s |
+| certificates | Commonware's largest certificate at n = 127 | 64/s |
+| resolver | as certificates | 64/s |
+| block shards | Commonware's largest shard of a `BLOCK_MAX` block | 64/s |
+| backfill | marshal's largest message for a `BLOCK_MAX` block with its certificate (CW `marshal/limits.rs`) | 16/s |
+| sync | 1,048,576 (storage Y6 splits replies to fit) | 16/s |
+| proofs | 128-byte requests; replies up to `REPLY_MAX` (storage P2) | storage P2 |
+| transactions | `TX_MAX` | 512/s |
 
-The frame limits for Commonware's own types come from its `max_encode_size` for each type under Kestrel's configuration. A test computes them, so they cannot drift.
+Commonware's own limits come from its size helpers (`max_encode_size`) under Kestrel's configuration. `MAX_MESSAGE` is the largest frame limit. A test computes all of them, so they cannot drift.
 
 ## Rules
 
 ### Channels (C)
 
-C1. Each Commonware component runs on its own channel, with the frame limit, rate and backlog in the table. A frame over its limit, over the rate or beyond the backlog is dropped undecoded.
-- Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel; the others keep finalizing).
+C1. Each Commonware component runs on its own channel, with the frame limit and rate in the table.
+- A peer over its rate is made to wait by Commonware, not dropped (CW `p2p/src/authenticated/connection.rs:220-235`).
+- A frame arriving at a full channel is dropped.
+- A frame over its channel's limit is dropped undecoded.
+- Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
-C2. Commonware's network message limit is the largest frame limit. Across all channels, frame limit × backlog sums to at most 256 MiB.
-- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least the type's `max_encode_size`, certificates at n = 127 included, and the sum is within 256 MiB).
+C2. Every channel's burst is 1, so Commonware's queue for it holds `max_peers` frames (CW `p2p/src/authenticated/channels.rs:207-236`), each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
+- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's backfill framing included, and the bound holds).
 
 ### Peer set (PS)
 
@@ -63,17 +67,17 @@ PS2. In M1, peer keys and loopback addresses come from the devnet's configuratio
 T1. In M1, the client sends each transaction to every validator. Validators never gossip transactions.
 - Proved by: sim scenario `m1_transfers_finalize`.
 
-T2. Before any signature check, a validator drops a transaction that:
+T2. Before any signature check, a validator checks a transaction against its published tip's state and drops one that:
 - fails to decode;
 - has another `chain_id`;
 - repeats an envelope hash in its cache;
 - names a `recent` block that the validator does not know or that is past its window (execution V2);
-- has a nonce outside [account nonce, account nonce + 64);
+- has a nonce outside [account nonce, account nonce + 64), computed with saturating arithmetic;
 - would give its sender more than 64 pending transactions.
 - Proved by: unit test `admission_before_verification` (one case per item, with no signature check run).
 
-T3. Transactions waiting for a signature check queue up to 4,096, served fairly across peers; beyond that, the arrival is dropped. Checks run under one budget for all peers, 2,000 a second.
-- Proved by: unit test `verification_budget` (a saturated queue drops arrivals and keeps each peer's share).
+T3. Up to 4,096 transactions wait for a signature check, at most 256 of them from any one peer, served fairly across peers. An arrival beyond either cap is dropped. Checks run under one budget for all peers, 2,000 a second.
+- Proved by: unit test `verification_budget` (one peer saturating the queue cannot stop another peer's transactions from entering).
 
 T4. The envelope cache and the verified-ID cache hold at most 100,000 entries each, for at most 10 minutes, and evict the oldest when full. A cached verified ID means a copy with other signature bytes neither evicts nor replaces the original.
 - Proved by: unit tests `caches_bounded` (each cache at its cap evicts the oldest), `invalid_copy_cannot_displace_valid`.
@@ -94,8 +98,13 @@ D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus 
 It writes into a temporary directory and renames it into place last, so an interrupted init leaves nothing usable. It refuses any non-loopback address.
 - Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_leaves_nothing`.
 
-D2. Before its engine starts, `kestrel node start` checks that its genesis gives the chain ID its stores and signer record hold, and it writes the epoch-0 handoff durably (signer K0). It resumes an existing key only with an intact journal and signer record (signer K1). A damaged journal stops it (signer K2), and a retired key never votes.
-- Proved by: unit test `start_refuses_other_genesis`; sim scenarios `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
+D2. `kestrel node start` runs, in order, each step durable before the next:
+1. it creates the stores from genesis (`Store::create`), or opens them and checks that genesis gives their chain ID;
+2. it creates the signer record, or opens it and checks its chain ID;
+3. it writes the epoch-0 handoff (signer K0);
+4. it starts the engine.
+A restart after a crash resumes at the first step not done. A signer record without stores is corruption. It resumes an existing key only with an intact journal and signer record (signer K1). A damaged journal stops it (signer K2), and a retired key never votes.
+- Proved by: unit tests `start_refuses_other_genesis`, `first_start_resumes_at_each_step` (a crash after each step); sim scenarios `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
 
 D3. `scripts/devnet.sh n` runs `kestrel devnet init`, starts n `kestrel node start` processes and the load client, and stops every process on exit.
 - Proved by: CI job `devnet_smoke` (n = 4: transfers finalize within 60 s; one node is killed with kill -9 and restarted, and rejoins; the devnet stops and starts again, and resumes).
@@ -107,7 +116,8 @@ D4. Validator links in the devnet use the transport that O-N1 settles. Until the
 
 | Event | Behaviour |
 | --- | --- |
-| Frame over its limit, rate or backlog | Dropped undecoded (C1) |
+| Frame over its limit, or channel full | Dropped undecoded (C1) |
+| Peer over its rate | Made to wait (C1) |
 | Malformed frame on a consensus channel | Dropped; the peer is blocked (T6) |
 | Malformed or inadmissible transaction | Dropped before verification (T2) |
 | Verification queue full | The arrival is dropped (T3) |
@@ -116,7 +126,7 @@ D4. Validator links in the devnet use the transport that O-N1 settles. Until the
 
 ## Security argument
 
-- **Bounds:** every frame (C1), backlog (C2), queue (T3), cache (T4) and the pool (T5) has a fixed bound, and the backlogs together are within 256 MiB. Network input cannot exhaust memory or CPU.
+- **Bounds:** queued frames (C2), the verification queue (T3), the caches (T4) and the pool (T5) each have a fixed bound, so the memory network input can hold is bounded. Rates (C1) and T3's budget bound the CPU it can take.
 - **Cheap checks first:** T2 drops duplicates and stale or impossible transactions before the expensive signature check (design, Resource admission).
 - **Invalid copies:** the ID cache (T4) stops a forged copy of a valid transaction from blocking it.
 - **Role separation:** clients never touch consensus channels (PS1).
@@ -128,14 +138,18 @@ Assumption: Commonware's p2p enforces its per-channel quotas, backlogs and messa
 
 Each rule names its proving tests.
 
+## Notes for other specs
+
+- **Storage P2:** the proof channel's queue is Commonware's, `max_peers` frames at burst 1, in place of P2's 256-frame backlog. P2's 128-byte check runs when Kestrel takes a frame from the channel, after Commonware has read it under `MAX_MESSAGE`. Both land with pull request 7.
+
 ## Open questions
 
 - **O-N1 (owner, hard rule):** the transport for the devnet's real processes while S3 is parked.
   - **The conflict:** the hard rule requires the hybrid X25519 + ML-KEM-768 handshake on every validator link, with no classical-only fallback. Consensus V8 also keeps `ValidatorKey`'s p2p verifier returning false until S3's identity code exists. Commonware's stock link at the pin is classical-only (X25519 SAKE), so it cannot carry the devnet without an exception to two hard rules: transport, and composite network-identity signatures.
   - **(a) Recommended: wait for S3.** M1 builds and tests everything else under the deterministic simulation, where links are simulated. The devnet script (D3) is built on S3's handshake once Commonware releases #6030 and #6031. No hard rule changes.
   - **(b) Devnet-only exception.** Commonware's stock link and an Ed25519 p2p identity, behind a cargo feature never enabled in release builds, limited to loopback addresses and test keys. It needs a hard-rule change, approved by the owner and recorded in `CLAUDE.md`.
-  - **(c) Pull S3 into M1.** Vendor Commonware's p2p with #6030 and #6031 backported and build the handshake now. It reverses handshake O-H2 (no backport) and adds a vendored crate and S3's work to M1.
-  - **Not an option:** a Kestrel upgrader on the pinned `lookup::Network`, which is generic over `Upgrader` (CW `p2p/src/authenticated/lookup/network.rs:32`). Without #6030 the hybrid handshake would have to be written outside Commonware's SAKE, which is custom cryptography (hard rule).
+  - **(c) Pull S3 into M1.** Vendor Commonware's p2p, stream and cryptography crates with #6030 and #6031 backported and build the handshake now. It reverses handshake O-H2 (no backport) and adds vendored crates and S3's work to M1.
+  - **(d) A Kestrel upgrader on the pinned `lookup::Network`,** which is generic over `Upgrader` (CW `p2p/src/authenticated/lookup/network.rs:32`). Without #6030, it needs a vetted hybrid handshake from outside Commonware. None is pinned, and writing one is custom cryptography (hard rule). It is possible only as an S3 scope change with an approved implementation; feasibility unverified.
 
 ## Changelog
 
@@ -146,3 +160,8 @@ Each rule names its proving tests.
   - pool eviction holds both caps;
   - each devnet gets fresh consensus keys, sizes follow W1, and start checks the genesis and journal;
   - M2 forwarding is out of scope.
+- 2026-12-12: after round 2:
+  - the channel table matches Commonware's transport: one message limit, a queue of `max_peers` × burst, and waiting on rate;
+  - burst 1 on every channel bounds queued input to 320 MiB;
+  - T2 names its state, and T3 caps each peer's share;
+  - D2 orders first start and resumes after a crash at each step.

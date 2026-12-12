@@ -67,9 +67,10 @@ V1. The transaction decodes (protocol P1), with this chain's `chain_id` and `tx_
 - Proved by: unit test `refuses_other_chain_and_reserved_types`.
 
 V2. `recent` is the digest of an ancestor of this block, genesis included, whose `timestamp_ms` is less than 600,000 ms before this block's. It depends only on the block's own ancestry, never on what the node has finalized, pruned or synced. BV1's 50 ms spacing bounds the candidates to 12,000.
-- Proved by: unit tests `recent_window` (the edges at 599,999 and 600,000 ms) and `recent_must_be_ancestor` (a sibling's digest is refused); sim scenario `m1_catch_up` (the same verdicts on a fork, after a restart and after a state sync).
+- Proved by: unit tests `recent_window` (the edges at 599,999 and 600,000 ms) and `recent_must_be_ancestor` (a sibling's digest is refused); sim scenarios `m1_catch_up` (the same verdicts on a fork and after a restart) and `m1_state_sync` (and after a state sync).
 - **Why an ancestor, not a finalized block:** the design names a recent finalized block. Validity cannot depend on each node's knowledge of finality, and once a block is finalized, so is every ancestor. So every finalized block's references are finalized blocks, as the design intends.
-- **Lookup:** the node keeps (digest, height, `timestamp_ms`) for the committed blocks of the last 10 minutes and for the certified blocks in its WAL, and walks parent links from the block's parent. At restart it rebuilds them from the retained archive and the WAL. M1's retention keeps the last hour (wallet-trust RT0; decision 0033), so the archive always covers the window, and a synced node backfills the same headers (storage Y3).
+- **Lookup:** the node keeps (digest, parent digest, height, `timestamp_ms`) for the committed blocks of the last hour and for the certified blocks in its WAL. It walks parent links from the block's parent until a block is 10 minutes older than the block being checked. At restart it rebuilds the entries from the retained archive and the WAL. M1 keeps the last hour (decision 0033), so the archive covers every window a block it can still certify can name. A synced node backfills the same headers (storage Y3).
+- **Missing entries:** a parent the node has not certified yet keeps `verify` pending (AP2). A committed ancestor inside the retained hour that is absent from the archive is corruption.
 
 V3. The sender has a balance leaf, `nonce` equals its nonce, and that nonce is below 2⁶⁴ − 1.
 - Proved by: unit tests `nonce_must_match`, `nonce_overflow_refused`, `no_double_spend_across_blocks` (the same transaction in a later block is refused).
@@ -118,8 +119,8 @@ BV1. A block is valid only if:
 - `tx_root`, `receipts_root`, `state_root` and `history_root` equal what executing it gives.
 - Proved by: unit tests `block_validity` (one refusal per item); sim scenario `m1_transfers_finalize`.
 
-BV2. When Commonware asks the application to verify a block, it also refuses a `timestamp_ms` more than 1 s ahead of or 10 s behind the runtime's clock (CW `Clock`, simulated under the deterministic runtime). `Store::certify`, restart replay (G4) and finalized delivery (G5) never read a clock.
-- Proved by: unit test `proposal_time_window`; sim scenario `m1_catch_up` (a node catches up through day-old finalized blocks).
+BV2. When Commonware asks the application to verify a block, it also requires `timestamp_ms` to be at most 1 s ahead of and at most 10 s behind the runtime's clock (CW `Clock::current`, simulated under the deterministic runtime). Outside the window, `verify` stays pending and never answers false, since Commonware reserves false for blocks that are permanently invalid (CW `consensus/src/lib.rs:186-206`). A block ahead is judged once the clock reaches it. A block behind stays pending until consensus drops the request. `Store::certify`, restart replay (G4) and finalized delivery (G5) never read a clock.
+- Proved by: unit test `proposal_time_window` (pending outside the window, then true once a block ahead comes in range); sim scenario `m1_catch_up` (a node catches up through day-old finalized blocks).
 
 BV3. A finalized block that fails execution stops the node.
 - Proved by: unit test `finalized_invalid_block_stops`.
@@ -128,21 +129,27 @@ BV3. A finalized block that fails execution stops the node.
 
 The application is what Commonware's coded marshal calls (CW `marshal/coding/marshaled.rs`).
 
-AP1. `propose(context)` builds on the parent the context names (BP), embeds the context, and writes nothing durable. Dropping its future discards the block.
-- Proved by: unit test `propose_is_cancellation_safe`.
+AP1. `propose(context)` builds on the parent the context names (BP) and embeds the context. It returns the block only after `Store::certify` (storage G1) has executed it and synced it to the WAL, and returns nothing if that fails. Marshal certifies a node's own proposal without calling `verify` (CW `marshal/application/build.rs:225-268`, `gates.rs:224-255`), so this is the proposer's G1 gate. A dropped `propose` may leave the block in the WAL, as with any certified block that is never finalized.
+- Proved by: unit test `propose_is_cancellation_safe`; sim scenario `m1_certify_after_wal_sync`.
 
-AP2. `verify(context, block)` answers true only if the embedded context equals the context Commonware passes, BV1 and BV2 hold, and `Store::certify` (storage G1) has executed the block, checked its roots and synced it to the WAL. This holds on both paths: live verification, and certification from the embedded context when the node never verified the block itself. So every finalize vote rests on G1 (consensus B3).
-- Proved by: sim scenario `m1_certify_after_wal_sync`. The harness's B3 check runs at every finalize release, on the embedded-context path, with a WAL sync that fails, and with a crash before commit or acknowledgement.
+AP2. `verify(context, block)` answers:
+- **true** only once BV1 and BV2 hold, the embedded context equals the context Commonware passes, and `Store::certify` has executed the block, checked its roots and synced it to the WAL;
+- **false** only for a block that is permanently invalid: BV1 or V fails, or a root differs;
+- **pending** while the block's parent is not yet certified here, while BV2's window is not met, or while the WAL is at its speculative bound.
+An I/O error stops the node (storage spec, Failure handling).
 
-AP3. Finalized blocks reach `Store::finalize` through marshal, and at restart through `Store::open` (storage G4, G5). Neither re-runs BV2.
+This holds on the live path and on certification from the embedded context. On the latter, Commonware passes the block's own context. It rests on the notarization's 2f + 1 voters, at least f + 1 of them honest and checking that context live (CW `marshal/coding/marshaled.rs:521-525`). So every finalize vote, the proposer's included (AP1), rests on G1 (consensus B3).
+- Proved by: sim scenario `m1_certify_after_wal_sync`. The harness's B3 check runs at every finalize release: on the proposer's path, on the embedded-context path, with a WAL sync that is blocked or fails, with a `verify` cancelled mid-certification, and with a crash before commit or before marshal's acknowledgement. Unit test `verify_verdicts` covers one case per verdict, including a wrong embedded round and a wrong parent view.
+
+AP3. A finalized block from marshal goes to `Store::finalize` when this node certified it, and otherwise to `Store::deliver` (storage G5). The node acknowledges marshal's update only after the call succeeds. At restart, `Store::open` recovers (G4). None of them reads a clock. All `Store` calls run on one task, in arrival order.
 - Proved by: sim scenario `m1_catch_up`.
 
-AP4. If the runtime's clock moves backward, or forward more than 1 s beyond the monotonic clock's advance, the application refuses every `verify` and proposes nothing. It resumes once a finalized block's `timestamp_ms` is within BV2's window of its clock (design, Transaction format).
-- Proved by: unit test `clock_jump_abstains`.
+AP4. A watcher sleeps 1 s at a time on the runtime's timer, which is monotonic under Tokio and simulated under the deterministic runtime, and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep, the node abstains for 60 s of the timer: `verify` stays pending and `propose` returns nothing. Then it resumes. The design's "stops voting until it is back in range" becomes a fixed pause, so a jump on every node at once cannot halt the chain.
+- Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward, and finality resumes after the pause).
 
 ### Block production (BP)
 
-BP1. The leader builds on the parent Commonware gives it. It waits until its clock reaches the parent's `timestamp_ms` + 50, then uses its clock as `timestamp_ms`. The design's 250 ms block time never waits.
+BP1. The leader builds on the parent Commonware gives it. It waits until its clock reaches the parent's `timestamp_ms` + 50, then uses its clock as `timestamp_ms`.
 - Proved by: unit test `proposal_timestamp`.
 
 BP2. It takes transactions from its pool by tip per byte, highest first, then by arrival. It keeps each sender's nonces consecutive, skips any transaction that fails V on the running state, and stops at `MAX_TXS` or `BLOCK_MAX`. An empty block is valid.
@@ -157,9 +164,10 @@ D1. Execution uses no floating point, no clock and no hash-map iteration order. 
 
 | Event | Behaviour |
 | --- | --- |
-| Proposal fails BV1 or BV2, or `Store::certify` refuses it | `verify` answers false; the voter times out the view, as for any invalid proposal |
-| WAL sync fails during `Store::certify` | `verify` answers false and the storage error stops the node (storage spec, Failure handling) |
-| Clock jump | The node abstains until its clock agrees with finality again (AP4) |
+| Proposal fails BV1, V or a root | `verify` answers false; the voter times out the view |
+| Outside BV2's window, parent not certified, WAL at its bound | `verify` stays pending (AP2) |
+| WAL sync fails during `Store::certify` | The storage error stops the node (storage spec, Failure handling) |
+| Clock jump | The node abstains for 60 s (AP4) |
 | Finalized block fails execution | Corruption: the node stops (BV3) |
 | Malformed account record | Corruption: the node stops (A1) |
 | Arithmetic overflow | The transaction is invalid (V6) |
@@ -179,8 +187,9 @@ Each rule names its proving tests.
 
 ## Notes for other specs
 
+- **Storage:** G1's refusal splits in two. A block that is invalid answers false. A block that would take the WAL past its speculative bound stays pending (AP2), as Commonware requires for temporary conditions. This lands with pull request 2.
 - **Storage:** a kind-0 WAL entry (a block certified through G1) becomes `(kind, block bytes, changes, receipts)`, replacing O-S4's header-only form. A kind-1 entry (Y5's synced boundary) keeps its header-only form. The balance leaf and key record replace S4's provisional records. Both changes alter the configuration ID.
-- **Wallet-trust:** a balance proof proves the balance leaf; the tip receipt has `tx_type` `0x0000`.
+- **Wallet-trust:** a balance proof proves the balance leaf. The tip receipt has `tx_type` `0x0000` and no sender, so H5 credits only its recipient. Its zero sender cannot match an address hash without a SHA-256 preimage.
 
 ## Open questions
 
@@ -196,3 +205,9 @@ Each rule names its proving tests.
   - the leader and payout come from the embedded context;
   - tips are credited once at the block's end, and `fee_paid` is the whole cost;
   - record consistency and nonce overflow are explicit.
+- 2026-12-12: after round 2:
+  - the proposer's own block passes G1 inside `propose`;
+  - `verify` answers false only for permanent invalidity and stays pending for time, parent and WAL bounds;
+  - AP3 routes missed blocks through `Store::deliver`;
+  - AP4 is a fixed 60 s pause on the runtime's timer;
+  - V2's lookup has parent links and its missing-entry cases.

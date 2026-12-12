@@ -51,6 +51,7 @@ The canonical bytes of what Kestrel signs, hashes, stores and sends beyond conse
 
 | `tx_type` | Name | Payload | M1 |
 | --- | --- | --- | --- |
+| `0x0000` | the tip receipt's type (execution spec); never a transaction | none | refused as a transaction |
 | `0x0001` | transfer | `recipient [32] ‖ amount u64 ‖ reference u64` (48 bytes) | yes |
 | `0x0002`–`0x0005` | delegate, undelegate, redelegate, withdraw | reserved | no (M3) |
 | `0x0010`–`0x0012` | validator register, validator update, rotate consensus key (signer spec) | reserved | no (M3) |
@@ -74,7 +75,8 @@ The HeaderV1 prefix (wallet-trust spec, 249 bytes), then:
 `header_len u16 ‖ header ‖ context_len u16 ‖ context ‖ tx_count u32 ‖ (tx_len u32 ‖ transaction) × tx_count`
 
 - **The context** is Commonware's encoding of the `simplex::Context` the block was proposed under: the round, the leader's key and the parent's view and coding commitment (CW `consensus/src/simplex/types.rs:22-45`). Coded certification reads it back through `CertifiableBlock::context` when a node never verified the block itself (CW `marshal/coding/marshaled.rs:516-602`). Commonware requires the block digest to bind it (CW `consensus/src/lib.rs:96-104`), which it does through `context_digest`.
-- **Genesis** carries no context bytes (`context_len = 0`). Its `CertifiableBlock::context` is the fixed value round (0, 0), the committee's first member as leader, and parent (view 0, the all-zero commitment); Commonware never certifies genesis.
+- **Who decodes it:** `kestrel-protocol` treats the context as opaque bytes of bounded length. `kestrel-consensus` decodes them with Commonware's codec and re-encodes them, and a block whose bytes differ is malformed. So the encoding is canonical, and the protocol crate needs no Commonware runtime or storage.
+- **Genesis** carries no context bytes (`context_len = 0`). Its `CertifiableBlock::context` is the fixed value round (0, 0), the committee's first member as leader, and as parent view 0 with the commitment the simulation already builds: three zero digests and the coding configuration of one minimum and one extra shard (`sim/src/coded/block.rs`, `genesis_parent`). Commonware never certifies genesis.
 - **What the digest binds:** the block digest hashes the header alone. The transactions are bound through `tx_root`, the context through `context_digest`, and a block's exact bytes through Commonware's coding commitment.
 
 ### Genesis
@@ -102,15 +104,15 @@ The HeaderV1 prefix (wallet-trust spec, 249 bytes), then:
 | Header bytes | 281 in M1; at most 1,024 (wallet-trust) |
 | Context bytes | at most 1,536; Commonware's encoding is at most 1,474 (two varints, a 1,344-byte key, a varint and a 100-byte commitment) |
 | Transactions per block, `MAX_TXS` | ⌊(`BLOCK_MAX` − 2 − 1,024 − 2 − 1,536 − 4) ÷ (`TX_MIN` + 4)⌋ = 392 |
-| Genesis | committee of 1 to 128 members (wallet-trust; consensus W1 further limits it); at most 2²⁰ accounts |
+| Genesis | committee of 4 to 127 members (consensus W1); at most 512 accounts, so its state changes fit G1's bound (storage spec, Limits) |
 
 ## Rules
 
-P1. Every decoder accepts only the layouts above: a known version and type, `keys_flag` 0 or 1, a `payload_len` equal to the type's size, a known suite, a context that decodes under Commonware's codec, and no trailing bytes. Anything else is malformed.
+P1. Every decoder accepts only the layouts above: a known version and type, `keys_flag` 0 or 1, a `payload_len` equal to the type's size, a known suite, and no trailing bytes. A context whose Commonware encoding does not reproduce its bytes is malformed (checked in `kestrel-consensus`). Anything else is malformed.
 - Proved by: vectors `vectors/protocol-transaction.json`, `protocol-block.json` (each rejection); fuzz targets `protocol_transaction_decode`, `protocol_block_decode` (no panic; anything accepted re-encodes to itself).
 
 P2. A length is checked against its limit before anything is allocated for it.
-- Proved by: unit test `lengths_bounded_before_allocation` (a `tx_count` of 2³² − 1, a `tx_len` over `TX_MAX`, a `header_len` over 1,024, a `context_len` over 1,536 and an `account_count` over 2²⁰ are refused with no allocation).
+- Proved by: unit test `lengths_bounded_before_allocation` (a `tx_count` of 2³² − 1, a `tx_len` over `TX_MAX`, a `header_len` over 1,024, a `context_len` over 1,536 and an `account_count` over 512 are refused with no allocation).
 
 P3. A transaction ID hashes M, never the signature: two valid signatures of one M give one ID.
 - Proved by: unit test `tx_id_ignores_signature`; vector `vectors/protocol-transaction.json`.
@@ -123,7 +125,8 @@ P5. A genesis is canonical only with:
 - keys, where given, that hash to their account (crypto A1);
 - a committee record of epoch 0 with `activation_height` 1, valid for consensus (W1);
 - one payout per member;
-- L ≥ 1.
+- L = 2⁶³ in M1 and M2;
+- a genesis block with no transactions.
 - Proved by: vector `vectors/protocol-genesis.json` (a valid genesis with its `chain_id` and genesis header; one rejection per item).
 
 P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them, and the crate depends on no storage.
@@ -164,3 +167,4 @@ Each rule names its proving tests.
   - `MAX_TXS` counts the framing and is 392;
   - the genesis checks and the bounds on `context_len` and `account_count` are explicit;
   - `TX_MAX` is M1's value only.
+- 2026-12-12: after round 2: the context is opaque in `kestrel-protocol` and decoded canonically in `kestrel-consensus`; genesis has the simulation's valid parent commitment, at most 512 accounts and L = 2⁶³; `tx_type` 0x0000 is reserved for the tip receipt.
