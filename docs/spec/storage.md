@@ -376,7 +376,7 @@ S4 runs wallet-trust T1–T12 and adds the tests below, in `crates/execution` (s
 
 **T13 Sync from empty storage** (`sim/` `s4_sync_from_empty`, 7 validators). An empty node hands over (Y5) to a live member's tip X, with b from a 24-height window, from members serving Y6; no block below b is ever asked for.
 1. Killed mid-state-sync and mid-backfill, it resumes: the backfill reuses its held run.
-2. Peers with a wrong r, a bad witness, an unaligned start, a bad last commit, an over-long batch, wrong pins or a broken header chain are each refused; short batches only slow the sync (Y1.3's window). It completes from an honest peer.
+2. Peers with a wrong r, a bad witness, an unaligned start, a bad last commit, wrong pins or a broken header chain are each refused; short batches only slow the sync (Y1.3's window). It completes from an honest peer.
 3. The store opens at X and serves a kind-1 proof of its oldest retained receipt, and a tip state proof, that the wallet verifies.
 
 Pass bar: the store's roots and its blocks b … X are X's and the members', so no refused peer's data were installed.

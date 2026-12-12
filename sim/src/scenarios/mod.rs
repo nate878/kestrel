@@ -6,6 +6,7 @@ mod coded_smoke;
 mod harness_selftest;
 mod healthy;
 mod s4_catch_up;
+mod s4_sync_from_empty;
 mod t01_twins;
 mod t02_skewed;
 mod t03_cut;

@@ -2686,6 +2686,8 @@ dependencies = [
  "kestrel-consensus",
  "kestrel-crypto",
  "kestrel-execution",
+ "kestrel-node",
+ "kestrel-wallet",
  "rand 0.10.5",
  "tracing",
 ]

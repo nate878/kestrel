@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** PR 4c3 (the handover's staging marker, and 65,536-item history blobs and state log sections; owner decisions of 2026-12-12 on #43) gets one Codex round, then the owner's review. T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). PR 4d is stacked beside 4c3. Then PR 5 (the pass-bar measurements, with QMDB's peak memory at about 1M synthetic accounts). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** PR 4c3 (the handover's staging marker, and 65,536-item history blobs and state log sections; owner decisions of 2026-12-12 on #43) gets one Codex round, then the owner's review. PR 4d (T13, the 7-validator sync from empty storage in `sim/`, with Y6's serving side) is stacked on 4c3. Then PR 5 (the pass-bar measurements, with QMDB's peak memory at about 1M synthetic accounts). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -460,6 +460,13 @@
     - Medium (tests): seeded removal and sync faults check that data are never left without a marker (the config-first order fails it), and unmarked data are refused in each of the 16 partitions.
     - Medium and Low (spec): Y1.5 restores what a retry loses and cites CW for the two-section tail; Q1 and Y5 restore durable removals, durable stores before the ID and the same-format redo split.
   - **Spec style (owner, 2026-12-12):** Y5, Q1 and Y1.5 are trimmed to rules and their tests; Y5's rationale moved to decision 0029.
+- 2026-12-12: S4 PR 4d, T13 and serving a sync (branch `s4/t13-sync`, stacked on 4c3):
+  - **Y6 (spec):** a member serves a sync from its committed stores, read under the store's shared lock. `Store::sync_offer` gives the published tip's header and its offer. `State` and `Store` are CW sync `Source`s, so the node's shared store serves through CW's own lock and option wrappers, and keeps serving X's operations after committing past X. Red, then green: `served_offer_syncs_while_the_member_commits`.
+  - **T13 (`sim/` `s4_sync_from_empty.rs`):** seven members execute the chain and share their stores as the node does. An empty node hands over to member 0's tip X = 72, with b = 49.
+    - Killed mid-state-sync and mid-backfill, it resumes, reusing its held run.
+    - It refuses a wrong r, a bad witness, an unaligned start, a bad last commit, a broken header chain and wrong pins; one-operation batches only slow it.
+    - It opens at X with the members' blocks b … X, and serves a kind-1 receipt proof and a tip state proof through the node's proof service that the wallet verifies. `sim` now depends on `kestrel-node` and `kestrel-wallet` (path crates only).
+  - **Found by T13:** the sim's synthetic receipts had no version byte, so the node's own check refused their proofs (P5) and dropped the reply. The fixture now writes the wallet's version byte, as the execution crate's fixtures do.
 - 2026-12-12: S4 PR 4c2, retention bounds (branch `s4/retention-bounds`, after 4c). Owner decisions of 2026-12-12:
   - **Retention cap (R3):** `prune_retained` raises the retention rule's b so a node keeps at most `SPAN_MAX` heights, and returns `Retention { b, capped }` for the node's alarm (wired in M1). `retention(b, tip)` is the same cap, which a syncing node applies at X, so its span at any honest node's tip is within `SPAN_MAX`. Wallet-trust RT1 notes the cap.
   - **Archive sections (F4):** 1,024 → 65,536 heights, a divisor of M2's pruning period. Under the cap the archive needs at most 136 files, against about 5,200 before. The handover's memory test still passes: the open store's index grows about 56 bytes per block.

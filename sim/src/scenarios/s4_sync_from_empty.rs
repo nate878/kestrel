@@ -1,0 +1,354 @@
+//! T13 (storage spec Y5, Y6): sync from empty storage. Seven members run and execute the chain.
+//! An empty node hands over to member 0's tip X, keeping a 24-height window, from the members'
+//! stores served while they go on committing (Y6). It is killed mid-state-sync and
+//! mid-backfill and resumes; faulty peers are refused; the store then opens at X and serves
+//! proofs the wallet verifies.
+
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use commonware_cryptography::sha256::Digest;
+use commonware_runtime::{Clock as _, Runner as _, Spawner as _, Supervisor as _, deterministic};
+use commonware_storage::qmdb::sync::{Request, Response, Source, source};
+use commonware_utils::sync::{AsyncRwLock, Mutex};
+use kestrel_execution::state::{Family, Key, Offer, Op, Peer, Reject, scheme1};
+use kestrel_execution::store::{Backfilled, Finished, Handover, Header, Retained, retention};
+use kestrel_node::proofs::{Reply, Request as Query, Service};
+use kestrel_wallet::proof::{Anchor, ReceiptProof, StateProof};
+
+use crate::coded::app::Load;
+use crate::coded::exec::{self, Shared};
+use crate::coded::run::Coded;
+use crate::committee::Validators;
+use crate::harness::runner;
+use crate::network::Home;
+
+const SEED: u64 = 0x5713;
+/// The retention window at X: b = X.height + 1 − 24.
+const WINDOW: u64 = 24;
+/// Blocks per backfill response.
+const BATCH: u64 = 4;
+const STEP: Duration = Duration::from_millis(5);
+
+type Handing = Handover<deterministic::Context, exec::Translator, exec::Strategy>;
+
+/// A member's store served as a sync peer (Y6): each request waits `delay`, operations
+/// batches are cut to `cap`, and the operations served are counted.
+struct Served {
+    store: Shared,
+    context: deterministic::Context,
+    delay: Duration,
+    cap: Option<NonZeroU64>,
+    ops: Arc<AtomicU64>,
+}
+
+impl Source for Served {
+    type Family = Family;
+    type Digest = Digest;
+    type Op = Op;
+    type Error = <Shared as Source>::Error;
+
+    async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        self.context.sleep(self.delay).await;
+        let request = match (request, self.cap) {
+            (
+                Request::Operations {
+                    size,
+                    start,
+                    max_ops,
+                },
+                Some(cap),
+            ) => Request::Operations {
+                size,
+                start,
+                max_ops: max_ops.min(cap),
+            },
+            (request, _) => request,
+        };
+        let (response, feedback) = self.store.serve(request).await?;
+        if let Response::Operations { operations, .. } = &response {
+            self.ops
+                .fetch_add(operations.len() as u64, Ordering::Relaxed);
+        }
+        Ok((response, feedback))
+    }
+}
+
+fn peer(context: &deterministic::Context, store: &Shared, offer: Offer, cap: u64) -> Peer<Served> {
+    Peer {
+        offer,
+        source: Arc::new(Served {
+            store: store.clone(),
+            context: context.child("peer"),
+            delay: Duration::from_millis(20),
+            cap: NonZeroU64::new(cap),
+            ops: Arc::new(AtomicU64::new(0)),
+        }),
+    }
+}
+
+/// One backfill response from `store`: up to [`BATCH`] blocks from `next` down, never below b.
+async fn response(store: &Shared, next: u64, b: u64) -> Vec<Retained> {
+    let slot = store.read().await;
+    let member = slot.as_ref().expect("the member's store");
+    let mut blocks = Vec::new();
+    for height in (next.saturating_sub(BATCH - 1).max(b)..=next).rev() {
+        assert!(height >= b, "block {height} below b = {b} was asked for");
+        let block = member.retained(height).await.expect("the member's archive");
+        blocks.push(block.expect("a retained block"));
+    }
+    blocks
+}
+
+/// Where the backfill got to: responses accepted, and the lowest height held.
+#[derive(Default)]
+struct Progress {
+    responses: u64,
+    lowest: Option<u64>,
+}
+
+/// Backfills from `store` until the archive holds b … X, recording progress; each response
+/// waits `delay`. A refused response stops the scenario.
+async fn backfill(
+    context: &deterministic::Context,
+    mut handover: Handing,
+    store: &Shared,
+    b: u64,
+    progress: &Mutex<Progress>,
+) -> Handing {
+    while let Some(next) = handover.next() {
+        context.sleep(Duration::from_millis(100)).await;
+        let blocks = response(store, next, b).await;
+        let lowest = blocks.last().map(|_| next.saturating_sub(BATCH - 1).max(b));
+        handover = match handover.backfill(blocks).await.expect("backfill") {
+            Backfilled::Accepted(handover) => handover,
+            Backfilled::Refused(_, reject) => unreachable!("an honest response: {reject:?}"),
+        };
+        let mut progress = progress.lock();
+        progress.responses += 1;
+        progress.lowest = lowest;
+    }
+    handover
+}
+
+/// Peers whose offers each fail one of Y1's checks: a wrong r, a bad witness, an unaligned
+/// start and a bad last commit. `other` is an honest offer at another height.
+fn faulty(
+    context: &deterministic::Context,
+    store: &Shared,
+    x: &Offer,
+    other: &Offer,
+) -> Vec<Peer<Served>> {
+    let range = x.range.clone();
+    [
+        Offer {
+            root: other.root,
+            ..x.clone()
+        },
+        Offer {
+            witness: other.witness.clone(),
+            ..x.clone()
+        },
+        Offer {
+            range: range.start + 1..range.end,
+            ..x.clone()
+        },
+        Offer {
+            range: range.start..range.end - 1,
+            ..x.clone()
+        },
+    ]
+    .into_iter()
+    .map(|offer| peer(context, store, offer, 0))
+    .collect()
+}
+
+async fn wait(
+    context: &deterministic::Context,
+    limit: Duration,
+    what: &str,
+    done: impl Fn() -> bool,
+) {
+    let mut waited = Duration::ZERO;
+    while !done() {
+        assert!(waited < limit, "{what}: not within {limit:?}");
+        context.sleep(STEP).await;
+        waited += STEP;
+    }
+}
+
+#[test]
+fn t13_sync_from_empty_storage() {
+    runner(SEED, Duration::from_secs(600)).start(|context| async move {
+        let n = 7;
+        let mut sim = Coded::new(
+            context,
+            Validators::equal(n),
+            Home::healthy(SEED),
+            Load::LOADED,
+        )
+        .await;
+        let context = sim.context.child("t13");
+        sim.execute().await;
+        sim.start_all().await;
+        let execution = sim.execution.as_ref().expect("execution enabled");
+        let (oracle, members) = (execution.oracle.clone(), execution.members.clone());
+        while oracle.height().await < 3 * WINDOW {
+            context.sleep(Duration::from_millis(100)).await;
+        }
+
+        // X: member 0's published tip, and the offer at it (Y6.1).
+        let store = members[0].store.clone();
+        let (x, offer) = store.read().await.as_ref().expect("member 0").sync_offer();
+        assert_eq!(oracle.header_at(x.height).await, Some(x));
+        let b = retention(x.height + 1 - WINDOW, x.height).b;
+        let l = exec::layout("sync".into());
+
+        // Killed mid-state-sync: a peer with one-operation batches is still serving.
+        let short = peer(&context, &store, offer.clone(), 1);
+        let served = short.source.ops.clone();
+        let task = context.child("attempt_1").spawn({
+            let l = l.clone();
+            move |context| async move {
+                let mut handover = Handover::begin(context.child("handover"), &l, x, b)
+                    .await
+                    .expect("begin");
+                drop(handover.sync_state([short]).await);
+                unreachable!("the state sync ended before the kill");
+            }
+        });
+        wait(&context, Duration::from_secs(60), "state sync progress", || {
+            served.load(Ordering::Relaxed) >= 16
+        })
+        .await;
+        task.abort();
+        drop(task.await);
+        let total = offer.range.end - offer.range.start;
+        assert!(served.load(Ordering::Relaxed) < total, "the state sync finished first");
+
+        // The chain moves on; an offer at a later tip is another height's.
+        let later = members[1].store.clone();
+        context.sleep(Duration::from_secs(2)).await;
+        let (y, other) = later.read().await.as_ref().expect("member 1").sync_offer();
+        assert!(y.height > x.height);
+
+        // Resumed: faulty peers are refused, and a short-batch peer completes the sync. Killed
+        // mid-backfill.
+        let progress = Arc::new(Mutex::new(Progress::default()));
+        let task = context.child("attempt_2").spawn({
+            let (l, store, other, offer, progress) =
+                (l.clone(), store.clone(), other.clone(), offer.clone(), progress.clone());
+            move |context| async move {
+                let mut handover = Handover::begin(context.child("handover"), &l, x, b)
+                    .await
+                    .expect("resume");
+                let mut peers = faulty(&context, &store, &offer, &other);
+                peers.push(peer(&context, &store, offer.clone(), 7));
+                let dropped = handover.sync_state(peers).await.expect("the state sync");
+                assert_eq!(dropped.len(), 4, "{dropped:?}");
+                assert_eq!(dropped[0], Reject::RootNotInHeader);
+                assert_eq!(dropped[1], Reject::BadWitness);
+                assert_eq!(dropped[2], Reject::BadRange);
+                assert!(matches!(dropped[3], Reject::LastCommit(_) | Reject::Source(_)), "{dropped:?}");
+                drop(backfill(&context, handover, &store, b, &progress).await);
+                unreachable!("the backfill ended before the kill");
+            }
+        });
+        wait(&context, Duration::from_secs(120), "backfill progress", || {
+            progress.lock().responses >= 2
+        })
+        .await;
+        task.abort();
+        drop(task.await);
+        let lowest = progress.lock().lowest.expect("a held run");
+        assert!(lowest > b, "the backfill finished first");
+
+        // Resumed again: the state is reused, the held run too; a broken header chain and wrong
+        // pins are refused.
+        let mut handover = Handover::begin(context.child("attempt_3"), &l, x, b)
+            .await
+            .expect("resume");
+        let honest = peer(&context, &store, offer.clone(), 0);
+        let dropped = handover.sync_state([honest]).await.expect("state");
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(handover.next(), Some(lowest - 1), "the held run was not reused");
+        let mut broken = response(&store, lowest - 1, b).await;
+        broken.swap(0, 1);
+        handover = match handover.backfill(broken).await.expect("backfill") {
+            Backfilled::Refused(handover, _) => handover,
+            Backfilled::Accepted(_) => unreachable!("a broken header chain was accepted"),
+        };
+        let progress = Mutex::new(Progress::default());
+        let handover = backfill(&context, handover, &store, b, &progress).await;
+        let pins = store.read().await.as_ref().expect("member 0").history().pins(b).await;
+        let pins = pins.expect("pins at b");
+        let mut wrong = pins.clone();
+        wrong[0] = Digest::from([0xAB; 32]);
+        let handover = match handover.finish(wrong).await.expect("finish") {
+            Finished::Refused(handover, _) => handover,
+            Finished::Open(_) => unreachable!("wrong pins were accepted"),
+        };
+        let Finished::Open(synced) = handover.finish(pins).await.expect("finish") else {
+            unreachable!("honest pins were refused");
+        };
+
+        // The store is X's, and holds the members' blocks b … X.
+        assert_eq!(synced.published().tip().header, x);
+        assert_eq!(scheme1(&synced.state().root()), x.state_root);
+        let mut oldest = None;
+        for height in b..=x.height {
+            let held = synced.retained(height).await.expect("archive").expect("held");
+            let member = response(&store, height, height).await.remove(0);
+            assert_eq!(held, member, "block {height}");
+            if oldest.is_none() && !held.receipts.is_empty() {
+                oldest = Some((height, held.receipts[0]));
+            }
+        }
+
+        // It serves a kind-1 proof of its oldest retained receipt, and a tip state proof, that
+        // the wallet verifies.
+        let published = synced.published();
+        let shared: Shared = Arc::new(AsyncRwLock::new(Some(synced)));
+        let (service, ingress) = Service::new(context.child("proofs"), shared, published);
+        let _service = context.child("service").spawn(|_| service.run());
+        let (height, receipt) = oldest.expect("a receipt in b … X");
+        let reply = ingress
+            .admit(Query::Receipt { height, index: 0 }, b)
+            .expect("admitted")
+            .await
+            .expect("a reply");
+        let Reply::Proof { anchor, proof } = reply else {
+            unreachable!("no receipt proof: {reply:?}");
+        };
+        let anchor = Header::decode(&anchor).expect("the anchor");
+        assert_eq!(anchor, x);
+        let proof = ReceiptProof::decode(&proof).expect("a receipt proof");
+        assert!(matches!(proof.anchor, Anchor::History { .. }), "kind 1");
+        let verified = proof.verify(&anchor, height, 0).expect("the wallet's check");
+        assert_eq!(verified.receipt, receipt);
+        let account = Key::new(exec::h("acct", 0));
+        let reply = ingress
+            .admit(Query::State { account: account.clone() }, b)
+            .expect("admitted")
+            .await
+            .expect("a reply");
+        let Reply::Proof { anchor, proof } = reply else {
+            unreachable!("no state proof: {reply:?}");
+        };
+        let anchor = Header::decode(&anchor).expect("the anchor");
+        assert_eq!(anchor, x);
+        let value = StateProof::decode(&proof)
+            .expect("a state proof")
+            .verify(&anchor.state_root, &account)
+            .expect("the wallet's check");
+        assert!(value.is_some());
+
+        println!(
+            "T13: synced to X = {} from b = {b}, killed twice, faulty peers refused, proofs verified",
+            x.height
+        );
+        sim.check();
+    });
+}

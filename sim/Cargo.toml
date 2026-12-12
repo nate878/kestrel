@@ -36,6 +36,10 @@ kestrel-consensus = { path = "../crates/consensus", features = ["test-hedged-vot
 kestrel-crypto = { path = "../crates/crypto" }
 # Storage spec G5: members execute finalized blocks through the store (`coded/exec.rs`).
 kestrel-execution = { path = "../crates/execution" }
+# Storage spec T13: the synced store serves proofs through the node's service, and the wallet
+# verifies them (`scenarios/s4_sync_from_empty.rs`).
+kestrel-node = { path = "../crates/node" }
+kestrel-wallet = { path = "../crates/wallet" }
 rand = { version = "0.10.2", default-features = false, features = ["std_rng"] }
 # Captures the peer blocks CW logs, with their reasons (V10).
 tracing = "0.1.44"
