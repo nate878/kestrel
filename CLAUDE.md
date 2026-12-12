@@ -75,6 +75,16 @@ The full suite, fuzzing and long simulations run in CI. Do not rerun the full su
 - No configuration option without a user who needs it.
 - Each crate's README lists what it owns, its public interface and its invariants, and changes together with the code.
 
+## Process rules (owner, 2026-12-12)
+
+1. **Commonware first.** Before fixing a finding, check the pinned Commonware source: does it already handle this? Cite it, and use its mechanism. If Commonware has a real gap, a small patch beats Kestrel workaround rules.
+2. **Delete before add.** Every fix reports the rules it adds and removes. Prefer fixes that remove rules. A fix that adds one says why deleting something could not work.
+3. **Same spot twice means stop.** If two review rounds in a row find a High in the same area, stop patching, look for a simpler design and report to the owner.
+4. **Round budgets:** safety code 3 review rounds, specs 2, measurement, docs and tests 1. Over budget, stop and report; run no more rounds.
+5. **One owner per data.** Marshal owns blocks, and their durability, finalized or not. Kestrel's store owns state, history and receipts, and never re-checks marshal's block durability.
+6. **Specs state Kestrel's rules only:** 1–2 lines each, plus the proving test. Commonware line citations go in decisions or review files, never in specs. A spec change over about 1,500 words needs the owner's OK first.
+7. **Build, then test edge cases.** Once a spec's normal path has no High, implement it. Simulation tests find the crash and restart edge cases.
+
 ## Done means
 
 - The changed crates' tests pass and Clippy is clean.
