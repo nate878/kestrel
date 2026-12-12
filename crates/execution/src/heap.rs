@@ -5,17 +5,37 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    sync::atomic::{AtomicIsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicIsize, Ordering},
 };
 
+/// Guards `LIVE` and `PEAK` together, so a peak is read and reset in one step with respect to
+/// every allocation. A spin lock: it never allocates, and it is held only for a few atomics.
+static LOCK: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
 
 struct Counting;
 
+fn locked<T>(f: impl FnOnce() -> T) -> T {
+    while LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let out = f();
+    LOCK.store(false, Ordering::Release);
+    out
+}
+
 fn grow(bytes: isize) {
-    let now = LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK.fetch_max(now, Ordering::Relaxed);
+    locked(|| {
+        let now = LIVE.load(Ordering::Relaxed) + bytes;
+        LIVE.store(now, Ordering::Relaxed);
+        if now > PEAK.load(Ordering::Relaxed) {
+            PEAK.store(now, Ordering::Relaxed);
+        }
+    });
 }
 
 fn size(bytes: usize) -> isize {
@@ -61,22 +81,14 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static COUNTING: Counting = Counting;
 
-/// Heap bytes the process holds now.
-pub(crate) fn live() -> isize {
-    LIVE.load(Ordering::Relaxed)
-}
-
-/// Starts a new peak at the bytes held now. A peak another thread records while this stores is
-/// recovered by reading the live count again; only an allocation made and freed within the
-/// reset itself can be missed.
-pub(crate) fn reset_peak() {
-    PEAK.store(live(), Ordering::Relaxed);
-    PEAK.fetch_max(live(), Ordering::Relaxed);
-}
-
-/// The most heap bytes held since the last [`reset_peak`].
-pub(crate) fn peak() -> isize {
-    PEAK.load(Ordering::Relaxed)
+/// The most bytes held since the last call (or since the process began), and the bytes held
+/// now, at which the next peak starts.
+pub(crate) fn take_peak() -> (isize, isize) {
+    locked(|| {
+        let live = LIVE.load(Ordering::Relaxed);
+        let peak = PEAK.swap(live, Ordering::Relaxed);
+        (peak, live)
+    })
 }
 
 /// Whether this process runs only this test, so the counts are its own.

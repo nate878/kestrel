@@ -189,3 +189,42 @@ All four were checked against CW's code and the measurements. The spec is `f58d3
   - `reset_peak` now reads the live count again after storing, which recovers a peak recorded during the reset. Only an allocation made and freed within the reset itself can be missed.
   - The module documents the metric as requested heap bytes, not resident memory.
 - **Confirmed by Codex, no change:** the cap's value, its inclusive check and error class; the streaming of backfill and history; the allocator's soundness; nextest isolation; `TEST_SECTION` being test-only; and F4's estimate.
+
+## Round 5: the memory bound, again
+
+Reviewer: Codex CLI, read-only, on `s4/sync-activate` at `d98abde`, in diff mode over `050e4f0..HEAD`. The review, verbatim:
+
+> **Verdict: request changes.** G4’s QMDB rebuild can exceed the stated bound. Review was static against CW v2026.11.0.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | High | Y5.8, `store/recover.rs:112` | The state exclusion misses memory that scales with retained operations. | G4 rebuilds CW’s activity bitmap, grafted tree, and temporary graft inputs. A retained suffix of 2³⁰ operations needs 128 MiB for bitmap bits alone, even with a small handover span and few live accounts. Y1’s fetch window bounds outstanding operations, while these allocations depend on the retained log. | Explicitly exclude or separately budget all QMDB sync and reopen memory that scales with retained operations. |
+> | Medium | `store/handover_memory_tests.rs:29–37,73`, Y5.8 test citation | The fixtures miss the combined backfill peak. | Insert 98,305 doubles the table, but it is a one-block response with empty receipts. The separate full-response run uses 249-byte headers and tightly sized receipt vectors. The spec also lists the wrong spans. | Correct the spans to 32,768 and 98,305. Add a batch whose first insert triggers growth, with maximum headers and production receipt capacity. |
+> | Medium | `heap.rs:16–18,69–75`, `store/handover_memory_tests.rs:180–197` | A concurrent peak can be lost or charged to the next phase. | A Tokio allocation and free between reading the old peak and resetting it can disappear from both samples. A delayed `fetch_max` can land after reset. The hooks otherwise follow the expected phase order, including G4 after ID. | Capture and reset under the same nonallocating synchronization as allocator updates. |
+> | Low | `store/handover_memory_tests.rs:113–119,259–269` | The history check catches a straightforward digest buffer, but supports a narrower claim than the spec makes. | Post-G4 live heap includes history and runtime allocations. Missing history samples silently become zero. | Require the history sample and compare peak above history-entry live bytes, with allowance for blob overhead. |
+> | Low | `store/handover_memory_tests.rs:154–158,216` | Runs reuse directory names and ignore cleanup errors. | Fresh and retry cases share `(pid, x, b)`. A panic or failed removal can leave an ID that blocks a later run. | Use a unique RAII temp directory per case. |
+>
+> Backfill moves payloads through the acceptance vectors and encodes one block at a time. Archive section and history blob costs fit the revised storage allowance. G4 drops the original archive before rebuilding its presized index. A retry can hold the current index alongside older history, whose blob count is covered by the larger span.
+
+### Responses
+
+- **High, QMDB memory that grows with retained operations: confirmed, excluded explicitly.**
+  - Step 8 bounds the handover's own heap, which is what the owner asked about: where up to 2.4 million blocks live.
+  - The state database's memory is not the handover's. That covers its index, activity bitmap and grafted tree, which grow with accounts and retained operations, while syncing and when G4 opens it. Every node pays it at any height, with or without a handover.
+  - Step 8 now says so. STATUS asks for it to be measured with the node's total resident memory at the testnet's expected account count, in PR 5 if the owner wants it in S4, otherwise in M1.
+  - S4's pass bar in the design does not cover node memory, so no existing measurement is claimed.
+- **Medium, the doubling fell on a one-block, empty response: confirmed, fixed.**
+  - The large run is now 98,560 = 385 × 256 blocks. Its two oldest responses are as large as G1 allows: 1,024-byte headers and 403 receipts.
+  - The last response's first block is the archive's 98,305th insert, which doubles CW's key table from 2¹⁷ slots while the full response is held.
+  - The test asserts that this response is the run's largest peak, at least the old table's 1.5 MiB above the full response before it. Measured: 21.7 MB against 18.6 MB.
+  - Receipt vectors are exactly sized, as CW's decoder sizes them from the encoded length.
+  - The spec's spans are corrected, and the separate full-response run is folded into this one.
+- **Medium, a concurrent peak can be lost or misattributed: fixed.**
+  - `heap.rs` updates `LIVE` and `PEAK` under one spin lock, which never allocates.
+  - `take_peak()` reads the peak and the live count and resets in one step, so every allocation counts in exactly one phase.
+- **Low, the history check's claim: fixed.**
+  - The hook records the live heap at each step. The history phase is measured above the heap held when it began, which is the live count at the last response's step.
+  - Its growth per block between the fresh runs must be within 8 bytes, for history files. Measured: 1.
+  - A missing sample fails the test.
+  - The exactly sized digest buffer now fails it at 33 bytes per block.
+- **Low, temporary directories: fixed.** Each case has its own directory, named by process and case and removed by a guard, even on a panic. Two leftovers from my earlier panicking runs were removed.

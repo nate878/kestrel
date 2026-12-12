@@ -428,21 +428,21 @@
     - Medium (answered): b is R3's retention boundary from the runtime, so the archive and history hold no more than R3 keeps on every node. A cap in blocks would be a new limit, for the owner to decide.
     - Low: `HistorySync::append` applies any slice in MMR batches of at most 4,096.
   - **Codex round 3:** approved with two Low spec wording fixes, both applied: Y5.5 records the root Y1 verified, and the WAL failure row is scoped to G4's reads.
-  - **The handover's memory (owner, 2026-12-12; Codex round 4):**
+  - **The handover's memory (owner, 2026-12-12; Codex rounds 4 and 5):**
     - **Where the blocks live:** headers and receipts are on disk in the archive, and the history's nodes on disk in its journal.
     - **What grows with the span:**
       - CW's archive index: 32–48 bytes per block, and 64 while its key table doubles;
       - a cost per open file.
     - **What stays bounded:** one backfill response, one history chunk, the unsynced MMR nodes and the page caches.
-    - **The bound (Y5 step 8):** requested heap below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span. It excludes Y1's buffers and the state's own index.
+    - **The bound (Y5 step 8):** requested heap below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span.
+    - **Excluded:** the state database's memory, which grows with accounts and retained operations, not the span.
     - **The cap:** the span is capped at `SPAN_MAX` = 2²² blocks, so the heap stays under 448 MiB.
-    - **The test:** `handover_memory_is_bounded` measures this on Linux over real files with a test-only counting allocator, phase by phase. It runs five cases:
+    - **The test:** `handover_memory_is_bounded` measures this on Linux over real files, phase by phase, with a spin-locked counting allocator. It runs four cases:
       - a span of 32,768 blocks;
-      - a span of 98,305 blocks, whose last block doubles CW's key table;
-      - full 403-receipt responses;
+      - a span of 98,560 blocks, whose two oldest responses are full and whose last response's first block doubles CW's key table;
       - a resumed run;
-      - a smaller retry after a larger attempt.
-      Every peak is at most 15 MB, against a bound of at least 67 MB. The index grows 54 bytes per block. A finish that buffers every digest fails the history check (87 bytes per block against 54).
+      - a smaller retry.
+      Every peak is at most 21.7 MB, against a bound of at least 67 MB. A finish that buffers every digest fails the history check: 33 bytes per block, against a limit of 8.
 
 ## Up next, in order
 
@@ -501,6 +501,7 @@
 - Fee payer and multisig: M3 or later?
 - Funding for the independent review before the public testnet (M5).
 - M3: how the staking spec keeps epochs at about one day when block intervals vary (see Up next, the M3 staking spec's epoch length).
+- The node's total memory: Y5 step 8 bounds only the handover's own heap. QMDB's memory for the state (its index, activity bitmap and grafted tree, which grow with accounts and retained operations) is every node's cost at any height. Measure it with the node's resident memory at the testnet's expected account count: in PR 5 if the owner wants it in S4, otherwise in M1.
 - Steady-state retention and `SPAN_MAX`: header timestamps need only increase, so the protocol does not bound the heights in RT1's 7-day window. The handover's span is capped at 2²² blocks, but R3's steady-state archive keeps whatever span the runtime's b gives, with the same index cost per block. Should the runtime's retention rule (M1/M4) keep b within `SPAN_MAX` as well?
 
 ## Production line count
