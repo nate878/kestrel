@@ -235,10 +235,11 @@ fn record_count(head: &[u8]) -> Result<usize, GenesisError> {
 /// An account's first-send keys: suite `0x0001`, a valid composite key, and the account's own
 /// address under crypto A1.
 fn account_keys(r: &mut Reader<'_>, index: usize, address: &Address) -> Result<Keys, GenesisError> {
-    let (suite, keys) = Keys::read(r)?;
+    let suite = r.u16()?;
     if suite != Suite::Composite.id() {
         return Err(GenesisError::KeySuite { index, suite });
     }
+    let keys = Keys::read(r)?;
     let spending = CompositePublicKey::from_bytes(&keys.public_key)
         .map_err(|_| GenesisError::KeyInvalid { index })?;
     if Address::wallet_account_from_fingerprint(&spending, &keys.recovery) != *address {

@@ -126,20 +126,19 @@ fn genesis_512_accounts_round_trips() {
     );
 }
 
-/// P5's body items, one refusal each. Where the error depends on how the bytes reframe (a
-/// missing payout, a cut), any refusal passes and the vector records the decoder's error.
+/// P5's body items, one refusal each.
 #[test]
 fn genesis_rules_rejected() {
     let g = genesis(8);
     let bytes = g.encode();
     let cases = rejections(&g, &bytes);
-    assert_eq!(cases.len(), 17);
+    assert_eq!(cases.len(), 18);
     for (name, edits, expected) in cases {
-        let got = Genesis::decode(&apply(&bytes, &edits));
-        match expected {
-            Some(e) => assert_eq!(got, Err(e), "{name}"),
-            None => assert!(got.is_err(), "{name}"),
-        }
+        assert_eq!(
+            Genesis::decode(&apply(&bytes, &edits)),
+            Err(expected),
+            "{name}"
+        );
     }
 }
 
@@ -171,7 +170,7 @@ fn edit_json(e: &Edit) -> Json {
 }
 
 /// The refusals the vector publishes, as `(name, edits to the body, error)`.
-fn rejections(g: &Genesis, bytes: &[u8]) -> Vec<(&'static str, Vec<Edit>, Option<GenesisError>)> {
+fn rejections(g: &Genesis, bytes: &[u8]) -> Vec<(&'static str, Vec<Edit>, GenesisError)> {
     use Edit::{Append, Remove, Set};
     let k = keyed_index(g);
     let keyed_at = account_at(g, k);
@@ -183,61 +182,62 @@ fn rejections(g: &Genesis, bytes: &[u8]) -> Vec<(&'static str, Vec<Edit>, Option
     );
     let last = g.accounts.len() - 1;
     let fingerprint_at = keyed_at + 41 + 2 + 1_344;
+    let payouts_at = ACCOUNT_COUNT_AT - 32 * MEMBERS;
     vec![
-        (
-            "version-2",
-            vec![Set(0, vec![2])],
-            Some(GenesisError::Version(2)),
-        ),
+        ("version-2", vec![Set(0, vec![2])], GenesisError::Version(2)),
         (
             "epoch-length-not-2^63",
             vec![Set(L_AT, (EPOCH_LENGTH_M1 - 1).to_be_bytes().to_vec())],
-            Some(GenesisError::EpochLength(EPOCH_LENGTH_M1 - 1)),
+            GenesisError::EpochLength(EPOCH_LENGTH_M1 - 1),
         ),
         (
             "record-version-2",
             vec![Set(RECORD_AT, vec![2])],
-            Some(GenesisError::RecordVersion(2)),
+            GenesisError::RecordVersion(2),
         ),
         (
             "record-epoch-1",
             vec![Set(RECORD_EPOCH_AT, 1u64.to_be_bytes().to_vec())],
-            Some(GenesisError::RecordEpoch(1)),
+            GenesisError::RecordEpoch(1),
         ),
         (
             "activation-height-2",
             vec![Set(ACTIVATION_AT, 2u64.to_be_bytes().to_vec())],
-            Some(GenesisError::ActivationHeight(2)),
+            GenesisError::ActivationHeight(2),
         ),
         (
             "committee-3",
             vec![Set(COUNT_AT, 3u16.to_be_bytes().to_vec())],
-            Some(GenesisError::CommitteeSize(3)),
+            GenesisError::CommitteeSize(3),
         ),
         (
             "committee-128",
             vec![Set(COUNT_AT, 128u16.to_be_bytes().to_vec())],
-            Some(GenesisError::CommitteeSize(128)),
+            GenesisError::CommitteeSize(128),
         ),
         (
-            "one-payout-short",
-            vec![Remove(ACCOUNT_COUNT_AT - 32, 32)],
-            None,
+            // Payouts have no count of their own: bytes cut inside them are refused there.
+            "payouts-cut",
+            vec![Remove(payouts_at + 16, bytes.len() - payouts_at - 16)],
+            GenesisError::Truncated {
+                at: payouts_at,
+                len: payouts_at + 16,
+            },
         ),
         (
             "account-count-513",
             vec![Set(ACCOUNT_COUNT_AT, 513u32.to_be_bytes().to_vec())],
-            Some(GenesisError::AccountCount(513)),
+            GenesisError::AccountCount(513),
         ),
         (
             "accounts-equal",
             vec![Set(second, a.clone())],
-            Some(GenesisError::AccountOrder { index: i + 1 }),
+            GenesisError::AccountOrder { index: i + 1 },
         ),
         (
             "accounts-descending",
             vec![Set(first, b), Set(second, a)],
-            Some(GenesisError::AccountOrder { index: i + 1 }),
+            GenesisError::AccountOrder { index: i + 1 },
         ),
         (
             // The last balance, at the same offset with or without keys, passes u64.
@@ -246,30 +246,79 @@ fn rejections(g: &Genesis, bytes: &[u8]) -> Vec<(&'static str, Vec<Edit>, Option
                 account_at(g, last) + 32,
                 u64::MAX.to_be_bytes().to_vec(),
             )],
-            Some(GenesisError::BalanceOverflow { index: last }),
+            GenesisError::BalanceOverflow { index: last },
         ),
         (
             "keys-flag-2",
             vec![Set(keyed_at + 40, vec![2])],
-            Some(GenesisError::KeysFlag { index: k, flag: 2 }),
+            GenesisError::KeysFlag { index: k, flag: 2 },
         ),
         (
             "key-suite-2",
             vec![Set(keyed_at + 41, 2u16.to_be_bytes().to_vec())],
-            Some(GenesisError::KeySuite { index: k, suite: 2 }),
+            GenesisError::KeySuite { index: k, suite: 2 },
         ),
         (
             "keys-not-the-account",
             vec![Set(fingerprint_at, vec![bytes[fingerprint_at] ^ 1])],
-            Some(GenesisError::KeysNotAccount { index: k }),
+            GenesisError::KeysNotAccount { index: k },
         ),
         (
             "trailing-byte",
             vec![Append(vec![0])],
-            Some(GenesisError::Trailing(1)),
+            GenesisError::Trailing(1),
         ),
-        ("truncated", vec![Remove(bytes.len() - 1, 1)], None),
+        (
+            // The last account has no keys: its last byte is `keys_flag`.
+            "truncated",
+            vec![Remove(bytes.len() - 1, 1)],
+            GenesisError::Truncated {
+                at: bytes.len() - 1,
+                len: bytes.len() - 1,
+            },
+        ),
+        (
+            // One account whose keys hash to it but whose Ed25519 half is the identity, a
+            // small-order point: refused as a key, not as another account's keys.
+            "key-invalid",
+            vec![
+                Set(ACCOUNT_COUNT_AT, 1u32.to_be_bytes().to_vec()),
+                Remove(ACCOUNTS_AT, bytes.len() - ACCOUNTS_AT),
+                Append(invalid_key_account()),
+            ],
+            GenesisError::KeyInvalid { index: 0 },
+        ),
     ]
+}
+
+/// A1 written out: `H("KESTREL-ADDR" ‖ type 0 ‖ suite 0x0001 ‖ spending key ‖ fingerprint)`.
+fn a1(public_key: &[u8], recovery: &[u8; 32]) -> [u8; 32] {
+    Sha256::hash(&[
+        b"KESTREL-ADDR".as_slice(),
+        &[0],
+        &[0, 1],
+        public_key,
+        recovery,
+    ])
+    .0
+}
+
+/// An account's bytes: its keys' Ed25519 half replaced by the identity, its address A1 of
+/// those keys.
+fn invalid_key_account() -> Vec<u8> {
+    let valid = keyed(9, 5_000_000);
+    let mut keys = valid.keys.unwrap();
+    assert_eq!(&a1(&keys.public_key, &keys.recovery), valid.address.hash());
+    keys.public_key[1_312..].copy_from_slice(&{
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        identity
+    });
+    let mut out = a1(&keys.public_key, &keys.recovery).to_vec();
+    out.extend_from_slice(&5_000_000u64.to_be_bytes());
+    out.push(1);
+    keys.write(&mut out);
+    out
 }
 
 /// P2: an `account_count` over 512 is refused before anything is allocated.
@@ -300,8 +349,7 @@ fn genesis_vector() -> Json {
     let small = genesis(8).encode();
     let rejected: Vec<Json> = rejections(&genesis(8), &small)
         .into_iter()
-        .map(|(name, edits, _)| {
-            let error = Genesis::decode(&apply(&small, &edits)).unwrap_err();
+        .map(|(name, edits, error)| {
             let edits: Vec<Json> = edits.iter().map(edit_json).collect();
             json!({ "name": name, "edits": edits, "error": format!("{error:?}") })
         })

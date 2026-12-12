@@ -37,21 +37,16 @@ pub struct Keys {
 }
 
 impl Keys {
-    /// Reads `suite ‖ public key ‖ recovery fingerprint`, giving back the suite for the caller
-    /// to refuse unless it is `0x0001`.
-    pub(crate) fn read(r: &mut Reader<'_>) -> Result<(u16, Self), Short> {
-        let suite = r.u16()?;
-        let public_key = r.array()?;
-        let recovery = r.array()?;
-        Ok((
-            suite,
-            Self {
-                public_key,
-                recovery,
-            },
-        ))
+    /// Reads `public key ‖ recovery fingerprint`. The caller has read the suite first and
+    /// refused any but `0x0001`, so an unknown suite is refused even when the keys are cut.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, Short> {
+        Ok(Self {
+            public_key: r.array()?,
+            recovery: r.array()?,
+        })
     }
 
+    /// Writes `suite ‖ public key ‖ recovery fingerprint`.
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&Suite::Composite.id().to_be_bytes());
         out.extend_from_slice(&self.public_key);
@@ -136,11 +131,11 @@ impl Transaction {
         let keys = match r.u8()? {
             0 => None,
             1 => {
-                let (suite, keys) = Keys::read(&mut r)?;
+                let suite = r.u16()?;
                 if suite != Suite::Composite.id() {
                     return Err(TxError::KeySuite(suite));
                 }
-                Some(keys)
+                Some(Keys::read(&mut r)?)
             }
             flag => return Err(TxError::KeysFlag(flag)),
         };
