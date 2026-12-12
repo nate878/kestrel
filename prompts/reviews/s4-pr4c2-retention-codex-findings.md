@@ -75,3 +75,33 @@ Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `c1fa116`, in diff m
 - **Low, the physical bound overclaims: fixed.**
   - The 68-section, 136-file count is scoped to M2. From M3 it is ⌈(`SPAN_MAX` + L − 1) / 65,536⌉ + 1 sections.
   - RT1 calls its cap logical, since storage keeps up to one pruning period more.
+
+## Round 3
+
+Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `17b36ef` plus the round-2 findings, in diff mode over `c1fa116..HEAD`. The review, verbatim:
+
+> **Verdict: request changes.**
+>
+> The phase-in response resolves the spec issue by keeping the monotonicity requirement and tracking boundary discovery and activation in node work. The parent clamp closes Y2’s empty range. For valid M2 stores, G4 still reopens, P4 still returns `expired` for pruned inputs, and handover reuse still checks X, b, and continuity. The clamp delays a prune without increasing F3’s M2 pin bound. Shared compression and the new codec fields work as described. I independently reproduced the genesis ID. Review was static against CW v2026.11.0.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | `state/config.rs:91`, Q1 | The ID still misses persisted compatibility inputs. | Changing fixed `RECEIPT_BYTES` changes frame decoding. Lowering `MAX_ENTRY_BYTES` within the same receipt-count bucket can make G4 reject a previously valid WAL replay under the same ID. `MAX_REPLAY_BLOCKS` also gates reopen. | Encode receipt width and both replay limits. |
+> | Low | G4, `store/recover.rs:197` | Restart can accept a store missing the newly required parent. | At non-genesis h, a floor of h and an archive containing only h pass the continuity check. | Reject a floor above `h.saturating_sub(1)`. |
+> | Low | R3, RT1, Limits | The M2 file bound is fixed in Limits, but the later physical-height bound still omits section rounding. | CW rounds s down again to a section start. With `L = 345,600`, the first prune can retain 17,920 heights below s. | Add up to one section minus one height to the M3 physical bound. |
+> | Low | R3, F3 | The later pin estimate assumes one new pin per epoch. | At `L = 345,600`, CW’s first epoch-boundary prune writes five distinct peaks. | Scope the one-per-period bound to M2 and derive the M3 bound from L. |
+
+### Responses
+
+All four applied, test-first (red commit `9119630`).
+
+- **Medium, replay bounds missing from the ID: fixed.**
+  - I listed every constant the storage read paths check (`recover.rs`, `disk.rs`, `archive.rs`, `block.rs`).
+  - The ID now also encodes the header's version, the receipt's width (`RECEIPT_BYTES`), the WAL entry's bytes (`MAX_ENTRY_BYTES`) and the WAL blocks G4 reads at restart (`MAX_REPLAY_BLOCKS`, which covers `MAX_PENDING_BLOCKS`).
+  - It also encodes the boundary record's layout, which was missing too.
+  - `qmdb_config_pinned` mutates each.
+- **Low, a floor at h: fixed.**
+  - G4 step 3 refuses a floor above h − 1 (above 0 at genesis) as corruption.
+  - `restart_halts_on_floor_at_h` checks that a floor at h − 1 reopens and a floor raised to h halts.
+- **Low, M3's physical height bound: fixed.** It adds up to 65,535 heights for CW's section rounding.
+- **Low, M3's pin estimate: fixed.** The about-one-pin-per-period bound is scoped to M2, where every s is a multiple of 2¹⁸. From M3 it is derived from L once L is fixed (STATUS).
