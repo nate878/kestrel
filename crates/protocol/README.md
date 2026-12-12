@@ -9,6 +9,13 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 `header` (wallet-trust, HeaderV1):
 - `Header::decode(bytes)` reads the HeaderV1 prefix: `height`, `parent`, `receipts_root`, `state_root`, `history_root`, `next_committee` and the block `digest`. It refuses a length outside `HEADER_PREFIX` (249) ..= `HEADER_MAX` (1,024) bytes or a version other than `HEADER_VERSION` (`HeaderError`).
 - `block_digest(header)` is `H("KESTREL-BLOCK", header bytes)`.
+- `HeaderM1` is M1's whole header (protocol spec, Header): every HeaderV1 field, then `context_digest`, `HEADER_M1` (281) bytes. `decode` accepts exactly 281 bytes with version 1; `encode` and `digest` give the bytes and the block digest. Field values are execution's to check (BV1).
+
+`block` (protocol P1, P2, P4):
+- `Block::decode(bytes)` reads `header_len ‖ header ‖ context_len ‖ context ‖ tx_count ‖ (tx_len ‖ transaction) × tx_count`. It refuses a block over `BLOCK_MAX` (1,048,576), a `header_len` other than 281, a `context_len` over `CONTEXT_MAX` (1,536), a `tx_count` over `MAX_TXS` (392), a `tx_len` over `TX_MAX`, a transaction whose own length is not its `tx_len`, and trailing bytes (`BlockError`). Each length is checked before anything is allocated for it; the transaction list grows only as transactions decode.
+- `encode()` gives the exact bytes back, and refuses a block over the same limits; `digest()` is the header's block digest.
+- The context is opaque here: `kestrel_consensus::context::canonical_context` checks it. Whether the header's roots and `context_digest` match the body is execution's (BV1).
+- `tx_root(txs)` is Commonware's BMT over `H("KESTREL-TX-BYTES", transaction)` for each transaction's exact bytes; `context_digest(context)` is `H("KESTREL-CONTEXT", context)`.
 
 `receipts` (storage spec R1–R2):
 - `leaf(receipt)` is `H("KESTREL-RECEIPT", receipt)`; `root(receipts)` is the header's `receipts_root`, Commonware's BMT over the leaves; `proof(receipts, index)` rebuilds the tree from the stored receipts. The caller bounds the receipt count.
@@ -25,9 +32,11 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 - `vectors/receipts-root.json`: receipt roots over 0, 1, 2, 3 and 1,000 receipts (R1).
 - `vectors/protocol-transaction.json`: a transfer with and without first-send keys, each with its ID and the public key its signature verifies under; the same transfer with a second valid signature (other bytes, the same ID, P3); and one rejection per P1 rule and for `TX_MAX` (P2), with the decoder's error. Signatures are hedged, so regenerating changes their bytes but not the IDs.
 
+- `vectors/protocol-block.json`: an empty block and a one-transfer block, each with its digest, `tx_root` and `context_digest`; a `MAX_TXS` block rebuilt from the one-transfer block (its length, SHA-256 and digest); and one rejection per P1 and P2 rule, with the decoder's error. Its context is 100 opaque bytes.
+
 Regenerated only with a spec change (`cargo nextest run -p kestrel-protocol --run-ignored only regenerate_vectors`).
 
-Fuzz target: `protocol_transaction_decode` (no panic; anything accepted re-encodes to itself).
+Fuzz targets: `protocol_transaction_decode` and `protocol_block_decode` (no panic; anything accepted re-encodes to itself).
 
 ## Invariants
 
