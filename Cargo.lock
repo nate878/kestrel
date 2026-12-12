@@ -2666,6 +2666,7 @@ version = "0.1.0"
 dependencies = [
  "commonware-cryptography",
  "commonware-storage",
+ "kestrel-crypto",
  "serde_json",
 ]
 

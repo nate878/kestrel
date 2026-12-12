@@ -83,3 +83,10 @@ path = "fuzz_targets/fuzz_proof_reply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "protocol_transaction_decode"
+path = "fuzz_targets/protocol_transaction_decode.rs"
+test = false
+doc = false
+bench = false
