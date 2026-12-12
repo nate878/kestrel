@@ -25,7 +25,7 @@ use commonware_utils::{probability, sequence::U64};
 
 /// Every partition a handover writes besides the configuration partition, after the node's
 /// prefix, as the spec lists them (Y5 step 0).
-const LEFTOVERS: [&str; 16] = [
+pub(super) const LEFTOVERS: [&str; 16] = [
     "state-merkle",
     "state-log_data",
     "state-log_offsets",
@@ -45,17 +45,17 @@ const LEFTOVERS: [&str; 16] = [
 ];
 
 /// CW `Metadata`'s two copies.
-const COPIES: [&[u8]; 2] = [b"left", b"right"];
+pub(super) const COPIES: [&[u8]; 2] = [b"left", b"right"];
 
 /// Another storage format's ID: only the history journal's blob differs.
-fn another_format() -> [u8; 32] {
+pub(super) fn another_format() -> [u8; 32] {
     let mut other = PINNED.clone();
     other.history_blob += 1;
     other.id()
 }
 
 /// Sets or clears the node directory's staging marker.
-async fn set_marker(ctx: &Ctx, id: Option<[u8; 32]>) {
+pub(super) async fn set_marker(ctx: &Ctx, id: Option<[u8; 32]>) {
     State::<Ctx, EightCap, Sequential>::set_staging(ctx.child("marker"), "node", id).await;
 }
 
@@ -63,12 +63,12 @@ fn x(chain: &Chain) -> Header {
     header(&chain.blocks[X as usize])
 }
 
-async fn begin(ctx: &Ctx, chain: &Chain) -> Result<TestHandover, Error> {
+pub(super) async fn begin(ctx: &Ctx, chain: &Chain) -> Result<TestHandover, Error> {
     Handover::begin(ctx.child("begin"), &layout("node"), x(chain), B).await
 }
 
 /// A handover to X from b stopped once every store but the ID is written.
-async fn stopped(ctx: &Ctx, chain: &Chain) {
+pub(super) async fn stopped(ctx: &Ctx, chain: &Chain) {
     let stopped = hand_over(ctx, chain, X, B, Some(Step::Boundary), "a").await;
     assert!(
         matches!(stopped, Err(Error::HandoverStopped(Step::Boundary))),
@@ -78,7 +78,7 @@ async fn stopped(ctx: &Ctx, chain: &Chain) {
 }
 
 /// Overwrites every byte of the named blobs of `partition`, or all of its blobs.
-async fn damage(ctx: &Ctx, partition: &str, names: Option<&[&[u8]]>) -> usize {
+pub(super) async fn damage(ctx: &Ctx, partition: &str, names: Option<&[&[u8]]>) -> usize {
     let names = match names {
         Some(names) => names.iter().map(|n| n.to_vec()).collect(),
         None => ctx.scan(partition).await.unwrap_or_default(),
@@ -101,7 +101,7 @@ async fn fill_with_garbage(ctx: &Ctx) {
     assert!(filled > 0, "the stopped handover left nothing");
 }
 
-async fn holds(ctx: &Ctx, suffix: &str) -> bool {
+pub(super) async fn holds(ctx: &Ctx, suffix: &str) -> bool {
     !ctx.scan(&format!("node-{suffix}"))
         .await
         .unwrap_or_default()
@@ -214,7 +214,8 @@ fn handover_removes_every_leftover() {
     }
 }
 
-/// Data and no marker were never a handover's: `begin` refuses and removes nothing.
+/// Data and no marker were never a handover's: `begin` refuses and removes nothing, whichever
+/// partition holds them.
 #[test]
 fn handover_refuses_unmarked_data() {
     run(|ctx| async move {
@@ -227,6 +228,34 @@ fn handover_refuses_unmarked_data() {
             assert!(holds(&ctx, suffix).await, "{suffix} was removed");
         }
     });
+    for suffix in LEFTOVERS {
+        run(|ctx| async move {
+            let chain = chain(&ctx, "one_blob", false).await;
+            let partition = format!("node-{suffix}");
+            let (blob, _) = ctx.open(&partition, b"leftover").await.unwrap();
+            blob.write_at(0, vec![7; 64], Default::default())
+                .await
+                .unwrap();
+            blob.sync().await.unwrap();
+            drop(blob);
+            let begun = begin(&ctx, &chain).await;
+            assert!(
+                matches!(begun, Err(Error::NotFresh)),
+                "{suffix}: {:?}",
+                begun.err()
+            );
+            assert_eq!(
+                ctx.scan(&partition).await.unwrap(),
+                vec![b"leftover".to_vec()]
+            );
+            let (blob, len) = ctx.open(&partition, b"leftover").await.unwrap();
+            let bytes = blob
+                .read_at(0, len as usize, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(bytes.coalesce().as_ref(), &[7; 64][..], "{suffix}");
+        });
+    }
 }
 
 /// Every write to the configuration partition is in both CW copies: one damaged copy hides

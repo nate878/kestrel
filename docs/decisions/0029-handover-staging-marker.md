@@ -4,11 +4,12 @@ Date: 2026-12-12
 Status: accepted
 
 ## Context
-A handover interrupted under one binary and retried by another with a different storage configuration ID found leftovers that might not open (the node stops) or might open and be reused. The spec asked the operator to wipe first. The owner decided (2026-12-12, on #43): `Handover::begin` writes the configuration ID into staging first, synced; on retry a missing or mismatched marker destroys every handover leftover; no new format or file type. Codex round 1 on PR 4c3 then found a High: CW's `Metadata` alternates two copies and silently falls back to the older one when the newer fails its checksum. After a handover, the older copy held only the marker, so one damaged copy plus an upgrade would have looked like a stale marker and wiped a working store.
+A handover interrupted under one binary and retried by another with a different storage configuration ID found leftovers that might not open (the node stops) or might open and be reused. The spec asked the operator to wipe first. The owner decided (2026-12-12, on #43): `Handover::begin` writes the configuration ID into staging first, synced; on retry a missing or mismatched marker destroys every handover leftover; no new format or file type. Codex round 1 on PR 4c3 then found a High: CW's `Metadata` alternates two copies and silently falls back to the older one when the newer fails its checksum. After a handover, the older copy held only the marker, so one damaged copy plus an upgrade would have looked like a stale marker and wiped a working store. Round 2 found the same hole one step narrower: a stop between the ID's two syncs leaves one copy without it, and a store reopened from the other copy could still be wiped after damage to that copy. A failed second marker sync, retried, could likewise leave data under a marker in one copy.
 
 ## Decision
 - The marker is the configuration ID under key 1 of the configuration partition, beside the ID's key 0. No new file.
 - Every write to that partition (the ID and the marker) is synced twice, so both copies hold it. One damaged copy then hides nothing; both damaged is CW's corruption error, which stops the node.
+- Every read that finds a key syncs twice before the caller acts on it. CW's `init` adopts the newer valid copy and marks its map for a full rewrite (`key_order_changed = next_version`), so two syncs put that map in both copies. A copy a stop left behind is thus rewritten at the next read, before any open, `begin`, creation or state sync decides anything. A read of an empty partition writes nothing.
 - A stale marker removes every partition a handover writes, whole and unread, and the marker's own partition last, so a crash part-way leaves the stale marker and the next attempt removes again.
 - **No marker but data present is refused (`NotFresh`), not destroyed.** A handover writes its marker before any data and removes a stale marker only after the data, so data without a marker were never a handover's: an interrupted creation, or a damaged configuration partition. This narrows the owner's "missing marker means destroy", which assumed leftovers from a binary without the marker; none exist, since the format version changed (flagged to the owner with PR 4c3).
 - Creation, and `State::sync`, refuse another binary's marker before opening a store.
@@ -17,11 +18,17 @@ A handover interrupted under one binary and retried by another with a different 
 ## Alternatives considered
 - The operator wipes before upgrading mid-sync: easy to forget, and the node stops or reuses foreign files.
 - A separate marker file or format: ruled out by the owner.
-- Detecting a damaged copy by reading CW's blobs directly (Codex's suggestion): reimplements CW's `Metadata` parsing; writing both copies uses CW as it is.
+- Detecting a damaged copy by reading CW's blobs directly (Codex's suggestion in rounds 1 and 2): reimplements CW's `Metadata` parsing; writing both copies, and rewriting them at each read, uses CW as it is.
 - Destroying data when no marker exists: could wipe a store whose configuration partition was damaged, hiding corruption.
 
 ## Consequences
-A retry under a new binary needs no operator step. A directory with data and no marker needs the operator, as an interrupted creation already does. The configuration partition costs one extra small write per ID or marker write.
+A retry under a new binary needs no operator step. A directory with data and no marker needs the operator, as an interrupted creation already does. The configuration partition costs one extra small write per ID or marker write, and two per read that finds a key: a few hundred bytes per open.
+
+One window stays: damage to the newer copy after a stop between a write's two syncs, before any read. Each such older state is safe:
+- Marker write (before any data): the older copy is empty and no data exist, so `begin` writes the marker again.
+- ID write (after every store): the older copy holds only the marker. The store has never opened, since `finish` had not returned and every open reads first, so removing it as an unfinished handover loses nothing a node used; under the same binary it is resumed.
+- Creation's ID write: the older copy is empty, and the data are refused (`NotFresh`).
+- A read's own rewrite: both copies hold the adopted map once its first sync completes; a stop before that leaves the older state as it was.
 
 ## Y5's rationale, moved from the spec
 Following the owner's spec style (2026-12-12), Y5 now states each rule with its tests. This is Y5 as it stood before trimming, kept for its reasoning (memory accounting, why the WAL is removed unread, why `SPAN_MAX`):
