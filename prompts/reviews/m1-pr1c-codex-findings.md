@@ -47,3 +47,41 @@ Simplify:
 - **Narrow `canonical_context`:** applied. It is now `canonical_context::<D: Digest>(bytes) -> Context<D, ValidatorKey>`, so it takes Simplex contexts only, and the coding scheme stays open.
 
 Rules: none added. One test dependency is added (`commonware-coding`, already in the lockfile).
+
+## Round 2 (commit 1ff6a02), verbatim
+
+**Verdict: approve with fixes.** The shared reader preserves `Header::decode`’s accepted range of 249–1,024 bytes, version check, six extracted fields, and digest over the full input, including any suffix. `HeaderM1` matches the HeaderV1 offsets and reads `context_digest` at byte 249. [header.rs:43](/home/nate/kestrel-wt/review/crates/protocol/src/header.rs:43)
+
+I found no wire-format or allocation-bound defect in `Block::decode`. It checks every limit before allocating for the corresponding field, passes exactly `tx_len` bytes to the transaction decoder, and rejects trailing bytes. Accepted bytes re-encode identically. The allocation counter measures allocator calls on the decoder’s thread during the closure, excluding fixture construction and parallel tests. [block.rs:78](/home/nate/kestrel-wt/review/crates/protocol/src/block.rs:78) · [alloc_count.rs:49](/home/nate/kestrel-wt/review/crates/protocol/src/alloc_count.rs:49)
+
+At Commonware `2a4fd93`, `Copying` borrows the slice, `decode_cfg` rejects leftover bytes, and the varint decoder rejects overlong and overflowing encodings. The coded commitment reader rejects zero shard counts. The narrowed `canonical_context` adds the required byte-for-byte re-encode check. Empty context passes block framing and fails Simplex context decoding, as expected for genesis framing. [context.rs:22](/home/nate/kestrel-wt/review/crates/consensus/src/context.rs:22) · [Commonware codec](/home/nate/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-codec-2026.11.0/src/codec.rs:339) · [varint.rs](/home/nate/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-codec-2026.11.0/src/varint.rs:119) · [Commitment reader](/home/nate/kestrel-wt/review/vendor/commonware-consensus/src/types.rs:1120)
+
+## Findings
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [nightly.yml:46](/home/nate/kestrel-wt/review/.github/workflows/nightly.yml:46), P1 | The round-one corpus gap remains open with the owner. | The new `BLOCK_MAX + 1` cap is correct. A fresh CI run supplies no valid seed, so reaching the successful decode path and the large-block paths remains unverified. | Seed this target from the published one-transfer bytes and reconstructed `MAX_TXS` case. |
+| Low | [protocol-block.json:2](/home/nate/kestrel-wt/review/crates/protocol/vectors/protocol-block.json:2), P1 | The published vectors omit P1’s context canonicality rejection. | The block vectors use opaque context bytes. The new coded-context unit test covers the rejection in Rust, but another implementation has no published canonical context fixture or malformed counterpart. | Publish the coded context bytes and an overlong-varint mutation as consensus-layer cases. |
+
+The exact `BLOCK_MAX` and `TX_MAX` tests are present. The tests also cover every proper prefix of a keyed-transfer block, lengths past their limits, `u32::MAX` count, both directions of `tx_len` mismatch, and a malformed second transaction. I independently reproduced the empty and one-transfer digests and rebuilt the 1,046,897-byte `MAX_TXS` vector. Its length, whole-block SHA-256, digest, and BMT root matched. [block_tests.rs:124](/home/nate/kestrel-wt/review/crates/protocol/src/block_tests.rs:124) · [protocol-block.json](/home/nate/kestrel-wt/review/crates/protocol/vectors/protocol-block.json)
+
+## Missing tests
+
+- Publish the coded-context P1 cases and use valid block vectors as fuzz seeds, as detailed above.
+
+## Anything to simplify
+
+- Keep both header types and their shared reader. The wallet prefix and the complete M1 header have different length contracts.
+- Keep the `D: Digest` parameter and update the PR plan to say it parameterizes the parent digest. [PR plan](/home/nate/kestrel-wt/review/docs/superpowers/plans/2026-12-12-m1-pr1-protocol-crate.md:75)
+
+**Unverified:** Rust test, Clippy, and fuzz execution. The read-only checkout prevented Cargo from creating build output. Formatting and diff whitespace checks passed, and Cargo listed the new fuzz target.
+## Round 2 responses
+
+Codex confirms that `Header::decode` still reads exactly what it did, that the block decoder has no wire-format or allocation-bound defect, and that the context check is sound at the pin. There is no High, so the Low is applied without a third round (2 of 3 used).
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | Medium | No valid seed for the block fuzz target | **Waits for the owner**, as in round 1 and 1b: seeding is a new mechanism shared by every target. The input cap from round 1 holds. |
+| 2 | Low | No published vector for P1's context canonicality | **Applied.** `crates/consensus/vectors/block-context.json` holds the coded context (1,449 bytes) and five refusals, each with its error: an overlong varint, a trailing byte, a cut, no bytes, and zero shards. `context_vector_matches` checks it. |
+
+Simplify: both header types and their shared reader are kept, as Codex agrees. The plan now says that `canonical_context` is generic over the parent digest.
