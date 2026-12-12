@@ -2,7 +2,7 @@
 
 **Milestone:** the spikes before M1. S4 finishes with PRs 4c3, 4d and 5; then only S5's flush-latency and power-loss checks; then M1. The rest of S5 runs after M1 runs (owner, 2026-12-12; decision 0028).
 
-**Next step:** PR 4c3 (#45) and PR 4d (#46) are merged. PR 5 (the measurements S4 reports) waits for the owner's merge after its Codex rounds. F5's fix (the store prunes its state log once per period) is stacked on PR 5 and waits for the owner's merge after one Codex round. Then S5 part 1, its flush-latency and power-loss checks (decision 0028), then M1. S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** PR 4c3 (#45) and PR 4d (#46) are merged. PR 5 (the measurements S4 reports) waits for the owner's merge after four Codex rounds, with one owner choice open: accept the in-RAM result with swap on, or rerun with swap off. F5's fix (the store prunes its state log once per period) is stacked on PR 5 and waits for the owner's merge after one Codex round. Then S5 part 1, its flush-latency and power-loss checks (decision 0028), then M1. S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -504,18 +504,18 @@
     - An absence adds 1,407 B.
     - Quorum finalizations are 12,539 B at 7 and 34,897 B at 20, as estimated.
   - **Kind-1 receipt proof**, with the longest BMT branch and a 249-byte header: 1,619 B (28 MMR digests) for the oldest block of a 7-day-old chain. At most 2,067 B (42 digests) for any anchor below 2²² blocks. The estimate was 2.0 KB.
-  - **10⁶ accounts, keys stored apart (2 × 10⁶ records), in RAM on tmpfs** (owner, 2026-12-12: the result is the in-RAM run, which fails if Linux swaps a page out; none was). Sizes are logical file lengths.
-    - **Resident memory:** 12 MiB before opening. A restart peaks at 119 MiB as built and 112 MiB once pruned. Proving peaks at 110 MiB, and the near-cap batch at 130 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
-    - **Warm proof build:** for a balance, a median of 0.12 ms, with p99 0.15 ms and max 0.22 ms. For an absence: 0.13, 0.15 and 0.25 ms.
-    - **Near-cap batch**, on the pruned state after 100 ordinary blocks: G1's largest change and receipt counts (1,465 changes and 403 receipts), with 1,413 new key records, in a block entry of 2,095,843 of 2,097,152 bytes. QMDB staging and application take 43.3 ms.
+  - **10⁶ accounts, keys stored apart (2 × 10⁶ records), in RAM on tmpfs** (owner, 2026-12-12: the result is the in-RAM run). Swap (zram) was on. The run fails if `pswpin` or `pswpout` moves, or if any file is not wholly resident at the start and end of each phase; neither happened. Sizes are logical file lengths.
+    - **Resident memory:** 14 MiB before opening. A restart peaks at 120 MiB as built and 111 MiB once pruned. Proving peaks at 112 MiB, and the near-cap batch at 135 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
+    - **Warm proof build:** for a balance, a median of 0.12 ms, with p99 0.14 ms and max 0.15 ms. For an absence: 0.12, 0.15 and 0.15 ms.
+    - **Near-cap batch**, on the pruned state after 100 ordinary blocks: G1's largest change and receipt counts (1,465 changes and 403 receipts), with 1,413 new key records, in a block entry of 2,095,843 of 2,097,152 bytes. QMDB staging and application take 50.4 ms (43.3 ms in the previous run).
     - **Disk:** 4,410 MiB as built, in 89 state log sections (178 files). After QMDB's prune of the same state: 1,965 MiB, in 40 sections (80 files).
-    - **Restart of one committed state:** opens in 20.9 s as built and 12.8 s after QMDB's prune. An earlier run in RAM, without the swap check and with other work running, took 28.0 s and 18.1 s.
+    - **Restart of one committed state:** opens in 20.8 s as built and 12.6 s after QMDB's prune (20.9 s and 12.8 s in the previous run). An earlier run in RAM, without the swap check and with other work running, took 28.0 s and 18.1 s.
     - **Log growth:** 911 bytes per balance update over 14,998 updates on the pruned state, all of it in the state log. The store never prunes the log (F5).
   - **Earlier drive runs:** one consumer SSD, degrading under sustained writes; these are not a pass bar.
     - **Restart:** one committed state opened in 112.1 s as built and 74.2 s after pruning, with none of its files in the page cache. The day's first run, on other snapshots, opened in 75.0 s and 57.8 s.
     - **Proofs, page-cache cold with QMDB open:** a median of 1.34 ms, with max 2.66 ms. Warm, the median is 0.70 ms.
     - **The near-cap batch:** 75.5 ms.
-  - **Limits table:** every value is kept. S4 measured serial state-proof builds only; M1 measures queueing, receipt jobs and concurrency with the whole node.
+  - **Limits table:** every value is kept. S4's proof-timing measurements cover serial state-proof builds; M1 measures queueing, receipt jobs and concurrency with the whole node.
   - **Codex round 1:** request changes; no High. Six Mediums and a Low, all in the measurements and their wording, were fixed and re-measured (`prompts/reviews/s4-pr5-measurements-codex-findings.md`):
     - T1's replies verify;
     - the receipt proof takes its longest branch;

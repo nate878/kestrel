@@ -112,3 +112,31 @@ No High. Medium 1 changes the measurement, so the run was repeated and round 4 c
    - live T1 is M3's.
 3. **Verification claim, fixed.** STATUS limits it to the proofs whose sizes are reported, and to T1's replies.
 4. **Instructions and README, fixed.** M-4's comment and ignore reason point at tmpfs. The module doc and the README describe the batch as QMDB staging and application on the pruned state after 100 ordinary blocks.
+
+## Round 4 (verbatim)
+
+**APPROVE WITH FIXES**
+
+1. **Medium (changes benchmark behaviour) — The RAM run can pass after swapping.** The `pswpout` check spans the build and all children, but Linux can swap tmpfs pages through zswap or the zero-page optimization without incrementing that counter. The restart’s cached-byte reading is a snapshot and cannot detect swapping later in the run. Require an empty `/proc/swaps` before starting an authoritative tmpfs run, keep the restart residency report, and qualify the recorded result as “`pswpout` did not increase.” Update the README and decision 0030 to match the enforced condition. [million.rs:132](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/million.rs:132) · [million.rs:445](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/million.rs:445) · [decision 0030:20](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0030-s4-measurements.md:20) · [Linux tmpfs swap path](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/abea5c349368a683e40fdc2e745099aaaacc89d7/mm/shmem.c#1714) · [Linux swap accounting](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/abea5c349368a683e40fdc2e745099aaaacc89d7/mm/page_io.c#272)
+2. **Low — The T1 module still implies a live byte bound.** The Sizes row, test-plan introduction, decision 0030, and STATUS now scope the numbers to signed fixtures. The module still says a six-day-old checkpoint “needs no more.” Replace that sentence with “The fixture includes seven catch-up bundles, one more than the live T1 scenario.” [t1.rs:4](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/t1.rs:4)
+3. **Low — The Limits introduction scopes all S4 measurements to proof builds.** S4 also measures open time, batch application, RSS, and file growth. Say “S4’s proof-timing measurements cover serial state-proof builds.” Make the same edit in STATUS. [storage.md:84](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/storage.md:84) · [STATUS.md:509](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/STATUS.md:509)
+4. **Low — F5 generalizes from one before-and-after comparison.** The run measures one committed snapshot opening in **20.9 s** as built and **12.8 s** after pruning. Replace “Restart time grows with the log” with that observation. The planned follow-up can test how open time scales as operations accumulate. [STATUS.md:555](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/STATUS.md:555)
+
+The other round-3 fixes hold. STATUS scopes proof verification to the size measurements and T1 replies, and the README describes the batch after 100 ordinary blocks. The children open the intended snapshots. Drive cold samples require zero cached bytes at the check, while tmpfs skips eviction and reports residency at each restart. Growth precedes the batch and divides by **14,998** actual updates. The published RAM figures agree with the recorded results, and the drive figures are labelled as observations. PR CI skips the ignored tests, and nightly excludes `measure::`, including the child.
+
+`git diff --check` and `cargo fmt --all -- --check` passed. I checked the fixture byte arithmetic and update count statically. I did not rerun the benchmarks.
+## Round 4: responses
+
+No High.
+
+1. **Swap, partly fixed. The rest is the owner's decision.**
+   - **What the run now checks:**
+     - Neither `pswpin` nor `pswpout` may move.
+     - Every file must be wholly resident (`fincore` RES ≥ SIZE) at the start and end of each phase, in the parent and in each child. A tmpfs page swapped to a device or to zswap leaves the page cache, so it fails this check.
+     - The result records whether swap was on.
+   - **The rerun passed with swap (zram) on:** open in 20.8 s and 12.6 s, warm proofs at a median of 0.12 ms, and the near-cap batch in 50.4 ms.
+   - **What it cannot rule out:** a page swapped out and back in within one phase, through zswap. An empty `/proc/swaps` needs root (`swapoff`).
+   - **The choice is the owner's:** accept this result as qualified, or turn swap off for one more run.
+2. **The T1 module, fixed:** the fixture includes seven catch-up bundles, one more than the live T1 scenario.
+3. **The Limits introduction, fixed:** "S4's proof-timing measurements cover serial state-proof builds", in the spec and in STATUS.
+4. **F5's restart line, fixed:** STATUS reports the one snapshot's 20.8 s and 12.6 s, and leaves scaling to the F5 PR.

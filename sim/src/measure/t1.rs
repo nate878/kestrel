@@ -2,9 +2,10 @@
 //! itemised as in wallet-trust's Sizes table: a checkpoint, its header and committee, 7 catch-up
 //! bundles (terminal header, finalization, next committee), then the proof reply carrying the
 //! latest header and finalization. The latest header is the first of the seventh epoch after
-//! the checkpoint's, about 7 days later, so a 6-day-old checkpoint needs no more. The wallet
-//! verifies each reply's proof against the state root of the header it carries. Live T1, with epoch changes and handoff
-//! verification, is M3's (owner, 2026-12-12; decision 0030).
+//! the checkpoint's, about 7 days later: the fixture includes seven catch-up bundles, one more
+//! than the live T1 scenario. The wallet verifies each reply's proof against the state root of
+//! the header it carries. Live T1, with epoch changes and handoff verification, is M3's (owner,
+//! 2026-12-12; decision 0030).
 
 use commonware_codec::Encode as _;
 use commonware_consensus::simplex::types::{Finalization, Proposal, Subject};
