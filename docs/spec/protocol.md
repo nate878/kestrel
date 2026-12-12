@@ -55,7 +55,7 @@ The canonical bytes of what Kestrel signs, hashes, stores and sends beyond conse
 | `0x0001` | transfer | `recipient [32] ‖ amount u64 ‖ reference u64` (48 bytes) | yes |
 | `0x0002`–`0x0005` | delegate, undelegate, redelegate, withdraw | reserved | no (M3) |
 | `0x0010`–`0x0012` | validator register, validator update, rotate consensus key (signer spec) | reserved | no (M3) |
-| `0x0020`, `0x0021` | change keys, replace recovery key | reserved | no (O-P1) |
+| `0x0020`, `0x0021` | change keys, replace recovery key | reserved | no (M3) |
 | `0x0100`–`0x01FF` | privacy, aggregated authorization, fee payer, multisig | reserved | no |
 
 A transfer is 2,662 bytes, or 4,040 with first-send keys.
@@ -157,7 +157,7 @@ Each rule names its proving tests.
 
 ## Open questions
 
-- **O-P1 (owner):** which milestone builds change keys and replace recovery key. Neither is needed by M1's devnet or M2's `send`, `receive` and `balance`.
+- **O-P1, settled (owner, 2026-12-12):** change keys and replace recovery key are decided in M3, not before.
 
 ## Changelog
 

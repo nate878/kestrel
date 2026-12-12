@@ -1,7 +1,7 @@
 # Spec: signer
 
 Status: draft (revised after Codex review)
-Owner approval: pending
+Owner approval: approved 2026-12-12 (PR #50); risk O1 stays open
 
 ## Purpose
 

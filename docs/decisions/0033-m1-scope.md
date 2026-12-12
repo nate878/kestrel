@@ -1,7 +1,7 @@
 # 0033: M1's scope, guardrails and pull-request plan
 
 Date: 2026-12-12
-Status: accepted (goal and guardrails); the specs and plan await the owner's approval
+Status: accepted (owner, 2026-12-12: the goal and guardrails, then the decisions on PR #50 below)
 
 ## Context
 The owner approved M1's goal on 2026-12-12: every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script, which runs real node processes on loopback with test keys only. Guardrails: no batches spec (batch spreading is M6, and launch uses stock Commonware); specs in the lean style, one or two lines per rule plus its proving test; and a network spec that covers only what M1 needs, with S3 still parked.
@@ -24,21 +24,29 @@ The owner approved M1's goal on 2026-12-12: every component on one PC under Comm
 - **Clock pause:** the design's "a voter whose clock jumps stops voting" is narrowed to the votes the clock informs (execution AP4). Coded notarize votes attest shards and continue, since stopping them would need a Commonware patch.
 - **Retention:** M1's nodes keep the last 72,000 heights, which is at least one hour under BV1's 50 ms spacing (wallet-trust RT0) and covers V2's window. A syncing node's bootstrap floor at X is max(0, X.height − 12,000), which covers V2's window, so it never asks for a header below a serving peer's floor while X is within 60,000 heights of that peer's tip. Its retention grows to 72,000 heights as it runs.
 - **Queued input:** every channel has burst 1, so Commonware's queues hold at most 320 MiB of frames at M1's largest devnet (network C2). This needs no second network and no change to Commonware.
-- **Transport:** the devnet's real processes need the hybrid handshake, which is S3's. Network spec O-N1 asks the owner to choose; the recommendation is to wait for S3.
+- **Transport (O-N1, owner):** the devnet's real processes use S3's hybrid handshake. The devnet script waits for the Commonware release with #6030 and #6031, and there are no exceptions to the hard rules.
+
+### Owner decisions on PR #50 (2026-12-12)
+- **Unfinalized blocks:** they live in marshal's cache, as Commonware and alto do, with no new mechanism (decision 0034). This removes execution O-E3.
+- **O-N1:** option (a), as above.
+- **The clock pause:** narrowed to clock-dependent votes (execution AP4), approved.
+- **Fees:** the execution spec's values are approved as testnet placeholders, revisited in M3.
+- **Account deletion (O-E2) and key changes (O-P1):** decided in M3, not before.
+- **The signer and consensus specs:** approved. Signer risk O1 stays open.
 
 ### Pull requests, in order
 
 Each pull request is one concern of about 400 lines of logic, and builds and passes on its own.
 
 1. **Protocol crate:** encodings with the embedded context, vectors and fuzz targets. It also moves the HeaderV1 reader, the receipt leaf and scheme 1 into `kestrel-protocol` (STATUS item 8).
-2. **Ledger:** account records, V1–V6 and E and F, receipts, and genesis state from the genesis body. V2 walks the block's ancestry directly. `Store::certify` executes real blocks, and the kind-0 WAL entry and the records follow the execution spec, which changes the configuration ID.
+2. **Ledger:** account records, V1–V6 and E and F, receipts, and genesis state from the genesis body. V2 walks the block's ancestry directly. `Store::certify` executes real blocks and writes nothing durable (decision 0034). The kind-0 WAL entry, written at commit, and the records follow the execution spec, which changes the configuration ID.
 3. **Recent-block index and block building:** V2's bounded index, rebuilt from the retained archive and the WAL at restart, and BP1–BP2, building from a slice of transactions.
 4. **Transaction pool and admission:** network T2–T5, feeding pull request 3's builder.
 5. **Signer crate:** the signer record, K0 for epoch 0 from genesis, K1, K2, K3, K5 and K6's retirement. Rotation stays in M3.
-6. **Node assembly under the deterministic runtime:** the application (AP1–AP4), marshal's delivery into `Store::deliver` and catch-up by marshal's backfill (STATUS item 7), and the engine with the signer. The consensus channels and their limits (C1, C2, PS1) are in place from the start. Before it serves or votes, the node runs G4's recovery and G5's delivery, checks its genesis (D2), and keeps RT0's hour. Sim scenarios: `m1_transfers_finalize`, `m1_catch_up`, `m1_certify_after_wal_sync`, `m1_committee_clock_jump`, and a kill and whole-committee restart.
+6. **Node assembly under the deterministic runtime:** the application (AP1–AP4), marshal's delivery into `Store::deliver` and catch-up by marshal's backfill (STATUS item 7), and the engine with the signer. The consensus channels and their limits (C1, C2, PS1) are in place from the start. Before it serves or votes, the node runs G4's recovery and G5's delivery, checks its genesis (D2), and keeps RT0's hour. Sim scenarios: `m1_transfers_finalize`, `m1_catch_up`, `m1_finalize_after_execution`, `m1_committee_clock_jump`, and a kill and whole-committee restart.
 7. **Client channels:** the transaction channel and the proof channel with `certified` from marshal (STATUS item 6). Sim scenarios: `m1_flooded_peer`, `m1_client_cannot_vote`.
 8. **State sync:** sync serving's frames, queue and deadline (storage Y6, network C3), with Y1's batches split to fit C1's 1 MiB reply; target and peer selection; the syncing node's handover; and marshal's floor set at X (CW `marshal/core/mailbox.rs:1033-1045`) before voting. Sim scenario: `m1_state_sync`, including a sync at the exact pruned floor and a maximum-size reply. PR 7's flood scenario covers the channels that exist then, and PR 8 adds sync's.
-9. **CLI and devnet:** `kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh` (D1–D4), gated on O-N1.
+9. **CLI and devnet:** `kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh` (D1–D4), after S3's handshake lands.
 10. **Characterization:** STATUS item 9, whose workload definition is the only one.
 
 The rest of S5 runs once the devnet runs (decision 0028).
@@ -47,7 +55,7 @@ The rest of S5 runs once the devnet runs (decision 0028).
 - A batches spec in M1: batch spreading is M6, and launch uses stock Commonware (owner).
 - All launch transaction types in M1: staking and validator types belong to M3, and key changes are not needed before M2's `send`.
 - Mempool gossip: the design has none. Leader forwarding bounds the traffic.
-- A devnet on Commonware's classical link: it breaks two hard rules (network spec O-N1 (b)).
+- A devnet on Commonware's classical link: it breaks two hard rules (network spec O-N1).
 
 ## Consequences
-M1 runs the whole validator in the simulation with real transactions, fees and receipts, so M2 adds only the faucet, the wallet commands and a public node. The devnet script, and the real-hardware characterization that follows it, wait on O-N1. If the owner chooses (a), they also wait on Commonware's release. Revisit O-N1 if that release has not come when pull request 7 merges.
+M1 runs the whole validator in the simulation with real transactions, fees and receipts, so M2 adds only the faucet, the wallet commands and a public node. The devnet script, and the real-hardware characterization that follows it, wait for Commonware's release with #6030 and #6031. If that release has not come when pull request 8 merges, report it to the owner.

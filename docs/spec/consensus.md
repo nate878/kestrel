@@ -1,7 +1,7 @@
 # Spec: consensus
 
 Status: draft (spike S1, part 1)
-Owner approval: pending
+Owner approval: approved 2026-12-12 (PR #50)
 
 ## Purpose
 

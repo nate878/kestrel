@@ -69,7 +69,7 @@ V1. The transaction decodes (protocol P1), with this chain's `chain_id` and `tx_
 V2. `recent` is the digest of an ancestor of this block, genesis included, whose `timestamp_ms` is less than 600,000 ms before this block's. It depends only on the block's own ancestry, never on what the node has finalized, pruned or synced. BV1's 50 ms spacing bounds the candidates to 12,000.
 - Proved by: unit tests `recent_window` (the edges at 599,999 and 600,000 ms) and `recent_must_be_ancestor` (a sibling's digest is refused); sim scenarios `m1_catch_up` (the same verdicts on a fork and after a restart) and `m1_state_sync` (and after a state sync).
 - **Why an ancestor, not a finalized block:** the design names a recent finalized block. Validity cannot depend on each node's knowledge of finality, and once a block is finalized, so is every ancestor. So every finalized block's references are finalized blocks, as the design intends.
-- **Lookup:** the node keeps (digest, parent digest, height, `timestamp_ms`) for the committed blocks of the last hour and for the certified blocks in its WAL. It walks parent links from the block's parent until a block is 10 minutes older than the block being checked. At restart it rebuilds the entries from the retained archive and the WAL. M1 keeps the last hour (decision 0033), so the archive covers every window a block it can still certify can name. A synced node backfills the same headers (storage Y3).
+- **Lookup:** the node keeps (digest, parent digest, height, `timestamp_ms`) for the committed blocks of the last hour and for the unfinalized blocks it has executed. It walks parent links from the block's parent until a block is 10 minutes older than the block being checked. At restart it rebuilds the committed entries from the retained archive. Unfinalized ancestors come from marshal's ancestry stream (decision 0034). M1 keeps the last hour (decision 0033), so the archive covers every window a block it can still certify can name. A synced node backfills the same headers (storage Y3).
 - **Missing entries:** a parent the node has not certified yet keeps `verify` pending (AP2). A committed ancestor inside the retained hour that is absent from the archive is corruption.
 
 V3. The sender has a balance leaf, `nonce` equals its nonce, and that nonce is below 2⁶⁴ − 1.
@@ -106,7 +106,7 @@ E5. A block's changes are the final value of every key it touched, each once (st
 F1. cost = `tx_len` × `fee_per_byte` + `sig_fee` + `tip`, plus `creation_fee` when the recipient has no balance leaf.
 - Proved by: unit test `cost_formula`.
 
-F2. The parameters come from genesis (proposed values: O-E1). The rate is fixed, and `max_fee_per_byte` exists so that an adjusting base fee can switch on by upgrade.
+F2. The parameters come from genesis. The rate is fixed, and `max_fee_per_byte` exists so that an adjusting base fee can switch on by upgrade. Testnet placeholders, revisited in M3 (owner, 2026-12-12): 1 KSTL = 10⁹ base units; `fee_per_byte` = 1,000; `sig_fee` = 100,000; `creation_fee` = 30,000,000. A plain transfer costs 2,762,000 base units, about 0.0028 KSTL.
 - Proved by: vector `vectors/protocol-genesis.json`.
 
 ### Block validity (BV)
@@ -130,19 +130,19 @@ BV3. A finalized block that fails execution stops the node.
 
 The application is what Commonware's coded marshal calls (CW `marshal/coding/marshaled.rs`).
 
-AP1. `propose(context)` builds on the parent the context names (BP) and embeds the context. It returns the block only after `Store::certify` (storage G1) has executed it and synced it to the WAL, and returns nothing if that fails. Marshal certifies a node's own proposal without calling `verify` (CW `marshal/application/build.rs:225-268`, `gates.rs:224-255`), so this is the proposer's G1 gate. A dropped `propose` may leave the block in the WAL, as with any certified block that is never finalized.
-- Proved by: unit test `propose_is_cancellation_safe`; sim scenario `m1_certify_after_wal_sync`.
+AP1. `propose(context)` builds on the parent the context names (BP) and embeds the context. It returns the block only after `Store::certify` (storage G1) has executed it and checked its roots, and returns nothing if that fails. Marshal certifies a node's own proposal without calling `verify`, once its own copy of the block is durable (CW `marshal/application/build.rs:225-268`, `gates.rs:224-255`), so this is the proposer's G1 gate. `propose` writes nothing durable.
+- Proved by: unit test `propose_is_cancellation_safe`; sim scenario `m1_finalize_after_execution`.
 
 AP2. `verify(context, block)` answers:
-- **true** only once BV1 and BV2 hold, the embedded context equals the context Commonware passes, and `Store::certify` has executed the block, checked its roots and synced it to the WAL;
+- **true** only once BV1 and BV2 hold, the embedded context equals the context Commonware passes, and `Store::certify` has executed the block and checked its roots;
 - **false** only for a block that is permanently invalid: BV1 or V fails, or a root differs;
-- **pending** while the block's parent is not yet certified here, while BV2's window is not met, or while the WAL is at its speculative bound.
+- **pending** while the block's parent is not yet certified here, or while BV2's window is not met.
 An I/O error stops the node (storage spec, Failure handling).
 
-This holds on the live path and on certification from the embedded context. On the latter, Commonware passes the block's own context. It rests on the notarization's 2f + 1 voters, at least f + 1 of them honest and checking that context live (CW `marshal/coding/marshaled.rs:521-525`). Commonware's inferred re-proposal shortcut (`marshaled.rs:569-592`) applies only at an epoch boundary, and M1's single epoch has none. Because `tx_root` hashes exact bytes (protocol P4), the block `Store::certify` makes durable under a header digest is exactly the candidate's. So every finalize vote, the proposer's included (AP1), rests on G1 (consensus B3).
-- Proved by: sim scenario `m1_certify_after_wal_sync`. The harness's B3 check runs at every finalize release: on the proposer's path, on the embedded-context path, with a WAL sync that is blocked or fails, with a `verify` cancelled mid-certification, and with a crash before commit or before marshal's acknowledgement. Unit test `verify_verdicts` covers one case per verdict, including a wrong embedded round and a wrong parent view.
+This holds on the live path and on certification from the embedded context. On the latter, Commonware passes the block's own context. It rests on the notarization's 2f + 1 voters, at least f + 1 of them honest and checking that context live (CW `marshal/coding/marshaled.rs:521-525`). Commonware's inferred re-proposal shortcut (`marshaled.rs:569-592`) applies only at an epoch boundary, and M1's single epoch has none. Commonware resolves the finalize gate only when `verify` is true and marshal's copy of the block is durable (CW `marshaled.rs:499-507`; decision 0034). Because `tx_root` hashes exact bytes (protocol P4), the block executed under a header digest is exactly the candidate marshal stored. So every finalize vote, the proposer's included (AP1), rests on G1 and a durable block (consensus B3).
+- Proved by: sim scenario `m1_finalize_after_execution`. The harness's B3 check runs at every finalize release: on the proposer's path, on the embedded-context path, with marshal's store blocked or failing, with an executed state evicted, with a `verify` cancelled mid-certification, and with a crash before commit or before marshal's acknowledgement. Unit test `verify_verdicts` covers one case per verdict, including a wrong embedded round and a wrong parent view.
 
-AP3. Every finalized block from marshal goes to `Store::deliver` (storage G5), which commits a block already in the WAL without executing it again. The node acknowledges marshal's update only after the call succeeds. At restart, `Store::open` recovers (G4). None of them reads a clock. All `Store` calls run on one task, in arrival order, and that task never waits. Waits for a parent, the clock or WAL space happen before a call is queued.
+AP3. Every finalized block from marshal goes to `Store::deliver` (storage G5), which commits it, executing it again only if its state is not cached. The node acknowledges marshal's update only after the call succeeds. At restart, `Store::open` recovers (G4). None of them reads a clock. All `Store` calls run on one task, in arrival order, and that task never waits. Waits for a parent or the clock happen before a call is queued.
 - Proved by: sim scenario `m1_catch_up`.
 
 AP4. A watcher sleeps 1 s at a time on the runtime's timer, which is monotonic under Tokio and simulated under the deterministic runtime, and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep, the node abstains for 60 s of the timer: `verify` stays pending and `propose` returns nothing. Then it resumes. The design's "stops voting until it is back in range" becomes a fixed pause, so a forward jump on every node at once cannot halt the chain.
@@ -169,8 +169,8 @@ D1. Execution uses no floating point, no clock and no hash-map iteration order. 
 | Event | Behaviour |
 | --- | --- |
 | Proposal fails BV1, V or a root | `verify` answers false; the voter times out the view |
-| Outside BV2's window, parent not certified, WAL at its bound | `verify` stays pending (AP2) |
-| WAL sync fails during `Store::certify` | The storage error stops the node (storage spec, Failure handling) |
+| Outside BV2's window, parent not certified | `verify` stays pending (AP2) |
+| A storage error | Stops the node (storage spec, Failure handling) |
 | Clock jump | The node abstains for 60 s (AP4) |
 | Finalized block fails execution | Corruption: the node stops (BV3) |
 | Malformed account record | Corruption: the node stops (A1) |
@@ -191,23 +191,16 @@ Each rule names its proving tests.
 
 ## Notes for other specs
 
-- **Storage:** G1's refusal splits in two. A block that is invalid answers false. A block that would take the WAL past its speculative bound stays pending (AP2), as Commonware requires for temporary conditions. This lands with pull request 2.
-- **Storage:** a kind-0 WAL entry (a block certified through G1) becomes `(kind, block bytes, changes, receipts)`, replacing O-S4's header-only form. A kind-1 entry (Y5's synced boundary) keeps its header-only form. The balance leaf and key record replace S4's provisional records. Both changes alter the configuration ID.
+- **Storage:** decision 0034 moves unfinalized blocks to marshal's cache. G1 writes nothing durable, and a kind-0 WAL entry, written at commit (G2 step 1), becomes `(kind, block bytes, changes, receipts)`, replacing O-S4's header-only form.
+- **Storage:** a kind-1 entry (Y5's synced boundary) keeps its header-only form. The balance leaf and key record replace S4's provisional records. Both changes alter the configuration ID.
 - **Wallet-trust:** a balance proof proves the balance leaf. The tip receipt has `tx_type` `0x0000` and no sender, so H5 credits only its recipient. Its zero sender cannot match an address hash without a SHA-256 preimage.
 
 ## Open questions
 
-- **O-E1 (owner, economics):** proposed values: 1 KSTL = 10⁹ base units; `fee_per_byte` = 1,000; `sig_fee` = 100,000; `creation_fee` = 30,000,000, about 10 transfers' fees. A plain transfer then costs 2,762,000 base units, about 0.0028 KSTL.
-- **O-E3 (owner, storage format; blocks M1's pull request 2):** the WAL's speculative bound can halt the chain. Storage G1 caps the WAL at 32 certified blocks above the committed height, and every verified proposal is certified (AP1, AP2), notarized or not. If 32 proposals at one height time out before one finalizes, as in a long partition, every honest WAL is full. After the partition heals, no node can verify a new proposal, and no block can finalize to free space. The WAL is a Commonware journal pruned by height, so it cannot drop one entry.
-  - **Any fix must:**
-    - never drop an entry whose finalize vote may still leave (Commonware journals the vote after the gate resolves, `simplex/actors/voter/actor.rs:730`);
-    - never drop a parent of a retained entry (G4 treats a missing WAL parent as corruption);
-    - stay crash-safe while it reclaims;
-    - bound bytes and replay together, with an argument that the chain progresses.
-  - **(a) Reclaim by consensus's retirement boundary:** drop an entry only once its view is below the view of a finalization or nullification this node holds, and it has no retained descendant. This needs the application to track views per entry. Codex round 4 showed that a per-height replacement without this boundary is unsafe.
-  - **(b) Certify only notarized blocks:** write the WAL from Commonware's `certify` rather than from `verify`. Coded marshal does not tell the application which call it is serving (`marshaled.rs:339`), so this needs a Commonware patch.
-  - **No recommendation yet:** the design is open, and PR 2 waits for it.
-- **O-E2 (owner):** which milestone deletes accounts that have been empty for a day (design, Account lifecycle). M1 never deletes.
+- Settled 2026-12-12 by the owner:
+  - **O-E1:** the fees in F2 are testnet placeholders, revisited in M3.
+  - **O-E2 (account deletion):** decided in M3, not before. M1 never deletes.
+  - **O-E3 (the WAL's speculative bound):** removed by decision 0034. Unfinalized blocks live in marshal's cache, and nothing refuses certification for space.
 
 ## Changelog
 

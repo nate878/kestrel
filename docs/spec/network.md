@@ -113,8 +113,8 @@ D2. A node is provisioned once, then started any number of times.
 D3. `scripts/devnet.sh n dir` runs `kestrel devnet init` only if `dir` does not exist, starts n `kestrel node start` processes from `dir` and the load client, and stops every process on exit. Run again with the same `dir`, it restarts the same devnet.
 - Proved by: CI job `devnet_smoke` (n = 4: transfers finalize within 60 s; one node is killed with kill -9 and restarted, and rejoins; the devnet stops and starts again, and resumes).
 
-D4. Validator links in the devnet use the transport that O-N1 settles. Until then the devnet script is not built (decision 0033).
-- Proved by: D3's CI job, once O-N1 is settled.
+D4. Validator links in the devnet use S3's hybrid handshake (handshake spec). The devnet script is built only once Commonware releases #6030 and #6031 (O-N1).
+- Proved by: D3's CI job.
 
 ## Failure handling
 
@@ -148,12 +148,7 @@ Each rule names its proving tests.
 
 ## Open questions
 
-- **O-N1 (owner, hard rule):** the transport for the devnet's real processes while S3 is parked.
-  - **The conflict:** the hard rule requires the hybrid X25519 + ML-KEM-768 handshake on every validator link, with no classical-only fallback. Consensus V8 also keeps `ValidatorKey`'s p2p verifier returning false until S3's identity code exists. Commonware's stock link at the pin is classical-only (X25519 SAKE), so it cannot carry the devnet without an exception to two hard rules: transport, and composite network-identity signatures.
-  - **(a) Recommended: wait for S3.** M1 builds and tests everything else under the deterministic simulation, where links are simulated. The devnet script (D3) is built on S3's handshake once Commonware releases #6030 and #6031. No hard rule changes.
-  - **(b) Devnet-only exception.** Commonware's stock link and an Ed25519 p2p identity, behind a cargo feature never enabled in release builds, limited to loopback addresses and test keys. It needs a hard-rule change, approved by the owner and recorded in `CLAUDE.md`.
-  - **(c) Pull S3 into M1.** Vendor Commonware's p2p, stream and cryptography crates with #6030 and #6031 backported and build the handshake now. It reverses handshake O-H2 (no backport) and adds vendored crates and S3's work to M1.
-  - **(d) A Kestrel upgrader on the pinned `lookup::Network`,** which is generic over `Upgrader` (CW `p2p/src/authenticated/lookup/network.rs:32`). Without #6030, it needs a vetted hybrid handshake from outside Commonware. None is pinned, and writing one is custom cryptography (hard rule). It is possible only as an S3 scope change with an approved implementation; feasibility unverified.
+- **O-N1, settled (owner, 2026-12-12): (a).** M1 builds everything else under the deterministic simulation. The devnet script waits for the Commonware release with #6030 and #6031 and is built on S3's handshake. There are no exceptions to the hard rules. The conflict was real: the pinned stock link is X25519 SAKE only, and consensus V8 keeps the p2p identity verifier returning false until S3.
 
 ## Changelog
 
