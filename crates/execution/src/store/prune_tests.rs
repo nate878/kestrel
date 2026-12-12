@@ -48,7 +48,11 @@ fn repeated_pruning_bounds_history_pins() {
             let tip = tip_height(&store);
             store = store.prune_retained(tip).await.unwrap().0;
         }
-        assert_eq!(store.archive.floor(), Some(TIP));
+        // The tip's parent is kept, so the last prune is at its period start.
+        assert_eq!(
+            store.archive.floor(),
+            Some((TIP - 1) / PRUNE_PERIOD * PRUNE_PERIOD)
+        );
         drop(store);
         let pins = history_pins(&ctx).await;
         assert!(
@@ -101,7 +105,9 @@ fn interrupted_prune_reopens() {
 }
 
 /// R3's cap: b is raised to tip + 1 − `SPAN_MAX`, so b … tip is at most `SPAN_MAX` heights, and
-/// the raise is reported for the node's alarm. A chain shorter than the cap is never raised.
+/// the raise is reported for the node's alarm. A chain shorter than the cap is never raised. b at
+/// or past the tip is lowered to the tip's parent, so a syncing node's range b … X − 1 is never
+/// empty (Y2), and stays 0 at genesis.
 #[test]
 fn retention_capped_at_span_max() {
     let tip = SPAN_MAX + 9;
@@ -111,8 +117,11 @@ fn retention_capped_at_span_max() {
     assert_eq!(retention(lowest - 1, tip), kept(lowest, true));
     assert_eq!(retention(lowest, tip), kept(lowest, false));
     assert_eq!(retention(lowest + 1, tip), kept(lowest + 1, false));
-    // b past the tip is left for storage's own clamp to the tip.
-    assert_eq!(retention(tip + 5, tip), kept(tip + 5, false));
+    assert_eq!(retention(tip + 5, tip), kept(tip - 1, false));
+    assert_eq!(retention(tip, tip), kept(tip - 1, false));
+    assert_eq!(retention(tip - 1, tip), kept(tip - 1, false));
+    assert_eq!(retention(5, 0), kept(0, false));
+    assert_eq!(retention(5, 1), kept(0, false));
     for tip in [0, 7, SPAN_MAX - 1] {
         assert_eq!(retention(0, tip), kept(0, false), "tip {tip}");
     }

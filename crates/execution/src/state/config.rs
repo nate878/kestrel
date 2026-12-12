@@ -48,7 +48,14 @@ pub struct StorageParams {
     pub store_page: u64,
     pub history_page: u64,
     pub state_page: u64,
-    pub compression: &'static str,
+    /// Whether CW compresses stored values; CW requires it to stay fixed while they are kept.
+    pub compressed: bool,
+    /// The bounds the archive's and WAL's codecs decode with: header length, receipts and
+    /// changes per block. Tightening one would refuse frames already stored.
+    pub header_min: usize,
+    pub header_max: usize,
+    pub max_receipts: usize,
+    pub max_changes: usize,
     pub commonware: &'static str,
 }
 
@@ -78,7 +85,11 @@ pub const PINNED: StorageParams = StorageParams {
     store_page: crate::store::PAGE_SIZE as u64,
     history_page: crate::history::PAGE_SIZE as u64,
     state_page: super::PAGE_SIZE as u64,
-    compression: "none",
+    compressed: false,
+    header_min: crate::store::HEADER_PREFIX,
+    header_max: crate::store::HEADER_MAX,
+    max_receipts: crate::store::MAX_RECEIPTS,
+    max_changes: crate::store::MAX_CHANGES,
     commonware: "2026.11.0 2a4fd93",
 };
 
@@ -87,7 +98,7 @@ impl StorageParams {
     /// big-endian length and its bytes; numbers as u64 big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 25] = [
+        let fields: [&[u8]; 24] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -111,7 +122,6 @@ impl StorageParams {
             &self.store_page.to_be_bytes(),
             &self.history_page.to_be_bytes(),
             &self.state_page.to_be_bytes(),
-            self.compression.as_bytes(),
             self.commonware.as_bytes(),
         ];
         let mut encoding = Vec::new();

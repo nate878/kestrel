@@ -91,13 +91,13 @@ fn archive_pruned_at_retention_boundary() {
         let store = store.prune_retained(6).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
         assert_holds(&store, &blocks, 0..=10).await;
-        // A boundary past the tip prunes only below the tip's period: the tip stays. It is
-        // reported as given, not capped.
+        // A boundary past the tip prunes only below the period of the tip's parent: the tip
+        // and its parent stay. It is reported as the parent, not capped.
         let (store, kept) = store.prune_retained(100).await.unwrap();
         assert_eq!(
             kept,
             Retention {
-                b: 100,
+                b: 9,
                 capped: false
             }
         );
@@ -243,21 +243,27 @@ fn pre_archive_directory_refused() {
 /// b past a tip that starts a section: only the tip's section is kept, and the store reopens
 /// (its floor is the tip) and extends.
 #[test]
-fn archive_pruned_at_a_section_start_tip() {
+fn archive_pruned_to_the_tips_parent() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(10)).await;
+        let blocks = build(&ctx, "ref", &linear(11)).await;
         let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
             .await
             .unwrap();
+        // At tip 8, a period and section start, b past it keeps the parent's period: nothing
+        // is pruned.
         let store = extend(store, &blocks[1..9]).await;
+        let store = store.prune_retained(100).await.unwrap().0;
+        assert_eq!(store.retained_from(), Some(0));
+        // At tip 9, the parent 8 starts a section: the archive keeps 8 and 9.
+        let store = extend(store, &blocks[9..10]).await;
         let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(8));
         assert_eq!(store.retained(7).await.unwrap(), None);
-        assert_archive(&store, &blocks, 8).await;
+        assert_archive(&store, &blocks, 9).await;
         drop(store);
         let store = open_node(&ctx, "open").await.unwrap();
-        assert_archive(&store, &blocks, 8).await;
-        let store = extend(store, &blocks[9..11]).await;
-        assert_archive(&store, &blocks, 10).await;
+        assert_archive(&store, &blocks, 9).await;
+        let store = extend(store, &blocks[10..12]).await;
+        assert_archive(&store, &blocks, 11).await;
     });
 }
