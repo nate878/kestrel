@@ -1,8 +1,8 @@
 //! The storage boundary record (G2) and the write-ahead log of certified blocks (G1).
 
 use super::{
-    Error, MAX_PENDING_BLOCKS,
-    block::{Block, Entry, entry_cfg},
+    Error, MAX_PENDING_BLOCKS, Retained,
+    block::{Block, Entry, Kind, SYNCED, entry_cfg, logged},
     corrupt,
 };
 use commonware_codec::{Buf, EncodeSize, Read, ReadExt as _, Write};
@@ -112,15 +112,16 @@ pub(super) struct Wal<E: commonware_storage::Context> {
 
 /// What `Wal::init` found from the boundary's parent up, without holding any block whole.
 pub(super) struct Replay {
-    /// Section, offset and header bytes of each block at or below the boundary.
-    pub near: Vec<(u64, u64, Vec<u8>)>,
+    /// Section, offset, kind and header bytes of each block at or below the boundary.
+    pub near: Vec<(u64, u64, Kind, Vec<u8>)>,
     /// Section and offset of each block above the boundary, in height order.
     pub later: Vec<(u64, u64)>,
 }
 
 impl<E: commonware_storage::Context> Wal<E> {
     /// Opens the log, which drops a torn tail, and lists the blocks from height `from` up,
-    /// split at `boundary`. A complete frame that does not decode is corruption.
+    /// split at `boundary`. A complete frame that does not decode is corruption, as is an
+    /// entry of another kind, a synced entry with changes, or one above `boundary` (G4).
     pub(super) async fn init(
         context: E,
         prefix: &str,
@@ -128,7 +129,7 @@ impl<E: commonware_storage::Context> Wal<E> {
         boundary: u64,
     ) -> Result<(Self, Replay), Error> {
         let cfg = JournalConfig {
-            partition: format!("{prefix}-wal"),
+            partition: partition(prefix),
             compression: None,
             codec_config: entry_cfg(),
             page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
@@ -149,6 +150,13 @@ impl<E: commonware_storage::Context> Wal<E> {
             let size = sizes.entry(section).or_default();
             size.0 += 1;
             size.1 += entry.encode_size();
+            let (kind, block) = logged(entry)
+                .map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))?;
+            if kind == Kind::Synced && section > boundary {
+                return Err(Error::Corrupt(format!(
+                    "a synced boundary entry at height {section} is above the boundary {boundary}; it is never executed"
+                )));
+            }
             if section < from {
                 continue;
             }
@@ -158,7 +166,7 @@ impl<E: commonware_storage::Context> Wal<E> {
                 )));
             }
             if section <= boundary {
-                replay.near.push((section, offset, entry.0));
+                replay.near.push((section, offset, kind, block.header));
             } else {
                 replay.later.push((section, offset));
             }
@@ -169,22 +177,26 @@ impl<E: commonware_storage::Context> Wal<E> {
         Ok((Self { journal, sizes }, replay))
     }
 
-    /// Reads the block at `section` and `offset`.
-    pub(super) async fn get(&self, section: u64, offset: u64) -> Result<Block, Error> {
+    /// Reads the entry at `section` and `offset`: its kind and block.
+    pub(super) async fn get(&self, section: u64, offset: u64) -> Result<(Kind, Block), Error> {
         let entry = self
             .journal
             .get(section, offset)
             .await
             .map_err(wal_err("read the write-ahead log"))?;
-        Ok(Block::from(entry))
+        logged(entry).map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))
     }
 
     /// Appends `block` at `height` and syncs it (G1 step 3).
     pub(super) async fn append(self, height: u64, block: Block) -> Result<Self, Error> {
-        let bytes = block.entry_bytes();
+        self.append_entry(height, block.into_entry()).await
+    }
+
+    async fn append_entry(self, height: u64, entry: Entry) -> Result<Self, Error> {
+        let bytes = entry.encode_size();
         let (journal, _, _) = self
             .journal
-            .append(height, &block.into_entry())
+            .append(height, &entry)
             .await
             .map_err(wal_err("append to the write-ahead log"))?;
         let journal = journal
@@ -196,6 +208,35 @@ impl<E: commonware_storage::Context> Wal<E> {
         size.0 += 1;
         size.1 += bytes;
         Ok(Self { journal, sizes })
+    }
+
+    /// Appends X's synced boundary entry at `height` and syncs it (Y5 step 4): kind 1, its
+    /// header and receipts, no changes. It is never executed or re-applied (G4).
+    pub(super) async fn append_synced(self, height: u64, block: Retained) -> Result<Self, Error> {
+        let entry = (SYNCED, block.header, Default::default(), block.receipts);
+        self.append_entry(height, entry).await
+    }
+
+    /// Appends an entry of any kind, as a damaged or foreign log would hold (tests only).
+    #[cfg(test)]
+    pub(super) async fn append_raw(
+        self,
+        height: u64,
+        kind: u8,
+        block: Block,
+    ) -> Result<Self, Error> {
+        let entry = (kind, block.header, block.changes, block.receipts);
+        self.append_entry(height, entry).await
+    }
+
+    /// Removes the whole log unread (Y5 step 4): what an earlier handover attempt left is never
+    /// decoded, so a damaged frame in it cannot stop a retry. As in CW's own `destroy`, a
+    /// missing partition is already removed.
+    pub(super) async fn remove(context: &E, prefix: &str) -> Result<(), Error> {
+        match context.remove(&partition(prefix), None).await {
+            Ok(()) | Err(commonware_runtime::Error::PartitionMissing(_)) => Ok(()),
+            Err(e) => Err(wal_err("remove the write-ahead log")(e.into())),
+        }
     }
 
     /// Blocks and entry bytes the log holds above `height`.
@@ -234,6 +275,10 @@ impl<E: commonware_storage::Context> Wal<E> {
 }
 
 /// A WAL error; explicit corruption becomes [`Error::Corrupt`] (G4).
+fn partition(prefix: &str) -> String {
+    format!("{prefix}-wal")
+}
+
 fn wal_err(op: &'static str) -> impl FnOnce(commonware_storage::journal::Error) -> Error {
     move |source| {
         if corrupt::journal(&source) {

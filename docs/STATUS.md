@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner merges S4 PR 4a (#40, Y1 approved) and reviews PR 4b (history and backfill, Y2–Y3). Two owner decisions are open: how a synced node's stores are activated as a `Store` (needed by 4c), and moving the finalizations' backfill to M1. Then PR 4c (Y4 and T13), then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
+**Next step:** the owner reviews and merges S4 PR 4c (#42: the sync handover, Y5, and Y4; PR 4b, #41, merged on 2026-12-12). T13 (the 7-validator sync from empty storage in `sim/`) moves to its own PR 4d, because it needs the serving side in `sim/` (state offers and sources, pins and backfill responses from a live member). Then PR 5 (the pass-bar measurements). S3 (handshake) stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12). S1 part 1 is done.
 
 ## Done
 
@@ -402,6 +402,48 @@
   - **Codex round 2:** three Mediums and one Low, all fixed test-first. Genesis goes through `init_sync` and the same rebuild as every sync; the node's own b, height and digest count are checked before CW; Y3's wording names X.
   - **Codex round 3:** approve with fixes, three Lows, all fixed. The digest iterator is fused; the spec wording is exact; a regression builds the round-2 state (a durable boundary ahead of the journal) and fails on the round-1 code.
 
+- 2026-12-12: S4 PR 4c, the sync handover (Y5) and young chains (Y4); branch `s4/sync-activate`, stacked on 4b. The owner chose option A and approved moving the finalizations' backfill to M1 (decision 0027).
+  - **`Handover`:** `begin` refuses a directory that opens, and resumes the archive's held run only if it is this X's and b's. `backfill` writes each verified response, synced. `finish` then:
+    1. builds the history from the pins and the archive, plus X's leaf;
+    2. writes X's synced boundary entry, the boundary record, and the configuration ID last;
+    3. opens the store through G4.
+  - **WAL entry kind:** 0 for a certified block, 1 for a synced boundary entry with no changes. G4 never re-applies a synced entry, one above the boundary is corruption, and so is an unknown kind. The configuration ID now covers the entry's layout, so the genesis vector's ID changed; its roots did not.
+  - **Y1.4:** `State::sync` no longer records the configuration ID.
+  - **Tests:**
+    - a crash after each handover step restarts and either redoes the handover, reusing the held run, or opens;
+    - leftovers from another X, a lower b or a hole are not reused;
+    - the node's own mistakes are refused;
+    - bad peers are dropped and the handover goes on;
+    - Y4 hands over with b = 0, no pins and a pruned peer.
+  - **Mutation checks:** removing any guard turns a test red. A redundant height check, and an explicit sync of the state before the ID (CW's state sync already leaves it durable), were dropped.
+  - **Codex round 1:** asked for changes: one High, two Mediums and a Low, all fixed test-first.
+    - High: `finish` could write the ID over a directory whose state had been synced under another prefix. It now refuses another layout or state prefix before writing anything.
+    - Medium: the WAL is always replaced whole, empty leftover sections included.
+    - Medium: the history digests are streamed from the archive in chunks of 4,096, with the pins checked first. No new limit was needed.
+    - Low: the fixture commits X + 2 and checks that X's WAL section is pruned.
+    - Added: torn writes inside every step, X redelivered through G5, and a refused response with a valid prefix.
+  - **Codex round 2:** asked for changes: one High, two Mediums and a Low. The High and the WAL Medium are fixed test-first, and the Low is fixed; the span Medium is answered.
+    - High: checking the prefix was not a binding, since two storage roots can share a prefix. The handover now syncs the state itself, with its own context and layout, and `finish(pins)` takes no state or layout. The prefix check is gone.
+    - Medium: the WAL partition is removed unread, so an undecodable leftover frame no longer blocks every retry.
+    - Medium (answered): b is R3's retention boundary from the runtime, so the archive and history hold no more than R3 keeps on every node. A cap in blocks would be a new limit, for the owner to decide.
+    - Low: `HistorySync::append` applies any slice in MMR batches of at most 4,096.
+  - **Codex round 3:** approved with two Low spec wording fixes, both applied: Y5.5 records the root Y1 verified, and the WAL failure row is scoped to G4's reads.
+  - **The handover's memory (owner, 2026-12-12; Codex rounds 4 and 5):**
+    - **Where the blocks live:** headers and receipts are on disk in the archive, and the history's nodes on disk in its journal.
+    - **What grows with the span:**
+      - CW's archive index: 32–48 bytes per block, and 64 while its key table doubles;
+      - a cost per open file.
+    - **What stays bounded:** one backfill response, one history chunk, the unsynced MMR nodes and the page caches.
+    - **The bound (Y5 step 8):** requested heap for the archive and history work below 64 MiB + 96 bytes per block of the larger of this and an earlier attempt's span.
+    - **Excluded:** all of QMDB's memory for the state (Y1's buffers, its index, bitmap, grafted tree and their rebuild scratch), which grows with accounts and retained operations, not the span.
+    - **The cap:** the span is capped at `SPAN_MAX` = 2²² blocks, so that work stays under 448 MiB.
+    - **The test:** `handover_memory_is_bounded` measures this on Linux over real files, phase by phase, with a spin-locked counting allocator. It runs four cases:
+      - a span of 32,768 blocks;
+      - a span of 98,560 blocks, whose two oldest responses are full and whose last response's first block doubles CW's key table;
+      - a resumed run;
+      - a smaller retry.
+      Every peak is at most 21.7 MB, against a bound of at least 67 MB. A finish that buffers every digest fails the history check: 33 bytes per block, against a limit of 8.
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:
@@ -414,7 +456,7 @@
 6. **M1, node wiring of proof frames:** the proof channel on CW's authenticated p2p. `Ingress::reply_frame`'s `certified` reads the published tip's finalization from marshal (RT3) and, for a terminal tip, its committee record. CW's network message limit is set to at least the largest message of any kind: consensus, block spreading, sync and proof replies (`REPLY_MAX`).
 7. **M1, node wiring of catch-up:** `kestrel-node`'s marshal `Update::Block` handler calls `Store::deliver` for each finalized block and acknowledges only after it returns, and feeds marshal's finalizations to `Store::open` on restart (storage spec G4, G5); when peers have pruned the blocks it needs, the node syncs state through Y1–Y4 instead.
 8. **Header reader, receipt leaf and scheme 1:** move the HeaderV1-prefix reader (`kestrel-execution` `store/block.rs`), the receipt leaf (`receipts::leaf`) and scheme 1 (`state::scheme1`) into `kestrel-protocol` as the single copy, with no storage dependency, once the protocol spec defines the header, so `kestrel-wallet` no longer depends on `kestrel-execution` and a native Windows wallet stays possible (owner, 2026-12-11).
-9. **M1: real end-to-end characterization** (owner, 2026-12-10). The simulation charged no CPU time, so its latencies are network-only. Run real nodes with real crypto, execution, storage and transport, including first-time senders carrying their keys (3,950-byte transactions). Measure CPU per core and memory (peak and steady) per validator next to finality and upload, at n = 7 and 13, against the 4-core / 8 GB / 50 Mbps targets.
+9. **M1: real end-to-end characterization** (owner, 2026-12-10). The simulation charged no CPU time, so its latencies are network-only. Run real nodes with real crypto, execution, storage and transport, including first-time senders carrying their keys (3,950-byte transactions). Measure CPU per core and memory (peak and steady) per validator next to finality and upload, at n = 7 and 13, against the 4-core / 8 GB / 50 Mbps targets. Include a state at the testnet's expected account and retained-operation counts, and a sync with a handover: Y5 step 8 bounds only the handover's archive and history work, and QMDB's memory for the state (its index, activity bitmap, grafted tree and their rebuild scratch, which grow with accounts and retained operations) is measured here.
 10. **M2: a note for operators and friends,** in the testnet guide and the setup wizard: testnet balances may be reset at any time. Never restore a validator from a backup, snapshot or clone, and never run one key on two machines: that double-signs. Never add or edit files in the node's data folder (owner, 2026-12-11: a malformed file there is treated as corruption and stops the node). To move or rebuild a validator, use `kestrel validator setup` or `kestrel validator rotate-key` instead (signer spec; owner, 2026-12-11).
 11. **M3: checkpoint adoption and trust updates together** (decision 0025): the wallet's C2–C6 and A3–A6, with T4 and T5 and the release-key tooling for trust updates, in one milestone, both gated on C0 and F2.
 
@@ -424,6 +466,7 @@
 - **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
 - **F2 (no evidence for forks across views).** The signer spec's D4 covers conflicts within one view. The wallet's trust window needs any two finalizations of different blocks at one height to be slashable. The M3 staking spec owns it, together with evidence inclusion and historical stake liability. Checkpoints stay disabled until it is approved (wallet-trust spec C0, decision 0016). It must close before M5.
 - **F3 (CW persisted MMR keeps obsolete pins): resolved by cadence (owner, 2026-12-11).** Each `prune` of CW's persisted Merkle structure adds the new boundary's pinned-node entries to its metadata and never removes old ones (`merkle/persisted/full.rs` `update_metadata`; still so on CW `main`). Kestrel prunes retention at most once per pruning period: the epoch boundary from M3 (about a day), and 2¹⁸ heights in M2's single epoch. Leftover pins stay under about 480 a year in M2 and about 365 a year from M3, without patching CW; blocks are kept up to one period beyond the retention boundary (about 8 days instead of 7 from M4). The upstream issue (`docs/research/cw-persisted-mmr-pins-issue.md`) stays filed, so the cadence limit can be dropped once a CW release trims the entries.
+- **F4 (open files at full retention).** CW keeps every section of a segmented journal open: the retained-block archive has two files per 1,024-block section, so RT1's window at 250 ms (about 2.4 million heights plus one pruning period) is about 5,200 files, besides the history's and QMDB's. Linux's usual soft limit is 1,024 per process (it is 1,048,576 on the development machine). It applies to every node in steady state, not only to the handover. Proposed for M1: the node raises its soft `RLIMIT_NOFILE` to the hard limit at startup and refuses to start if that is below what the retention window needs.
 
 ## Reminders
 
@@ -458,6 +501,7 @@
 - Fee payer and multisig: M3 or later?
 - Funding for the independent review before the public testnet (M5).
 - M3: how the staking spec keeps epochs at about one day when block intervals vary (see Up next, the M3 staking spec's epoch length).
+- Steady-state retention and `SPAN_MAX`: header timestamps need only increase, so the protocol does not bound the heights in RT1's 7-day window. The handover's span is capped at 2²² blocks, but R3's steady-state archive keeps whatever span the runtime's b gives, with the same index cost per block. Should the runtime's retention rule (M1/M4) keep b within `SPAN_MAX` as well?
 
 ## Production line count
 

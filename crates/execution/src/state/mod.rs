@@ -9,7 +9,7 @@ mod config;
 mod root_tests;
 mod sync;
 #[cfg(test)]
-mod sync_fixtures;
+pub(crate) mod sync_fixtures;
 #[cfg(test)]
 mod sync_tests;
 #[cfg(test)]
@@ -84,6 +84,7 @@ pub fn scheme1(root: &Digest) -> Digest {
 }
 
 /// Where a node keeps its state, and the node-local choices that cannot change a root.
+#[derive(Clone)]
 pub struct Layout<T, S> {
     /// Prefix of every storage partition this module uses.
     pub prefix: String,
@@ -237,6 +238,11 @@ where
             return Err(Error::NotFresh);
         }
         Ok(state)
+    }
+
+    /// Refuses a data directory that holds a configuration ID: it already opens (Q1, Y5).
+    pub(crate) async fn require_no_id(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
+        config::require_no_id(context, config_partition(&layout.prefix)).await
     }
 
     /// Records the configuration ID: the last step of creating storage (Q1).

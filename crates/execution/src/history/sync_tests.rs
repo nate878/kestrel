@@ -401,3 +401,46 @@ fn history_sync_short_suffix_stays_short() {
         );
     });
 }
+
+/// Streamed in chunks, as the handover reads the archive (Y5), the suffix is still exact:
+/// appending past it is the node's mistake, never blamed on the peer as a wrong root.
+#[test]
+fn history_sync_in_chunks_takes_exactly_the_suffix() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 40, 24).await;
+        let x = target(&peer);
+        let pins = peer.pins(24).await.unwrap();
+        let start = |prefix: &'static str| {
+            History::sync_from(ctx.child("sync"), prefix, Sequential, x, 24, pins.clone())
+        };
+        let mut sync = start("chunks").await.unwrap();
+        for chunk in (24..40).map(block).collect::<Vec<_>>().chunks(5) {
+            sync = sync.append(chunk).await.unwrap();
+        }
+        assert_eq!(target(&sync.finish().await.unwrap()), x);
+        let sync = start("over").await.unwrap();
+        let over: Vec<_> = (24..41).map(block).collect();
+        assert!(matches!(
+            sync.append(&over).await,
+            Err(Error::SyncDigests {
+                expected: 16,
+                got: 17
+            })
+        ));
+    });
+}
+
+/// One slice longer than an MMR batch is applied in batches of at most 4,096, all of it.
+#[test]
+fn history_sync_long_slice_is_applied_whole() {
+    run(|ctx| async move {
+        let peer = peer(&ctx, "peer", 4_100, 0).await;
+        let x = target(&peer);
+        let sync = History::sync_from(ctx.child("sync"), "long", Sequential, x, 0, Vec::new())
+            .await
+            .unwrap();
+        let digests: Vec<_> = (0..4_100).map(block).collect();
+        let sync = sync.append(&digests).await.unwrap();
+        assert_eq!(target(&sync.finish().await.unwrap()), x);
+    });
+}

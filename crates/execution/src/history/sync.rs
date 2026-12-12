@@ -61,6 +61,32 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
         pins: Vec<Digest>,
         digests: impl IntoIterator<Item = Digest>,
     ) -> Result<Self, SyncFailure> {
+        let mut sync = Self::sync_from(context, prefix, strategy, target, b, pins).await?;
+        // Fused: a suffix that ended stays ended.
+        let mut digests = digests.into_iter().fuse();
+        while sync.room() > 0 {
+            let chunk: Vec<Digest> = digests.by_ref().take(sync.room()).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            sync = sync.append(&chunk).await.map_err(SyncFailure::Local)?;
+        }
+        if digests.next().is_some() {
+            return Err(SyncFailure::Local(sync.too_many()));
+        }
+        sync.finish().await
+    }
+
+    /// Y2's start: the MMR under `prefix` built from the peer's `pins` at `b` alone, ready for
+    /// the digests of b … X.height − 1 in bounded chunks ([`HistorySync`]).
+    pub(crate) async fn sync_from(
+        context: E,
+        prefix: &str,
+        strategy: S,
+        target: Target,
+        b: u64,
+        pins: Vec<Digest>,
+    ) -> Result<HistorySync<E, S>, SyncFailure> {
         // The node's own inputs, checked before CW sees them: a height within CW's range, and
         // b < X.height, or b = 0 at genesis, where the range is 0..1 (Y2.1).
         let range = NonEmptyRange::new(Location::new(b)..Location::new(target.height.max(1)))
@@ -93,33 +119,12 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
                 .await
                 .map_err(local("sync the history MMR"))?;
         }
-        let mut history = Self { mmr };
-        let expected = target.height - b;
-        // Fused: a suffix that ended stays ended.
-        let mut digests = digests.into_iter().fuse();
-        let mut got = 0;
-        let h = hasher();
-        while got < expected {
-            let room =
-                usize::try_from(expected - got).map_or(APPEND_CHUNK, |r| r.min(APPEND_CHUNK));
-            let mut batch = history.mmr.new_batch();
-            let mut added = 0u64;
-            for digest in digests.by_ref().take(room) {
-                batch = batch.add(&h, &digest);
-                added += 1;
-            }
-            if added == 0 {
-                break;
-            }
-            let batch = batch.merkleize(history.mmr.mem(), &h);
-            history = history.apply(&batch).await.map_err(SyncFailure::Local)?;
-            got += added;
-        }
-        if got < expected || digests.next().is_some() {
-            let got = if got < expected { got } else { expected + 1 };
-            return Err(SyncFailure::Local(Error::SyncDigests { expected, got }));
-        }
-        history.check(target).await
+        Ok(HistorySync {
+            history: Self { mmr },
+            target,
+            expected: target.height - b,
+            got: 0,
+        })
     }
 
     /// Y2.3: X.height leaves with root X.`history_root`, or the MMR is discarded.
@@ -133,6 +138,63 @@ impl<E: commonware_storage::Context, S: Strategy> History<E, S> {
             .await
             .map_err(local("discard a mismatched history sync"))?;
         Err(SyncFailure::Peer(SyncReject::Root))
+    }
+}
+
+/// A history sync in progress (Y2): the MMR built from the pins at b, taking exactly the
+/// digests of b … X.height − 1, in chunks of at most [`HistorySync::room`].
+pub(crate) struct HistorySync<E: commonware_storage::Context, S: Strategy> {
+    history: History<E, S>,
+    target: Target,
+    expected: u64,
+    got: u64,
+}
+
+impl<E: commonware_storage::Context, S: Strategy> HistorySync<E, S> {
+    /// How many digests to read before the next append: the rest, up to `APPEND_CHUNK`, so the
+    /// caller's buffer is bounded too.
+    pub(crate) fn room(&self) -> usize {
+        usize::try_from(self.expected - self.got).map_or(APPEND_CHUNK, |r| r.min(APPEND_CHUNK))
+    }
+
+    fn too_many(&self) -> Error {
+        Error::SyncDigests {
+            expected: self.expected,
+            got: self.expected + 1,
+        }
+    }
+
+    /// Appends the next digests in order and syncs them, in MMR batches of at most
+    /// `APPEND_CHUNK` whatever the slice's length. More than the suffix holds is the node's
+    /// mistake.
+    pub(crate) async fn append(mut self, digests: &[Digest]) -> Result<Self, Error> {
+        let added = u64::try_from(digests.len()).unwrap_or(u64::MAX);
+        if added > self.expected - self.got {
+            return Err(self.too_many());
+        }
+        let h = hasher();
+        for chunk in digests.chunks(APPEND_CHUNK) {
+            let mut batch = self.history.mmr.new_batch();
+            for digest in chunk {
+                batch = batch.add(&h, digest);
+            }
+            let batch = batch.merkleize(self.history.mmr.mem(), &h);
+            self.history = self.history.apply(&batch).await?;
+        }
+        self.got += added;
+        Ok(self)
+    }
+
+    /// Y2.3: exactly the digests of b … X.height − 1, then X.height leaves with root
+    /// X.`history_root`, or the MMR is discarded.
+    pub(crate) async fn finish(self) -> Result<History<E, S>, SyncFailure> {
+        if self.got < self.expected {
+            return Err(SyncFailure::Local(Error::SyncDigests {
+                expected: self.expected,
+                got: self.got,
+            }));
+        }
+        self.history.check(self.target).await
     }
 }
 

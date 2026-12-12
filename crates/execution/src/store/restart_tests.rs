@@ -214,7 +214,7 @@ fn malformed_wal_frame_is_corrupt() {
         drop(committed(&ctx, &blocks, 2).await);
         // The WAL's own entry type, read with a looser header bound.
         let mut codec = super::block::entry_cfg();
-        codec.0 = (RangeCfg::new(0..=HEADER_MAX), ());
+        codec.1 = (RangeCfg::new(0..=HEADER_MAX), ());
         let cfg = JournalConfig {
             partition: "node-wal".into(),
             compression: None,
@@ -231,7 +231,7 @@ fn malformed_wal_frame_is_corrupt() {
             item.unwrap();
         }
         let journal = recovery.finish().unwrap();
-        let entry = (vec![1u8; 10], Default::default(), Vec::new());
+        let entry = (0u8, vec![1u8; 10], Default::default(), Vec::new());
         let (journal, _, _) = journal.append(3, &entry).await.unwrap();
         drop(journal.sync(3).await.unwrap());
         assert!(matches!(

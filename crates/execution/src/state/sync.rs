@@ -123,8 +123,8 @@ where
     S: Strategy,
 {
     /// Syncs state to `state_root`, a finalized header's (Y1), trying `peers` in order, at most
-    /// [`PEERS_MAX`]. The configuration ID is recorded only once a database is installed, so
-    /// an interrupted sync is resumed by calling this again (CW's sync reuses what it holds).
+    /// [`PEERS_MAX`]. No configuration ID is recorded: the handover records it last (Y1.4, Y5),
+    /// so an interrupted sync is resumed by calling this again (CW's sync reuses what it holds).
     /// Returns the state and the reasons the peers before the successful one were dropped.
     pub async fn sync<P>(
         context: E,
@@ -139,10 +139,7 @@ where
         let mut dropped = Vec::new();
         for peer in peers.into_iter().take(PEERS_MAX) {
             match attempt(context.child("attempt"), layout, state_root, peer).await {
-                Ok(db) => {
-                    Self::record_id(context.child("config_write"), layout).await?;
-                    return Ok((Self { db }, dropped));
-                }
+                Ok(db) => return Ok((Self { db }, dropped)),
                 Err(Failure::Peer(reject)) => dropped.push(reject),
                 Err(Failure::Local(e)) => return Err(SyncError::State(e)),
             }

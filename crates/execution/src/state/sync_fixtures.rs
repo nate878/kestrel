@@ -19,13 +19,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(super) type TestState = State<Ctx, EightCap, Sequential>;
-pub(super) type TestDb = Db<Ctx, EightCap, Sequential>;
+pub(crate) type TestState = State<Ctx, EightCap, Sequential>;
+pub(crate) type TestDb = Db<Ctx, EightCap, Sequential>;
 pub(super) type Served = Response<Family, Op, Digest>;
 
 /// Block `n` of the sync chain: 400 updates over 1,000 accounts, so old operations go inactive
 /// and the floor moves; or, `growing`, 400 new accounts, so every operation stays in [s, e).
-pub(super) fn big_block(n: u64, growing: bool) -> Changes {
+pub(crate) fn big_block(n: u64, growing: bool) -> Changes {
     (0..400)
         .map(|i| {
             let account = if growing {
@@ -54,7 +54,10 @@ pub(super) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: b
     state
 }
 
-pub(super) fn offer_of(state: &TestState) -> Offer {
+pub(crate) fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
+where
+    E: commonware_storage::Context + Spawner,
+{
     let db = &state.db;
     Offer {
         root: db.root(),
@@ -65,7 +68,12 @@ pub(super) fn offer_of(state: &TestState) -> Offer {
 }
 
 /// An honest peer: its offer and its database as the source.
-pub(super) fn honest(state: TestState) -> (Peer<TestDb>, Digest) {
+pub(crate) fn honest<E>(
+    state: State<E, EightCap, Sequential>,
+) -> (Peer<Db<E, EightCap, Sequential>>, Digest)
+where
+    E: commonware_storage::Context + Spawner,
+{
     let offer = offer_of(&state);
     let header_root = scheme1(&offer.root);
     let peer = Peer {

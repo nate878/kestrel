@@ -21,12 +21,27 @@ use commonware_storage::{
 };
 use commonware_utils::{NZU16, NZU64, NZUsize, sequence::U64};
 
-/// Heights per archive section: the pruning granularity (storage spec, Limits). Tests use four,
-/// so pruning is exercised without thousands of blocks.
+/// Heights per archive section: the pruning granularity (storage spec, Limits).
+pub(super) const PRODUCTION_SECTION: u64 = 1_024;
 #[cfg(not(test))]
-pub(super) const SECTION: u64 = 1_024;
+pub(super) const SECTION: u64 = PRODUCTION_SECTION;
+/// Tests use four, so pruning is exercised without thousands of blocks.
 #[cfg(test)]
 pub(super) const SECTION: u64 = 4;
+
+/// The section size archives open with in tests: [`SECTION`], unless the memory test, alone in
+/// its process, sets [`PRODUCTION_SECTION`] (`handover_memory_tests`).
+#[cfg(test)]
+pub(super) static TEST_SECTION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(SECTION);
+
+fn items_per_section() -> core::num::NonZeroU64 {
+    #[cfg(test)]
+    let section = TEST_SECTION.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(test))]
+    let section = SECTION;
+    core::num::NonZeroU64::new(section).unwrap_or(NZU64!(SECTION))
+}
 
 const FLOOR_KEY: U64 = U64::new(0);
 
@@ -65,7 +80,7 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             value_partition: format!("{prefix}-archive-values"),
             compression: None,
             codec_config: (header_cfg(), receipts_cfg()),
-            items_per_section: NZU64!(SECTION),
+            items_per_section: items_per_section(),
             key_write_buffer: NZUsize!(IO_BUFFER),
             value_write_buffer: NZUsize!(IO_BUFFER),
             replay_buffer: NZUsize!(IO_BUFFER),
@@ -117,6 +132,39 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             .await
             .map_err(archive_err("write the retained-block archive"))?;
         Ok(self)
+    }
+
+    /// Writes one backfill response's blocks, then syncs them all (Y5 step 2).
+    pub(super) async fn put_all(
+        mut self,
+        blocks: Vec<(u64, Digest, Retained)>,
+    ) -> Result<Self, Error> {
+        for (height, digest, block) in blocks {
+            let value = (block.header, block.receipts);
+            self.archive = self
+                .archive
+                .put(height, digest, &value)
+                .await
+                .map_err(archive_err("write the retained-block archive"))?;
+        }
+        self.archive = self
+            .archive
+            .sync()
+            .await
+            .map_err(archive_err("sync the retained-block archive"))?;
+        Ok(self)
+    }
+
+    /// Removes the archive and its floor (Y5 step 2: a run for another X or b).
+    pub(super) async fn destroy(self) -> Result<(), Error> {
+        self.floor
+            .destroy()
+            .await
+            .map_err(metadata_err("remove the retained-block floor"))?;
+        self.archive
+            .destroy()
+            .await
+            .map_err(archive_err("remove the retained-block archive"))
     }
 
     pub(super) async fn get(&self, height: u64) -> Result<Option<Retained>, Error> {
