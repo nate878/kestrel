@@ -14,7 +14,7 @@
 //! In both, the ledger of released votes spans the loss. Each node's synced blocks are reset to
 //! what its storage holds afterwards, so B3 judges later finalizes against what survived.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
@@ -28,7 +28,7 @@ use rand::{RngExt as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 use crate::committee::Validators;
 use crate::harness::{Sim, runner};
 use crate::l3;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, Sent};
 use crate::network::Home;
 
 const N: usize = 7;
@@ -46,8 +46,8 @@ const WRITE_BUFFER: NonZeroUsize = NZUsize!(64);
 mod storage;
 
 use storage::{
-    Blobs, Entry, Tear, blocks, durable, install, journal, journaled_view, replayed, torn,
-    torn_blobs, whole_blocks,
+    Blobs, Entry, Kind, Tear, blocks, durable, earliest_section, install, journal, journaled_view,
+    replayed, torn, torn_blobs, whole_blocks,
 };
 
 /// A healthy committee with the small journal buffer, finalized to view 5.
@@ -92,23 +92,36 @@ async fn halt_at(sim: &Sim, victim: usize, point: &'static str) -> Stand {
 /// Where a run stands at a halt.
 type Stand = (SystemTime, Vec<(View, View)>, Vec<Blobs>);
 
-/// Checks that `entries` hold a vote in every view `node` sent one in, from their earliest vote
-/// on: each vote was durable before it was sent (J1), so replay must keep it.
-fn assert_holds_sent(sim: &Sim, node: usize, entries: &[Entry]) {
-    let votes: BTreeSet<View> = entries.iter().filter(|e| e.1).map(|e| e.0).collect();
-    let earliest = votes.first().copied().unwrap_or_default();
-    let sent: Vec<View> = sim
-        .ledger
-        .views_voted(node)
-        .into_iter()
-        .filter(|v| *v >= earliest)
-        .collect();
-    assert!(!sent.is_empty(), "no sent vote to check");
-    let lost: Vec<&View> = sent.iter().filter(|v| !votes.contains(v)).collect();
-    assert!(
-        lost.is_empty(),
-        "replay lost the sent votes of views {lost:?}"
-    );
+/// Checks that `entries`, replayed from `image`, hold every vote `node` sent from the image's
+/// earliest section on, by view, kind and proposal: each vote was durable before it was sent
+/// (J1), so replay must keep it.
+fn assert_holds_sent(sim: &Sim, node: usize, entries: &[Entry], image: &Blobs) {
+    let signer = l3::signer(node);
+    let mut held: BTreeMap<View, Sent> = BTreeMap::new();
+    for (view, vote, _) in entries {
+        if let Some((s, kind, proposal)) = vote
+            && *s == signer
+        {
+            let at = held.entry(*view).or_default();
+            match kind {
+                Kind::Notarize => drop(at.0.insert(proposal.clone())),
+                Kind::Finalize => drop(at.1.insert(proposal.clone())),
+                Kind::Nullify => at.2 = true,
+            }
+        }
+    }
+    let sent = sim.ledger.sent_by(signer);
+    let floor = earliest_section(image);
+    let mut checked = 0;
+    for (view, (notarized, finalized, nullified)) in sent.range(floor..) {
+        let have = held.get(view).cloned().unwrap_or_default();
+        assert!(
+            notarized.is_subset(&have.0) && finalized.is_subset(&have.1) && (!nullified || have.2),
+            "replay lost a vote member {node} sent in view {view}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no sent vote to check");
 }
 
 /// How many blobs differ between two images of a partition.
@@ -219,7 +232,7 @@ async fn cut_power(
                 full.len() > old.len() && full.starts_with(&old),
                 "the sync added nothing"
             );
-            assert_holds_sent(sim, victim, &old);
+            assert_holds_sent(sim, victim, &old, &synced);
             assert_eq!(cut, old, "replay lost a durable entry or kept a torn one");
             eprintln!(
                 "  journal entries replayed: {} durable and after the tear, {} had it synced",
@@ -235,7 +248,7 @@ async fn cut_power(
             );
             let old = replayed(sim, &before_sync).await;
             let now = replayed(sim, &synced).await;
-            assert_holds_sent(sim, victim, &now);
+            assert_holds_sent(sim, victim, &now, &synced);
             assert!(
                 now.len() > old.len() && now.starts_with(&old),
                 "the sync added nothing"

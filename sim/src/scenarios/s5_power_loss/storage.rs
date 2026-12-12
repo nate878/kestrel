@@ -101,8 +101,17 @@ pub(super) async fn install(sim: &Sim, partition: &str, blobs: &Blobs) {
     }
 }
 
-/// One replayed journal artifact: its view, whether it is a vote, and its encoding.
-pub(super) type Entry = (View, bool, Vec<u8>);
+/// One replayed journal artifact: its view, its signer and kind if it is a vote (with the
+/// proposal's encoding, empty for a nullify), and its encoding.
+pub(super) type Entry = (View, Option<(u32, Kind, Vec<u8>)>, Vec<u8>);
+
+/// A vote's kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kind {
+    Notarize,
+    Finalize,
+    Nullify,
+}
 
 /// What the voter's journal replays from `blobs`, through CW's journal with the voter's
 /// configuration, to the end of its recovery. It runs on a scratch copy, because replay repairs
@@ -131,10 +140,20 @@ pub(super) async fn replayed(sim: &Sim, blobs: &Blobs) -> Vec<Entry> {
     let mut out = Vec::new();
     while let Some(item) = replay.next().await {
         let (_, _, _, artifact) = item.expect("replay the journal copy");
-        let vote = matches!(
-            artifact,
-            Artifact::Notarize(_) | Artifact::Nullify(_) | Artifact::Finalize(_)
-        );
+        let vote = match &artifact {
+            Artifact::Notarize(v) => Some((
+                v.attestation.signer.get(),
+                Kind::Notarize,
+                v.proposal.encode().to_vec(),
+            )),
+            Artifact::Finalize(v) => Some((
+                v.attestation.signer.get(),
+                Kind::Finalize,
+                v.proposal.encode().to_vec(),
+            )),
+            Artifact::Nullify(v) => Some((v.attestation.signer.get(), Kind::Nullify, Vec::new())),
+            _ => None,
+        };
         out.push((artifact.view(), vote, artifact.encode().to_vec()));
     }
     drop(replay.finish().expect("finish the journal copy's recovery"));
@@ -148,6 +167,18 @@ pub(super) async fn journaled_view(sim: &Sim, node: usize) -> View {
     let blobs = durable(sim, &journal(node)).await;
     let entries = replayed(sim, &blobs).await;
     entries.iter().map(|(v, _, _)| *v).max().unwrap_or_default()
+}
+
+/// The earliest section an image of the voter's journal holds: the voter journals each view in
+/// its own section and prunes whole sections, so no vote below it is expected.
+pub(super) fn earliest_section(image: &Blobs) -> View {
+    image
+        .iter()
+        .filter(|(_, bytes)| !bytes.is_empty())
+        .filter_map(|(name, _)| <[u8; 8]>::try_from(name.as_slice()).ok())
+        .map(|name| View::new(u64::from_be_bytes(name)))
+        .min()
+        .unwrap_or_default()
 }
 
 pub(super) fn blocks(node: usize) -> String {

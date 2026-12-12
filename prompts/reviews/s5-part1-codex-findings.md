@@ -114,3 +114,28 @@ Codex accepts round 2's two answered points: no capture of physical writes, and 
    - STATUS and the README say "above its latest sent or recovered journal view".
 
 `replay.finish()` is now called, as Codex suggested, to mirror the voter's open through completion.
+
+## Round 4 (verbatim)
+
+Prompt: `prompts/reviews/s5-part1-codex-r4.md`.
+
+**REQUEST CHANGES**
+
+1. **Medium (changes behaviour)** — `assert_holds_sent` checks for any vote in each sent view and takes its lower bound from the replay under test. If both replays lose a finalize but retain a notarize in that view, the check passes. If both lose the earliest vote-bearing section, the lower bound moves forward and hides the loss. The after-sync check likewise accepts any nonempty replay suffix. Keep `cut == old`, and compare the before- and after-sync replays against the ordered artifact identities recorded at successful syncs, using an independently determined retention boundary. That also checks exactly what the targeted sync added. [mod.rs:97](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:97) · [mod.rs:215](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:215)
+2. **Low** — The revised P1 spec and README imply that loss or tearing is applied at every point, including after sync. Decision 0032 similarly says torn recovery is tested at every journal point and damaged data is present at every block-store point. Say that P1 tears the journal delta before sync and the block after write but before sync. The after-sync rows check that the completed sync survives. [Signer spec:423](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/signer.md:423) · [README:56](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/README.md:56) · [Decision 0032:25](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0032-s5-part-1-power-loss-in-sim.md:25)
+3. **Low** — Decision 0032 equates the image difference with every byte written since the previous sync. The two images show the net change, including changes flushed during sync. Replace “every byte written” with that description. [Decision 0032:11](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0032-s5-part-1-power-loss-in-sim.md:11)
+4. **Low** — The README says “no added stagger” but omits the sequential registration wait documented in the spec and STATUS. Add that each start awaits its network registration before the next member starts. [README:56](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/README.md:56)
+
+The wider `Stand` and `changed == 1` strengthen the same-seed pairing by checking the other partitions and the number of changed journal sections. The pairing still relies on the two hooks bracketing the same sync call. `replay.finish()` correctly checks completion after the replay is drained, and the revised STATUS timing endpoint matches the vote tap.
+
+`git diff --check` passed. Cargo could not create a target directory on the read-only filesystem, so I could not rerun S5.
+## Round 4 responses
+
+1. **Fixed (behaviour).** `assert_holds_sent` now compares each replayed vote by view, kind and proposal (notarize and finalize by proposal encoding; nullify), against `Ledger::sent_by`: the D4 slots the vote tap records for that signer.
+   - **The boundary is independent of the replay:** the earliest non-empty section on storage (`earliest_section`, the blob names). The voter journals each view in its own section (`actor.rs:326`) and prunes whole sections below its floor (`actor.rs:306`).
+   - **Mutation check:** dropping the replayed finalizes while keeping the notarizes in the same views fails at view 2. That is Codex's case.
+   - `cut == old` is kept.
+   - **Not adopted:** checking exactly which entries the sync added would need the vote identity at the hook, which means changing the vendored H5 patch. The after-sync image must extend the before-sync replay and hold every sent vote.
+2. **Fixed.** The spec, README and decision say: P1 tears before the journal's sync, and after a block's write but before its sync. The after-sync rows check that the completed sync survives. Before the write and after the sync, the block is absent or whole.
+3. **Fixed.** Decision 0032 says "the net difference between the durable image and the completed-sync image, including what the sync itself flushes".
+4. **Fixed.** The README adds that each start waits for its network registration before the next.

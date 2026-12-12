@@ -64,6 +64,10 @@ struct Slot {
     nullify: bool,
 }
 
+/// The votes one signer released in one view: notarized and finalized proposals, by encoding,
+/// and whether it nullified.
+pub type Sent = (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>, bool);
+
 /// A D4 conflict: the same signer released both votes in one view slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
@@ -357,6 +361,21 @@ impl<P: Digest> Ledger<P> {
     /// power loss, so B3 judges its later finalizes against what survived.
     pub fn replace_synced(&self, node: usize, durable: BTreeSet<P>) {
         self.0.lock().synced.insert(node, durable);
+    }
+
+    /// Every vote `signer` released, by view: the proposals it notarized and finalized, by
+    /// encoding, and whether it nullified.
+    pub fn sent_by(&self, signer: u32) -> BTreeMap<View, Sent> {
+        let inner = self.0.lock();
+        inner
+            .slots
+            .iter()
+            .filter(|((s, _, _), _)| *s == signer)
+            .map(|((_, _, view), slot)| {
+                let sent = (slot.notarize.clone(), slot.finalize.clone(), slot.nullify);
+                (*view, sent)
+            })
+            .collect()
     }
 
     /// The blocks `node` has synced.
