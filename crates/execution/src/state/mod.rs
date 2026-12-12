@@ -84,6 +84,7 @@ pub fn scheme1(root: &Digest) -> Digest {
 }
 
 /// Where a node keeps its state, and the node-local choices that cannot change a root.
+#[derive(Clone)]
 pub struct Layout<T, S> {
     /// Prefix of every storage partition this module uses.
     pub prefix: String,
@@ -203,8 +204,6 @@ fn config_partition(prefix: &str) -> String {
 /// The applied state of one node.
 pub struct State<E: commonware_storage::Context + Spawner, T: OrderedTranslator, S: Strategy> {
     db: Db<E, T, S>,
-    /// The layout prefix it was opened or synced under: the handover checks it is its own (Y5).
-    prefix: String,
 }
 
 impl<E, T, S> State<E, T, S>
@@ -241,11 +240,6 @@ where
         Ok(state)
     }
 
-    /// The layout prefix this state lives under.
-    pub(crate) fn prefix(&self) -> &str {
-        &self.prefix
-    }
-
     /// Refuses a data directory that holds a configuration ID: it already opens (Q1, Y5).
     pub(crate) async fn require_no_id(context: E, layout: &Layout<T, S>) -> Result<(), Error> {
         config::require_no_id(context, config_partition(&layout.prefix)).await
@@ -272,10 +266,7 @@ where
         let db = Db::init(context.child("state"), qmdb_config(layout, value_cfg), None)
             .await
             .map_err(qmdb("open the state database"))?;
-        Ok(Self {
-            db,
-            prefix: layout.prefix.clone(),
-        })
+        Ok(Self { db })
     }
 
     /// Merkleizes one block's changes on `parent`, or on the applied state if `None` (Q2, Q3).
@@ -322,10 +313,7 @@ where
             .await
             .map_err(qmdb("apply a state batch"))?;
         let db = db.commit().await.map_err(qmdb("commit state"))?;
-        Ok(Self {
-            db,
-            prefix: self.prefix,
-        })
+        Ok(Self { db })
     }
 
     /// The canonical root of the applied state.
@@ -357,9 +345,6 @@ where
     pub async fn prune(self) -> Result<Self, Error> {
         let boundary = self.db.sync_boundary();
         let db = self.db.prune(boundary).await.map_err(qmdb("prune state"))?;
-        Ok(Self {
-            db,
-            prefix: self.prefix,
-        })
+        Ok(Self { db })
     }
 }

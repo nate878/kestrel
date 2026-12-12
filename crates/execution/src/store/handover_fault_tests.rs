@@ -1,20 +1,13 @@
-//! Y5 under faults: a state from another directory, torn writes inside each step, and an
-//! earlier attempt's WAL sections.
+//! Y5 under faults: torn writes inside each step, and an earlier attempt's WAL.
 
 use super::{
     disk::Wal,
     handover::Step,
-    handover_tests::{
-        B, X, assert_handed_over, backfill_all, chain, hand_over, peer_state, responses_for,
-        sync_state,
-    },
+    handover_tests::{B, X, assert_handed_over, chain, hand_over, responses_for, sync_state},
     tests::*,
     *,
 };
-use crate::state::{
-    self,
-    sync_fixtures::{TestState, honest},
-};
+use crate::state;
 use commonware_runtime::{
     Blob as _, Runner as _, Storage as _, Supervisor as _,
     deterministic::{self, FaultConfig, PartialWriteMode, WriteConfig},
@@ -28,51 +21,6 @@ async fn refuses_to_open(ctx: &Ctx) {
         "{:?}",
         opened.err()
     );
-}
-
-/// A state synced under another prefix, or a layout other than the handover's, is refused
-/// before anything is written: the ID never stamps a directory whose state is elsewhere.
-#[test]
-fn handover_refuses_a_state_from_elsewhere() {
-    run(|ctx| async move {
-        let chain = chain(&ctx, "elsewhere", false).await;
-        let l = layout("node");
-        let x = header(&chain.blocks[X as usize]);
-        let pins = chain.peer.history().pins(B).await.unwrap();
-        let (peer, root) = honest(peer_state(&ctx, &chain, X, "a").await);
-        let (foreign, _) = TestState::sync(ctx.child("sync"), &layout("other"), &root, [peer])
-            .await
-            .unwrap();
-        let handover = Handover::begin(ctx.child("first"), &l, x, B).await.unwrap();
-        let handover = backfill_all(&chain, handover).await;
-        let finished = handover.finish(&l, foreign, pins.clone()).await;
-        assert!(
-            matches!(
-                finished,
-                Err(Error::Handover("the state is not this directory's"))
-            ),
-            "{:?}",
-            finished.err()
-        );
-        refuses_to_open(&ctx).await;
-        let state = sync_state(&ctx, &chain, X, "b").await;
-        let handover = Handover::begin(ctx.child("second"), &l, x, B)
-            .await
-            .unwrap();
-        let handover = backfill_all(&chain, handover).await;
-        let finished = handover.finish(&layout("other"), state, pins).await;
-        assert!(
-            matches!(
-                finished,
-                Err(Error::Handover("the layout is not the handover's"))
-            ),
-            "{:?}",
-            finished.err()
-        );
-        refuses_to_open(&ctx).await;
-        let (store, _) = hand_over(&ctx, &chain, X, B, None, "c").await.unwrap();
-        assert_handed_over(&ctx, store, &chain, X, B).await;
-    });
 }
 
 /// Every sync fails from here on, and unsynced writes survive only as a random prefix.
@@ -125,8 +73,8 @@ fn torn(tear: Tear) -> deterministic::Checkpoint {
                     Handover::begin(ctx.child("handover"), &l, x, B).await?;
                     return Ok(());
                 }
-                let state = sync_state(&ctx, &chain, X, "a").await;
                 let mut handover = Handover::begin(ctx.child("handover"), &l, x, B).await?;
+                sync_state(&ctx, &chain, X, &mut handover, "a").await;
                 if let Tear::After(step) = tear {
                     let faults = ctx.storage_fault_config();
                     handover.fault =
@@ -151,7 +99,7 @@ fn torn(tear: Tear) -> deterministic::Checkpoint {
                     tear_writes(&ctx);
                 }
                 let pins = chain.peer.history().pins(B).await.unwrap();
-                handover.finish(&l, state, pins).await?;
+                handover.finish(pins).await?;
                 Ok::<(), Error>(())
             }
             .await;

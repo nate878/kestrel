@@ -129,7 +129,7 @@ impl<E: commonware_storage::Context> Wal<E> {
         boundary: u64,
     ) -> Result<(Self, Replay), Error> {
         let cfg = JournalConfig {
-            partition: format!("{prefix}-wal"),
+            partition: partition(prefix),
             compression: None,
             codec_config: entry_cfg(),
             page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
@@ -229,12 +229,14 @@ impl<E: commonware_storage::Context> Wal<E> {
         self.append_entry(height, entry).await
     }
 
-    /// Removes the whole log (Y5 step 4: what an earlier handover left).
-    pub(super) async fn destroy(self) -> Result<(), Error> {
-        self.journal
-            .destroy()
-            .await
-            .map_err(wal_err("remove the write-ahead log"))
+    /// Removes the whole log unread (Y5 step 4): what an earlier handover attempt left is never
+    /// decoded, so a damaged frame in it cannot stop a retry. As in CW's own `destroy`, a
+    /// missing partition is already removed.
+    pub(super) async fn remove(context: &E, prefix: &str) -> Result<(), Error> {
+        match context.remove(&partition(prefix), None).await {
+            Ok(()) | Err(commonware_runtime::Error::PartitionMissing(_)) => Ok(()),
+            Err(e) => Err(wal_err("remove the write-ahead log")(e.into())),
+        }
     }
 
     /// Blocks and entry bytes the log holds above `height`.
@@ -273,6 +275,10 @@ impl<E: commonware_storage::Context> Wal<E> {
 }
 
 /// A WAL error; explicit corruption becomes [`Error::Corrupt`] (G4).
+fn partition(prefix: &str) -> String {
+    format!("{prefix}-wal")
+}
+
 fn wal_err(op: &'static str) -> impl FnOnce(commonware_storage::journal::Error) -> Error {
     move |source| {
         if corrupt::journal(&source) {

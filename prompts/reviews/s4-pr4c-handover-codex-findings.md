@@ -61,3 +61,52 @@ All findings were checked against the code and fixed test-first. Spec `4b8c9d1`,
   - **X redelivered through G5, then commits through X + 2:** in `assert_handed_over`.
   - **A response with a valid prefix and a bad tail:** in `handover_drops_bad_peers_and_goes_on`. It is refused whole, and a handover begun again still wants X.
 - **Durability:** Codex confirmed that CW syncs the operation journal and its metadata before returning, so no explicit sync was added.
+
+## Round 2
+
+Reviewer: Codex CLI, read-only, on `s4/sync-activate` at `5e86d4f`, in diff mode over `c94ca1a..HEAD`. The review, verbatim:
+
+> **Verdict: Request changes.** Static review against CW v2026.11.0. `git diff --check` passed. I did not run the tests in the read-only sandbox.
+>
+> | Severity | File or rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | High | `handover.rs:150–159,229`, Y5.1 | `finish` can still stamp a directory whose state is elsewhere. | Two CW storage contexts can point to different directories and both use prefix `node`. State synced in A passes the prefix and root checks for a handover in B. B gets the ID before G4 discovers the missing state. The new test varies only the prefix. | Bind state sync and handover to the same storage session. Add a regression with identical prefixes in separate directories. |
+> | Medium | `handover.rs:199–202`, Y5.4 | WAL replacement still depends on recovering the WAL it intends to discard. | `Wal::init` opens every section and decodes every frame before `destroy`. A malformed complete frame blocks every retry, and the replay cap does not cover frames below `u64::MAX`. Empty sections are removed if recovery succeeds. | Remove the no-ID WAL partition directly, treating an absent partition as success, then open a fresh WAL. |
+> | Medium | `handover.rs:83–95` | The retention span still has no enforced operational bound. | Both callers cap the digest buffer at 4,096. CW’s archive index still grows per retained block, its history journal keeps per-segment state, and `begin` accepts any span up to X. The round-1 response resolves the digest allocation only. | Enforce a supported span before opening the archive, or document and enforce that bound at the caller. |
+> | Low | `history/sync.rs:154–182` | `HistorySync::append` does not enforce its advertised batch bound. | A slice larger than 4,096 is accepted if it fits the remaining suffix, and all of it enters one MMR batch. Both current callers respect `room()`. | Enforce `room()` inside `append`. |
+>
+> `finish` checks the pin count before its first archive read. By inspection, `History::sync` still consumes the exact suffix, fuses the iterator, probes at most one extra digest, and preserves the local-versus-peer error classes. I found no new panic in those paths. The extended fixture now redelivers X, commits through X+2, and checks that X’s WAL section was pruned.
+
+### Responses
+
+Red `3593055`, then the spec and the fix.
+
+- **High, checking the prefix is not a binding: confirmed, fixed by binding.**
+  - Two CW storage roots can share a prefix, so round 1's check (the state's prefix against the handover's) could not tell them apart.
+  - **Fix:** this is round 1's suggestion, which I first declined.
+    - `Handover` now keeps the layout from `begin`, and runs the state sync itself: `sync_state(peers)` calls Y1 to X's `state_root` with the handover's own storage context and layout.
+    - `finish(pins)` takes no state or layout, so a state from any other directory cannot reach it.
+    - Finishing before the state is synced is `Error::Handover("the state is not synced")`, before any write.
+    - `State` no longer keeps a prefix.
+  - **Tests:**
+    - `handover_refuses_steps_out_of_order` covers:
+      - finishing unsynced;
+      - finishing before the backfill;
+      - a state peer at another height, which is dropped (`RootNotInHeader`) and leaves the handover unsynced;
+      - the directory not opening.
+    - `handover_drops_bad_peers_and_goes_on` syncs the state twice: the first state is closed before the second sync, and leaving it open fails with `BlobAlreadyOpen`.
+    - A red test for two roots sharing a prefix cannot be written: the deterministic runtime has one storage root per runner, and after the fix the misuse does not compile.
+- **Medium, the WAL is decoded before it is replaced: confirmed, fixed.**
+  - **Reproduced:** a complete frame of unknown kind, left by an earlier attempt, made `finish` fail with `Corrupt`, on every retry.
+  - **Fix:** `Wal::remove` removes the `{prefix}-wal` partition unread through CW's `Storage::remove(partition, None)`, treating `PartitionMissing` as already removed, as CW's own journal `destroy` does.
+  - Nothing in a no-ID directory's WAL was ever committed, and the handover never reads it, so this treats no corruption as data. G4 still decodes every frame strictly once the ID exists.
+  - **Test:** `handover_replaces_the_whole_wal` now adds an undecodable frame beside the empty section.
+- **Medium, no enforced bound on the span: answered, no change.**
+  - b is not a peer's input. The runtime supplies it from its retention rule (R3, "The node runtime supplies b from its retention rule"), the same b that R3's pruning uses.
+  - The archive index and the history over b … X are therefore what R3 keeps on every node in steady state, and the handover adds nothing beyond that window.
+  - Y5's introduction now says so.
+  - A cap on X.height − b in blocks would be a new limit, which is for the owner to decide; it is flagged in STATUS.
+- **Low, `append` does not bound its MMR batch: fixed.**
+  - `HistorySync::append` now applies any slice in MMR batches of at most `APPEND_CHUNK` (4,096). `room()` is how many digests the caller should read before the next append.
+  - **Test:** `history_sync_long_slice_is_applied_whole` appends 4,100 digests in one slice and checks the root. The batch size itself cannot be observed.
+- **Mutation checks:** each new guard turns a test red when removed: the state closed before a second sync, the state closed before G4 opens, the WAL removal, and the missing-partition case.

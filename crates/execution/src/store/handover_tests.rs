@@ -6,7 +6,11 @@ use crate::state::{
     self, scheme1,
     sync_fixtures::{TestState, big_block, honest, offer_of},
 };
+use commonware_parallel::Sequential;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use commonware_storage::translator::EightCap;
+
+pub(super) type TestHandover = Handover<Ctx, EightCap, Sequential>;
 
 /// X's height, the retention boundary b, and the blocks per backfill response.
 pub(super) const X: u64 = 12;
@@ -69,15 +73,18 @@ pub(super) async fn peer_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) 
     state
 }
 
-/// Y1 into the node's directory, from an honest peer at `x`.
-pub(super) async fn sync_state(ctx: &Ctx, chain: &Chain, x: u64, attempt: &str) -> TestState {
+/// Y5 step 1: the handover syncs its state from an honest peer at `x`.
+pub(super) async fn sync_state(
+    ctx: &Ctx,
+    chain: &Chain,
+    x: u64,
+    handover: &mut TestHandover,
+    attempt: &str,
+) {
     let (peer, root) = honest(peer_state(ctx, chain, x, attempt).await);
     assert_eq!(root, header(&chain.blocks[x as usize]).state_root);
-    let (state, dropped) = TestState::sync(ctx.child("sync"), &layout("node"), &root, [peer])
-        .await
-        .unwrap();
+    let dropped = handover.sync_state([peer]).await.unwrap();
     assert!(dropped.is_empty());
-    state
 }
 
 pub(super) fn responses_for(x: u64, b: u64) -> usize {
@@ -94,15 +101,14 @@ pub(super) async fn hand_over(
     stop: Option<Step>,
     attempt: &str,
 ) -> Result<(TestStore, usize), Error> {
-    let l = layout("node");
-    let state = sync_state(ctx, chain, x, attempt).await;
     let mut handover = Handover::begin(
         ctx.child("handover"),
-        &l,
+        &layout("node"),
         header(&chain.blocks[x as usize]),
         b,
     )
     .await?;
+    sync_state(ctx, chain, x, &mut handover, attempt).await;
     handover.stop = stop;
     let mut responses = 0;
     while let Some(next) = handover.next() {
@@ -117,7 +123,7 @@ pub(super) async fn hand_over(
         handover = accepted;
     }
     let pins = chain.peer.history().pins(b).await.unwrap();
-    let Finished::Open(store) = handover.finish(&l, state, pins).await? else {
+    let Finished::Open(store) = handover.finish(pins).await? else {
         unreachable!("an honest peer's pins were refused");
     };
     Ok((store, responses))
@@ -180,7 +186,7 @@ fn handover_opens_at_x() {
     });
 }
 
-/// Where a crash test stops: after the state sync, or after a handover step.
+/// Where a crash test stops: after the handover's state sync, or after a later step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Crash {
     State,
@@ -202,7 +208,13 @@ fn crashed(crash: Crash) -> deterministic::Checkpoint {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         let chain = chain(&ctx, "crash1", false).await;
         match crash {
-            Crash::State => drop(sync_state(&ctx, &chain, X, "a").await),
+            Crash::State => {
+                let x = header(&chain.blocks[X as usize]);
+                let mut handover = Handover::begin(ctx.child("handover"), &layout("node"), x, B)
+                    .await
+                    .unwrap();
+                sync_state(&ctx, &chain, X, &mut handover, "a").await;
+            }
             Crash::At(step) => {
                 let stopped = hand_over(&ctx, &chain, X, B, Some(step), "a").await;
                 assert!(
@@ -310,7 +322,7 @@ fn handover_restarts_with_another_x() {
 }
 
 /// Backfills the whole run one block per response.
-pub(super) async fn backfill_all(chain: &Chain, mut handover: Handover<Ctx>) -> Handover<Ctx> {
+pub(super) async fn backfill_all(chain: &Chain, mut handover: TestHandover) -> TestHandover {
     while let Some(next) = handover.next() {
         let block = chain.peer.retained(next).await.unwrap().unwrap();
         let Backfilled::Accepted(h) = handover.backfill(vec![block]).await.unwrap() else {
@@ -321,8 +333,10 @@ pub(super) async fn backfill_all(chain: &Chain, mut handover: Handover<Ctx>) -> 
     handover
 }
 
-/// The node's own mistakes are refused, never blamed on a peer: b above X, finishing before
-/// the backfill is complete, or with a state that is not X's.
+/// The node's own mistakes are refused before anything is written, never blamed on a peer: b
+/// above X, and finishing before the state is synced or the backfill complete. The handover
+/// syncs its state to X's root only: a peer at another height is dropped, and it is still not
+/// synced. The state is never passed in, so no state from elsewhere can reach `finish`.
 #[test]
 fn handover_refuses_steps_out_of_order() {
     run(|ctx| async move {
@@ -332,32 +346,43 @@ fn handover_refuses_steps_out_of_order() {
         let above = Handover::begin(ctx.child("above"), &l, x, X + 1).await;
         assert!(matches!(above, Err(Error::Handover("b is above X"))));
         let pins = chain.peer.history().pins(B).await.unwrap();
-        let early = Handover::begin(ctx.child("early"), &l, x, B).await.unwrap();
-        let state = sync_state(&ctx, &chain, X, "a").await;
-        let finished = early.finish(&l, state, pins.clone()).await;
+        let mut early = Handover::begin(ctx.child("early"), &l, x, B).await.unwrap();
+        sync_state(&ctx, &chain, X, &mut early, "a").await;
+        let finished = early.finish(pins.clone()).await;
         assert!(matches!(
             finished,
             Err(Error::Handover("the backfill is not complete"))
         ));
-        let handover = Handover::begin(ctx.child("late"), &l, x, B).await.unwrap();
-        let handover = backfill_all(&chain, handover).await;
-        let behind = sync_state(&ctx, &chain, X - 1, "b").await;
-        let finished = handover.finish(&l, behind, pins).await;
+        let handover = Handover::begin(ctx.child("unsynced"), &l, x, B)
+            .await
+            .unwrap();
+        let mut handover = backfill_all(&chain, handover).await;
+        let (behind, _) = honest(peer_state(&ctx, &chain, X - 1, "behind").await);
+        let synced = handover.sync_state([behind]).await;
+        assert!(
+            matches!(&synced, Err(state::SyncError::Failed(r)) if r == &[state::Reject::RootNotInHeader]),
+            "{synced:?}"
+        );
+        let finished = handover.finish(pins).await;
         assert!(matches!(
             finished,
-            Err(Error::Handover("the synced state is not X's"))
+            Err(Error::Handover("the state is not synced"))
+        ));
+        let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
+        assert!(matches!(
+            opened,
+            Err(Error::State(state::Error::ConfigIdMissing))
         ));
     });
 }
 
 /// A refused backfill response writes nothing and keeps the handover; refused pins keep the
-/// handover and the state. Both peers are dropped, and honest ones finish it.
+/// handover and its synced state. Both peers are dropped, and honest ones finish it.
 #[test]
 fn handover_drops_bad_peers_and_goes_on() {
     run(|ctx| async move {
         let chain = chain(&ctx, "bad", false).await;
         let l = layout("node");
-        let state = sync_state(&ctx, &chain, X, "a").await;
         let x = header(&chain.blocks[X as usize]);
         let handover = Handover::begin(ctx.child("handover"), &l, x, B)
             .await
@@ -382,20 +407,23 @@ fn handover_drops_bad_peers_and_goes_on() {
         };
         assert_eq!(reject, BackfillReject::Chain { height: X - 1 });
         drop(handover);
-        let handover = Handover::begin(ctx.child("again"), &l, x, B).await.unwrap();
+        let mut handover = Handover::begin(ctx.child("again"), &l, x, B).await.unwrap();
         assert_eq!(handover.next(), Some(X));
+        sync_state(&ctx, &chain, X, &mut handover, "a").await;
+        // Synced again, from another peer: the first state is closed before the second sync.
+        sync_state(&ctx, &chain, X, &mut handover, "b").await;
         let handover = backfill_all(&chain, handover).await;
         let honest = chain.peer.history().pins(B).await.unwrap();
         let mut wrong = honest.clone();
         wrong[0] = digest(&chain.blocks[0]);
-        let (handover, state) = match handover.finish(&l, state, wrong).await.unwrap() {
-            Finished::Refused(handover, state, reject) => {
+        let handover = match handover.finish(wrong).await.unwrap() {
+            Finished::Refused(handover, reject) => {
                 assert_eq!(reject, crate::history::SyncReject::Root);
-                (handover, state)
+                handover
             }
             Finished::Open(_) => unreachable!("wrong pins were accepted"),
         };
-        let Finished::Open(store) = handover.finish(&l, state, honest).await.unwrap() else {
+        let Finished::Open(store) = handover.finish(honest).await.unwrap() else {
             unreachable!("an honest peer's pins were refused");
         };
         assert_handed_over(&ctx, store, &chain, X, B).await;

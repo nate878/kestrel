@@ -1,7 +1,8 @@
-//! Y5: the handover from synced stores to a normal [`Store`]. The node fills the archive by
-//! backfill (Y3) and the history from pins (Y2), then writes X's synced boundary entry, the
-//! boundary record and, last, the configuration ID; the store then opens through G4. A stop
-//! anywhere before the ID leaves a directory that refuses to open, and the handover is redone.
+//! Y5: the handover from synced stores to a normal [`Store`]. The node syncs the state (Y1)
+//! through the handover, so into its own directory, fills the archive by backfill (Y3) and the
+//! history from pins (Y2), then writes X's synced boundary entry, the boundary record and,
+//! last, the configuration ID; the store then opens through G4. A stop anywhere before the ID
+//! leaves a directory that refuses to open, and the handover is redone.
 
 use super::{
     Boundary, Error, Header, Retained, Store,
@@ -12,12 +13,12 @@ use super::{
 };
 use crate::{
     history::{History, SyncFailure, SyncReject, Target},
-    state::{Layout, State, scheme1},
+    state::{Family, Layout, Op, Peer, Reject, State, SyncError},
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
-use commonware_runtime::Spawner;
-use commonware_storage::translator::OrderedTranslator;
+use commonware_runtime::{Clock, Spawner, Supervisor};
+use commonware_storage::{qmdb::sync::Source, translator::OrderedTranslator};
 use std::collections::BTreeMap;
 
 /// The points a handover crash test stops at, after each durable step.
@@ -31,14 +32,22 @@ pub enum Step {
     Id,
 }
 
-/// A handover in progress: the archive being backfilled from X down to b (Y5 step 2).
-pub struct Handover<E: commonware_storage::Context + Spawner> {
+/// A handover in progress in one data directory: its state synced to X (Y5 step 1) and its
+/// archive backfilled from X down to b (step 2).
+pub struct Handover<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
     context: E,
-    prefix: String,
+    layout: Layout<T, S>,
     x: Header,
     b: u64,
     archive: BlockArchive<E>,
     backfill: Backfill,
+    /// Synced by [`Handover::sync_state`] only, so always this directory's.
+    state: Option<State<E, T, S>>,
     #[cfg(test)]
     pub(crate) stop: Option<Step>,
     /// Runs when the handover reaches this step, without stopping it (fault injection).
@@ -47,11 +56,16 @@ pub struct Handover<E: commonware_storage::Context + Spawner> {
 }
 
 /// What one backfill response did.
-pub enum Backfilled<E: commonware_storage::Context + Spawner> {
+pub enum Backfilled<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
     /// Written to the archive and synced.
-    Accepted(Handover<E>),
+    Accepted(Handover<E, T, S>),
     /// Refused whole, nothing written: the peer is dropped (Y3).
-    Refused(Handover<E>, BackfillReject),
+    Refused(Handover<E, T, S>, BackfillReject),
 }
 
 /// How [`Handover::finish`] ended without a local error.
@@ -65,22 +79,24 @@ where
     Open(Store<E, T, S>),
     /// The peer's pins were refused (Y2.3): the peer is dropped, and `finish` is called again
     /// with another peer's.
-    Refused(Handover<E>, State<E, T, S>, SyncReject),
+    Refused(Handover<E, T, S>, SyncReject),
 }
 
 fn corrupt(what: String) -> Error {
     Error::Corrupt(what)
 }
 
-impl<E> Handover<E>
+impl<E, T, S> Handover<E, T, S>
 where
     E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
 {
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
     /// blocks from b. Refuses a directory that holds a configuration ID: it opens through G4.
     /// The archive's held run is reused only if it is this X's and b's (Y5 step 2); anything
     /// else in the archive is destroyed.
-    pub async fn begin<T: OrderedTranslator, S: Strategy>(
+    pub async fn begin(
         context: E,
         layout: &Layout<T, S>,
         x: Header,
@@ -90,14 +106,14 @@ where
             return Err(Error::Handover("b is above X"));
         }
         State::<E, T, S>::require_no_id(context.child("config"), layout).await?;
-        let prefix = layout.prefix.clone();
-        let mut archive = BlockArchive::init(context.child("archive"), &prefix).await?;
+        let prefix = &layout.prefix;
+        let mut archive = BlockArchive::init(context.child("archive"), prefix).await?;
         let backfill = match held_run(&archive, &x, b).await? {
             Some(backfill) => backfill,
             None => {
                 if !archive.is_empty() {
                     archive.destroy().await?;
-                    archive = BlockArchive::init(context.child("archive_again"), &prefix).await?;
+                    archive = BlockArchive::init(context.child("archive_again"), prefix).await?;
                 }
                 archive = archive.set_floor(b).await?;
                 Backfill::new(&x, b)
@@ -105,16 +121,37 @@ where
         };
         Ok(Self {
             context,
-            prefix,
+            layout: layout.clone(),
             x,
             b,
             archive,
             backfill,
+            state: None,
             #[cfg(test)]
             stop: None,
             #[cfg(test)]
             fault: None,
         })
+    }
+
+    /// Y5 step 1: syncs the state to X's `state_root` (Y1) into this handover's directory,
+    /// trying `peers` in order; on failure it is called again with others. The state is never
+    /// passed in, so the ID can only stamp a directory whose state was synced here. A state
+    /// synced earlier is closed first, and CW's sync reuses what it holds.
+    pub async fn sync_state<P>(
+        &mut self,
+        peers: impl IntoIterator<Item = Peer<P>>,
+    ) -> Result<Vec<Reject>, SyncError>
+    where
+        E: Clock + Supervisor,
+        P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
+    {
+        self.state = None;
+        let context = self.context.child("state");
+        let (state, dropped) =
+            State::sync(context, &self.layout, &self.x.state_root, peers).await?;
+        self.state = Some(state);
+        Ok(dropped)
     }
 
     /// The next height the backfill wants, or `None` once the archive holds b … X.height.
@@ -123,7 +160,7 @@ where
     }
 
     /// Y3 and Y5 step 2: checks one response and writes it to the archive, synced.
-    pub async fn backfill(mut self, blocks: Vec<Retained>) -> Result<Backfilled<E>, Error> {
+    pub async fn backfill(mut self, blocks: Vec<Retained>) -> Result<Backfilled<E, T, S>, Error> {
         let accepted = match self.backfill.accept(blocks) {
             Ok(accepted) => accepted,
             Err(reject) => return Ok(Backfilled::Refused(self, reject)),
@@ -137,27 +174,16 @@ where
         Ok(Backfilled::Accepted(self))
     }
 
-    /// Y5 steps 3–7, once the backfill is complete: the history from `pins` and the archive,
-    /// X's synced entry, the boundary record and the configuration ID last; then G4.
-    pub async fn finish<T: OrderedTranslator, S: Strategy>(
-        self,
-        layout: &Layout<T, S>,
-        state: State<E, T, S>,
-        pins: Vec<Digest>,
-    ) -> Result<Finished<E, T, S>, Error> {
-        // The node's own mistakes, refused before anything is written: the ID must never
-        // stamp a directory whose state is elsewhere (Y5 step 1).
-        if layout.prefix != self.prefix {
-            return Err(Error::Handover("the layout is not the handover's"));
-        }
-        if state.prefix() != self.prefix {
-            return Err(Error::Handover("the state is not this directory's"));
-        }
+    /// Y5 steps 3–7, once the state is synced and the backfill complete: the history from
+    /// `pins` and the archive, X's synced entry, the boundary record and the configuration ID
+    /// last; then G4.
+    pub async fn finish(mut self, pins: Vec<Digest>) -> Result<Finished<E, T, S>, Error> {
+        // The node's own mistakes, refused before anything is written.
+        let Some(state_root) = self.state.as_ref().map(State::root) else {
+            return Err(Error::Handover("the state is not synced"));
+        };
         if self.backfill.next().is_some() {
             return Err(Error::Handover("the backfill is not complete"));
-        }
-        if scheme1(&state.root()) != self.x.state_root {
-            return Err(Error::Handover("the synced state is not X's"));
         }
 
         // 3. The history from the pins at b, their count checked before the archive is read,
@@ -168,11 +194,11 @@ where
             history_root: self.x.history_root,
         };
         let context = self.context.child("history");
-        let strategy = layout.strategy.clone();
-        let started = History::sync_from(context, &self.prefix, strategy, target, self.b, pins);
+        let (prefix, strategy) = (&self.layout.prefix, self.layout.strategy.clone());
+        let started = History::sync_from(context, prefix, strategy, target, self.b, pins);
         let mut sync = match started.await {
             Ok(sync) => sync,
-            Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, state, reject)),
+            Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, reject)),
             Err(SyncFailure::Local(e)) => return Err(e.into()),
         };
         let mut height = self.b;
@@ -186,7 +212,7 @@ where
         }
         let history = match sync.finish().await {
             Ok(history) => history,
-            Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, state, reject)),
+            Err(SyncFailure::Peer(reject)) => return Ok(Finished::Refused(self, reject)),
             Err(SyncFailure::Local(e)) => return Err(e.into()),
         };
         self.stop_at(Step::History)?;
@@ -194,19 +220,12 @@ where
         let history = history.apply(&batch).await?;
         self.stop_at(Step::Leaf)?;
 
-        // 4. X's synced boundary entry, in a WAL replaced whole: an earlier attempt may have
-        // left a section, even one with no frame in it.
+        // 4. X's synced boundary entry, in a WAL replaced whole and unread: an earlier attempt
+        // may have left a section, even one with no frame, or a frame that does not decode.
         let x_block = self.held(self.x.height).await?;
-        let (wal, _) =
-            Wal::init(self.context.child("wal"), &self.prefix, u64::MAX, u64::MAX).await?;
-        wal.destroy().await?;
-        let (wal, _) = Wal::init(
-            self.context.child("wal_new"),
-            &self.prefix,
-            u64::MAX,
-            u64::MAX,
-        )
-        .await?;
+        let prefix = &self.layout.prefix;
+        Wal::remove(&self.context, prefix).await?;
+        let (wal, _) = Wal::init(self.context.child("wal"), prefix, u64::MAX, u64::MAX).await?;
         let wal = wal.append_synced(self.x.height, x_block).await?;
         self.stop_at(Step::Wal)?;
 
@@ -214,25 +233,29 @@ where
         let record = Boundary {
             height: self.x.height,
             digest: self.x.digest,
-            state_root: state.root(),
+            state_root,
             history_leaves: history.leaves(),
             history_root: history.root()?,
         };
-        let boundary = BoundaryStore::init(self.context.child("boundary"), &self.prefix)
+        let boundary = BoundaryStore::init(self.context.child("boundary"), &self.layout.prefix)
             .await?
             .put(record)
             .await?;
         self.stop_at(Step::Boundary)?;
 
         // 6. The configuration ID, last; 7. G4, like any restart.
-        drop((state, history, wal, boundary));
-        State::<E, T, S>::record_id(self.context.child("config_write"), layout).await?;
+        drop((history, wal, boundary));
+        self.state = None;
+        State::<E, T, S>::record_id(self.context.child("config_write"), &self.layout).await?;
         self.stop_at(Step::Id)?;
         let Self {
-            context, archive, ..
+            context,
+            layout,
+            archive,
+            ..
         } = self;
         drop(archive);
-        let (store, _) = Store::open(context.child("open"), layout, &BTreeMap::new()).await?;
+        let (store, _) = Store::open(context.child("open"), &layout, &BTreeMap::new()).await?;
         Ok(Finished::Open(store))
     }
 

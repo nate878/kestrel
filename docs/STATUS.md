@@ -422,6 +422,11 @@
     - Medium: the history digests are streamed from the archive in chunks of 4,096, with the pins checked first. No new limit was needed.
     - Low: the fixture commits X + 2 and checks that X's WAL section is pruned.
     - Added: torn writes inside every step, X redelivered through G5, and a refused response with a valid prefix.
+  - **Codex round 2:** asked for changes: one High, two Mediums and a Low. The High and the WAL Medium are fixed test-first, and the Low is fixed; the span Medium is answered.
+    - High: checking the prefix was not a binding, since two storage roots can share a prefix. The handover now syncs the state itself, with its own context and layout, and `finish(pins)` takes no state or layout. The prefix check is gone.
+    - Medium: the WAL partition is removed unread, so an undecodable leftover frame no longer blocks every retry.
+    - Medium (answered): b is R3's retention boundary from the runtime, so the archive and history hold no more than R3 keeps on every node. A cap in blocks would be a new limit, for the owner to decide.
+    - Low: `HistorySync::append` applies any slice in MMR batches of at most 4,096.
 
 ## Up next, in order
 

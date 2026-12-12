@@ -151,7 +151,8 @@ pub(crate) struct HistorySync<E: commonware_storage::Context, S: Strategy> {
 }
 
 impl<E: commonware_storage::Context, S: Strategy> HistorySync<E, S> {
-    /// How many digests the next append takes at most: the rest, up to `APPEND_CHUNK`.
+    /// How many digests to read before the next append: the rest, up to `APPEND_CHUNK`, so the
+    /// caller's buffer is bounded too.
     pub(crate) fn room(&self) -> usize {
         usize::try_from(self.expected - self.got).map_or(APPEND_CHUNK, |r| r.min(APPEND_CHUNK))
     }
@@ -163,23 +164,23 @@ impl<E: commonware_storage::Context, S: Strategy> HistorySync<E, S> {
         }
     }
 
-    /// Appends the next digests in order and syncs them. More than the suffix holds is the
-    /// node's mistake.
+    /// Appends the next digests in order and syncs them, in MMR batches of at most
+    /// `APPEND_CHUNK` whatever the slice's length. More than the suffix holds is the node's
+    /// mistake.
     pub(crate) async fn append(mut self, digests: &[Digest]) -> Result<Self, Error> {
         let added = u64::try_from(digests.len()).unwrap_or(u64::MAX);
         if added > self.expected - self.got {
             return Err(self.too_many());
         }
-        if added == 0 {
-            return Ok(self);
-        }
         let h = hasher();
-        let mut batch = self.history.mmr.new_batch();
-        for digest in digests {
-            batch = batch.add(&h, digest);
+        for chunk in digests.chunks(APPEND_CHUNK) {
+            let mut batch = self.history.mmr.new_batch();
+            for digest in chunk {
+                batch = batch.add(&h, digest);
+            }
+            let batch = batch.merkleize(self.history.mmr.mem(), &h);
+            self.history = self.history.apply(&batch).await?;
         }
-        let batch = batch.merkleize(self.history.mmr.mem(), &h);
-        self.history = self.history.apply(&batch).await?;
         self.got += added;
         Ok(self)
     }
