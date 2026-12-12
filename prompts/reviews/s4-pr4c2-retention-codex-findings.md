@@ -105,3 +105,31 @@ All four applied, test-first (red commit `9119630`).
   - `restart_halts_on_floor_at_h` checks that a floor at h − 1 reopens and a floor raised to h halts.
 - **Low, M3's physical height bound: fixed.** It adds up to 65,535 heights for CW's section rounding.
 - **Low, M3's pin estimate: fixed.** The about-one-pin-per-period bound is scoped to M2, where every s is a multiple of 2¹⁸. From M3 it is derived from L once L is fixed (STATUS).
+
+## Round 4
+
+Reviewer: Codex CLI, read-only, on `s4/retention-bounds` at `b77821e`, in diff mode over `17b36ef..HEAD`. The review, verbatim:
+
+> **Verdict — request changes.**
+>
+> The floor fix is sound against CW v2026.11.0. Pruning records `s ≤ h−1`, CW removes only sections below the rounded boundary, and a crash after the floor write leaves extra entries below `s`. Handover requires `b < h` above genesis. Both genesis paths use floor zero. The new test checks acceptance at `h−1` and rejection at `h`.
+>
+> The requested replay fields are encoded, and I reproduced the genesis ID. R3’s M3 height formula and deferral of the pin estimate to `L` address the numerical findings. The review was static.
+>
+> | Severity | File:line or spec rule | Issue | Evidence | Smallest fix |
+> |---|---|---|---|---|
+> | Medium | `state/config.rs:92–110`, Q1 | The ID still misses application storage layout and replay inputs. | The archive descriptor omits the floor key and value schema. Partition suffixes determine where stores open. G4 uses header field offsets, the block digest tag and scheme-1 tag and number. Replay also checks the receipt leaf tag. These can change under the same ID. | Encode these inputs or cover them with an explicit application storage format version. |
+> | Low | `state/config.rs:114–147`, Q1 | The new header-version field contradicts the encoding documentation. | The comment specifies u64 big-endian numbers. `header_version` occupies one byte, as confirmed by the vector. | Specify the one-byte version and compression flag and document the exact field order. |
+> | Low | R3, RT1 | The revised bounds leave conflicting claims. | R3 still says one pin per prune, though CW inserts each required peak, and R3/RT1 still allow only one extra period despite M3 section rounding. | Describe distinct peak-key growth and qualify the extra retention in both rules. |
+
+### Responses
+
+- **Medium, layout and replay inputs still outside the ID: fixed with the fix the review suggests, an explicit storage format version.**
+  - Rounds 1–3 each found more constants to derive, and some inputs are not constants: partition names, record keys and schemas, header field offsets, and the replay's domain tags.
+  - The ID now also encodes `format_version` = 1. Q1's ID text says it is bumped for any change to what Kestrel stores or reads back that no other field derives from the code.
+  - The derived fields stay, so the constants that change most often cannot drift unnoticed.
+  - `qmdb_config_pinned` mutates the version and failed before it was encoded (red commit `13a72b3`).
+- **Low, the encoding's documentation: fixed.** `id()` documents each kind: strings as UTF-8, sizes and counts as u64 big-endian, the compression flag and header version as one byte, and the format version as u32 big-endian.
+- **Low, conflicting bounds: fixed.**
+  - R3 says CW adds an entry for every peak it pins that it had not pinned before.
+  - The extra retention from M3 includes up to one archive section, in R3 and RT1.
