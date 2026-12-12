@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(header) = Header::decode(&proof.header) else {
         unreachable!("the decoder accepted a header Header::decode refuses")
     };
-    let _ = proof.verify(&header, header.height);
+    let _ = proof.verify(&header, header.height, proof.index);
     if let Anchor::History {
         anchor_digest,
         mmr_leaves,
@@ -27,6 +27,6 @@ fuzz_target!(|data: &[u8]| {
             history_root: digests.first().copied().unwrap_or(header.history_root),
             ..header
         };
-        let _ = proof.verify(&anchor, header.height);
+        let _ = proof.verify(&anchor, header.height, proof.index);
     }
 });

@@ -86,6 +86,7 @@ Testnet constants in the node crate, not configuration options; S4 tunes them an
 | Limit | Value |
 | --- | --- |
 | Proof request frame (wallet-trust B1) | at most 128 bytes; a larger frame is dropped by the transport before decoding |
+| Proof reply frame (wallet-trust B1) | at most `REPLY_MAX` = 524,288 bytes; CW's network message limit is at least the largest message of any kind |
 | Proof requests admitted, all peers together | 200 per second (one token bucket for the whole ingress channel), on top of the per-peer rate |
 | Proof request frames waiting to be decoded, all peers together | 256 (CW's channel backlog); frames beyond it are dropped undecoded |
 | Proof jobs queued | 64; a request beyond it is answered `busy` |
@@ -222,7 +223,7 @@ P1. **One state, one header.** A state proof is built against the published tip,
 P2. **Ingress bounded before decoding; requests checked before any lookup.** In this order:
 1. The transport drops any proof request frame over 128 bytes, undecoded.
 2. Frames wait in CW's bounded channel backlog (256, all peers together). An aggregate token bucket admits at most 200 per second across all peers, on top of the per-peer rate. Frames beyond either are dropped undecoded.
-3. An admitted frame is decoded exactly (wallet-trust B1). It is checked only against values held in memory: the retention boundary b and the published tip's height. The answer is `invalid` for a malformed request, and `expired` for a height outside [b, tip].
+3. An admitted frame is decoded exactly (wallet-trust, Proof request and reply; B1). It is checked only against values held in memory: the retention boundary b and the published tip's height. A frame shorter than 5 bytes or of another version is dropped unanswered (it has no `id` to answer). Any other malformed frame is answered `invalid`, and a height outside [b, tip] `expired`.
 4. Only then is it queued as a job (P3).
 
 Every storage lookup, including the receipt count and index bound (answered `invalid` from inside the job), happens inside a job.
@@ -295,7 +296,7 @@ V2. When the pin moves (handshake spec P1), every S4 vector and T9 are re-run. N
 | Storage configuration ID missing or different | The node refuses to start (Q1) |
 | A synced root, witness, range, pin or backfilled item fails its check | Discarded; the peer is dropped and another tried within the limits; after the limits, the sync fails and is reported (Y1–Y3) |
 | Oversized frames, or frames over the aggregate rate or backlog | Dropped undecoded (P2) |
-| Invalid, expired or excess proof requests | `invalid`, `expired` or `busy`, before any storage lookup (P2, P3) |
+| Invalid, expired or excess proof requests | `invalid`, `expired` or `busy`, before any storage lookup (P2, P3); except a receipt index past the block's receipts (`invalid`) and a block pruned after admission (`expired`), answered from inside the job (P4) |
 | A proof request for pruned or out-of-range history, found when building (CW `ElementPruned`, `RangeOutOfBounds`) | `expired` ("not available"); never corruption (P4) |
 | A peer returning short batches to grow the sync buffer | Held by the fetch window; buffered operations stay within the caps (Y1) |
 | A stale batch after a sibling is finalized | Dropped (Q3) |
@@ -395,3 +396,5 @@ Resolved by the owner on 2026-12-10 (decision 0024):
 - 2026-12-11: S4 PR 3d: the node's proof service over typed requests (the request and reply frames come with their own spec): the store shared behind an async read-write lock, the deadline checked when a builder takes a job, and a response over B1's bound treated as corruption (P3, P5).
 - 2026-12-11 (owner): a failed self-check or an over-bound reply disables the node's proof service (a loud alarm; later requests answered `busy`) instead of stopping the node, so a deterministic proof-building bug cannot stop every validator at once. Store corruption still stops the node through the store's own checks (P5).
 - 2026-12-12 (owner, Codex round 1 on PR 3d): the disabled flag is re-checked immediately before a reply is sent; a store error stops admission and both builders before `run` returns; a clock that went backwards counts a job as late; P5 states that the failing job gets no reply.
+- 2026-12-11: P2 step 3 decodes the request frame wallet-trust now specifies (draft, decision 0026).
+- 2026-12-12 (owner): P2 states exactly which frames are dropped unanswered and which are answered `invalid`. The failure table names the two answers given from inside a job. Limits gains the reply cap.

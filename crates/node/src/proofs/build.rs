@@ -71,7 +71,7 @@ pub(super) fn receipt(inputs: ReceiptInputs, height: u64, index: u32) -> Result<
         .encode()
         .map_err(|e| refuse("encode a receipt proof", e))?;
     ReceiptProof::decode(&bytes)
-        .and_then(|p| p.verify(&header, height))
+        .and_then(|p| p.verify(&header, height, index))
         .map_err(|e| refuse("self-check a receipt proof", e))?;
     Ok(Reply::Proof {
         anchor,

@@ -307,7 +307,7 @@ fn a1_len() -> usize {
 fn check_receipt(v: &Json) -> Json {
     let anchor = Header::decode(&unhex(v["anchor_header"].as_str().unwrap())).unwrap();
     match ReceiptProof::decode(&unhex(v["proof"].as_str().unwrap()))
-        .and_then(|p| p.verify(&anchor, v["requested_height"].as_u64().unwrap()))
+        .and_then(|p| p.verify(&anchor, v["requested_height"].as_u64().unwrap(), p.index))
     {
         Ok(r) => json!({ "receipt": hex(&r.receipt), "index": r.index, "height": r.height }),
         Err(e) => error(error_name(&e)),

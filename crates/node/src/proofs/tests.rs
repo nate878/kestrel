@@ -49,9 +49,9 @@ pub(super) fn wallet_receipt(reply: &Reply, height: u64, index: u32) -> Option<R
     let anchor = Header::decode(anchor).ok()?;
     let verified = ReceiptProof::decode(proof)
         .ok()?
-        .verify(&anchor, height)
+        .verify(&anchor, height, index)
         .ok()?;
-    (verified.index == index).then_some(verified.receipt)
+    Some(verified.receipt)
 }
 
 /// The value (or absence) the wallet accepts from `reply` for `account` (S1).
