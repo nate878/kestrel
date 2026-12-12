@@ -22,9 +22,14 @@ mod corrupt_tests;
 #[cfg(test)]
 mod crash_tests;
 mod disk;
+#[cfg(test)]
+mod prune_tests;
 mod recover;
 #[cfg(test)]
 mod restart_tests;
+mod serve;
+#[cfg(test)]
+mod serve_tests;
 #[cfg(test)]
 mod tests;
 
@@ -50,6 +55,7 @@ pub use block::{
 };
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
+pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 
 /// Why a block's certification answers failure (G1). Nothing is written.
 #[derive(Debug)]
@@ -216,6 +222,8 @@ pub(crate) struct Hooks {
     pub wrong_root: bool,
     /// G2 expects a wrong history root after the append (M2).
     pub wrong_history_root: bool,
+    /// Proof inputs read the archive as if it did not hold this height (fault injection, P4).
+    pub hide_retained: Option<u64>,
     /// Runs once when the store reaches this point, without stopping it (fault injection).
     pub fault: Option<(Point, Box<dyn Fn() + Send + Sync>)>,
 }
@@ -273,11 +281,21 @@ where
         self.archive.first()
     }
 
-    /// Prunes the retained-block archive below m = min(`b`, the published tip): the durable
-    /// floor is raised to m first, then whole sections below m's are removed, so every block
-    /// from m up is kept (R3). The node supplies `b`.
+    /// Prunes below s, the archive section start at or below min(`b`, the published tip), once
+    /// per section: the archive (its durable floor raised to s first) and then the history MMR,
+    /// each only if it still holds data below s, so every block from s up is kept and a prune
+    /// interrupted between them is completed (R3, M3). Pruning once per section bounds CW's persisted MMR pins, which grow by one entry per
+    /// prune (upstream). The node supplies `b`.
     pub async fn prune_retained(mut self, b: u64) -> Result<Self, Error> {
-        self.archive = self.archive.prune(b.min(self.applied.height)).await?;
+        let start = b.min(self.applied.height) / archive::SECTION * archive::SECTION;
+        let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
+            && self.archive.first().is_none_or(|first| start <= first);
+        if !archive_done {
+            self.archive = self.archive.prune(start).await?;
+        }
+        if self.history.oldest() < start {
+            self.history = self.history.prune(start).await?;
+        }
         Ok(self)
     }
 

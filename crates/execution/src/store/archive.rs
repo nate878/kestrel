@@ -24,9 +24,9 @@ use commonware_utils::{NZU16, NZU64, NZUsize, sequence::U64};
 /// Heights per archive section: the pruning granularity (storage spec, Limits). Tests use four,
 /// so pruning is exercised without thousands of blocks.
 #[cfg(not(test))]
-const SECTION: u64 = 1_024;
+pub(super) const SECTION: u64 = 1_024;
 #[cfg(test)]
-const SECTION: u64 = 4;
+pub(super) const SECTION: u64 = 4;
 
 const FLOOR_KEY: U64 = U64::new(0);
 
@@ -151,13 +151,12 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         self.archive.first_index()
     }
 
-    /// Raises the floor to `min`, durably, then removes whole sections below it (R3). A `min`
-    /// at or below the floor changes nothing.
+    /// Raises the floor to `min` if it is lower, durably, then removes whole sections below it
+    /// (R3). Repeating it completes an interrupted prune; the floor never decreases.
     pub(super) async fn prune(mut self, min: u64) -> Result<Self, Error> {
-        if self.floor().is_some_and(|f| min <= f) {
-            return Ok(self);
+        if self.floor().is_none_or(|floor| floor < min) {
+            self = self.set_floor(min).await?;
         }
-        self = self.set_floor(min).await?;
         self.archive = self
             .archive
             .prune(min)
