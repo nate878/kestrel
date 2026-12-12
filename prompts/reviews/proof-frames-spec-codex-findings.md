@@ -28,3 +28,12 @@ The 70- and 50-byte request layouts have one encoding per field tuple. Reply bou
 - Use “proof” consistently for status 0 and reserve `kind` for request and inner-proof tags.
 
 **Tests: unverified.** The read-only sandbox precluded running Cargo tests or fuzzers. The frame vectors and targets are planned in this spec-only diff.
+
+## Round 2
+
+Reviewer: Claude (advisor), ran the wallet tests. Codex had run out of credits.
+
+- `receipt_proof_for_other_index_rejected` verified.
+- 18 wallet tests pass.
+- The spec decisions are applied.
+- The owner merged the PR (#37).
