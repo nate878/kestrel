@@ -416,6 +416,19 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 
 Unit tests and vectors are named under each rule.
 
+### S5 part 1, before M1 (decision 0032)
+
+Before M1 the only flush points are the vote journal's sync (H5's `journal-sync-before` and `journal-sync-after`) and the simulation block store's (`block-write-before`, `block-write-after` and `block-sync-after`). The signer record's syncs (K3, K5, K6) and the handoff sync (K0) join T1 when the signer exists in M1.
+
+P1. **T1 by power loss.** At each flush point, one member halts and, within 1 ms, loses power alone while the others run on. Halted before a sync, it loses what the sync would have made durable, or keeps a proper prefix or a subset of its bytes, checked byte for byte. For the journal, that is the net difference between the durable and the completed-sync images; for the block store, it is the block, after its write. Halted after a sync, it keeps what the sync made durable. The torn journal replays the same entries as the durable image, the completed-sync image's replay strictly extends that replay, and the replay holds every vote the member sent. The pass bar is the harness's two parts across the loss, with B3 judged against the blocks that survived. Finality resumes, and every member finalizes a view at least 100 numbers past the latest vote when the member rejoins; skipped views count.
+- Proved by: `sim` `s5_power_loss_at_every_flush_point`.
+
+P2. **T4.** The whole committee loses power at a random moment, through the deterministic runtime's crash, with each of its retention policies. Whether a write is in flight depends on the moment, so only P1 guarantees a tear. It restarts all together (no added stagger, though each start waits for its network registration), or one by one in random order over up to 10 s. The pass bar is P1's. Each member's time from its start to its first vote past its latest sent or journaled view is reported against the design's 10 s.
+- Proved by: `sim` `s5_whole_committee_power_loss`.
+
+P3. **A2's flush latency on Linux.** A2's latency subcheck (64 × (append 4 KiB, sync)) is run 20 times on the filesystem `TMPDIR` names. Each run's p99 is reported against 30 ms. Hosts under WSL2 and the friends' machines come with the rest of S5.
+- Measured by: `sim` `measure::flush::measure_flush_latency` (ignored; run by hand).
+
 | Test | What it does | Rules proved |
 | --- | --- | --- |
 | T1 Crash at every flush point | For every sync in the voter loop, the signer-record syncs (K3, K5, K6) and the handoff sync (K0): crash before, during (torn) and after. Restart and continue for 100 views. | J1–J4, D1, X1–X3, K0, K3, K5, K6, A1 |
@@ -472,3 +485,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-08: Codex round 3 passed under the merge rule (no released conflicting vote). The safety property is stated as never releasing two conflicting votes, with a signing-boundary test (T16). The conflict stop is qualified to views above the replay floor. K5 returns to its caller, with an M2 sit-out message.
 - 2026-12-08: the signed subject's payload corrected to the 100-byte coding commitment (Codex round 1 on the wallet-trust spec). No rule changed.
 - 2026-12-09: `validator` and the rotation authorization's account hash grow to 32 bytes (owner's address decision, crypto spec and decision 0021); the authorization is 1,389 bytes and a signed rotation 9,245.
+- 2026-12-12: S5 part 1, before M1 (decision 0032): P1 runs T1 by one member's power loss at every flush point that exists before M1, P2 runs T4, and P3 measures A2's flush latency on the development host. No rule changed.

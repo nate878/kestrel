@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use commonware_codec::{DecodeExt as _, Encode as _};
@@ -63,6 +64,10 @@ struct Slot {
     nullify: bool,
 }
 
+/// The votes one signer released in one view: notarized and finalized proposals, by encoding,
+/// and whether it nullified.
+pub type Sent = (BTreeSet<Vec<u8>>, BTreeSet<Vec<u8>>, bool);
+
 /// A D4 conflict: the same signer released both votes in one view slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conflict {
@@ -77,6 +82,12 @@ struct Inner<P: Digest> {
     conflicts: Vec<Conflict>,
     /// (node, view) of each finalize released before its block was synced.
     unsynced_finalizes: Vec<(usize, View)>,
+    /// The block store crash point a node halted at, with the block it was storing (H5).
+    halted_block: Option<(usize, &'static str, P)>,
+    /// The run's clock, when a scenario times sends; never carried across runs.
+    clock: Option<Box<dyn Fn() -> SystemTime + Send>>,
+    /// When each node first sent a vote in each view, while the clock is set.
+    first_sent: BTreeMap<(usize, View), SystemTime>,
     /// Payloads each node has synced to its block store.
     synced: BTreeMap<usize, BTreeSet<P>>,
     /// Payloads each node has started to certify (store, then sync).
@@ -108,6 +119,9 @@ impl<P: Digest> Default for Inner<P> {
             slots: BTreeMap::new(),
             conflicts: Vec::new(),
             unsynced_finalizes: Vec::new(),
+            halted_block: None,
+            clock: None,
+            first_sent: BTreeMap::new(),
             synced: BTreeMap::new(),
             certifying: BTreeMap::new(),
             writing: BTreeMap::new(),
@@ -349,7 +363,13 @@ impl<P: Digest> Ledger<P> {
             return;
         };
         let view = vote.view();
-        *self.0.lock().released.entry((node, view)).or_default() += 1;
+        {
+            let mut inner = self.0.lock();
+            *inner.released.entry((node, view)).or_default() += 1;
+            if let Some(now) = inner.clock.as_ref().map(|clock| clock()) {
+                inner.first_sent.entry((node, view)).or_insert(now);
+            }
+        }
         self.record(node, &vote);
     }
 
@@ -484,6 +504,9 @@ impl<P: Digest> Ledger<P> {
             .collect()
     }
 }
+
+#[path = "ledger_power.rs"]
+mod power;
 
 /// The ledger's own judgments, so that a check that never trips cannot pass silently.
 #[path = "ledger_tests.rs"]

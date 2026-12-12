@@ -93,6 +93,7 @@ fn run_case(validators: &Validators, case: &twins::Case, trailing: usize, seed: 
             floor: None,
             certify_delay: Duration::ZERO,
             refuse: node::Refusal::default(),
+            write_buffer: node::WRITE_BUFFER,
         };
 
         let mut honest_reporters: Vec<Reporter<TwinsElector>> = Vec::new();

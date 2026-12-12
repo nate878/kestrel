@@ -7,6 +7,7 @@ mod harness_selftest;
 mod healthy;
 mod s4_catch_up;
 mod s4_sync_from_empty;
+mod s5_power_loss;
 mod t01_twins;
 mod t02_skewed;
 mod t03_cut;
