@@ -101,6 +101,17 @@ async fn fill_with_garbage(ctx: &Ctx) {
     assert!(filled > 0, "the stopped handover left nothing");
 }
 
+/// Seeds both legacy partitions CW still reads, so every leftover partition holds a blob.
+pub(super) async fn seed_legacy(ctx: &Ctx) {
+    for legacy in ["node-state-log_offsets", "node-history-nodes"] {
+        let (blob, _) = ctx.open(legacy, &0u64.to_be_bytes()).await.unwrap();
+        blob.write_at(0, vec![1; 64], Default::default())
+            .await
+            .unwrap();
+        blob.sync().await.unwrap();
+    }
+}
+
 pub(super) async fn holds(ctx: &Ctx, suffix: &str) -> bool {
     !ctx.scan(&format!("node-{suffix}"))
         .await
@@ -168,13 +179,7 @@ fn handover_removes_every_leftover() {
     let stale = deterministic::Runner::default().start(|ctx| async move {
         let chain = chain(&ctx, "audit", false).await;
         stopped(&ctx, &chain).await;
-        for legacy in ["node-state-log_offsets", "node-history-nodes"] {
-            let (blob, _) = ctx.open(legacy, &0u64.to_be_bytes()).await.unwrap();
-            blob.write_at(0, vec![1; 64], Default::default())
-                .await
-                .unwrap();
-            blob.sync().await.unwrap();
-        }
+        seed_legacy(&ctx).await;
         set_marker(&ctx, Some(another_format())).await;
         drop(begin(&ctx, &chain).await.unwrap());
         ctx.storage_audit()

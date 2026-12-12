@@ -27,8 +27,9 @@ pub const SPAN_MAX: u64 = 1 << 22;
 
 /// Every partition a handover writes, after the node's prefix (Y5 step 0): the state's, the
 /// archive's, the history's, the WAL's and the boundary record's, then the configuration
-/// partition with the stale marker, last, so a crash part-way leaves the marker stale. CW's journals derive the `_data`, `_offsets`, `-blobs` and
-/// `-metadata` names from Kestrel's, and still read a legacy partition under the bare name.
+/// partition with the stale marker, last, so a crash part-way leaves the marker stale. CW's
+/// journals derive the `_data`, `_offsets`, `-blobs` and `-metadata` names from Kestrel's, and
+/// still read a legacy partition under the bare name.
 const PARTITIONS: [&str; 17] = [
     "state-merkle",
     "state-log_data",
@@ -123,10 +124,11 @@ where
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
     /// blocks from b, at most [`SPAN_MAX`] of them. Refuses a directory that holds a
     /// configuration ID: it opens through G4.
+    ///
     /// What an earlier attempt left is reused only under this binary's staging marker. A stale
     /// one removes every partition a handover writes, unread; data with no marker are refused
-    /// (`NotFresh`). The marker is then written (Y5 step 0). The archive's held run is reused only if it is this X's
-    /// and b's (Y5 step 2); anything else in the archive is destroyed.
+    /// (`NotFresh`). The marker is then written (Y5 step 0). The archive's held run is reused
+    /// only if it is this X's and b's (Y5 step 2); anything else in the archive is destroyed.
     pub async fn begin(
         context: E,
         layout: &Layout<T, S>,

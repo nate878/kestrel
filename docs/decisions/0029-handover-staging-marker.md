@@ -29,6 +29,11 @@ One window stays: damage to the newer copy after a stop between a write's two sy
 - ID write (after every store): the older copy holds only the marker. The store has never opened, since `finish` had not returned and every open reads first, so removing it as an unfinished handover loses nothing a node used; under the same binary it is resumed.
 - Creation's ID write: the older copy is empty, and the data are refused (`NotFresh`).
 - A read's own rewrite: both copies hold the adopted map once its first sync completes; a stop before that leaves the older state as it was.
+- The stale marker's removal, last: a failure leaves the stale marker, or, once it is removed, no marker; either way every data partition is already gone.
+
+Two double-fault windows stay open after Codex round 3; both end in a stop or a refusal, never a store opened from the wrong data. Whether to close them with a copy-aware read is an owner question (STATUS):
+- A stop that tears a read's rewrite leaves the adopted map in the other copy alone. Damage to that copy before the next read leaves both invalid: CW's corruption error, and the node stops. Without the rewrite this window would not exist, but the round-2 hole would.
+- A creation stopped between its ID's two syncs, with the ID's copy then damaged before any read, reads as no ID over genesis data. `Store::open` refuses it (`ConfigIdMissing`), creation and `begin` refuse it (`NotFresh`), and `State::sync` is reachable only through `begin`. A retried creation opens the leftover database before refusing it; under a binary with another format that open could itself fail as corruption.
 
 ## Y5's rationale, moved from the spec
 Following the owner's spec style (2026-12-12), Y5 now states each rule with its tests. This is Y5 as it stood before trimming, kept for its reasoning (memory accounting, why the WAL is removed unread, why `SPAN_MAX`):
