@@ -80,3 +80,35 @@ No High. Mediums 1 and 2 changed the measurement, so they were fixed and the mea
    - Every place now gives 40 sections (80 files) once pruned, from the reruns' partition breakdown.
    - Sizes are labelled logical file lengths.
    - F5 and the restart figures no longer say which part of opening takes the time.
+
+## Round 3 (verbatim)
+
+**APPROVE WITH FIXES**
+
+1. **Medium (changes benchmark behaviour) — RAM mode can accept a run that used swap.** `stat` identifies tmpfs, and the restart prints resident KiB before timing. Linux can swap tmpfs pages, so the filesystem type alone does not establish that the restart, proof, or batch timings came entirely from RAM. Require a tmpfs mount with swap disabled for the authoritative run, check that `stat` succeeded, and retain the residency report. [million.rs:120](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/million.rs:120) · [decision 0030:20](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0030-s4-measurements.md:20) · [Linux tmpfs documentation](https://docs.kernel.org/filesystems/tmpfs.html)
+
+2. **Medium (documentation only) — The T1 fixture totals are described as a bound on live T1.** The seven-epoch fixture gives margin for one extra handoff. Its totals use equal-weight minimum quorums, fixed-width headers, sampled proofs, and in-process byte accounting. Describe the numbers as seven-epoch fixture totals, with each proof case under 1 MB at 20 members. The proof reply already contains the latest header and finalization, so list those as part of the reply. [wallet-trust.md:615](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/wallet-trust.md:615) · [decision 0030:15](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0030-s4-measurements.md:15)
+
+3. **Low — STATUS overstates proof verification.** “The wallet verifies every measured proof” includes M-4’s timed samples, which are built and discarded. Limit that claim to the proof-size measurements and T1’s replies. [STATUS.md:483](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/STATUS.md:483) · [million.rs:188](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/million.rs:188)
+
+4. **Low — The run instructions still point to a rested drive and the README still calls the batch the largest block G1 accepts.** Point the M-4 instructions at tmpfs. Describe the batch as QMDB staging and application on the pruned snapshot **after** 100 ordinary blocks. That is the state the batch child actually opens. [million.rs:385](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/million.rs:385) · [million.rs:415](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/measure/million.rs:415) · [sim/README.md:31](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/README.md:31)
+
+The drive-mode code requires a zero `fincore` reading before each cold sample. The tmpfs path skips eviction and the cold series. Growth runs before the batch and divides by **14,998** actual updates, which I independently counted. The published RAM figures are consistent with the recorded results, the 40-section count agrees across the docs, and the earlier drive figures are labelled as observations. PR CI skips the ignored tests, and nightly explicitly excludes `measure::`, including the child.
+
+`cargo fmt --all -- --check` and `git diff --check` passed. Timing and RSS values were reviewed against the code and recorded results without rerunning the benchmarks.
+## Round 3: responses
+
+No High. Medium 1 changes the measurement, so the run was repeated and round 4 checks the fix.
+
+1. **Swap, fixed.**
+   - This machine swaps to zram, which was already full before these runs, with 19 GB of memory available.
+   - The run now reads Linux's swap-out counter (`/proc/vmstat` `pswpout`) before building, and fails if it moved by the end. Every phase, the children included, runs inside that window. `stat` must succeed, and each restart still reports its resident bytes.
+   - The rerun passed, with no page swapped out: open in 20.9 s as built and 12.8 s pruned, warm proofs at a median of 0.12 ms, and the near-cap batch in 43.3 ms. Its figures replace the earlier run's, which STATUS keeps as a note (28.0 s and 18.1 s, with no swap check, while other work ran).
+   - Turning swap off needs root, and the counter answers the same question: did any page leave RAM during the run?
+2. **T1's totals, fixed.** Wallet-trust's Sizes row, decision 0030 and STATUS now say:
+   - these are seven-epoch fixture totals, with one epoch of margin;
+   - the quorums are equal-weight minimum quorums, the headers fixed-width, and the proofs the largest of 100 sampled;
+   - the reply carries the latest header and finalization;
+   - live T1 is M3's.
+3. **Verification claim, fixed.** STATUS limits it to the proofs whose sizes are reported, and to T1's replies.
+4. **Instructions and README, fixed.** M-4's comment and ignore reason point at tmpfs. The module doc and the README describe the batch as QMDB staging and application on the pruned state after 100 ordinary blocks.

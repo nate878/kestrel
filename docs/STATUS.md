@@ -480,7 +480,7 @@
   - QMDB's resident memory is measured at 10⁶ accounts.
   - 10⁷ accounts is not run, since no pass bar needs it.
 
-  The measurements are ignored tests in `sim/src/measure/`, run by hand in the dev profile, where dependencies are at opt-level 2. The wallet verifies every measured proof. Results:
+  The measurements are ignored tests in `sim/src/measure/`, run by hand in the dev profile, where dependencies are at opt-level 2. The wallet verifies every proof whose size is reported, and T1's replies; M-4's timed proofs are built and discarded. Results:
   - **State proofs:** the largest of 1,000. The estimates were 1.7 KB with keys stored apart and 3.1 KB with keys in the leaf.
 
     | Accounts | Keys stored apart: balance, absence | Keys in the leaf: balance, absence |
@@ -490,17 +490,17 @@
 
     - An absence proof carries a neighbouring record, often a 1,408-byte key record.
     - From 10⁴ to 10⁶ accounts, a balance proof grew by about 8 digests, about one per doubling of operations. So 10⁷ would add about 4 more; this is an estimate, not a measurement.
-  - **T1 from signed fixtures:** the checkpoint is 7 epochs, about 7 days, before the latest header, which covers a 6-day-old one. Each total is under 1 MB, and the wallet verifies each reply against the header it carries.
+  - **T1, seven-epoch fixture totals:** the checkpoint is 7 epochs, about 7 days, before the latest header, one epoch more than T1's 6 days for margin. The fixtures use equal-weight minimum quorums, fixed-width headers and the largest of 100 sampled proofs. Each proof case's total is under 1 MB at 20 members, and the wallet verifies each reply against the header it carries. Live T1 is M3's.
     - A balance: 187,439 B at 7 members, 476,415 B at 19 and 507,119 B at 20.
     - An absence adds 1,407 B.
     - Quorum finalizations are 12,539 B at 7 and 34,897 B at 20, as estimated.
   - **Kind-1 receipt proof**, with the longest BMT branch and a 249-byte header: 1,619 B (28 MMR digests) for the oldest block of a 7-day-old chain. At most 2,067 B (42 digests) for any anchor below 2²² blocks. The estimate was 2.0 KB.
-  - **10⁶ accounts, keys stored apart (2 × 10⁶ records), in RAM on tmpfs** (owner, 2026-12-12: the result is the in-RAM run). Sizes are logical file lengths.
-    - **Resident memory:** 12 MiB before opening. A restart peaks at 126 MiB as built and 112 MiB once pruned. Proving peaks at 111 MiB, and the near-cap batch at 135 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
-    - **Warm proof build:** for a balance, a median of 0.15 ms, with p99 0.30 ms and max 0.32 ms. For an absence: 0.16, 0.30 and 0.93 ms.
-    - **Near-cap batch:** G1's largest change and receipt counts (1,465 changes and 403 receipts), with 1,413 new key records, in a block entry of 2,095,843 of 2,097,152 bytes. State staging and application take 44.5 ms.
+  - **10⁶ accounts, keys stored apart (2 × 10⁶ records), in RAM on tmpfs** (owner, 2026-12-12: the result is the in-RAM run, which fails if Linux swaps a page out; none was). Sizes are logical file lengths.
+    - **Resident memory:** 12 MiB before opening. A restart peaks at 119 MiB as built and 112 MiB once pruned. Proving peaks at 110 MiB, and the near-cap batch at 130 MiB. The measured QMDB workload alone does not decide between 8 and 16 GB; M1 measures the whole node.
+    - **Warm proof build:** for a balance, a median of 0.12 ms, with p99 0.15 ms and max 0.22 ms. For an absence: 0.13, 0.15 and 0.25 ms.
+    - **Near-cap batch**, on the pruned state after 100 ordinary blocks: G1's largest change and receipt counts (1,465 changes and 403 receipts), with 1,413 new key records, in a block entry of 2,095,843 of 2,097,152 bytes. QMDB staging and application take 43.3 ms.
     - **Disk:** 4,410 MiB as built, in 89 state log sections (178 files). After QMDB's prune of the same state: 1,965 MiB, in 40 sections (80 files).
-    - **Restart of one committed state:** opens in 28.0 s as built and 18.1 s after QMDB's prune.
+    - **Restart of one committed state:** opens in 20.9 s as built and 12.8 s after QMDB's prune. An earlier run in RAM, without the swap check and with other work running, took 28.0 s and 18.1 s.
     - **Log growth:** 911 bytes per balance update over 14,998 updates on the pruned state, all of it in the state log. The store never prunes the log (F5).
   - **Earlier drive runs:** one consumer SSD, degrading under sustained writes; these are not a pass bar.
     - **Restart:** one committed state opened in 112.1 s as built and 74.2 s after pruning, with none of its files in the page cache. The day's first run, on other snapshots, opened in 75.0 s and 57.8 s.
@@ -552,7 +552,7 @@
   - **Backup (owner, for M1):** the node raises its soft `RLIMIT_NOFILE` to the hard limit at startup, and refuses to start if that is below what the retention window needs.
 - **F5 (the state log is never pruned; found by PR 5).** The store never prunes QMDB's state log.
   - **Growth:** about 911 bytes per balance update. At the simulation's loaded rate of 300 payments a second (600 balance updates), that is about 47 GB a day.
-  - **Restart time** grows with the log. In RAM, one committed state of 10⁶ accounts opens in 28 s as built and 18 s after QMDB's prune.
+  - **Restart time** grows with the log. In RAM, one committed state of 10⁶ accounts opens in 21 s as built and 13 s after QMDB's prune.
   - **Fix (owner, 2026-12-12):** in its own small PR after PR 5, before M1. QMDB's own pruning to its inactivity floor, on the existing once-per-period retention schedule; no new mechanism.
   - **Tests first:** the log's size and the open time stay bounded as operations grow. Then open time is measured again at 10⁶ accounts.
 
