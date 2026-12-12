@@ -96,8 +96,8 @@ fn state_proof_matches_served_header() {
 
 /// A proof that fails its own check is never sent. It disables proof serving on this node:
 /// jobs already queued and every later request are answered `busy`, while the service keeps
-/// running and the store keeps committing (P5). Both builders take a faulty job first, so
-/// every later job runs after the service is disabled.
+/// running and the store keeps committing (P5). The first jobs, one per builder, are faulty,
+/// so every later job runs after the service is disabled.
 #[test]
 fn self_check_failure_disables_proof_service() {
     run(|ctx| async move {
@@ -119,9 +119,15 @@ fn self_check_failure_disables_proof_service() {
             .map(|_| ingress.admit(request.clone(), 0).unwrap())
             .collect();
         let running = ctx.child("service").spawn(|_| service.run());
+        // A faulty job sends nothing; one taken after the service is disabled is `busy`.
+        let mut unsent = 0;
         for answer in faulty {
-            assert!(answer.await.is_err(), "nothing is sent");
+            match answer.await {
+                Err(_) => unsent += 1,
+                Ok(reply) => assert_eq!(reply, Reply::Busy),
+            }
         }
+        assert!(unsent >= 1, "the failed proof is not sent");
         for answer in queued {
             assert_eq!(answer.await.unwrap(), Reply::Busy);
         }

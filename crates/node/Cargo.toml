@@ -18,6 +18,7 @@ commonware-storage = { version = "=2026.11.0", default-features = false, feature
 commonware-utils = "=2026.11.0"
 kestrel-execution = { path = "../execution" }
 kestrel-wallet = { path = "../wallet" }
+tracing = "0.1"
 
 [dev-dependencies]
 kestrel-execution = { path = "../execution", features = ["test-utils"] }

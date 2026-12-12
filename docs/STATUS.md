@@ -2,7 +2,7 @@
 
 **Milestone:** M0. Repository setup, then the two upfront specs.
 
-**Next step:** the owner reviews #35 (retention pruning once per epoch), S4 PR 3d (the node's proof service, stacked on #35; Codex prompt `prompts/reviews/s4-pr3d-proof-service-codex.md`) and the proof-frame spec draft, and files the upstream issue for F3. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
+**Next step:** the owner reviews S4 PR 3d (#36, the node's proof service; Codex prompt `prompts/reviews/s4-pr3d-proof-service-codex.md`) and the proof-frame spec draft (#37), and files the upstream issue for F3. S3 (handshake) is parked: its spec (#24) is merged as a draft, and its Codex review and code wait for the first Commonware release containing #6030 and #6031 (both merged upstream on 2026-12-09, not yet released; latest release still v2026.11.0 on 2026-12-11). S1 part 1 is done.
 
 ## Done
 
@@ -357,8 +357,10 @@
   - Design open question 6 (daily epochs) is decided. The M3 staking spec must keep epochs at about one day when block intervals vary (Up next).
   - Wording: M2 is the friends testnet, M5 the public one.
 
-- 2026-12-11: S4 PR 3d, the node's proof service (branch `s4/proof-service`, stacked on the pruning-cadence PR):
-  - `kestrel-node::proofs`: `Ingress` (the 128-byte frame bound, one 200-per-second CW rate limiter for all peers, `expired` against the tip and b, a queue of 64 answered `busy` when full) and `Service` (two builder tasks; the 2 s deadline checked when a builder takes a job; inputs read once under the store's read lock; the proof built in the wallet's format and verified with the wallet's own verifier before it is sent; a failure or an oversized response returns `Halt`; a builder panic reaches the runtime root).
+- 2026-12-11: #35 (retention pruning once per epoch) merged.
+- 2026-12-11: S4 PR 3d, the node's proof service (branch `s4/proof-service`):
+  - `kestrel-node::proofs`: `Ingress` (the 128-byte frame bound, one 200-per-second CW rate limiter for all peers, `expired` against the tip and b, a queue of 64 answered `busy` when full) and `Service` (two builder tasks; the 2 s deadline checked when a builder takes a job; inputs read once under the store's read lock; the proof built in the wallet's format and verified with the wallet's own verifier before it is sent; a builder panic reaches the runtime root).
+  - Owner, 2026-12-11: the store is shared behind an async read-write lock (approved). A failed self-check or an over-bound reply does not stop the node: nothing is sent, proof serving on that node is disabled with a loud alarm (`tracing` error), later requests and jobs already queued are answered `busy`, and the validator keeps validating, so a deterministic proof bug cannot stop every validator at once. Store errors while reading inputs still stop the node (P5). Test first: `self_check_failure_disables_proof_service` replaces `self_check_failure_halts`.
   - Typed requests and replies: the frames wait for their own spec (owner, 2026-12-11), drafted in parallel. The transport (CW authenticated p2p, with its frame bound and channel backlog) waits for S3.
   - `kestrel-execution` gains a `test-utils` feature exporting `store::testing` (the store's fixtures, moved). Fixture receipts now start with the provisional receipt's version byte, so the wallet's encoder accepts them.
   - Tests first (red commit): 12 tests, including `expired_then_success_same_node`, `state_proof_matches_served_header` (requests while blocks commit), `self_check_failure_halts` and `proof_task_panic_exits_process`. Removing each guard turns a test red. One test was strengthened after red: the self-check tests altered the receipt's version byte, which the encoder refuses first, so they now alter a later byte.

@@ -7,13 +7,13 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 ## Public interface
 
 - `proofs` (storage spec P1–P6), over typed requests until the request and reply frames are specified:
-  - `Service::new(context, store, published)` returns the service and its `Ingress`; `Service::run` runs two builder tasks until every ingress is dropped, or returns the first `Halt`.
-  - `Ingress::admit_frame(len)` drops a frame over 128 bytes and holds all peers together to 200 frames a second (CW's rate limiter). `Ingress::admit(request, b)` answers `expired` for a receipt height outside [b, tip] and `busy` when the queue of 64 is full; otherwise it queues the job and returns where its answer will arrive.
+  - `Service::new(context, store, published)` returns the service and its `Ingress`; `Service::run` runs two builder tasks until every ingress is dropped, or returns the first `Halt` (a store error while reading inputs).
+  - `Ingress::admit_frame(len)` drops a frame over 128 bytes and holds all peers together to 200 frames a second (CW's rate limiter). `Ingress::admit(request, b)` answers `expired` for a receipt height outside [b, tip] and `busy` when the queue of 64 is full or proof serving is disabled; otherwise it queues the job and returns where its answer will arrive.
   - `Request` (`State`, `Receipt`), `Reply` (`Proof { anchor, proof }`, `Invalid`, `Expired`, `Busy`), `Halt`, and `Shared`, the store behind an async read-write lock.
 
 ## Invariants
 
-- Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent; a failure, or a response over B1's bound, stops the node. A builder panic stops the process.
+- Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. A store error while reading inputs stops the node. A builder panic stops the process.
 - Validator links are always encrypted and authenticated with the hybrid X25519 + ML-KEM-768 handshake, binding chain ID and version.
 - Network input never causes unbounded queues, retries or allocations.
 - Public nodes never carry votes; they only submit payments and serve blocks, certificates and proofs.

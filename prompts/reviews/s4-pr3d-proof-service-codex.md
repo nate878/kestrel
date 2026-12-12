@@ -15,14 +15,15 @@ This is a code review of my own project, Kestrel: a small proof-of-stake payment
   - builds the proof in the wallet's format;
   - verifies the proof with the wallet's own decoder and verifier against the header it will be sent with.
 
-  A failed check, a store error or an oversized response stops the service with `Halt`, and nothing is sent. A builder panic reaches the runtime's root, so the process exits.
+  A failed check or an oversized response sends nothing and disables proof serving on that node: it logs a loud alarm, answers every later request (and every job already queued) `busy`, and keeps validating (owner's decision, so a deterministic proof bug cannot stop every validator at once). A store error while reading inputs stops the service with `Halt`. A builder panic reaches the runtime's root, so the process exits.
 - **The store** is shared as `Arc<AsyncRwLock<Option<Store>>>`: a commit takes it out and puts it back under the write lock.
 - **Typed requests:** requests and replies are Rust types for now. The frame format has its own spec, drafted in parallel, and decoding comes after it is approved. The transport (Commonware's authenticated p2p) waits on S3.
 - **Test fixtures:** `kestrel-execution` exports its store fixtures under a `test-utils` feature, so the node's tests can build real stores.
 
-**Commits** on `s4/proof-service`, stacked on #35 (retention pruning once per epoch). Review the diff against `s4/prune-cadence`:
+**Commits** on `s4/proof-service` (#35 is merged; diff: `git diff main...s4/proof-service`):
 - `425b4e6` (**tests first**): the API as stubs, with all 12 new tests failing;
 - `2ed1e2a`: the implementation, the spec (P3, P5, P6 and the Changelog), the READMEs and STATUS. One test was strengthened after the red commit: the self-check tests now alter a receipt byte that the encoder does not refuse first.
+- then the owner's change to P5 (spec commit, a red commit for `self_check_failure_disables_proof_service`, and the implementation).
 
 **Attached:**
 - `CLAUDE.md`, `crates/node/README.md`, `crates/execution/README.md`
@@ -35,14 +36,15 @@ This is a code review of my own project, Kestrel: a small proof-of-stake payment
 1. The store-side inputs and their `Expired` cases (PR 3c, merged).
 2. Typed requests in this PR; frames in their own spec.
 3. The Limits table's values.
+4. The store shared behind an async read-write lock, and a failed self-check disabling proof serving rather than stopping the node (owner).
 
 ## Questions for the review
 
 1. **No lookup before admission.** Can anything in `Ingress` reach the store, or wait on it? Is the `expired` check made only against values held in memory?
 2. **Bounded work.** Are the queue, the two builders and the deadline enforced as P3 says? Could anything grow without bound, such as answer channels, retries or waiting tasks?
 3. **Lock use.** Is the read lock held only for the one input read, and never while building or verifying? Can a commit starve proof jobs, or proof jobs starve commits, in a way that matters?
-4. **Self-check.** Does `build` check each proof exactly as the wallet will, including kind 1's `mmr_leaves` and anchor digest? Is treating a failed check, or an oversized response, as corruption right, given that the store holds only bounded data?
-5. **Stopping.** Does a `Halt` reliably stop the service with nothing sent? Does a builder panic reliably reach the process with Commonware's default `catch_panics = false`?
+4. **Self-check.** Does `build` check each proof exactly as the wallet will, including kind 1's `mmr_leaves` and anchor digest?
+5. **Disabling and stopping.** After a failed check, can any proof still be sent, by a builder already past the flag, or by a job queued earlier? Does a `Halt` reliably stop the service? Does a builder panic reliably reach the process with Commonware's default `catch_panics = false`?
 6. **The `test-utils` feature.** Is it confined to tests (dev-dependencies only)? Is the receipt-fixture change, which adds the version byte, safe for the existing vectors?
 7. **Simplicity.** Is any part larger than it needs to be?
 

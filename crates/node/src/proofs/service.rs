@@ -1,6 +1,9 @@
 //! P3–P6: the bounded queue's builders.
 
-use super::{BUILDERS, DEADLINE, Halt, Ingress, QUEUE, Reply, Request, Shared, build};
+use super::{
+    BUILDERS, DEADLINE, Halt, Ingress, QUEUE, Reply, Request, Shared,
+    build::{self, Refused},
+};
 use commonware_parallel::Strategy;
 use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
@@ -12,8 +15,12 @@ use kestrel_execution::{
     state::Key,
     store::{Expired, Published, ReceiptInputs, StateInputs},
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::SystemTime;
+use tracing::error;
 
 /// A test-only fault a job carries (P5, P6).
 #[cfg(test)]
@@ -51,6 +58,8 @@ where
     context: E,
     store: Shared<E, T, S>,
     jobs: mpsc::Receiver<Job>,
+    /// Set when a proof fails its own check; shared with the ingress (P5).
+    disabled: Arc<AtomicBool>,
 }
 
 impl<E, T, S> Service<E, T, S>
@@ -62,11 +71,18 @@ where
     /// The service over `store`, and the ingress that feeds it.
     pub fn new(context: E, store: Shared<E, T, S>, published: Published) -> (Self, Ingress<E>) {
         let (sender, jobs) = mpsc::channel(QUEUE);
-        let ingress = Ingress::new(context.child("ingress"), published, sender);
+        let disabled = Arc::new(AtomicBool::new(false));
+        let ingress = Ingress::new(
+            context.child("ingress"),
+            published,
+            sender,
+            disabled.clone(),
+        );
         let service = Self {
             context: context.child("builders"),
             store,
             jobs,
+            disabled,
         };
         (service, ingress)
     }
@@ -79,10 +95,11 @@ where
         let (done, mut finished) = mpsc::channel(BUILDERS);
         for _ in 0..BUILDERS {
             let (jobs, store, done) = (jobs.clone(), self.store.clone(), done.clone());
+            let disabled = self.disabled.clone();
             self.context
                 .child("builder")
                 .spawn(move |context| async move {
-                    let result = builder(context, jobs, store).await;
+                    let result = builder(context, jobs, store, disabled).await;
                     let _ = done.send(result).await;
                 });
         }
@@ -99,6 +116,7 @@ async fn builder<E, T, S>(
     context: E,
     jobs: Arc<AsyncMutex<mpsc::Receiver<Job>>>,
     store: Shared<E, T, S>,
+    disabled: Arc<AtomicBool>,
 ) -> Result<(), Halt>
 where
     E: commonware_storage::Context + Spawner + Clock,
@@ -115,8 +133,9 @@ where
             reply,
             fault,
         } = job;
-        let answer = serve(&context, &store, request, admitted, fault).await?;
-        let _ = reply.send(answer);
+        if let Some(answer) = serve(&context, &store, &disabled, request, admitted, fault).await? {
+            let _ = reply.send(answer);
+        }
     }
 }
 
@@ -140,17 +159,18 @@ enum Inputs {
 async fn serve<E, T, S>(
     context: &E,
     store: &Shared<E, T, S>,
+    disabled: &AtomicBool,
     request: Request,
     admitted: SystemTime,
     fault: Option<Fault>,
-) -> Result<Reply, Halt>
+) -> Result<Option<Reply>, Halt>
 where
     E: commonware_storage::Context + Spawner + Clock,
     T: OrderedTranslator,
     S: Strategy,
 {
-    if late(context, admitted) {
-        return Ok(Reply::Busy);
+    if disabled.load(Ordering::Acquire) || late(context, admitted) {
+        return Ok(Some(Reply::Busy));
     }
     let inputs = {
         let slot = store.read().await;
@@ -171,14 +191,25 @@ where
         }
     };
     inject(fault);
-    let reply = match inputs {
-        Inputs::Expired => Reply::Expired,
-        Inputs::State(inputs, account) => build::state(*inputs, &account)?,
+    let built = match inputs {
+        Inputs::Expired => Ok(Reply::Expired),
+        Inputs::State(inputs, account) => build::state(*inputs, &account),
         Inputs::Receipt(inputs, height, index) => {
-            build::receipt(tamper(inputs, fault), height, index)?
+            build::receipt(tamper(inputs, fault), height, index)
         }
     };
-    Ok(reply)
+    match built {
+        Ok(reply) => Ok(Some(reply)),
+        Err(Refused(why)) => {
+            disabled.store(true, Ordering::Release);
+            error!(
+                %why,
+                "ALARM: a proof failed the node's own check; proof serving is disabled on this \
+                 node until it restarts, and it keeps validating"
+            );
+            Ok(None)
+        }
+    }
 }
 
 /// A store read that fails: storage errors and corruption both stop the node.

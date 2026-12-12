@@ -59,7 +59,9 @@ pub enum Reply {
     Busy,
 }
 
-/// Why the node stops: its store is corrupt or failed ("corruption stops the node", P5).
+/// Why proof serving stops the node: the store failed, or reported corruption, while a job
+/// read its inputs ("corruption stops the node"). A proof that fails its own check does not
+/// stop the node; it disables proof serving on it (P5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Halt(pub String);
 
