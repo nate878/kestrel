@@ -45,7 +45,7 @@ pub enum Error {
     Anchor,
     /// Commonware's verifier refuses the proof.
     Proof,
-    /// The proof is valid but for another block than the one asked for.
+    /// The proof is valid but for another block, or another receipt, than the one asked for.
     Block,
 }
 

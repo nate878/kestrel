@@ -366,6 +366,12 @@
   - `kestrel-execution` gains a `test-utils` feature exporting `store::testing` (the store's fixtures, moved). Fixture receipts now start with the provisional receipt's version byte, so the wallet's encoder accepts them.
   - Tests first (red commit): 12 tests, including `expired_then_success_same_node`, `state_proof_matches_served_header` (requests while blocks commit), `self_check_failure_halts` and `proof_task_panic_exits_process`. Removing each guard turns a test red. One test was strengthened after red: the self-check tests altered the receipt's version byte, which the encoder refuses first, so they now alter a later byte.
 
+- 2026-12-12: proof request and reply frames (#37, spec draft, decision 0026, stacked on #36). Codex round 1 (run locally, read-only; `prompts/reviews/proof-frames-spec-codex-findings.md`) found three Highs and three Mediums. All were decided by the owner and applied:
+  - exact reply matching, by peer and `id`, then account or (height, index). `ReceiptProof::verify` now takes the requested index, test first (`receipt_proof_for_other_index_rejected`), and the node's self-check passes it.
+  - one fixed reply cap, `REPLY_MAX` = 512 KiB, for 127 members and the largest proof, checked before decoding. CW's network message limit is at least the largest message of any kind.
+  - the bundle is omitted only for the anchor the request named. A terminal anchor's bundle carries its committee record.
+  - duplicate and late replies are dropped. P2's drops and `invalid` answers are stated exactly.
+
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:

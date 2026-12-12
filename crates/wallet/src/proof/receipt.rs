@@ -161,7 +161,9 @@ impl ReceiptProof {
     /// the block at `height` the wallet asked about: a valid proof for any other block or
     /// receipt is refused (wallet-trust, Proof request and reply).
     pub fn verify(&self, anchor: &Header, height: u64, index: u32) -> Result<Verified, Error> {
-        let _ = index;
+        if self.index != index {
+            return Err(Error::Block);
+        }
         let header = Header::decode(&self.header).map_err(|_| Error::Malformed("header"))?;
         if header.height != height {
             return Err(Error::Block);
