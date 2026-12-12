@@ -169,18 +169,6 @@ pub(super) async fn journaled_view(sim: &Sim, node: usize) -> View {
     entries.iter().map(|(v, _, _)| *v).max().unwrap_or_default()
 }
 
-/// The earliest section an image of the voter's journal holds: the voter journals each view in
-/// its own section and prunes whole sections below its floor.
-pub(super) fn earliest_section(image: &Blobs) -> View {
-    image
-        .iter()
-        .filter(|(_, bytes)| !bytes.is_empty())
-        .filter_map(|(name, _)| <[u8; 8]>::try_from(name.as_slice()).ok())
-        .map(|name| View::new(u64::from_be_bytes(name)))
-        .min()
-        .unwrap_or_default()
-}
-
 pub(super) fn blocks(node: usize) -> String {
     format!("blocks-{node}")
 }

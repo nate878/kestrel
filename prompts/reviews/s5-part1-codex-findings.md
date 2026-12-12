@@ -164,3 +164,34 @@ All six relocated ledger methods have identical signatures and bodies. The net-i
    - the completed-sync image replays strictly more;
    - the replay holds every sent vote, with no section pruned.
 3. **Fixed.** Decision 0032 says: no block before its write, the block absent or torn after its write, and the whole block after its sync.
+
+## Round 6 (verbatim)
+
+Prompt: `prompts/reviews/s5-part1-codex-r6.md`.
+
+**REQUEST CHANGES**
+
+1. **Medium (changes test behaviour)** — `assert_holds_sent` now checks every sent vote, closing round 5’s missing-vote case. The preceding assertion still allows pruning. If view 2 contains only a certificate and the first sent vote is in view 3, pruning view 2 leaves `earliest_section == first`, and both checks can pass. Record section removals in a test-only journal prune hook and assert that the victim removed no sections before either journal halt. Keep the unfiltered vote check. [mod.rs:114](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/src/scenarios/s5_power_loss/mod.rs:114)
+
+2. **Low** — Decision 0032 says the test verifies that the voter has yet to prune, which the current assertion does not establish. The decision, spec, and README also say the completed-sync image replays “strictly more,” omitting that it must preserve the entire pre-sync replay as a prefix. Describe the completed-sync replay as a strict extension of the pre-sync replay, and tie the no-pruning claim to the independent check above. The revised block wording is accurate. [Decision 0032:11](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/decisions/0032-s5-part-1-power-loss-in-sim.md:11) · [Signer spec:423](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/docs/spec/signer.md:423) · [README:57](/tmp/claude-1000/s/240215257329/scratchpad/wt/pr5/sim/README.md:57)
+
+`git diff --check` passed. Cargo could not create its target directory in the read-only workspace, so P1 was reviewed statically.
+## Round 6 responses
+
+1. **Answered by removing the claim.** Codex is right that the earliest-section assertion does not prove the voter never pruned. It was also redundant for what P1 needs.
+   - **Why the vote check is enough:** `assert_holds_sent` requires every sent vote with no lower bound. So a pruned section holding a sent vote fails the check, and pruning cannot hide a lost vote. Pruning a section that holds only a certificate loses no vote.
+   - **What changed:** the assertion and `earliest_section` are removed. The spec, decision, README and STATUS no longer claim "no pruning"; decision 0032 explains why there is no lower bound.
+   - **Not adopted:** a prune hook in the voter would change the vendored consensus patch, which is a new mechanism.
+   - **No round 7:** the change only removes a redundant assertion and the claim it backed; the vote check is unchanged. Rounds stop here, and the owner can ask for another.
+2. **Fixed.** The completed-sync replay is described as a strict extension of the durable replay. The no-pruning claim is gone, as in 1.
+
+**Summary across rounds.** No round found a High. Round 1 turned P1 into one member's power loss with deterministic tears. Rounds 2–5 tightened what the test proves:
+- the tear is checked through CW's own journal replay;
+- the sent votes are checked by kind and proposal;
+- first new votes are timed at the vote tap;
+- the counterpart run's fingerprint is wider.
+
+Answered rather than changed, each needing a new mechanism in the vendored voter or the block store:
+- capturing each physical write;
+- aborting from the block hook;
+- recording sync identities or prunes inside the H5 hook.
