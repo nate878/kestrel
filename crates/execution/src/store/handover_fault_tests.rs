@@ -2,6 +2,7 @@
 //! earlier attempt's WAL sections.
 
 use super::{
+    disk::Wal,
     handover::Step,
     handover_tests::{
         B, X, assert_handed_over, backfill_all, chain, hand_over, peer_state, responses_for,
@@ -173,12 +174,21 @@ fn handover_torn_writes_restart() {
     }
 }
 
-/// An earlier attempt's WAL section is removed even when it holds no frame, as a crash after
-/// CW created the section but before the frame was written leaves it.
+/// An earlier attempt's WAL is removed unread: a section with no frame, as a crash after CW
+/// created the section but before the frame was written leaves it, and a complete frame that
+/// does not decode. The handover never reads the WAL it replaces, so neither stops a retry.
 #[test]
 fn handover_replaces_the_whole_wal() {
     run(|ctx| async move {
         let chain = chain(&ctx, "wal", false).await;
+        let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
+            .await
+            .unwrap();
+        drop(
+            wal.append_raw(X + 3, 7, chain.blocks[X as usize + 3].clone())
+                .await
+                .unwrap(),
+        );
         let (blob, _) = ctx.open("node-wal", &(X + 5).to_be_bytes()).await.unwrap();
         blob.sync().await.unwrap();
         drop(blob);
