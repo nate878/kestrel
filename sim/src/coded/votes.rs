@@ -38,6 +38,8 @@ struct Inner {
     received: BTreeMap<(usize, usize, u64, Kind), u64>,
     /// (node, view) → when the node first reported a certificate for the view.
     ended: BTreeMap<(usize, u64), u64>,
+    /// While set, every finalize vote any node sends is dropped (`drop_finalizes`).
+    no_finalizes: bool,
 }
 
 /// Shared across every node of one run.
@@ -65,6 +67,12 @@ impl Votes {
             keys: Arc::new(keys),
             inner: Arc::default(),
         }
+    }
+
+    /// While `on`, every finalize vote any node sends is dropped, as if lost (T17's filter,
+    /// on the coded stack): views advance on certified notarizations, and nothing finalizes.
+    pub fn drop_finalizes(&self, on: bool) {
+        self.inner.lock().no_finalizes = on;
     }
 
     fn now(&self) -> u64 {
@@ -175,6 +183,9 @@ impl<S: LimitedSender> CheckedSender for SentChecked<'_, S> {
                 .entry((self.node, view, kind))
                 .or_insert((0, now));
             entry.0 += 1;
+            if kind == Kind::Finalize && inner.no_finalizes {
+                return Unreliable::rejected();
+            }
         }
         self.inner.send(message, priority)
     }
