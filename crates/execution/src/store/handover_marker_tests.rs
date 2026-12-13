@@ -314,7 +314,9 @@ fn config_partition_survives_one_damaged_copy() {
         run(|ctx| async move {
             let chain = chain(&ctx, "created", false).await;
             let l = layout("node");
-            drop(TestStore::create(ctx.child("create"), &l, chain.blocks[0].clone()).await);
+            drop(
+                TestStore::create_executed(ctx.child("create"), &l, chain.blocks[0].clone()).await,
+            );
             damage(&ctx, "node-state-config", Some(copies)).await;
             let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
             assert_eq!(opened.is_ok(), one, "{copies:?}: {:?}", opened.err());
@@ -331,7 +333,8 @@ fn create_and_sync_refuse_a_staged_directory() {
             let chain = chain(&ctx, "create", false).await;
             set_marker(&ctx, Some(marker)).await;
             let l = layout("node");
-            let created = TestStore::create(ctx.child("create"), &l, chain.blocks[0].clone()).await;
+            let created =
+                TestStore::create_executed(ctx.child("create"), &l, chain.blocks[0].clone()).await;
             assert!(
                 matches!(created, Err(Error::State(state::Error::NotFresh))),
                 "{:?}",

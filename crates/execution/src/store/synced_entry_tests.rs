@@ -11,7 +11,7 @@ use commonware_runtime::Supervisor as _;
 
 /// A store committed through X − 1 under `prefix`, closed.
 async fn store_below_x(ctx: &Ctx, chain: &Chain, prefix: &str) {
-    let store = TestStore::create(
+    let store = TestStore::create_executed(
         ctx.child("create"),
         &layout(prefix),
         chain.blocks[0].clone(),

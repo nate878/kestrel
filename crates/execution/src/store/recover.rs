@@ -9,6 +9,7 @@ use super::{
     disk::{BoundaryStore, Wal},
 };
 use crate::{
+    genesis,
     history::{self, History},
     state::{Layout, State, scheme1},
 };
@@ -17,10 +18,52 @@ use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::sync::RwLock;
+use kestrel_protocol::genesis::Genesis;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+/// Every store, opened in an empty data directory.
+struct Fresh<E: commonware_storage::Context + Spawner, T: OrderedTranslator, S: Strategy> {
+    state: State<E, T, S>,
+    history: History<E, S>,
+    boundary: BoundaryStore<E>,
+    wal: Wal<E>,
+    archive: BlockArchive<E>,
+}
+
+impl<E, T, S> Fresh<E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// Opens every store, refusing a directory where any holds data.
+    async fn open(context: &E, layout: &Layout<T, S>) -> Result<Self, Error> {
+        let prefix = &layout.prefix;
+        let state = State::fresh(context.child("state"), layout).await?;
+        let history =
+            History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
+        let boundary = BoundaryStore::init(context.child("boundary"), prefix).await?;
+        let (wal, _) = Wal::init(context.child("wal"), prefix, 0, 0).await?;
+        let archive = BlockArchive::init(context.child("archive"), prefix).await?;
+        if history.leaves() != 0
+            || boundary.get().is_some()
+            || !wal.is_empty()
+            || !archive.is_empty()
+        {
+            return Err(Error::NotFresh);
+        }
+        Ok(Self {
+            state,
+            history,
+            boundary,
+            wal,
+            archive,
+        })
+    }
+}
 
 fn corrupt(what: impl Into<String>) -> Error {
     Error::Corrupt(what.into())
@@ -45,25 +88,55 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    /// Creates every store in an empty data directory and commits the genesis block through
-    /// G1–G3 like any other. The storage configuration ID is written last, so a stop part-way
-    /// leaves nothing that opens (Q1).
-    pub async fn create(context: E, layout: &Layout<T, S>, genesis: Block) -> Result<Self, Error> {
-        let prefix = &layout.prefix;
-        let state = State::fresh(context.child("state"), layout).await?;
-        let history =
-            History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
-        let boundary = BoundaryStore::init(context.child("boundary"), prefix).await?;
-        let (wal, _) = Wal::init(context.child("wal"), prefix, 0, 0).await?;
-        let archive = BlockArchive::init(context.child("archive"), prefix).await?;
-        if history.leaves() != 0
-            || boundary.get().is_some()
-            || !wal.is_empty()
-            || !archive.is_empty()
-        {
-            return Err(Error::NotFresh);
-        }
+    /// Creates every store in an empty data directory from the genesis body's bytes (execution
+    /// spec, Genesis state; protocol spec, Genesis). It decodes them (P5's body checks, P2's
+    /// bounds) and admits the committee (W1) before touching storage, then builds the genesis
+    /// state and header and commits height 0 through G1–G3 like any other block. The storage
+    /// configuration ID is written last, so a stop part-way leaves nothing that opens (Q1).
+    pub async fn create(context: E, layout: &Layout<T, S>, genesis: &[u8]) -> Result<Self, Error> {
+        let genesis = &Genesis::decode(genesis)
+            .map_err(|e| Error::Genesis(genesis::GenesisError::Body(e)))?;
+        genesis::admit(genesis).map_err(Error::Genesis)?;
+        let changes = genesis::changes(genesis);
+        let fresh = Fresh::open(&context, layout).await?;
+        let state_root = match fresh.state.stage(None, &changes).await {
+            Ok(batch) => batch.root(),
+            Err(e) => return Err(Error::BadGenesis(reject_changes(e)?)),
+        };
+        let header = genesis::header(genesis, scheme1(&state_root), fresh.history.root()?);
+        let block = Block {
+            header: header.encode().to_vec(),
+            changes,
+            receipts: Vec::new(),
+        };
+        Self::commit_genesis(context, layout, fresh, block).await
+    }
 
+    /// Creates every store from a genesis block already executed elsewhere: S4's synthetic
+    /// genesis sets (M1 PR 2 plan, D-3; behind `test-utils` from 2d).
+    pub async fn create_executed(
+        context: E,
+        layout: &Layout<T, S>,
+        genesis: Block,
+    ) -> Result<Self, Error> {
+        let fresh = Fresh::open(&context, layout).await?;
+        Self::commit_genesis(context, layout, fresh, genesis).await
+    }
+
+    /// Commits the genesis block into freshly created stores, then records the configuration ID.
+    async fn commit_genesis(
+        context: E,
+        layout: &Layout<T, S>,
+        fresh: Fresh<E, T, S>,
+        genesis: Block,
+    ) -> Result<Self, Error> {
+        let Fresh {
+            state,
+            history,
+            boundary,
+            wal,
+            archive,
+        } = fresh;
         let header = decode_header(&genesis.header).map_err(Error::BadGenesis)?;
         check_size(&genesis).map_err(Error::BadGenesis)?;
         if header.height != 0 || header.parent != Digest::from([0; 32]) {

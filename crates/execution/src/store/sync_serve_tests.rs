@@ -53,9 +53,10 @@ impl Source for CommitsBetween {
 fn served_offer_syncs_while_the_member_commits() {
     run(|ctx| async move {
         let blocks = build(&ctx, "served", &linear(LAST)).await;
-        let member = TestStore::create(ctx.child("member"), &layout("member"), blocks[0].clone())
-            .await
-            .unwrap();
+        let member =
+            TestStore::create_executed(ctx.child("member"), &layout("member"), blocks[0].clone())
+                .await
+                .unwrap();
         let member = extend(member, &blocks[1..=X as usize]).await;
         let shared = Arc::new(AsyncRwLock::new(Some(member)));
 

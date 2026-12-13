@@ -10,7 +10,7 @@ use crate::{
     reader::{Reader, Short},
     tx::Keys,
 };
-use commonware_cryptography::{Hasher as _, Sha256};
+use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
 use kestrel_crypto::{
     address::Address,
     composite::CompositePublicKey,
@@ -29,6 +29,17 @@ const RECORD_VERSION: u8 = 0x01;
 const RECORD_HEAD: usize = 19;
 const MEMBER_BYTES: usize = 1_354;
 const CHAIN_ID_TAG: &[u8] = b"KESTREL-CHAIN-ID";
+const COMMITTEE_TAG: &[u8] = b"KESTREL-COMMITTEE";
+const KEY_BYTES: usize = 1_344;
+
+/// One committee record member: `suite u16 ‖ public key [1,344] ‖ weight u64` (wallet-trust).
+/// Its checks are consensus's (W1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordMember {
+    pub suite: u16,
+    pub public_key: [u8; KEY_BYTES],
+    pub weight: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenesisAccount {
@@ -208,6 +219,35 @@ impl Genesis {
         }
         out
     }
+}
+
+impl Genesis {
+    /// The committee record's members, in record order, with [`Genesis::decode`]'s checks of
+    /// the record's head (P5: version, epoch 0, `activation_height` 1, 4 to 127 members) and
+    /// the declared count filling the record exactly.
+    pub fn members(&self) -> Result<Vec<RecordMember>, GenesisError> {
+        let mut r = Reader::new(&self.committee_record);
+        let count = record_count(r.take(RECORD_HEAD)?)?;
+        let members = (0..count)
+            .map(|_| {
+                Ok(RecordMember {
+                    suite: r.u16()?,
+                    public_key: r.array()?,
+                    weight: r.u64()?,
+                })
+            })
+            .collect::<Result<Vec<_>, GenesisError>>()?;
+        if r.remaining() != 0 {
+            return Err(GenesisError::Trailing(r.remaining()));
+        }
+        Ok(members)
+    }
+}
+
+/// `H("KESTREL-COMMITTEE", committee record)`, a header's `next_committee` at genesis
+/// (wallet-trust, Header fields).
+pub fn committee_hash(record: &[u8]) -> Digest {
+    Sha256::hash(&[COMMITTEE_TAG, record])
 }
 
 /// The record head's member count, once its version, epoch 0 and `activation_height` 1 hold.

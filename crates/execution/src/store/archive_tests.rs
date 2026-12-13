@@ -46,9 +46,10 @@ async fn open_node(ctx: &Ctx, label: &'static str) -> Result<TestStore, Error> {
 fn crash_before_archive() -> deterministic::Checkpoint {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(4)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let store = extend(store, &blocks[1..3]).await;
         let mut store = certify(store, &blocks[3]).await;
         store.hooks.stop = Some(Point::AfterState);
@@ -62,9 +63,10 @@ fn crash_before_archive() -> deterministic::Checkpoint {
 fn archive_holds_every_committed_block() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(6)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let store = extend(store, &blocks[1..6]).await;
         // Certified, not finalized: not committed, so not archived.
         let store = certify(store, &blocks[6]).await;
@@ -82,9 +84,10 @@ fn archive_holds_every_committed_block() {
 fn archive_pruned_at_retention_boundary() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(12)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let store = extend(store, &blocks[1..11]).await;
         // Pruning periods of eight heights in tests: b = 6 is inside the first, so nothing is
         // pruned yet.
@@ -135,9 +138,10 @@ fn restart_rewrites_missing_archive_entry() {
 fn restart_halts_on_archive_ahead_of_boundary() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(4)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         drop(extend(store, &blocks[1..4]).await);
         let archive = BlockArchive::init(ctx.child("tamper"), "node")
             .await
@@ -161,9 +165,10 @@ fn restart_halts_on_archive_ahead_of_boundary() {
 fn restart_halts_on_floor_at_h() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(5)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         drop(extend(store, &blocks[1..6]).await);
         for (floor, opens) in [(4, true), (5, false)] {
             let archive = BlockArchive::init(ctx.child("tamper"), "node")
@@ -216,9 +221,10 @@ fn restart_halts_on_wrong_archive_entry() {
 fn restart_halts_on_archive_hole() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(9)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         drop(extend(store, &blocks[1..10]).await);
         // Heights 4–7 are the second section of four.
         for partition in ["node-archive-keys", "node-archive-values"] {
@@ -245,9 +251,10 @@ fn pre_archive_directory_refused() {
     assert_ne!(PINNED.id(), old);
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(2)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         drop(extend(store, &blocks[1..3]).await);
         let cfg = MetadataConfig {
             partition: "node-state-config".into(),
@@ -274,9 +281,10 @@ fn pre_archive_directory_refused() {
 fn archive_pruned_to_the_tips_parent() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(11)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         // At tip 8, a period and section start, b past it keeps the parent's period: nothing
         // is pruned.
         let store = extend(store, &blocks[1..9]).await;

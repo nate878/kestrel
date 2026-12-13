@@ -41,7 +41,7 @@ pub(super) async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
         })
         .collect();
     let blocks = build_custom(ctx, label, specs).await;
-    let peer = TestStore::create(
+    let peer = TestStore::create_executed(
         ctx.child("peer"),
         &layout(&format!("{label}-peer")),
         blocks[0].clone(),
@@ -474,7 +474,7 @@ fn handover_drops_bad_peers_and_goes_on() {
 fn handover_refuses_a_directory_that_opens() {
     run(|ctx| async move {
         let chain = chain(&ctx, "refuses", false).await;
-        let store = TestStore::create(
+        let store = TestStore::create_executed(
             ctx.child("create"),
             &layout("node"),
             chain.blocks[0].clone(),

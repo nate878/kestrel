@@ -127,7 +127,7 @@ struct OracleInner {
 impl Oracle {
     pub async fn new(context: deterministic::Context) -> Arc<Self> {
         let genesis = genesis(context.child("genesis")).await;
-        let store = ExecStore::create(
+        let store = ExecStore::create_executed(
             context.child("store"),
             &layout("exec-oracle".into()),
             genesis.clone(),
@@ -236,7 +236,7 @@ pub fn spawn(
         let store = match ExecStore::open(context.child("open"), &l, &BTreeMap::new()).await {
             Ok((store, _)) => store,
             Err(store::Error::State(state::Error::ConfigIdMissing)) => {
-                ExecStore::create(context.child("create"), &l, oracle.genesis.clone())
+                ExecStore::create_executed(context.child("create"), &l, oracle.genesis.clone())
                     .await
                     .expect("create the member's store")
             }

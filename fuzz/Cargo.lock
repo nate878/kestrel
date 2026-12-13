@@ -2500,6 +2500,8 @@ dependencies = [
  "commonware-runtime",
  "commonware-storage",
  "commonware-utils",
+ "kestrel-consensus",
+ "kestrel-crypto",
  "kestrel-protocol",
 ]
 
