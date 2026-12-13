@@ -604,6 +604,7 @@
   - **Depth.** Sim `m1_rebuild_depth` (n = 7, finalize votes dropped for 3 minutes): at most 1,378 blocks above a member's last finalization.
   - **Store.** A certification at depth d holds all d layers: about 13 MB a block near the WAL entry's cap (823 MB at 64, 1.68 GB at 128) and about 69 B × d² for small blocks (75 MB at 1,024, 289 MB at 2,048). Past depth 33, every certification executes d − 33 blocks again.
   - **Consensus.** Simplex keeps every view above the last finalization, less `view_retention`, in memory, with its votes and certificates. The sim's process (seven members and their in-memory storage) went from 325 MiB to 1,893 MiB over the stall.
+  - **Liveness risk (inferred, not yet reproduced).** Each certification past depth 33 executes d − 33 blocks again: 1.06 s at depth 64 with blocks near the cap, in a release build. A round not certified within the certification timeout (1.5 s under load) nullifies, and a node that nullified never votes to finalize that view. So a stall that reaches about depth 60–100 with such blocks could outlive its cause. 2d's sim, with the store wired in, can check it.
   - Research and options for the owner: `docs/research/f6-memory-under-non-finalization.md`.
 
 ## Reminders
