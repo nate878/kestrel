@@ -46,25 +46,21 @@ async fn tips(sim: &Coded) -> Vec<u64> {
     out
 }
 
-/// The deepest rebuild each store reported (`rebuild_depth_max`), by the store's metric
-/// prefix, from the runtime's metrics.
+/// Every store's `rebuild_depth_max` sample, labels included: the most ancestors one
+/// certification executed again (the certified block not counted).
 fn rebuild_depths(sim: &Coded) -> Vec<String> {
     sim.context
         .encode()
         .lines()
         .filter(|l| !l.starts_with('#') && l.contains("rebuild_depth_max"))
-        .filter_map(|l| {
-            let (name, value) = l.rsplit_once(' ')?;
-            let store = name.split("_rebuild_depth_max").next()?;
-            (value != "0").then(|| format!("{store} {value}"))
-        })
+        .map(str::to_owned)
         .collect()
 }
 
 /// One run: a stall of `minutes`, with `RESTARTED` killed one minute in and restarted 10 s
 /// later.
 fn stall_recover(seed: u64, minutes: u64) {
-    runner(seed, Duration::from_secs(minutes * 60 + 600)).start(|context| async move {
+    runner(seed, Duration::from_secs(minutes * 60 + 900)).start(|context| async move {
         let mut sim = Coded::new(
             context,
             Validators::equal(N),
@@ -97,7 +93,9 @@ fn stall_recover(seed: u64, minutes: u64) {
             .await;
         let (stalled, peak) = resident();
         assert_eq!(oracle.height().await, frozen, "finalized during the stall");
-        let depth = oracle.highest_built().await - frozen;
+        let stall_tip = oracle.highest_built().await;
+        let depth = stall_tip - frozen;
+        assert!(depth > 0, "no block certified during the stall");
 
         sim.votes.drop_finalizes(false);
         let lifted = sim.context.current();
@@ -108,14 +106,38 @@ fn stall_recover(seed: u64, minutes: u64) {
             );
             sim.context.sleep(STEP).await;
         }
+        // Sampled every 100 ms: the first block a member committed after the lift.
         let resumed = sim.context.current().duration_since(lifted).unwrap();
-        let target = oracle.highest_built().await.min(frozen + depth);
-        let mut waited = Duration::ZERO;
-        while tips(&sim).await.iter().any(|&h| h < target) {
-            assert!(waited < Duration::from_secs(120), "members short of {target}");
+        // The members that stayed up commit the stall's last block within 60 s of the lift. The
+        // restarted one catches up through CW's consensus and marshal, as it would with no store
+        // certification (measured): within 5 minutes. Each tip's header equals the reference's,
+        // and headers chain by parent digest, so so does each chain.
+        let mut stayed_up = None;
+        loop {
+            let at = tips(&sim).await;
+            let since = sim.context.current().duration_since(lifted).unwrap();
+            let up = at
+                .iter()
+                .enumerate()
+                .all(|(i, &h)| i == RESTARTED || h >= stall_tip);
+            if up && stayed_up.is_none() {
+                stayed_up = Some(since);
+            }
+            if up && at[RESTARTED] >= stall_tip {
+                break;
+            }
+            assert!(
+                up || since < Duration::from_secs(60),
+                "members short of {stall_tip} 60 s after the lift: tips {at:?}"
+            );
+            assert!(
+                since < Duration::from_secs(300),
+                "the restarted member short of {stall_tip} 5 minutes after the lift: tips {at:?}"
+            );
             sim.context.sleep(STEP).await;
-            waited += STEP;
         }
+        let stayed_up = stayed_up.expect("set before the loop ends");
+        let caught_up = sim.context.current().duration_since(lifted).unwrap();
         for (i, member) in members.iter().enumerate() {
             let refusals = member.refusals.lock();
             assert!(
@@ -126,13 +148,17 @@ fn stall_recover(seed: u64, minutes: u64) {
         let (ended, _) = resident();
         println!(
             "m1_stall_recover: {depth} blocks certified above height {frozen} in the \
-             {minutes}-minute stall; stores that rebuilt (deepest rebuild) {:?} at {} ms a block; first finalization {} ms \
-             after the lift; every member at height {target} or above with the reference's \
-             headers; resident memory {started} MiB at start, {healthy} MiB after the healthy \
+             {minutes}-minute stall; ancestors executed again, deepest per store {:?}, at {} ms \
+             a block; a member's first commit {} ms after the lift; the members that stayed up \
+             at height {stall_tip} with the reference's headers {} ms after it, and the \
+             restarted one {} ms after it; the process's resident \
+             memory (VmRSS, VmHWM) {started} MiB at start, {healthy} MiB after the healthy \
              minute, {stalled} MiB at the stall's end (peak {peak}), {ended} MiB after recovery",
             rebuild_depths(&sim),
             EXEC_COST.as_millis(),
             resumed.as_millis(),
+            stayed_up.as_millis(),
+            caught_up.as_millis(),
         );
         sim.check();
     });

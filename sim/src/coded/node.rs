@@ -255,10 +255,13 @@ pub async fn start(
         );
         shard_engine.start(shard_net);
         let certify = exec.as_ref().and_then(|(oracle, member, cost)| {
-            cost.map(|cost| Certifier {
-                oracle: oracle.clone(),
-                member: member.clone(),
-                cost,
+            cost.map(|cost| {
+                Certifier::start(
+                    context.child("certifier"),
+                    oracle.clone(),
+                    member.clone(),
+                    cost,
+                )
             })
         });
         let exec = exec.map(|(oracle, member, cost)| {

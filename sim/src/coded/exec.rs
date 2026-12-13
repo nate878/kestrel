@@ -20,7 +20,7 @@ use commonware_utils::Acknowledgement as _;
 use commonware_utils::acknowledgement::Exact;
 use commonware_utils::sync::{AsyncMutex, AsyncRwLock, Mutex};
 use futures::StreamExt as _;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use kestrel_execution::history::History;
 use kestrel_execution::state::{self, Changes, Key, Layout, Record, State, record_key};
 use kestrel_execution::store::{self, Block, Published, Store};
@@ -116,10 +116,17 @@ async fn genesis(context: deterministic::Context) -> Block {
 /// The reference executor and builder: the Kestrel block of any `PayBlock`, finalized or not,
 /// built once on its parent's with the oracle's own store, which certifies every block it
 /// builds (G1) and commits the finalized chain once, in height order. It costs no simulated
-/// time.
+/// time. One task on the run's own context, never killed or cancelled, does all of the
+/// store's work (`requests`), so no caller that is aborted can leave the store taken out.
 pub struct Oracle {
     genesis: Block,
     inner: AsyncMutex<OracleInner>,
+    requests: mpsc::UnboundedSender<OracleRequest>,
+}
+
+enum OracleRequest {
+    Blocks(Vec<Digested<PayBlock>>, oneshot::Sender<Option<Vec<Block>>>),
+    Finalized(Digested<PayBlock>, oneshot::Sender<Block>),
 }
 
 struct OracleInner {
@@ -214,7 +221,8 @@ impl Oracle {
         .await
         .expect("oracle store");
         let tip = store.published().tip().header;
-        Arc::new(Self {
+        let (requests, mut rx) = mpsc::unbounded();
+        let oracle = Arc::new(Self {
             genesis: genesis.clone(),
             inner: AsyncMutex::new(OracleInner {
                 store: Some(store),
@@ -222,13 +230,48 @@ impl Oracle {
                 by_digest: BTreeMap::from([(tip.digest, genesis)]),
                 by_height: BTreeMap::from([(0, tip)]),
             }),
-        })
+            requests,
+        });
+        let actor = oracle.clone();
+        context.child("actor").spawn(move |_| async move {
+            while let Some(request) = rx.next().await {
+                match request {
+                    OracleRequest::Blocks(chain, reply) => {
+                        let _ = reply.send(actor.build_chain(&chain).await);
+                    }
+                    OracleRequest::Finalized(pay, reply) => {
+                        let _ = reply.send(actor.commit_finalized(&pay).await);
+                    }
+                }
+            }
+        });
+        oracle
     }
 
     /// The Kestrel blocks of `chain`, oldest first, each `PayBlock` the parent of the next.
     /// The first is genesis's or its parent's block is built; the rest are built as needed.
     /// `None` when the chain is off the oracle's finalized chain.
     pub async fn blocks(&self, chain: &[Digested<PayBlock>]) -> Option<Vec<Block>> {
+        let (reply, answer) = oneshot::channel();
+        let request = OracleRequest::Blocks(chain.to_vec(), reply);
+        self.requests
+            .unbounded_send(request)
+            .expect("oracle running");
+        answer.await.expect("oracle answers")
+    }
+
+    /// The Kestrel block for finalized `pay`, committed on the oracle's store the first time.
+    async fn block(&self, pay: &Digested<PayBlock>) -> Block {
+        let (reply, answer) = oneshot::channel();
+        let request = OracleRequest::Finalized(pay.clone(), reply);
+        self.requests
+            .unbounded_send(request)
+            .expect("oracle running");
+        answer.await.expect("oracle answers")
+    }
+
+    /// [`Oracle::blocks`], on the actor.
+    async fn build_chain(&self, chain: &[Digested<PayBlock>]) -> Option<Vec<Block>> {
         let mut inner = self.inner.lock().await;
         let mut out: Vec<Block> = Vec::with_capacity(chain.len());
         for pay in chain {
@@ -266,14 +309,14 @@ impl Oracle {
         self.inner.lock().await.by_pay.get(pay).cloned()
     }
 
-    /// The Kestrel block for finalized `pay`, committed on the oracle's store the first time.
-    async fn block(&self, pay: &Digested<PayBlock>) -> Block {
+    /// [`Oracle::block`], on the actor.
+    async fn commit_finalized(&self, pay: &Digested<PayBlock>) -> Block {
         // Marshal delivers the genesis block too.
         if pay.height().get() == 0 {
             return self.genesis.clone();
         }
         let block = self
-            .blocks(std::slice::from_ref(pay))
+            .build_chain(std::slice::from_ref(pay))
             .await
             .expect("a finalized block is on the finalized chain")
             .remove(0);

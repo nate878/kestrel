@@ -121,10 +121,12 @@ impl Application<deterministic::Context> for PayApp {
         );
         self.ledger.record_parent(digest, (view, parent_digest));
         let block = Digested::precomputed(block, digest);
-        // The leader executes the block it builds.
+        // The leader executes the block it builds, and proposes nothing its store refuses.
         if let Some(certify) = &self.certify {
             let head = vec![block.clone(), parent_block.clone()];
-            certify.certify(&context, head, ancestry).await;
+            if !certify.certify(&context, head, ancestry).await {
+                return None;
+            }
         }
         Some(block)
     }
