@@ -178,9 +178,18 @@ where
             })?;
         let (kind, header) = (at.kind, at.header);
         // AP6: the finalization of the synced entry X's handover wrote, while the WAL holds it.
+        // At the boundary's parent it must be that parent's.
         let synced = match (kind, &replay.parent) {
             (Kind::Synced, _) => Some(at.finalization),
-            (_, Some(parent)) if parent.kind == Kind::Synced => Some(parent.finalization.clone()),
+            (_, Some(parent)) if parent.kind == Kind::Synced => {
+                if parent.header.digest != header.parent {
+                    return Err(corrupt(format!(
+                        "the synced entry at height {} is not block {h}'s parent",
+                        parent.header.height
+                    )));
+                }
+                Some(parent.finalization.clone())
+            }
             _ => None,
         };
         let (_, block) = wal.get(h, at.offset).await?;

@@ -30,7 +30,7 @@ pub fn h(label: &str, i: u64) -> [u8; 32] {
 
 /// A finalization naming `block`, as a node passes the handover X's verified one (storage Y5):
 /// CW's round and parent view, a coded commitment of CW's `COMMITMENT_SIZE` (100 bytes) whose
-/// first digest is `block`, and a one-signer certificate. Its signature is zeros: nothing in the
+/// first digest is `block` and whose coding config is valid, and a one-signer certificate. Its signature is zeros: nothing in the
 /// store verifies it.
 pub fn finalization(block: &Digest) -> Vec<u8> {
     finalization_by(block, 1)
@@ -49,6 +49,8 @@ pub fn finalization_by(block: &Digest, n: u32) -> Vec<u8> {
         .collect::<Vec<u8>>();
     let mut payload = [0u8; 100];
     payload[..32].copy_from_slice(&block.0);
+    // The coding config CW's decoder requires: one minimum and one extra shard.
+    payload[96..].copy_from_slice(&[0, 1, 0, 1]);
     bytes.extend_from_slice(&payload);
     let certificate = Certificate {
         signers: Signers::new(n, (0..n).map(Participant::new)).unwrap(),

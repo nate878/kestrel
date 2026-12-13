@@ -185,6 +185,10 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
         store = extend(store, &chain.blocks[height as usize..=height as usize]).await;
         store = reopen(store, n + 1).await;
         at(&store, height);
+        if height == x + 1 {
+            // X's synced entry is the boundary's parent now.
+            assert_eq!(store.synced_finalization(), Some(x_final.as_slice()));
+        }
     }
     // G2 step 5 pruned X's synced entry once X + 2 committed.
     assert_eq!(store.wal.oldest(), Some(x + 1));

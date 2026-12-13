@@ -1,13 +1,15 @@
 //! A finalization's bytes as Kestrel keeps them outside consensus (storage Y5's kind-1 WAL
 //! entry, execution AP6): CW's `Finalization` encoding, a proposal and Patch 2's certificate.
 
-use commonware_codec::{Copying, Decode, DecodeExt};
-use commonware_consensus::types::coding::{COMMITMENT_DIGEST_SIZE, COMMITMENT_SIZE};
-use commonware_consensus::types::{Round, View};
-use commonware_cryptography::sha256::Digest;
+use commonware_codec::{Copying, Decode};
+use commonware_coding::ReedSolomon;
+use commonware_consensus::simplex::types::Finalization;
+use commonware_consensus::types::coding::{COMMITMENT_SIZE, Commitment};
+use commonware_cryptography::{Digestible, Sha256, sha256::Digest};
 
-use crate::certificate::{Certificate, max_certificate_size};
+use crate::certificate::max_certificate_size;
 use crate::committee::MAX_ADMITTED;
+use crate::scheme::Scheme;
 
 /// A proposal's largest encoding: its round (epoch and view) and parent view, each a varint of
 /// at most 10 bytes, then the coded commitment (CW `marshal::coding`).
@@ -17,16 +19,32 @@ pub const PROPOSAL_MAX: usize = 3 * 10 + COMMITMENT_SIZE;
 /// admitted committee (W1).
 pub const FINALIZATION_MAX: usize = PROPOSAL_MAX + max_certificate_size(MAX_ADMITTED as u32);
 
-/// The block a finalization names: the first digest of its proposal's coded commitment (CW
+/// Stands for the block type in CW's coded commitment, whose decoder needs only its digest
+/// type. No value of it exists.
+#[derive(Clone)]
+enum AnyBlock {}
+
+impl Digestible for AnyBlock {
+    type Digest = Digest;
+
+    fn digest(&self) -> Digest {
+        match *self {}
+    }
+}
+
+/// A coded commitment as CW decodes it. Its checks depend only on the 32-byte digest types and
+/// the embedded coding config, which every SHA-256 coding scheme shares.
+type Payload = Commitment<AnyBlock, ReedSolomon<Sha256>, Sha256>;
+
+/// The block a finalization names: its proposal's coded commitment's block digest (CW
 /// `Commitment::block`). `None` unless `bytes` are exactly one finalization of at most
-/// [`FINALIZATION_MAX`] bytes, with a well-formed certificate. Its signatures are not checked:
-/// whoever passes it on has verified it.
+/// [`FINALIZATION_MAX`] bytes that CW's own decoder accepts, under Patch 2's certificate format.
+/// Its signatures are not checked: whoever passes it on has verified it.
 pub fn finalized_block(bytes: &[u8]) -> Option<Digest> {
     if bytes.len() > FINALIZATION_MAX {
         return None;
     }
-    type Encoded = (Round, View, [u8; COMMITMENT_SIZE], Certificate);
-    let (_, _, payload, _) =
-        Encoded::decode_cfg(Copying(bytes), &((), (), (), MAX_ADMITTED)).ok()?;
-    Digest::decode(Copying(&payload[..COMMITMENT_DIGEST_SIZE])).ok()
+    let finalization =
+        Finalization::<Scheme, Payload>::decode_cfg(Copying(bytes), &MAX_ADMITTED).ok()?;
+    Some(finalization.proposal.payload.block())
 }

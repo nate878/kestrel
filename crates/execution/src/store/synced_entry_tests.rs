@@ -3,7 +3,7 @@
 
 use super::{
     disk::{BoundaryStore, Wal},
-    handover_tests::{Chain, X, chain, peer_state},
+    handover_tests::{B, Chain, X, chain, hand_over, peer_state},
     tests::*,
     *,
 };
@@ -156,5 +156,36 @@ fn synced_entry_at_the_finalization_bound() {
         );
         let (_, replay) = Wal::init(ctx.child("reopen"), "node", X).await.unwrap();
         assert_eq!(replay.tip.map(|at| at.finalization), Some(largest));
+    });
+}
+
+/// AP6 takes a synced entry at the boundary's parent only if it is that parent: a synced entry
+/// of another block at X, below X + 1's committed entry, is corrupt.
+#[test]
+fn synced_parent_of_another_block_is_corrupt() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "parent", false).await;
+        let (store, _) = hand_over(&ctx, &chain, X, B, None, "a").await.unwrap();
+        drop(extend(store, &chain.blocks[X as usize + 1..=X as usize + 1]).await);
+        // A sibling of X: the same height, another timestamp.
+        let x = &chain.blocks[X as usize];
+        let mut sibling = retained(x);
+        sibling.header[49] ^= 1;
+        let sibling_digest = kestrel_protocol::header::block_digest(&sibling.header);
+        Wal::remove(&ctx, "node").await.unwrap();
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
+            .await
+            .unwrap()
+            .0;
+        let wal = wal
+            .append_synced(X, sibling, finalization(&sibling_digest))
+            .await
+            .unwrap();
+        drop(
+            wal.append(X + 1, chain.blocks[X as usize + 1].clone())
+                .await
+                .unwrap(),
+        );
+        opens_corrupt(&ctx, "node", "synced").await;
     });
 }
