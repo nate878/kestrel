@@ -1,8 +1,10 @@
 //! Decision 0034's rebuild-depth alarm. A rebuild executes again the blocks between the
-//! committed one and a certified block whose parent state is not held (execution AP5). Every
-//! one of them is notarized, so for a fixed committed block the depth grows only while
-//! notarization runs ahead of finalization or of this node's commits; nothing caps it (open
-//! finding F6), and these metrics show how deep it gets.
+//! committed one and a certified block whose parent state is not held (execution AP5). The
+//! cache keeps the path to the newest certified block (decision 0037), so that happens only
+//! after a restart or when the node certifies a block on another branch. Every rebuilt block is
+//! notarized, so the depth is large only while notarization runs far ahead of finalization or
+//! of this node's commits; nothing caps it (open finding F6), and these metrics show how deep
+//! it gets.
 
 use commonware_runtime::{
     Metrics,
@@ -14,7 +16,7 @@ use super::MAX_EXECUTED;
 pub(super) struct Rebuilds {
     /// The most blocks one rebuild has executed again since the store opened.
     deepest: Gauge,
-    /// Rebuilds of more blocks than the executed-state cache holds.
+    /// Rebuilds of more than `MAX_EXECUTED` blocks, the alarm threshold.
     deep: Counter,
 }
 
@@ -27,13 +29,13 @@ impl Rebuilds {
             ),
             deep: context.counter(
                 "deep_rebuilds",
-                "certifications that executed again more blocks than the executed-state cache holds",
+                "certifications that executed again more than 32 blocks",
             ),
         }
     }
 
     /// Records a rebuild that executed `depth` ancestors again for the block at `height`; an
-    /// error-level log and a count past the cache.
+    /// error-level log and a count past `MAX_EXECUTED`.
     pub(super) fn record(&self, depth: usize, height: u64) {
         if depth == 0 {
             return;
@@ -47,9 +49,10 @@ impl Rebuilds {
             tracing::error!(
                 depth,
                 height,
-                cache = MAX_EXECUTED,
-                "certification executed again more blocks than the executed-state cache holds: \
-                 finalization, or this node's commits, lag far behind notarization (decision 0034)"
+                threshold = MAX_EXECUTED,
+                "certification executed again more than 32 blocks, after a restart or a branch \
+                 switch: finalization, or this node's commits, lag far \
+                 behind notarization (decisions 0034, 0037)"
             );
         }
     }

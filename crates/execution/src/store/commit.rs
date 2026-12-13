@@ -130,7 +130,7 @@ where
         for p in executed {
             self.pending.insert((p.header.height, p.header.digest), p);
         }
-        self.evict();
+        self.evict((header.height, header.digest));
         Ok((self, Ok(header.digest)))
     }
 
@@ -179,12 +179,21 @@ where
         Ok((base, chain))
     }
 
-    /// Evicts leaves, lowest height first, until at most [`MAX_EXECUTED`] states are held (G1).
+    /// Keeps the path from the committed block to `newest`, the block this certification just
+    /// executed, whole, so the next block on it executes alone (G1; decision 0037). A cache hit,
+    /// a committed block's recheck and a refusal do not call it: a hit's path is already held. Off that path it evicts leaves,
+    /// lowest height first, until at most [`MAX_EXECUTED`] states are held or only the path is.
     /// A leaf is a block no cached block builds on, so every cached block's parent stays cached
     /// or committed, as CW requires to stage on it. Removing a leaf can make its parent one.
-    fn evict(&mut self) {
+    fn evict(&mut self, newest: (u64, Digest)) {
         if self.pending.len() <= MAX_EXECUTED {
             return;
+        }
+        let mut path = BTreeSet::new();
+        let mut at = newest;
+        while let Some(p) = self.pending.get(&at) {
+            path.insert(at);
+            at = (at.0.saturating_sub(1), p.header.parent);
         }
         let mut children: BTreeMap<Digest, usize> = BTreeMap::new();
         for p in self.pending.values() {
@@ -193,7 +202,7 @@ where
         let mut leaves: BTreeSet<(u64, Digest)> = self
             .pending
             .keys()
-            .filter(|(_, digest)| !children.contains_key(digest))
+            .filter(|key| !children.contains_key(&key.1) && !path.contains(*key))
             .copied()
             .collect();
         while self.pending.len() > MAX_EXECUTED {
@@ -206,7 +215,7 @@ where
             let parent = (leaf.0.saturating_sub(1), evicted.header.parent);
             if let Some(n) = children.get_mut(&parent.1) {
                 *n -= 1;
-                if *n == 0 && self.pending.contains_key(&parent) {
+                if *n == 0 && self.pending.contains_key(&parent) && !path.contains(&parent) {
                     leaves.insert(parent);
                 }
             }
