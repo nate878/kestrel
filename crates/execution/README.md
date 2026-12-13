@@ -15,6 +15,11 @@ The HeaderV1 reader, the receipt leaf and state scheme 1 are `kestrel-protocol`'
 - `BalanceLeaf { balance, nonce, has_keys }` (32 bytes) and `KeyRecord { public_key, recovery }` (1,379 bytes), each with `encode` and an exact `decode`; `leaf_key(account)` is `H("KESTREL-BALANCE", account hash)` and `key_record_key(account)` is `H("KESTREL-KEYS", account hash)`, both from `Record` (A2).
 - `records::account(address, leaf, keys)` reads an account's two stored values. A `RecordError` is corruption: a malformed record, a flag that disagrees with the key record's presence, or keys that do not hash to the account.
 
+`ledger::execute` (execution V1, V3–V6, E1–E5, F1; V2 and block validity follow in 2d):
+- `execute(&View { state, parent }, &Params, height, txs, payout)` runs a block's transactions in order on a `BTreeMap` overlay of its parent's state: the parent's staged batch read through to the applied state, or the applied state itself. Each check sees the state the transactions before it left. It returns `Ok(Ok(Executed { changes, receipts }))`, `Ok(Err(Invalid { index, reason }))` for an invalid block (`index` = the transaction count for the tips' credit to the payout), or `Err` for a storage fault or corrupt records (A1), which stops the node.
+- `changes` holds the final value of each touched key once (E5). `receipts` has one receipt per transaction and, when a tip was paid, the tip receipt last (E4).
+- `Params::of(genesis)` takes the chain ID and fees from the genesis. `cost(params, tx, creates_recipient)` is F1, with checked arithmetic.
+
 `genesis` (execution, Genesis state; protocol, Genesis and P5):
 - `admit(genesis)` admits its committee for consensus (W1), refusing a member suite other than `0x0001` or a key that does not decode.
 - `changes(genesis)` is the genesis state: each account's leaf with nonce 0 and its key record where given, and a zero leaf for a payout absent from the accounts.
@@ -22,6 +27,7 @@ The HeaderV1 reader, the receipt leaf and state scheme 1 are `kestrel-protocol`'
 
 `state` (storage spec Q1–Q6):
 - `State::create` applies the genesis set as one batch in a fresh data directory, then records the storage configuration ID last; it refuses a directory with an ID (`ConfigIdExists`) or a handover's staging marker (`NotFresh`). `State::open` refuses a missing or different ID before Commonware opens any database. Every write to the configuration partition is synced twice, and every read that finds a key syncs twice before acting on it, so both Commonware copies hold the same keys (Q1).
+- `State::get_at(parent, key)` reads `key` in a staged batch, through its chain to the applied state (CW's `MerkleizedBatch::get`), or in the applied state.
 - `State::stage(parent, changes)` merkleizes one block's `Changes` (each key once, final value or delete) on its parent's batch, or on the applied state. Values outside 1..=4,096 bytes are refused.
 - `State::apply(batch)` applies and durably commits one finalized batch; a stale sibling's batch is refused and changes nothing.
 - `State::root` (whose `kestrel_protocol::state::scheme1` is the header's `state_root`), `prove_present`, `prove_absent` (both Commonware forms), `prune`.

@@ -377,6 +377,22 @@ where
         self.db.get(key).await.map_err(qmdb("read state"))
     }
 
+    /// `key`'s value in `parent`'s staged state, read through its chain to the applied state
+    /// (CW's `MerkleizedBatch::get`), or in the applied state when `parent` is `None` (Q3).
+    pub async fn get_at(
+        &self,
+        parent: Option<&Batch<S>>,
+        key: &Key,
+    ) -> Result<Option<Value>, Error> {
+        match parent {
+            None => self.get(key).await,
+            Some(batch) => batch
+                .get(key, &self.db)
+                .await
+                .map_err(qmdb("read staged state")),
+        }
+    }
+
     /// A proof of `key`'s present value against [`Self::root`] (wallet-trust S1).
     pub async fn prove_present(&self, key: &Key) -> Result<(PresentProof, Value), Error> {
         self.db
