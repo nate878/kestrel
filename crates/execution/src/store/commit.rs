@@ -119,7 +119,7 @@ where
             let parent = executed
                 .last()
                 .or(base.and_then(|key| self.pending.get(&key)));
-            match self.run(input, &header, parent).await? {
+            match self.run(input, &header, parent, &executed).await? {
                 Ok(p) => executed.push(p),
                 Err(r) => {
                     refused = Some(r);
@@ -376,7 +376,7 @@ where
         }
         let pending = match self.pending.remove(&(header.height, header.digest)) {
             Some(p) => p,
-            None => match self.run(input, &header, None).await? {
+            None => match self.run(input, &header, None, &[]).await? {
                 Ok(p) => p,
                 Err(r) => {
                     return Err(Error::Corrupt(format!(

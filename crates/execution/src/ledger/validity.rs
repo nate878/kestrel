@@ -18,6 +18,8 @@ use kestrel_protocol::{
 };
 use std::collections::BTreeMap;
 
+/// V2: a transaction's `recent` names an ancestor less than this much older than its block.
+pub const RECENT_MS: u64 = 600_000;
 /// BV1: a block is at least this much later than its parent.
 pub const SPACING_MS: u64 = 50;
 
@@ -58,7 +60,7 @@ impl Chain {
     }
 }
 
-/// Why a block is invalid (BV1), or which transaction is (V).
+/// Why a block is invalid (BV1), or which transaction is (V, V2).
 #[derive(Debug)]
 pub enum BlockReject {
     ChainId,
@@ -72,6 +74,10 @@ pub enum BlockReject {
     /// The leader has no payout: a decoded genesis gives every member one, so this is never met.
     Payout,
     TxRoot,
+    /// V2: transaction `index` names no ancestor in the window.
+    Recent {
+        index: usize,
+    },
     Tx(Invalid),
 }
 
@@ -136,4 +142,9 @@ pub fn check(chain: &Chain, block: &Block, parent: &HeaderM1) -> Result<Address,
         .get(leader)
         .copied()
         .ok_or(BlockReject::Payout)
+}
+
+/// V2: whether an ancestor at `ancestor_ms` is in the window of a block at `block_ms`.
+pub fn in_window(block_ms: u64, ancestor_ms: u64) -> bool {
+    block_ms.saturating_sub(ancestor_ms) < RECENT_MS
 }

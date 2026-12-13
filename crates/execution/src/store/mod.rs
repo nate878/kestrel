@@ -51,6 +51,9 @@ mod real_tests;
 mod rebuild;
 #[cfg(test)]
 mod rebuild_memory_tests;
+mod recent;
+#[cfg(test)]
+mod recent_tests;
 mod recover;
 #[cfg(test)]
 mod restart_tests;
@@ -429,7 +432,8 @@ where
     /// call, CW's persisted MMR pins grow by one entry per period (R3, M3, F3), and the state log
     /// a restart replays stays bounded (F5). The node supplies `b` from its retention rule; it is first
     /// raised to keep at most [`SPAN_MAX`] heights, and the returned [`Retention`] says whether
-    /// it was, for the node's alarm.
+    /// it was, for the node's alarm. `b` must be at most `tip.saturating_sub(12_000)` (storage
+    /// R3: V2's floor), or a block whose V2 walk needs a pruned header stops the node.
     pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
         let retention = capped_at(b, self.applied.height, self.retain_max());
         let start = retention.b / PRUNE_PERIOD * PRUNE_PERIOD;
