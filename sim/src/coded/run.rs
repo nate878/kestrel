@@ -52,6 +52,9 @@ pub struct Trip {
 pub struct Execution {
     pub oracle: Arc<exec::Oracle>,
     pub members: Vec<exec::Member>,
+    /// When set, members also certify through their stores and pay this much simulated time
+    /// per executed block (`certify.rs`).
+    pub cost: Option<std::time::Duration>,
 }
 
 pub struct Coded {
@@ -158,7 +161,7 @@ impl Coded {
                 exec: self
                     .execution
                     .as_ref()
-                    .map(|e| (e.oracle.clone(), e.members[i].clone())),
+                    .map(|e| (e.oracle.clone(), e.members[i].clone(), e.cost)),
             },
         )
         .await;
@@ -188,7 +191,20 @@ impl Coded {
         let members = (0..self.validators.n())
             .map(|_| exec::Member::default())
             .collect();
-        self.execution = Some(Execution { oracle, members });
+        self.execution = Some(Execution {
+            oracle,
+            members,
+            cost: None,
+        });
+    }
+
+    /// As `execute`, and members started from now on also certify through their stores,
+    /// paying `cost` of simulated time per executed block (`certify.rs`).
+    pub async fn execute_certifying(&mut self, cost: std::time::Duration) {
+        self.execute().await;
+        if let Some(e) = self.execution.as_mut() {
+            e.cost = Some(cost);
+        }
     }
 
     pub async fn start_all(&mut self) {

@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod block;
+pub mod certify;
 pub mod durable;
 pub mod exec;
 pub mod gate;
