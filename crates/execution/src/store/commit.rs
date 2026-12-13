@@ -130,7 +130,7 @@ where
         for p in executed {
             self.pending.insert((p.header.height, p.header.digest), p);
         }
-        self.evict();
+        self.evict((header.height, header.digest));
         Ok((self, Ok(header.digest)))
     }
 
@@ -179,13 +179,23 @@ where
         Ok((base, chain))
     }
 
-    /// Evicts leaves, lowest height first, until at most [`MAX_EXECUTED`] states are held (G1).
+    /// Keeps the path from the committed block to `newest`, the block this certification just
+    /// executed, whole, so the next block on it executes alone (G1; decision 0037). A cache hit,
+    /// a committed block's recheck and a refusal do not call it: a hit's path is already held.
+    /// Off that path it evicts leaves, lowest height first, until at most [`MAX_EXECUTED`]
+    /// states are held in all, the path included, or only the path is.
     /// A leaf is a block no cached block builds on, so every cached block's parent stays cached
     /// or committed, as CW requires to stage on it. Removing a leaf can make its parent one.
-    fn evict(&mut self) {
+    fn evict(&mut self, newest: (u64, Digest)) {
         if self.pending.len() <= MAX_EXECUTED {
             return;
         }
+        // Every cached block's parent is cached or committed, so a path as long as the cache
+        // is all of it: nothing to evict, and no working sets to build.
+        if self.path(newest).count() == self.pending.len() {
+            return;
+        }
+        let path: BTreeSet<(u64, Digest)> = self.path(newest).collect();
         let mut children: BTreeMap<Digest, usize> = BTreeMap::new();
         for p in self.pending.values() {
             *children.entry(p.header.parent).or_default() += 1;
@@ -193,7 +203,7 @@ where
         let mut leaves: BTreeSet<(u64, Digest)> = self
             .pending
             .keys()
-            .filter(|(_, digest)| !children.contains_key(digest))
+            .filter(|key| !children.contains_key(&key.1) && !path.contains(*key))
             .copied()
             .collect();
         while self.pending.len() > MAX_EXECUTED {
@@ -206,11 +216,20 @@ where
             let parent = (leaf.0.saturating_sub(1), evicted.header.parent);
             if let Some(n) = children.get_mut(&parent.1) {
                 *n -= 1;
-                if *n == 0 && self.pending.contains_key(&parent) {
+                if *n == 0 && self.pending.contains_key(&parent) && !path.contains(&parent) {
                     leaves.insert(parent);
                 }
             }
         }
+    }
+
+    /// The cached blocks from `newest` down through their cached parents.
+    fn path(&self, newest: (u64, Digest)) -> impl Iterator<Item = (u64, Digest)> + '_ {
+        std::iter::successors(Some(newest), |at| {
+            let p = self.pending.get(at)?;
+            Some((at.0.saturating_sub(1), p.header.parent))
+        })
+        .take_while(|at| self.pending.contains_key(at))
     }
 
     /// Whether the committed chain holds `digest` at `height`, at or below the committed

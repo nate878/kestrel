@@ -1,5 +1,7 @@
-//! G1's executed-state cache: at most `MAX_EXECUTED` states in memory, an evicted or lost
-//! parent executed again from its ancestry (execution AP5), and foreign branches refused.
+//! G1's executed-state cache: the path to the block the newest certification executed whole,
+//! leaves off it evicted lowest first until at most `MAX_EXECUTED` states are held in all or only
+//! the path is, an evicted or lost parent executed again from its ancestry (execution AP5), and
+//! foreign branches refused.
 
 use super::{tests::*, *};
 use commonware_runtime::{Metrics as _, Supervisor as _};
@@ -10,11 +12,9 @@ async fn created(ctx: &Ctx, blocks: &[Block]) -> TestStore {
         .unwrap()
 }
 
-/// Every held block's parent is held or committed, as CW requires to stage on it, and at most
-/// `MAX_EXECUTED` are held.
+/// Every held block's parent is held or committed, as CW requires to stage on it.
 fn assert_closed(store: &TestStore) {
     let applied = store.published().tip().header.digest;
-    assert!(store.pending.len() <= MAX_EXECUTED);
     for ((height, _), p) in &store.pending {
         let parent = (height - 1, p.header.parent);
         assert!(
@@ -24,30 +24,94 @@ fn assert_closed(store: &TestStore) {
     }
 }
 
-/// At most `MAX_EXECUTED` executed states are held. Past it a leaf is evicted, lowest height
-/// first: a stale fork's leaf before the chain, and in one chain the newest block. Delivering
-/// an evicted block executes it again from the committed state (G1, G5).
+fn held(blocks: &[Block], heights: impl IntoIterator<Item = usize>) -> Vec<(u64, Digest)> {
+    heights
+        .into_iter()
+        .map(|i| (header(&blocks[i]).height, digest(&blocks[i])))
+        .collect()
+}
+
+/// The path from the committed block to the newest block a certification executed is held
+/// whole, however long, so each block on it executes alone. Off it, at most `MAX_EXECUTED`
+/// states are held in all: a leaf is evicted, lowest height first. A cache hit, a committed
+/// block's recheck and a refusal leave the cache as it is. When a block on another branch is
+/// certified, the old path is evicted down to the cache, and a block on it later executes its
+/// evicted ancestors again. After part of the path commits, its tip extends with no rebuild
+/// (G1, G5; decision 0037).
 #[test]
-fn executed_states_capped() {
+fn certified_path_kept_side_branches_capped() {
     run(|ctx| async move {
-        // genesis ← 1 ← … ← 33, and 1 ← 2b.
-        let n = MAX_EXECUTED + 1;
-        let mut specs = linear(n as u64);
+        // genesis ← 1 ← … ← n + 2, and 1 ← 2b.
+        let n = MAX_EXECUTED + 8;
+        let mut specs = linear(n as u64 + 2);
         specs.push((1, 1_002));
         let blocks = build(&ctx, "ref", &specs).await;
-        let chain: Vec<_> = (1..n).map(|i| (i as u64, digest(&blocks[i]))).collect();
-        let store = certify_all(created(&ctx, &blocks).await, &blocks[1..n]).await;
-        assert_eq!(store.pending_blocks(), chain);
-        let store = certify(store, &blocks[n + 1]).await;
-        assert_eq!(store.pending_blocks(), chain);
-        let store = certify(store, &blocks[n]).await;
-        assert_eq!(store.pending_blocks(), chain);
+        let side = n + 3;
+        let store = certify_all(created(&ctx, &blocks).await, &blocks[1..=n]).await;
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
+        assert_eq!(metric(&ctx, "rebuild_depth_max"), 0);
         assert_closed(&store);
+
+        // A cache hit changes nothing, and nor does a refusal at admission.
+        let store = certify(store, &blocks[1]).await;
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
+        let mut bad = blocks[n + 1].clone();
+        bad.changes = changes(999);
+        let (store, verdict) = store.certify(bad, Vec::new()).await.unwrap();
+        assert!(matches!(verdict, Err(Reject::TxRoot)));
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
+
+        // 2b is the newest certified: the old path is evicted from its top, down to the cache.
+        let store = certify(store, &blocks[side]).await;
+        let mut kept = held(&blocks, 1..MAX_EXECUTED);
+        kept.insert(2, (2, digest(&blocks[side])));
+        assert_eq!(store.pending_blocks(), kept);
+        assert_closed(&store);
+
+        // A refusal after its ancestors were executed again holds none of them.
+        let mut wrong = blocks[n + 1].clone();
+        let root = header(&wrong).state_root;
+        let at = wrong.header.windows(32).position(|w| w == root.0).unwrap();
+        wrong.header[at] ^= 1;
+        let (store, verdict) = store
+            .certify(wrong, blocks[MAX_EXECUTED..=n].to_vec())
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Err(Reject::StateRoot)), "{verdict:?}");
+        assert_eq!(store.pending_blocks(), kept);
+
+        // n + 1 executes its evicted ancestors again; its whole path is held and 2b evicted.
+        let (store, verdict) = store
+            .certify(blocks[n + 1].clone(), blocks[MAX_EXECUTED..=n].to_vec())
+            .await
+            .unwrap();
+        assert_eq!(verdict.unwrap(), digest(&blocks[n + 1]));
+        assert_eq!(
+            metric(&ctx, "rebuild_depth_max"),
+            (n + 1 - MAX_EXECUTED) as u64
+        );
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n + 1));
+        assert_closed(&store);
+
+        // Part of the path commits, leaving it longer than the cache; its tip extends alone,
+        // and a committed block's recheck changes nothing.
         let mut store = store;
-        for b in &blocks[1..=n] {
+        for b in &blocks[1..=3] {
             store = deliver(store, b).await;
         }
-        assert_eq!(tip_height(&store), n as u64);
+        let store = certify(store, &blocks[n + 2]).await;
+        let store = certify(store, &blocks[2]).await;
+        assert_eq!(
+            metric(&ctx, "rebuild_depth_max"),
+            (n + 1 - MAX_EXECUTED) as u64
+        );
+        assert_eq!(store.pending_blocks(), held(&blocks, 4..=n + 2));
+        assert_closed(&store);
+        let mut store = store;
+        for b in &blocks[4..=n + 2] {
+            store = deliver(store, b).await;
+        }
+        assert_eq!(tip_height(&store), n as u64 + 2);
         assert!(store.pending_blocks().is_empty());
     });
 }
@@ -55,34 +119,14 @@ fn executed_states_capped() {
 /// A certification whose parent's state was evicted, or lost in a restart, executes the parent
 /// chain again from the ancestry given, from the nearest held state up, checking each
 /// ancestor's roots. Without the blocks it is refused with the height to start from, and a bad
-/// ancestor fails it; neither holds anything. A chain longer than the cache certifies block by
-/// block (G1, AP5).
+/// ancestor fails it; neither holds anything (G1, AP5).
 #[test]
 fn evicted_state_executed_again() {
     run(|ctx| async move {
         let n = MAX_EXECUTED + 4;
         let blocks = build(&ctx, "ref", &linear(n as u64)).await;
-        let mut store = created(&ctx, &blocks).await;
-        for i in 1..=n {
-            let (s, verdict) = store.certify(blocks[i].clone(), Vec::new()).await.unwrap();
-            store = s;
-            if i <= MAX_EXECUTED + 1 {
-                assert_eq!(verdict.unwrap(), digest(&blocks[i]), "{i}");
-            } else {
-                // The parent was evicted: the node fetches from the committed height up.
-                assert!(
-                    matches!(verdict, Err(Reject::MissingAncestry { from: 1 })),
-                    "{i}"
-                );
-                let (s, verdict) = store
-                    .certify(blocks[i].clone(), blocks[1..i].to_vec())
-                    .await
-                    .unwrap();
-                store = s;
-                assert_eq!(verdict.unwrap(), digest(&blocks[i]), "{i}");
-            }
-            assert_closed(&store);
-        }
+        let store = certify_all(created(&ctx, &blocks).await, &blocks[1..=n]).await;
+        assert_closed(&store);
 
         // Lost in a restart: block 3 needs blocks 1 and 2 again, oldest first.
         drop(store);
@@ -209,7 +253,7 @@ fn metric(ctx: &Ctx, name: &str) -> u64 {
 }
 
 /// Each rebuild's depth is recorded: a gauge of the deepest, and a counter and an error-level
-/// log for one past the executed-state cache (decision 0034's addendum).
+/// log for one past `MAX_EXECUTED`, the alarm threshold (decision 0034's addendum).
 #[test]
 fn rebuild_depth_recorded() {
     for replayed in [MAX_EXECUTED, MAX_EXECUTED + 1] {
