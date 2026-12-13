@@ -179,8 +179,9 @@ where
         Ok((base, chain))
     }
 
-    /// Keeps the path from the committed block to `newest`, the block just certified, whole, so
-    /// the next block on it executes alone (G1; decision 0037). Off that path it evicts leaves,
+    /// Keeps the path from the committed block to `newest`, the block this certification just
+    /// executed, whole, so the next block on it executes alone (G1; decision 0037). A cache hit,
+    /// a committed block's recheck and a refusal do not call it: a hit's path is already held. Off that path it evicts leaves,
     /// lowest height first, until at most [`MAX_EXECUTED`] states are held or only the path is.
     /// A leaf is a block no cached block builds on, so every cached block's parent stays cached
     /// or committed, as CW requires to stage on it. Removing a leaf can make its parent one.

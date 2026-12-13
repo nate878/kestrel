@@ -16,7 +16,7 @@ use super::MAX_EXECUTED;
 pub(super) struct Rebuilds {
     /// The most blocks one rebuild has executed again since the store opened.
     deepest: Gauge,
-    /// Rebuilds of more blocks than the executed-state cache holds.
+    /// Rebuilds of more than `MAX_EXECUTED` blocks, the alarm threshold.
     deep: Counter,
 }
 
@@ -29,13 +29,13 @@ impl Rebuilds {
             ),
             deep: context.counter(
                 "deep_rebuilds",
-                "certifications that executed again more blocks than the executed-state cache holds",
+                "certifications that executed again more than 32 blocks",
             ),
         }
     }
 
     /// Records a rebuild that executed `depth` ancestors again for the block at `height`; an
-    /// error-level log and a count past the cache.
+    /// error-level log and a count past `MAX_EXECUTED`.
     pub(super) fn record(&self, depth: usize, height: u64) {
         if depth == 0 {
             return;
@@ -49,9 +49,9 @@ impl Rebuilds {
             tracing::error!(
                 depth,
                 height,
-                cache = MAX_EXECUTED,
-                "certification executed again more blocks than the executed-state cache holds, \
-                 after a restart or a branch switch: finalization, or this node's commits, lag far \
+                threshold = MAX_EXECUTED,
+                "certification executed again more than 32 blocks, after a restart or a branch \
+                 switch: finalization, or this node's commits, lag far \
                  behind notarization (decisions 0034, 0037)"
             );
         }

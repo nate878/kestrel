@@ -61,7 +61,7 @@ fn full(parent: usize, seed: u64) -> Spec {
 
 /// The heap a store at genesis holds at most while it certifies the block `depth` + 1 high
 /// from ancestry alone, so `depth` blocks are executed again first, and the heap it still holds
-/// afterwards: the certified path's layers, which the cache keeps (decision 0037).
+/// afterwards: the certified path's `depth` + 1 layers, which the cache keeps (decision 0037).
 fn rebuild_peak(depth: usize, kind: Blocks) -> (isize, isize) {
     deterministic::Runner::default().start(|ctx| async move {
         let specs = (0..=depth + 1)
@@ -89,6 +89,9 @@ fn rebuild_peak(depth: usize, kind: Blocks) -> (isize, isize) {
             TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
                 .await
                 .unwrap();
+        // Held is counted from before the inputs are cloned, since `certify` frees them; the
+        // peak from after, as the incremental cost of the call.
+        let (_, before_inputs) = heap::take_peak();
         let last = blocks[depth + 1].clone();
         let ancestry = blocks[1..=depth].to_vec();
         let (_, base) = heap::take_peak();
@@ -96,12 +99,12 @@ fn rebuild_peak(depth: usize, kind: Blocks) -> (isize, isize) {
         let (peak, held) = heap::take_peak();
         verdict.unwrap();
         drop(store);
-        (peak - base, held - base)
+        (peak - base, held - before_inputs)
     })
 }
 
-/// Prints each depth's peak and held heap, and the fitted terms: per block, and per depth
-/// squared.
+/// Prints each path's peak and held heap, and the held heap per block and per path length
+/// squared. The path is the `depth` blocks executed again and the block certified.
 fn measure(kind: &str, depths: &[(usize, Blocks)]) {
     if !heap::alone() {
         // The heap counts are the whole process's: other tests running beside this one would
@@ -112,11 +115,11 @@ fn measure(kind: &str, depths: &[(usize, Blocks)]) {
     heap::enable();
     for &(depth, blocks) in depths {
         let (peak, held) = rebuild_peak(depth, blocks);
-        let d = depth as isize;
+        let path = depth as isize + 1;
         eprintln!(
-            "rebuild, {kind} blocks, depth {depth}: peak {peak} B, held {held} B; {} B per block, {} B per depth squared",
-            peak / d,
-            peak / (d * d)
+            "{kind} blocks, path {path}: peak {peak} B, held {held} B; held {} B per block, {} B per path squared",
+            held / path,
+            held / (path * path)
         );
     }
 }

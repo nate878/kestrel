@@ -30,24 +30,34 @@ fn held(blocks: &[Block], heights: impl IntoIterator<Item = usize>) -> Vec<(u64,
         .collect()
 }
 
-/// The path from the committed block to the newest certified one is held whole, however long,
-/// so each block on it executes alone. Off it, at most `MAX_EXECUTED` states are held in all:
-/// a leaf is evicted, lowest height first. When a block on another branch is certified, the
-/// old path is evicted down to the cache, and a block on it later executes its evicted
-/// ancestors again. Delivering commits the path (G1, G5; decision 0037).
+/// The path from the committed block to the newest block a certification executed is held
+/// whole, however long, so each block on it executes alone. Off it, at most `MAX_EXECUTED`
+/// states are held in all: a leaf is evicted, lowest height first. A cache hit, a committed
+/// block's recheck and a refusal leave the cache as it is. When a block on another branch is
+/// certified, the old path is evicted down to the cache, and a block on it later executes its
+/// evicted ancestors again. After part of the path commits, its tip extends with no rebuild
+/// (G1, G5; decision 0037).
 #[test]
 fn certified_path_kept_side_branches_capped() {
     run(|ctx| async move {
-        // genesis ← 1 ← … ← n + 1, and 1 ← 2b.
+        // genesis ← 1 ← … ← n + 2, and 1 ← 2b.
         let n = MAX_EXECUTED + 8;
-        let mut specs = linear(n as u64 + 1);
+        let mut specs = linear(n as u64 + 2);
         specs.push((1, 1_002));
         let blocks = build(&ctx, "ref", &specs).await;
-        let side = n + 2;
+        let side = n + 3;
         let store = certify_all(created(&ctx, &blocks).await, &blocks[1..=n]).await;
         assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
         assert_eq!(metric(&ctx, "rebuild_depth_max"), 0);
         assert_closed(&store);
+
+        // A cache hit and a refusal change nothing.
+        let store = certify(store, &blocks[1]).await;
+        let mut bad = blocks[n + 1].clone();
+        bad.changes = changes(999);
+        let (store, verdict) = store.certify(bad, Vec::new()).await.unwrap();
+        assert!(matches!(verdict, Err(Reject::TxRoot)));
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
 
         // 2b is the newest certified: the old path is evicted from its top, down to the cache.
         let store = certify(store, &blocks[side]).await;
@@ -68,11 +78,26 @@ fn certified_path_kept_side_branches_capped() {
         );
         assert_eq!(store.pending_blocks(), held(&blocks, 1..=n + 1));
         assert_closed(&store);
+
+        // Part of the path commits, leaving it longer than the cache; its tip extends alone,
+        // and a committed block's recheck changes nothing.
         let mut store = store;
-        for b in &blocks[1..=n + 1] {
+        for b in &blocks[1..=3] {
             store = deliver(store, b).await;
         }
-        assert_eq!(tip_height(&store), n as u64 + 1);
+        let store = certify(store, &blocks[n + 2]).await;
+        let store = certify(store, &blocks[2]).await;
+        assert_eq!(
+            metric(&ctx, "rebuild_depth_max"),
+            (n + 1 - MAX_EXECUTED) as u64
+        );
+        assert_eq!(store.pending_blocks(), held(&blocks, 4..=n + 2));
+        assert_closed(&store);
+        let mut store = store;
+        for b in &blocks[4..=n + 2] {
+            store = deliver(store, b).await;
+        }
+        assert_eq!(tip_height(&store), n as u64 + 2);
         assert!(store.pending_blocks().is_empty());
     });
 }
@@ -214,7 +239,7 @@ fn metric(ctx: &Ctx, name: &str) -> u64 {
 }
 
 /// Each rebuild's depth is recorded: a gauge of the deepest, and a counter and an error-level
-/// log for one past the executed-state cache (decision 0034's addendum).
+/// log for one past `MAX_EXECUTED`, the alarm threshold (decision 0034's addendum).
 #[test]
 fn rebuild_depth_recorded() {
     for replayed in [MAX_EXECUTED, MAX_EXECUTED + 1] {

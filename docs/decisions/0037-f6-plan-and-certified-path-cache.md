@@ -10,27 +10,27 @@ Before this decision, G1's cache held at most 32 executed states and evicted the
 
 ## Decision
 The owner's plan:
-1. **O2 now,** one small PR after 2c2. G1's cache keeps the whole path from the committed block to the newest certified one. Off that path it keeps at most `MAX_EXECUTED` (32) states and evicts leaves, lowest height first, as before. A block on the path then executes alone, and a rebuild happens only after a restart or when the node certifies a block on another branch.
+1. **O2 now,** one small PR after 2c2. G1's cache keeps the whole path from the committed block to the newest block a certification executed. Off that path it keeps at most `MAX_EXECUTED` (32) states and evicts leaves, lowest height first, as before. A cache hit, a committed block's recheck and a refusal leave the cache as it is: a hit's path is already held, and moving the path to it would only drop the tip being extended. A block on the path then executes alone, and a rebuild happens only after a restart or when the node certifies a block on another branch.
 2. **For M2, a proposer-only empty-block rule.** An honest leader proposes an empty block when its height less its locally known finalized height exceeds K. This changes no format and no validity rule. K is proposed below and chosen by the owner.
 3. **Before M5, the enforced rule (O1),** specs first: a `finalized_height` with its proof in blocks, and a validity rule that makes blocks past K empty.
-4. **O3 and O4 as upstream issues now** (shared ancestor lists in CW's storage; bounded per-view state in Simplex). Kestrel patches them only if upstream declines.
+4. **O3 and O4 as upstream issues now** (shared ancestor lists and bitmap layers in CW's storage; bounded per-view state in Simplex). Kestrel patches them only if upstream declines. The drafts are `docs/research/cw-qmdb-ancestor-lists-issue.md` and `docs/research/cw-simplex-unfinalized-view-memory-issue.md`.
 5. **2d's simulation** runs a stall and checks that finalization recovers after it.
 
 ## Measured
-Release build, from `rebuild_memory` and its ignored variants. "Held" is the heap the certified path keeps after a certification; "peak" is the most during it.
+Release build, from `rebuild_memory` and its ignored variants. The path is the blocks above the committed one, the certified block included. "Held" is the heap the path keeps after the certification, counted from before its inputs were cloned; "peak" is the most during the call, above the inputs.
 
-| Blocks above the committed one | Held | Peak |
+| Path | Held | Peak |
 | --- | --- | --- |
-| 64 near the cap | 676 MB | 822 MB |
-| 128 near the cap | 1.38 GB | 1.68 GB |
-| 4,096 empty | 1.09 GB | 1.09 GB |
-| 64 near the cap, then 1,024 empty | 755 MB | 888 MB |
+| 65 near the cap | 810 MB | 822 MB |
+| 129 near the cap | 1.65 GB | 1.68 GB |
+| 4,097 empty | 1.09 GB | 1.09 GB |
+| 64 near the cap, then 1,025 empty | 887 MB | 888 MB |
 
-So the store holds about 10.8 MB × K + 65 B × d² for K blocks near the cap at depth d. The two terms add up: the mixed row is within 1% of their sum.
+So the store holds about 12.8 MB × K + 65 B × d² for K blocks near the cap in a path of d. The two terms add up: the mixed row is within 1.5% of their sum. These are estimates from the test fixtures: blocks at 95–100% of the WAL entry's cap, each writing new keys.
 
 ## Proposed K (for the owner)
 **K = 256 blocks**, 64 s at 250 ms blocks.
-- **Content:** at most about 2.8 GB held and 3.4 GB at peak, from honest leaders' blocks near the cap.
+- **Content:** at most about 3.3 GB held, from honest leaders' blocks near the cap (estimated).
 - **Empty blocks past K:** 65 B × d², which reaches 4 GB near depth 7,850, about 33 minutes of stall. O3 removes this term.
 - **Normal operation:** finality lags a few blocks, so a lag of 64 s is already a fault, and the rule never fires.
 - **Limit:** the rule binds honest leaders only. Until O1, a Byzantine leader's blocks past K can still be full, so content grows with the share of views they lead.
@@ -41,4 +41,6 @@ So the store holds about 10.8 MB × K + 65 B × d² for K blocks near the cap at
 
 ## Consequences
 - **Steady memory:** the store's steady memory during a stall equals what one rebuild held at its peak before. It stays unbounded until the empty-block rule (M2) and O3.
+- **After a stall, memory drains as blocks commit, not at once.** CW reaches ancestors through weak links, so a new batch never lists a committed, dropped block (`qmdb/chain.rs:224-230`). But each held batch keeps strong references to its ancestors' diffs (`qmdb/any/batch.rs:508-511`) and bitmap layers (`qmdb/current/batch.rs:938-942`). A committed block's diff is freed only once every held block above it has committed or been evicted.
+- **A branch switch holds both paths for a moment.** The new path is executed before the old one is evicted, so the peak is the old path plus the new one.
 - **Rebuild-depth metrics** (decision 0034's addendum) now count only rebuilds after a restart or a branch switch.
