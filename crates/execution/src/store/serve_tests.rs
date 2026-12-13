@@ -158,7 +158,11 @@ fn prune_during_proof_job() {
         );
         // Sections of four in tests: b past the tip 12 keeps G5's window from 8, and prunes
         // both stores below 8, once.
-        let store = store.prune_retained(100).await.unwrap().0;
+        let store = store
+            .prune_retained(100, Kept::for_tests(4))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(store.history.oldest(), 8);
         let store = extend(store, &blocks[13..15]).await;
         assert!(receipts_verify(&kind1, 2));
@@ -186,7 +190,11 @@ fn missing_retained_block_is_corrupt() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(12)).await;
         let store = committed(&ctx, &blocks, 12).await;
-        let mut store = store.prune_retained(12).await.unwrap().0;
+        let mut store = store
+            .prune_retained(12, Kept::for_tests(4))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(store.archive.floor(), Some(8));
         store.hooks.hide_retained = Some(8);
         assert!(matches!(

@@ -9,6 +9,9 @@ use commonware_utils::sequence::{FixedBytes, U64};
 
 /// The storage configuration ID of the layout before the retained-block archive (S4 PR 3a).
 const PRE_ARCHIVE_ID: &str = "a20312d77261cef7fbaf30b890227d6c7e595273406c1c0cb6e51a08414954c4";
+/// The configuration ID of the layout before R3 kept V2's window (format version 2): such a
+/// directory may have pruned headers a V2 walk reads.
+const PRE_FLOOR_ID: &str = "3e6a4ec332ba51fbde79343732d91febe2c38a7a7c1ccc59245ae4ad1b9c0bb9";
 
 fn retained(b: &Block) -> Retained {
     Retained {
@@ -89,12 +92,12 @@ fn archive_pruned_at_retention_boundary() {
         let store = extend(store, &blocks[1..13]).await;
         // Pruning periods of eight heights in tests: b = 6 is inside the first, so nothing is
         // pruned yet.
-        let store = store.prune_retained(6).await.unwrap().0;
+        let store = store.prune_retained(6, Kept::for_tests(4)).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
         assert_holds(&store, &blocks, 0..=12).await;
         // A boundary past the tip prunes only below the period where G5's acknowledgement
         // window starts: it is reported as the window's start, 8, not capped.
-        let (store, kept) = store.prune_retained(100).await.unwrap();
+        let (store, kept) = store.prune_retained(100, Kept::for_tests(4)).await.unwrap();
         assert_eq!(
             kept,
             Retention {
@@ -106,7 +109,7 @@ fn archive_pruned_at_retention_boundary() {
         assert_holds(&store, &blocks, 8..=12).await;
         // A lower boundary later never lowers the durable floor: the reopen below would
         // otherwise find a hole between it and the tip.
-        let store = store.prune_retained(2).await.unwrap().0;
+        let store = store.prune_retained(2, Kept::for_tests(4)).await.unwrap().0;
         assert_eq!(store.archive.floor(), Some(8));
         let store = extend(store, &blocks[13..15]).await;
         assert_holds(&store, &blocks, 8..=14).await;
@@ -240,12 +243,19 @@ fn restart_halts_on_archive_hole() {
     });
 }
 
-/// A data directory created before the archive has the old configuration ID: it refuses to
-/// open, before any database opens, and is recreated rather than backfilled.
+/// A data directory created before the archive, or before R3 kept V2's window, has an old
+/// configuration ID: it refuses to open, before any database opens, and is recreated rather
+/// than backfilled.
 #[test]
 fn pre_archive_directory_refused() {
+    for id in [PRE_ARCHIVE_ID, PRE_FLOOR_ID] {
+        refused_with(id);
+    }
+}
+
+fn refused_with(id: &str) {
     let old: [u8; 32] =
-        std::array::from_fn(|i| u8::from_str_radix(&PRE_ARCHIVE_ID[2 * i..2 * i + 2], 16).unwrap());
+        std::array::from_fn(|i| u8::from_str_radix(&id[2 * i..2 * i + 2], 16).unwrap());
     assert_ne!(PINNED.id(), old);
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(2)).await;
@@ -286,12 +296,20 @@ fn archive_pruned_to_the_tips_parent() {
                 .unwrap();
         // At tip 11, the window starts at 7, in the first period: nothing is pruned.
         let store = extend(store, &blocks[1..12]).await;
-        let store = store.prune_retained(100).await.unwrap().0;
+        let store = store
+            .prune_retained(100, Kept::for_tests(4))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(store.retained_from(), Some(0));
         // At tip 12, the window starts at 8, a period and section start: the archive keeps
         // 8 … 12.
         let store = extend(store, &blocks[12..13]).await;
-        let store = store.prune_retained(100).await.unwrap().0;
+        let store = store
+            .prune_retained(100, Kept::for_tests(4))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(store.retained_from(), Some(8));
         assert_eq!(store.retained(7).await.unwrap(), None);
         assert_archive(&store, &blocks, 12).await;

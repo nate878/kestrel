@@ -92,6 +92,7 @@ pub use block::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS};
 /// which depends on this crate and not on consensus).
 pub use kestrel_consensus::finalization::FINALIZATION_MAX;
 // The protocol crate owns the HeaderV1 reader (protocol P6); the store uses it under this path.
+pub use crate::ledger::validity::RECENT_HEIGHTS;
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
 pub(crate) use disk::{MAX_REPLAY_BLOCKS, PAGE_SIZE};
@@ -127,8 +128,8 @@ const _: () = assert!(PRUNE_PERIOD.is_multiple_of(archive::SECTION));
 const _: () = assert!(PRODUCTION_PRUNE_PERIOD.is_multiple_of(PRODUCTION_SECTION));
 
 /// What R3 keeps at a published tip: the lowest height `b`, the retention rule's raised so that
-/// b … tip is at most [`SPAN_MAX`] heights and lowered to keep G5's acknowledgement window, and
-/// whether it was raised. A raised b means the
+/// b … tip is at most [`SPAN_MAX`] heights and lowered to keep the [`Kept`] window (V2's, which
+/// holds G5's acknowledgement window), and whether it was raised. A raised b means the
 /// rule's window holds more than `SPAN_MAX` heights, and the node raises an alarm (R3,
 /// wallet-trust RT1).
 #[must_use]
@@ -138,19 +139,40 @@ pub struct Retention {
     pub capped: bool,
 }
 
-/// R3's cap on the retention rule's `b` at `tip`. A syncing node calls it at X, so its span is
-/// at most [`SPAN_MAX`] (Y5).
-pub fn retention(b: u64, tip: u64) -> Retention {
-    capped_at(b, tip, SPAN_MAX)
+/// The heights below the tip that retention always keeps (R3): V2's window, which a block's
+/// V2 walk reads down to, so a header missing there is corruption. It covers G5's
+/// acknowledgement window, whose redelivered blocks are checked against the archive, and the
+/// tip's parent, so a syncing node's range b … X − 1 is never empty (Y2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept(u64);
+
+const _: () = assert!(RECENT_HEIGHTS >= MAX_PENDING_ACKS);
+
+impl Kept {
+    /// V2's window: [`RECENT_HEIGHTS`] (12,000) heights.
+    pub const V2: Self = Self(RECENT_HEIGHTS);
+
+    /// A smaller window, at least G5's, for tests' short chains only: in unit tests and under
+    /// `test-utils`, which CI's `release_has_no_test_utils` keeps out of the node's and the
+    /// CLI's release builds.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub const fn for_tests(heights: u64) -> Self {
+        assert!(heights >= MAX_PENDING_ACKS);
+        Self(heights)
+    }
 }
 
-fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
+/// R3's bounds on the retention rule's `b` at `tip`: raised so that b … tip is at most
+/// [`SPAN_MAX`] heights, and lowered to keep `kept` below the tip. A syncing node calls it at
+/// X, so its span is at most `SPAN_MAX` (Y5).
+pub fn retention(b: u64, tip: u64, kept: Kept) -> Retention {
+    capped_at(b, tip, SPAN_MAX, kept)
+}
+
+fn capped_at(b: u64, tip: u64, cap: u64, kept: Kept) -> Retention {
     // tip + 1 − cap, without overflowing at the largest tip.
     let lowest = tip.saturating_sub(cap.saturating_sub(1));
-    // G5's acknowledgement window is always kept: a redelivered block there is checked against
-    // the archive. It holds the tip's parent, so a syncing node's range b … X − 1 is never
-    // empty (Y2).
-    let window = tip.saturating_sub(MAX_PENDING_ACKS);
+    let window = tip.saturating_sub(kept.0);
     Retention {
         b: b.max(lowest).min(window),
         capped: b < lowest,
@@ -432,10 +454,9 @@ where
     /// call, CW's persisted MMR pins grow by one entry per period (R3, M3, F3), and the state log
     /// a restart replays stays bounded (F5). The node supplies `b` from its retention rule; it is first
     /// raised to keep at most [`SPAN_MAX`] heights, and the returned [`Retention`] says whether
-    /// it was, for the node's alarm. `b` must be at most `tip.saturating_sub(12_000)` (storage
-    /// R3: V2's floor), or a block whose V2 walk needs a pruned header stops the node.
-    pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
-        let retention = capped_at(b, self.applied.height, self.retain_max());
+    /// it was, and lowered to keep `kept` (V2's window in production; R3).
+    pub async fn prune_retained(mut self, b: u64, kept: Kept) -> Result<(Self, Retention), Error> {
+        let retention = capped_at(b, self.applied.height, self.retain_max(), kept);
         let start = retention.b / PRUNE_PERIOD * PRUNE_PERIOD;
         let archive_done = self.archive.floor().is_some_and(|floor| start <= floor)
             && self.archive.first().is_none_or(|first| start <= first);

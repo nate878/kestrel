@@ -186,9 +186,10 @@ fn measure(
     tokio::Runner::new(cfg).start(|ctx| async move {
         let node = layout("node");
         if let Some(Earlier { b, pins }) = earlier {
-            let mut handover = Handover::begin(ctx.child("earlier"), &node, header, b)
-                .await
-                .unwrap();
+            let mut handover =
+                Handover::begin(ctx.child("earlier"), &node, header, b, Kept::for_tests(4))
+                    .await
+                    .unwrap();
             let peer = peer(&ctx, "earlier_peer").await;
             handover.sync_state([peer]).await.unwrap();
             let mut handover = backfill(handover, blocks, b).await;
@@ -205,9 +206,10 @@ fn measure(
         let steps = Arc::new(Mutex::new(Vec::with_capacity(4_096)));
         let mut peaks = Vec::with_capacity(16);
         let (_, base) = heap::take_peak();
-        let mut handover = Handover::begin(ctx.child("handover"), &node, header, b)
-            .await
-            .unwrap();
+        let mut handover =
+            Handover::begin(ctx.child("handover"), &node, header, b, Kept::for_tests(4))
+                .await
+                .unwrap();
         handover.sync_state([peer]).await.unwrap();
         peaks.push(("begin and state", heap::take_peak().0 - base));
         let record = Arc::clone(&steps);

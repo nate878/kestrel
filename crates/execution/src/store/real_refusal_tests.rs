@@ -4,7 +4,7 @@
 
 use super::real_tests::{bytes, child, created, genesis, genesis_block, transfer};
 use super::testing::{TestStore, layout};
-use super::{Error, Reject};
+use super::{Error, Kept, Reject};
 use crate::ledger::{
     fixtures::{fresh, sign, tx, wallet},
     records::{BalanceLeaf, leaf_key},
@@ -250,7 +250,7 @@ fn tip_paid_after_prune() {
             store = s;
             parent = b.header;
         }
-        let (store, kept) = store.prune_retained(100).await.unwrap();
+        let (store, kept) = store.prune_retained(100, Kept::for_tests(4)).await.unwrap();
         assert_eq!(kept.b, 8);
         assert_eq!(store.retained_from(), Some(8));
 

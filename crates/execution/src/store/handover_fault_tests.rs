@@ -72,10 +72,11 @@ fn torn(tear: Tear) -> deterministic::Checkpoint {
                     let stopped = hand_over(&ctx, &chain, X + 1, B, Some(Step::Wal), "a").await;
                     assert!(matches!(stopped, Err(Error::HandoverStopped(Step::Wal))));
                     tear_writes(&ctx);
-                    Handover::begin(ctx.child("handover"), &l, x, B).await?;
+                    Handover::begin(ctx.child("handover"), &l, x, B, Kept::for_tests(4)).await?;
                     return Ok(());
                 }
-                let mut handover = Handover::begin(ctx.child("handover"), &l, x, B).await?;
+                let mut handover =
+                    Handover::begin(ctx.child("handover"), &l, x, B, Kept::for_tests(4)).await?;
                 sync_state(&ctx, &chain, X, &mut handover, "a").await;
                 if let Tear::After(step) = tear {
                     let faults = ctx.storage_fault_config();

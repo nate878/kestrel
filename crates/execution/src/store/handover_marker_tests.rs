@@ -64,7 +64,14 @@ fn x(chain: &Chain) -> Header {
 }
 
 pub(super) async fn begin(ctx: &Ctx, chain: &Chain) -> Result<TestHandover, Error> {
-    Handover::begin(ctx.child("begin"), &layout("node"), x(chain), B).await
+    Handover::begin(
+        ctx.child("begin"),
+        &layout("node"),
+        x(chain),
+        B,
+        Kept::for_tests(4),
+    )
+    .await
 }
 
 /// A handover to X from b stopped once every store but the ID is written.
