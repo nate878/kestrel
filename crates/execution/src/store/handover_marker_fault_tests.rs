@@ -88,7 +88,9 @@ fn create_stopped_between_id_syncs_opens() {
         run(|ctx| async move {
             let chain = chain(&ctx, "create_window", false).await;
             let l = layout("node");
-            drop(TestStore::create(ctx.child("create"), &l, chain.blocks[0].clone()).await);
+            drop(
+                TestStore::create_executed(ctx.child("create"), &l, chain.blocks[0].clone()).await,
+            );
             // The older copy without the ID, the newer with it.
             let cfg = MetadataConfig {
                 partition: "node-state-config".into(),

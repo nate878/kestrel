@@ -27,7 +27,7 @@ fn accounts(base: u64, n: usize, len: usize) -> Changes {
 }
 
 async fn created(ctx: &Ctx, blocks: &[Block]) -> TestStore {
-    TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+    TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
         .await
         .unwrap()
 }

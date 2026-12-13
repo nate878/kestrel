@@ -4,7 +4,10 @@
 use crate::{
     alloc_count::allocations,
     fixtures::{hex, spending, unhex},
-    genesis::{ACCOUNTS_MAX, EPOCH_LENGTH_M1, Genesis, GenesisAccount, GenesisError, chain_id},
+    genesis::{
+        ACCOUNTS_MAX, EPOCH_LENGTH_M1, Genesis, GenesisAccount, GenesisError, chain_id,
+        committee_hash,
+    },
     tx::Keys,
 };
 use commonware_cryptography::{Hasher as _, Sha256};
@@ -319,6 +322,28 @@ fn invalid_key_account() -> Vec<u8> {
     out.push(1);
     keys.write(&mut out);
     out
+}
+
+/// The record's members read back as written, and its hash is `H("KESTREL-COMMITTEE", record)`.
+#[test]
+fn record_members_and_hash() {
+    let g = genesis(8);
+    let members = g.members().unwrap();
+    assert_eq!(members.len(), MEMBERS);
+    let record = record();
+    for (i, m) in members.iter().enumerate() {
+        let at = 19 + 1_354 * i;
+        assert_eq!(m.suite, 1);
+        assert_eq!(&m.public_key[..], &record[at + 2..at + 2 + 1_344]);
+        assert_eq!(m.weight, 100);
+    }
+    assert_eq!(
+        committee_hash(&record),
+        Sha256::hash(&[b"KESTREL-COMMITTEE".as_slice(), &record])
+    );
+    let mut cut = g.clone();
+    cut.committee_record.pop();
+    assert!(cut.members().is_err());
 }
 
 /// An unknown key suite is refused even when the keys after it are cut.

@@ -174,6 +174,8 @@ pub enum Error {
     NotFresh,
     /// `create` was given a genesis block that fails certification.
     BadGenesis(Reject),
+    /// `create` was given a genesis whose committee cannot run consensus (W1, P5).
+    Genesis(crate::genesis::GenesisError),
     /// The stores disagree with the boundary record or the WAL: the node halts (Q4, G4).
     Corrupt(String),
     /// The node's own handover went wrong: a step out of order, or a store that is not X's
@@ -203,6 +205,7 @@ impl core::fmt::Display for Error {
             Self::Archive { op, source } => write!(f, "{op}: {source}"),
             Self::NotFresh => write!(f, "the data directory is not empty; wipe it"),
             Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
+            Self::Genesis(e) => write!(f, "the genesis committee is not admitted: {e:?}"),
             Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
             Self::Handover(what) => write!(f, "the sync handover failed: {what}"),
             Self::Partition {

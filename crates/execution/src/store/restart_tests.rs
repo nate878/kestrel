@@ -23,7 +23,7 @@ async fn open(
 }
 
 async fn committed(ctx: &Ctx, blocks: &[Block], to: usize) -> TestStore {
-    let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+    let store = TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
         .await
         .unwrap();
     extend(store, &blocks[1..=to]).await
