@@ -46,3 +46,33 @@ Missing tests, applied:
 Simplify, declined: merkleizing the genesis once. `create` stages the genesis to build its header, and the shared commit path stages it again. That happens once per chain, on at most 1,151 changes. In exchange, every genesis block, executed here or elsewhere, goes through one commit path with the same checks.
 
 Rules added: execution A2 (in #59). Rules removed: none. Finding 2 reuses the decoder's checks rather than adding new ones.
+
+## Round 2 (commit 7145101), verbatim
+
+**Verdict — Approve with fixes.** Both round 1 High findings are closed. The CI guard catches the original feature-resolution case, but it still treats a grep error as a clean result.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [ci.yml:104](/home/nate/kestrel-wt/review/.github/workflows/ci.yml:104), D-3 | The feature check fails open if grep errors. | I ran the workflow body. It exited 0 on the baseline, 1 with `kestrel-execution/test-utils` enabled for the node, and 42 when Cargo returned 42. With the feature enabled and the search grep returning 2, the guard exited 0. `if` exempts the command from `errexit`, and `pipefail` has no effect on a here-string. | Accept grep status 1 as clean. Fail on status 0 or any other status. |
+
+- **A2 alias closed.** `leaf_key` derives the tagged balance key. `every_state_key_is_tagged` creates and reads back both alias cases, as a funded account and as a payout, while checking that the original key record survives. [Key derivation](/home/nate/kestrel-wt/review/crates/execution/src/ledger/records.rs:58) · [Regression test](/home/nate/kestrel-wt/review/crates/execution/src/genesis_tests.rs:239)
+- **P2/P5 and W1 closed.** `Store::create` starts with `Genesis::decode` on a borrowed slice. Storage opens after decode and W1, and the decoded counts bound allocations. `members()` rechecks version, epoch, activation height and count, and rejects short or extra data. The auditor check is meaningful. Pinned Commonware records storage opens, scans, writes and syncs before forwarding them, and the child context shares the parent’s auditor. The test also has a successful-create control. [Create ordering](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:96) · [Member decoding](/home/nate/kestrel-wt/review/crates/protocol/src/genesis.rs:228) · [Pinned auditor](https://github.com/commonwarexyz/monorepo/blob/2a4fd93e2253748188ebcb17fe6ce9e4d7eff7bc/runtime/src/storage/audited.rs#L44)
+- **Cargo formatting.** The regex matches the sole, first, middle and last token in Cargo 1.100.1’s comma-separated lists. Forced color makes the regex miss the colored `(*)` duplicate row, but the guard still catches the ordinary row. `--color never` would make both forms predictable. [Cargo tree format](https://doc.rust-lang.org/cargo/commands/cargo-tree.html#tree-formatting-options)
+
+**Missing tests**
+
+- Call `genesis::admit` directly with a malformed record and assert `GenesisError::Record`. The new `Store::create` case correctly exercises `Body`.
+- Keep a reproducible guard regression that requires failure with `test-utils` enabled and when the search returns 2.
+
+The full key-record bytes, empty-root vectors, missing-member and wrong-count cases, and maximum-size genesis are covered in source. Formatting and diff checks passed. Rust test execution and Clippy are **unverified** because the read-only sandbox blocked build-directory creation.
+## Round 2 responses
+
+Approved with fixes, one Low. Applied without another round (process rule 4).
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | Low | The guard fails open if grep errors | **Applied.** The search's status is captured: 1 is clean, 0 fails, and anything else fails as a broken check. The function exits explicitly on every other error, because errexit is off inside a function called from an `if`. `cargo tree` runs with `--color never`. Run locally, the job passes clean, and fails with the feature in `kestrel-node`'s dependencies and with a `grep` shim that exits 2. |
+| — | Missing test | `genesis::admit` with a malformed record | **Applied** in `genesis_committee_must_pass_w1`: a cut record gives `GenesisError::Record`. |
+| — | Missing test | A reproducible guard regression | **Applied in the job itself.** It first runs the check on `kestrel-node` with `--features kestrel-execution/test-utils`, and fails unless the check sees the feature. The grep-error case is covered by the explicit status handling and was verified locally with the shim. |
+
+Rules added: none. Rules removed: none.

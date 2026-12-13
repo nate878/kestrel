@@ -98,10 +98,23 @@ jobs:
         run: rustup toolchain install
       - run: |
           set -euo pipefail
+          # Exits 0 if package $1's resolved graph enables kestrel-execution's test-utils and 1
+          # if not. Any other failure stops the job: called from an `if`, errexit is off here.
+          enabled() {
+            local feats rc=0
+            feats=$(cargo tree -p "$1" -e normal,build --prefix none --locked --color never --format '{p} [{f}]' "${@:2}") \
+              || { echo "::error::cargo tree failed for $1"; exit 1; }
+            grep -q "^$1 " <<<"$feats" || { echo "::error::$1 is missing from its own tree"; exit 1; }
+            grep -m1 -E '^kestrel-execution .*\[([^]]*,)?test-utils(,[^]]*)?\]( \(\*\))?$' <<<"$feats" || rc=$?
+            [ "$rc" -le 1 ] || { echo "::error::the feature check failed (grep exit $rc)"; exit 1; }
+            return "$rc"
+          }
+          # The check must see the feature when it is on.
+          if ! enabled kestrel-node --features kestrel-execution/test-utils; then
+            echo "::error::the check misses an enabled test-utils"; exit 1
+          fi
           for p in kestrel-node kestrel-cli; do
-            feats=$(cargo tree -p "$p" -e normal,build --prefix none --locked --format '{p} [{f}]')
-            grep -q "^$p " <<<"$feats"
-            if grep -m1 -E '^kestrel-execution .*\[([^]]*,)?test-utils(,[^]]*)?\]( \(\*\))?$' <<<"$feats"; then
+            if enabled "$p"; then
               echo "::error::$p's release build enables kestrel-execution's test-utils (D-3)"; exit 1
             fi
           done

@@ -211,6 +211,13 @@ fn genesis_committee_must_pass_w1() {
                 "{expected:?} touched storage"
             );
         }
+        // `admit` alone refuses a hand-built record whose members do not read.
+        let mut cut = genesis(4, 1);
+        cut.committee_record.pop();
+        assert!(matches!(
+            genesis::admit(&cut),
+            Err(GenesisError::Record(body::GenesisError::Truncated { .. }))
+        ));
         // The auditor does see storage: the same layout then creates.
         let before = ctx.auditor().state();
         TestStore::create(ctx.child("good"), &layout("bad"), &genesis(4, 1).encode())
