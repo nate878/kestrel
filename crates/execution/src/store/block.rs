@@ -124,11 +124,17 @@ pub fn body_root(changes: &Changes, receipts: &[Receipt]) -> Digest {
 /// this, the header digest is the block's only identity (G1, G5).
 pub(crate) fn admit(block: &Block) -> Result<Header, Reject> {
     let header = decode_header(&block.header)?;
+    admit_body(block, &header)?;
+    Ok(header)
+}
+
+/// `admit`'s body half, for delivery, which refuses a gap from the header alone first (G5).
+pub(crate) fn admit_body(block: &Block, header: &Header) -> Result<(), Reject> {
     super::commit::check_size(block)?;
     if body_root(&block.changes, &block.receipts) != header.tx_root {
         return Err(Reject::TxRoot);
     }
-    Ok(header)
+    Ok(())
 }
 
 /// Reads the HeaderV1 prefix (protocol P6), its error as a certification [`Reject`].

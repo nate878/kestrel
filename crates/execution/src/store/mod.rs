@@ -75,7 +75,7 @@ pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
 pub use block::{
     BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, body_root,
 };
-pub(crate) use block::{admit, decode_header};
+pub(crate) use block::{admit, admit_body, decode_header};
 // The protocol crate owns the HeaderV1 reader (protocol P6); the store uses it under this path.
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};

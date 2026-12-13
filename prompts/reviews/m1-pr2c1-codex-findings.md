@@ -150,3 +150,67 @@ Rules removed:
 - `Pending.block`;
 - `check_size` inside `execute` (`admit` does it once);
 - `decode_at` in `open`.
+
+
+## Round 3 (commit 5172ae0), verbatim
+
+**Verdict — reject.** Design (A) closes the original bypass for ordinary live blocks. Synthetic genesis can still seed the committed digest with a body that was never executed. That leaves a High in the same area at the final review round, so process rules 3 and 4 call for returning it to the owner.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | [recover.rs:124](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:124), G1 | Synthetic genesis bypasses body admission. | `create_executed` accepts a header whose state and receipt roots describe body A and whose `tx_root` commits to body B. It executes A. A later `certify` of B passes `admit` and succeeds by committed digest, including after restart. Production network reachability is **unverified**. | Run `admit` before committing synthetic genesis. |
+| Medium | [commit.rs:300](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:300), AP3 | Protocol genesis redelivery returns `Corrupt`. | `Store::create` uses the protocol’s empty transaction BMT root. `deliver` requires the synthetic body hash before reaching the acknowledgement window. AP3 includes genesis delivery. | Validate protocol genesis against its configured canonical body before the digest lookup. Preserve its protocol header. |
+| Medium | [recover.rs:179](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:179), G4 | Restart can publish a mismatched WAL body. | With QMDB at the boundary root and the archive entry missing, a codec-valid, checksummed WAL frame with altered receipts is used to rebuild the archive. Recovery checks neither body commitment nor receipt root. CW validates framing and codec bounds. | Validate ordinary kind-0 bodies before recovery writes. Use the receipt root for kind 1, which has no changes, and handle protocol genesis separately. |
+| Medium | [commit.rs:54](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:54) | Admission can panic before refusing an oversized value. | Counts are bounded before `entry_bytes`, but value lengths are not. Pinned CW `codec/types/primitives.rs:190` panics when sizing a vector longer than `u32::MAX`. Admission extends this path to cache hits and walked ancestry. | Check value lengths before invoking the codec. |
+| Low | [commit.rs:300](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:300), G5.2 | A gap with a decodable header and invalid body returns `Corrupt` instead of `Reject::Height`. | Body admission runs before the gap check. | Decode the header, refuse gaps, then check the body before any digest lookup. |
+
+For ordinary blocks, both certification hits and both delivery hits follow admission. The ancestry walk admits each consumed block and uses previously validated cached bases. `propose` takes a parent digest and computes roots for new inputs. At the pin, map and vector counts, tagged options, length-prefixed values, and fixed-width keys and receipts make the body encoding unambiguous. Every cached parent edge decreases height, so leaf eviction preserves parent closure and terminates at 32.
+
+Genesis, kind-1 handover, and the pre-prune WAL state pass the replay checks by inspection. Six successful entry decodes is the correct maximum. Pinned Commonware still opens sections before the count and buffers each disk-declared frame up to available blob bytes. Test execution is **unverified**.
+
+**Missing tests**
+
+- Synthetic genesis with split commitments, and protocol genesis redelivery after reopen.
+- A checksummed WAL frame with wrong receipts and a missing archive entry.
+- A malformed-body gap and altered-body redelivery inside the acknowledgement window.
+- Value-length refusal before codec sizing.
+
+## Round 3 responses: budget spent; stopped under process rules 3 and 4
+
+Rejected, with one High. Round 3 was the last of safety code's three, and this is the third round in a row with a High in the same area: what binds a block's body to its digest. So no more rounds run and nothing more was patched. Each finding was checked against the code:
+
+| # | Severity | Finding | Verified | Where it can be reached |
+| --- | --- | --- | --- | --- |
+| 1 | High | A synthetic genesis bypasses `admit` | Yes. `commit_genesis` checks the roots against the body it executes, never `tx_root`. | `create_executed` only: the sim and tests. D-3 puts it behind `test-utils` in 2d. Not reachable from the network. |
+| 2 | Medium | A redelivered protocol genesis is `Corrupt` | Yes. `Store::create`'s header carries the protocol's empty `tx_root`, not `body_root` of the genesis changes. | Once marshal delivers genesis to a `Store::create` store (AP3). Nothing does yet: the sim uses `create_executed`. |
+| 3 | Medium | Restart can rebuild the archive from a WAL frame with altered receipts | Yes. The archive's rewrite in step 3 does not check the receipts root. | Only through a checksummed frame that was altered, which is tampering or a bug. |
+| 4 | Medium | Sizing can panic on a value over `u32::MAX` bytes | Yes. `entry_bytes` runs before any value bound. | A caller's in-memory block. 2d's blocks are decoded under bounds. |
+| 5 | Low | A gap with a bad body is `Corrupt`, not `Reject::Height` | Yes, from the order in `deliver`. | Marshal delivers in order, so a gap is already a fault. |
+
+**Why it recurs.** Findings 1 and 2 come from the test path's stand-in body commitment. `body_root` hashes changes and receipts that a caller supplies, so every way a block enters needs it: consensus, genesis, and disk. The real protocol genesis does not use it. 2d replaces it with BV1's checks on real blocks. There, changes and receipts are execution's outputs, never its inputs, and genesis's `tx_root` is the empty root over its zero transactions, so it is consistent by construction.
+
+**Options for the owner:**
+- **(a) Recommended. Accept 2c1 with 1 and 2 left to 2d, where the stand-in is deleted.** 3, 4 and 5 are small and local, so apply them now without a fourth round, each with a failing-first test:
+  - restart checks the receipts root before rewriting the archive;
+  - `admit` checks value lengths before sizing;
+  - `deliver` refuses a gap before checking the body.
+- **(b) Fix all five now and grant a fourth round.** Finding 2 then needs a height-0 rule: genesis is answered by its digest alone, because the store built or checked it at creation.
+- **(c) Fold 2c1 into 2d,** so the store only ever sees real blocks. One large PR.
+
+## Owner's decision on round 3 (2026-12-13): option (a)
+
+2c1 is accepted with the genesis High and Medium open and assigned to 2d. The three local fixes were applied test-first, with no fourth round:
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | A synthetic genesis bypasses `admit` | **OPEN, assigned to 2d.** 2d deletes the stand-in body hash, so changes and receipts are execution's outputs, never its inputs. 2d adds two tests: a redelivered protocol genesis is accepted, and a different body under the genesis digest is refused. D-3's CI guard, which keeps `test-utils` out of release builds, lands in or before 2d. |
+| 2 | Medium | A redelivered protocol genesis is `Corrupt` | **OPEN, assigned to 2d,** with #1. |
+| 3 | Medium | Restart can rebuild the archive from a WAL frame with altered receipts | **Fixed.** `open` checks h's WAL receipts against its header's receipts root right after reading the frame, before any store moves. This applies to every kind, genesis included. Test `restart_checks_wal_receipts_before_the_archive`: block 2 stops after the QMDB commit, and its WAL frame is rewritten with one more receipt. Restart halts, and without the check it rebuilt the archive from that frame. |
+| 4 | Medium | Sizing can panic on a value over `u32::MAX` bytes | **Fixed, with no new rule.** The value-length check moved out of `State::stage` into `state::check_values`, which both `stage` and `check_size` call, before the block is sized or hashed. New case "long value" (`VALUE_MAX` + 1 bytes, the header unchanged) in `certify_rejects_and_writes_nothing` gives `Changes(ValueLength)`. Before the fix it gave `TxRoot`, because the body was hashed first. |
+| 5 | Low | A gap with a bad body is `Corrupt`, not `Reject::Height` | **Fixed by reordering.** `deliver` reads the header, refuses a gap, then calls `admit_body` (the body half of `admit`). Test `delivery_refuses_a_gap_before_its_body`: a gap with another body gives `Reject::Height`, and another body under a committed header in the window halts. Before the fix, the gap case panicked on the `Corrupt`. |
+
+Rules added: restart checks the receipts root.
+
+Rules moved, not added: the value-length rule, and the gap check, which now comes before the body check.
+
+Rules removed: none.

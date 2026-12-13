@@ -2,7 +2,8 @@
 
 use super::{
     Block, Error, Header, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_EXECUTED, MAX_PENDING_ACKS,
-    MAX_RECEIPTS, Pending, Point, Reject, Retained, Roots, Store, Tip, admit, disk::Boundary,
+    MAX_RECEIPTS, Pending, Point, Reject, Retained, Roots, Store, Tip, admit, admit_body,
+    decode_header, disk::Boundary,
 };
 use crate::{
     history, receipts,
@@ -51,6 +52,7 @@ fn check_counts(changes: usize, receipts: usize) -> Result<(), Reject> {
 /// (storage spec, Limits).
 pub(super) fn check_size(block: &Block) -> Result<(), Reject> {
     check_counts(block.changes.len(), block.receipts.len())?;
+    state::check_values(&block.changes).map_err(Reject::Changes)?;
     let bytes = block.entry_bytes();
     if bytes > MAX_ENTRY_BYTES {
         return Err(Reject::TooLarge(bytes));
@@ -297,9 +299,13 @@ where
     /// corruption. The outer error is a storage fault or corruption, after which the caller
     /// must not acknowledge the block.
     pub async fn deliver(mut self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
-        let header = admit(&block)
-            .map_err(|r| Error::Corrupt(format!("a finalized block is refused: {r:?}")))?;
+        let refused = |r| Error::Corrupt(format!("a finalized block is refused: {r:?}"));
+        let header = decode_header(&block.header).map_err(refused)?;
         let h = self.applied.height;
+        if header.height > h && header.height - 1 != h {
+            return Ok((self, Err(Reject::Height)));
+        }
+        admit_body(&block, &header).map_err(refused)?;
         if header.height <= h {
             if header.height < h.saturating_sub(MAX_PENDING_ACKS) {
                 return Err(Error::Corrupt(format!(
@@ -314,9 +320,6 @@ where
                 )));
             }
             return Ok((self, Ok(())));
-        }
-        if header.height - 1 != h {
-            return Ok((self, Err(Reject::Height)));
         }
         if header.parent != self.applied.digest {
             return Err(Error::Corrupt(format!(
