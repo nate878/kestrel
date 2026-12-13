@@ -8,7 +8,7 @@ use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use commonware_storage::translator::EightCap;
 use kestrel_execution::{
     history::History,
-    state::{Changes, Key, Layout, State, Value},
+    state::{Changes, Key, Layout, Record, State, Value, record_key},
 };
 use kestrel_protocol::{
     header::{HEADER_PREFIX, Header, block_digest},
@@ -30,9 +30,15 @@ pub(crate) fn h(label: &str, i: u64) -> [u8; 32] {
     Sha256::hash(&[label.as_bytes(), &i.to_be_bytes()]).0
 }
 
-/// Account `i`. Keys sort by their hash, so neighbours are found by sorting.
+/// Account `i`'s hash.
 pub(crate) fn key(i: u64) -> Key {
     Key::new(h("account", i))
+}
+
+/// Account `i`'s balance-leaf key (execution spec A2). Keys sort by this hash, so neighbours
+/// are found by sorting.
+pub(crate) fn leaf(i: u64) -> Key {
+    record_key(Record::Balance, &key(i))
 }
 
 /// Account `i`'s provisional 32-byte balance leaf.
@@ -42,13 +48,22 @@ pub(crate) fn value(i: u64) -> Value {
 
 /// A state holding exactly the accounts `ids`, created as genesis (one batch).
 pub(crate) async fn state(ctx: Ctx, prefix: &str, ids: &[u64]) -> State<Ctx, EightCap, Sequential> {
-    let changes: Changes = ids.iter().map(|&i| (key(i), Some(value(i)))).collect();
+    let changes: Changes = ids.iter().map(|&i| (leaf(i), Some(value(i)))).collect();
+    state_with(ctx, prefix, &changes).await
+}
+
+/// A state holding exactly `changes`, created as genesis (one batch).
+pub(crate) async fn state_with(
+    ctx: Ctx,
+    prefix: &str,
+    changes: &Changes,
+) -> State<Ctx, EightCap, Sequential> {
     let layout = Layout {
         prefix: prefix.into(),
         translator: EightCap,
         strategy: Sequential,
     };
-    State::create(ctx.child("state"), &layout, &changes)
+    State::create(ctx.child("state"), &layout, changes)
         .await
         .unwrap()
 }
@@ -61,7 +76,7 @@ pub(crate) async fn state_proof(
     account: u64,
 ) -> (StateProof, Digest) {
     let s = state(ctx, prefix, ids).await;
-    let k = key(account);
+    let k = leaf(account);
     let body = if ids.contains(&account) {
         let (proof, value) = s.prove_present(&k).await.unwrap();
         Body::Present { value, proof }
@@ -71,7 +86,7 @@ pub(crate) async fn state_proof(
     let root = s.root();
     (
         StateProof {
-            account: k,
+            account: key(account),
             qmdb_root: root,
             body,
         },

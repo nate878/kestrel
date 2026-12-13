@@ -20,9 +20,10 @@ fn tamper(block: &Block, at: usize) -> Block {
 fn certify_rejects_and_writes_nothing() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(3)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let mut bad_value = blocks[1].clone();
         bad_value.changes.insert(key(7), Some(Vec::new()));
         let mut too_short = blocks[1].clone();
@@ -70,9 +71,10 @@ fn certify_rejects_and_writes_nothing() {
 fn certify_waits_for_execution_and_wal_sync() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(2)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         ctx.storage_fault_config().write().sync_rate = Some(commonware_utils::probability!(1.0));
         assert!(matches!(
             store.certify(blocks[1].clone()).await,
@@ -87,9 +89,10 @@ fn certify_waits_for_execution_and_wal_sync() {
 fn apply_in_parent_order() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(5)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let mut store = certify_all(store, &blocks[1..]).await;
         for (i, expected) in [(3, 0), (5, 0), (2, 0), (4, 0), (1, 5)] {
             store = finalize(store, &blocks[i]).await;
@@ -111,9 +114,10 @@ fn never_apply_descendant_batch() {
         // 1: genesis ← 1a ← 2a, genesis ← 1b ← 2b.
         let specs = [(0, 0), (0, 1), (1, 2), (0, 1_001), (3, 1_002)];
         let blocks = build(&ctx, "ref", &specs).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let genesis_root = store.state().root();
         let store = certify_all(store, &blocks[1..]).await;
         let store = finalize(store, &blocks[2]).await;
@@ -144,9 +148,10 @@ fn readers_stay_on_published_view() {
             (Point::AfterState, "d"),
         ];
         for (point, prefix) in points {
-            let store = TestStore::create(ctx.child(prefix), &layout(prefix), blocks[0].clone())
-                .await
-                .unwrap();
+            let store =
+                TestStore::create_executed(ctx.child(prefix), &layout(prefix), blocks[0].clone())
+                    .await
+                    .unwrap();
             let mut store = certify(store, &blocks[1]).await;
             let reader = store.published();
             store.hooks.stop = Some(point);
@@ -164,9 +169,10 @@ fn readers_stay_on_published_view() {
 fn tip_published_after_commit() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(2)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let reader = store.published();
         assert_eq!(reader.tip().header, header(&blocks[0]));
         let mut store = certify(store, &blocks[1]).await;
@@ -174,9 +180,10 @@ fn tip_published_after_commit() {
         assert!(store.finalize(digest(&blocks[1])).await.is_err());
         assert_eq!(reader.tip().header, header(&blocks[1]));
 
-        let store = TestStore::create(ctx.child("create2"), &layout("two"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create2"), &layout("two"), blocks[0].clone())
+                .await
+                .unwrap();
         let store = extend(store, &blocks[1..]).await;
         let reader = store.published();
         let (store, _) = store.finalize(digest(&blocks[1])).await.unwrap();
@@ -193,9 +200,10 @@ fn tip_published_after_commit() {
 fn applied_root_matches_header() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(8)).await;
-        let mut store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let mut store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         assert_eq!(
             scheme1(&store.state().root()),
             header(&blocks[0]).state_root
@@ -211,9 +219,10 @@ fn applied_root_matches_header() {
 fn root_mismatch_halts() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(1)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let mut store = certify(store, &blocks[1]).await;
         let reader = store.published();
         store.hooks.wrong_root = true;
@@ -232,9 +241,10 @@ fn root_mismatch_halts() {
 fn history_checked_before_append() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(2)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let store = certify(store, &blocks[1]).await;
         // Block 2 claiming the history of a chain without block 1.
         let mut wrong = blocks[2].clone();
@@ -253,9 +263,10 @@ fn history_checked_before_append() {
 fn history_count_and_root_after_append() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(6)).await;
-        let mut store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let mut store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         for h in 0..6 {
             assert_eq!(store.history().leaves(), h as u64 + 1);
             assert_eq!(
@@ -272,9 +283,10 @@ fn history_count_and_root_after_append() {
 fn wal_keeps_only_what_restart_needs() {
     run(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(5)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         assert_eq!(store.wal.oldest(), Some(0));
         let store = extend(store, &blocks[1..6]).await;
         assert_eq!(store.wal.oldest(), Some(4));

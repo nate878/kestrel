@@ -19,14 +19,14 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
-use kestrel_execution::state::{Changes, Key};
+use kestrel_execution::state::{Changes, Key, Record, record_key};
 use kestrel_execution::store::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS};
 use kestrel_protocol::receipts::Receipt;
 
 use super::state::{SAMPLES, sample, spread};
 use super::{
     BALANCE, Fields, KEY_RECORD, MeasuredState, Shape, TempDir, absent, account, build, filler,
-    header, key_record, layout,
+    header, key_record, layout, leaf,
 };
 
 const ACCOUNTS: u64 = 1_000_000;
@@ -234,7 +234,9 @@ fn summary(mut times: Vec<Duration>) -> String {
     format!("{}, {}, {}, {}", ms(min), ms(median), ms(p99), ms(max))
 }
 
-async fn prove(state: &MeasuredState, key: &Key, present: bool) -> Duration {
+/// The time to prove `account`'s balance leaf, or its absence.
+async fn prove(state: &MeasuredState, account: &Key, present: bool) -> Duration {
+    let key = &record_key(Record::Balance, account);
     let start = Instant::now();
     if present {
         state.prove_present(key).await.expect("prove present");
@@ -268,7 +270,7 @@ fn near_cap() -> (Block, usize) {
                     let n = ACCOUNTS + i;
                     (key_record(n), Some(filler(n, KEY_RECORD)))
                 } else {
-                    (account(i), Some(filler(i << 20, BALANCE)))
+                    (leaf(i), Some(filler(i << 20, BALANCE)))
                 }
             })
             .collect();
@@ -421,7 +423,7 @@ async fn ordinary(mut state: MeasuredState) -> (MeasuredState, u64) {
         let updates: Changes = (0..2 * PAYMENTS)
             .map(|u| {
                 let i = sample(ACCOUNTS, 2 * SAMPLES + b * 2 * PAYMENTS + u);
-                (account(i), Some(filler(b << 32 | u, BALANCE)))
+                (leaf(i), Some(filler(b << 32 | u, BALANCE)))
             })
             .collect();
         made += updates.len() as u64;

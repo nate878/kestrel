@@ -7,7 +7,8 @@ use super::{Error, StateProof};
 use commonware_codec::Encode as _;
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
-use kestrel_execution::state::{AbsentProof, VALUE_MAX};
+use kestrel_execution::state::{AbsentProof, Record, VALUE_MAX, record_key};
+use kestrel_protocol::state::scheme1;
 
 /// Present, absent between neighbours, absent beside the only key (cyclic span) and absent in
 /// an empty database: each round-trips and verifies to the stored value or to absence.
@@ -63,6 +64,28 @@ fn state_proof_refusals() {
         let mut claim = absent.clone();
         claim.account = key(1);
         assert_eq!(claim.verify(&root, &key(1)), Err(Error::Proof));
+    });
+}
+
+/// A value under the account hash itself, or under the account's key-record key, is not the
+/// account's balance: the proof must be for the tagged balance key (execution spec A2), so a
+/// proof for either other key is refused.
+#[test]
+fn untagged_key_is_refused() {
+    run(|ctx| async move {
+        let other = [key(1), record_key(Record::Keys, &key(1))];
+        let changes = other.iter().map(|k| (k.clone(), Some(value(1)))).collect();
+        let s = state_with(ctx, "raw", &changes).await;
+        let root = s.root();
+        for k in &other {
+            let (proof, value) = s.prove_present(k).await.unwrap();
+            let claim = StateProof {
+                account: key(1),
+                qmdb_root: root,
+                body: Body::Present { value, proof },
+            };
+            assert_eq!(claim.verify(&scheme1(&root), &key(1)), Err(Error::Proof));
+        }
     });
 }
 

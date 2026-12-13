@@ -5,7 +5,7 @@ use super::{tests::*, *};
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
 async fn created(ctx: &Ctx, blocks: &[Block]) -> TestStore {
-    TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+    TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
         .await
         .unwrap()
 }

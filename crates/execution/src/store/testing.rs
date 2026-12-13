@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     history::batch_root,
     receipts::{self, Receipt},
-    state::{Changes, Key, Layout, scheme1},
+    state::{Changes, Key, Layout, Record, record_key, scheme1},
 };
 use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_parallel::Sequential;
@@ -28,8 +28,14 @@ pub fn h(label: &str, i: u64) -> [u8; 32] {
     Sha256::hash(&[label.as_bytes(), &i.to_be_bytes()]).0
 }
 
-pub fn key(i: u64) -> Key {
+/// Account `i`'s hash: what a wallet asks a state proof for.
+pub fn account(i: u64) -> Key {
     Key::new(h("account", i))
+}
+
+/// Account `i`'s balance-leaf key (execution spec A2): where its value is stored.
+pub fn key(i: u64) -> Key {
+    record_key(Record::Balance, &account(i))
 }
 
 /// Seed `s`'s changes: two balance updates, a new account and, for linear seeds from 3 on, a

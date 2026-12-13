@@ -31,11 +31,12 @@ Owns the transaction, block header, certificate and handoff formats, and their c
   - at most 512 accounts (`ACCOUNTS_MAX`), checked before anything is allocated;
   - accounts in strictly ascending address order, with balances summing within a u64;
   - keys, where given, with suite `0x0001`, a valid composite key and the account's own A1 address.
-- The record's members are consensus's to check (W1). The genesis header, its coding commitment and the genesis block come in M1 PR 2.
-- `encode()` gives the bytes back. `chain_id(body)` is `H("KESTREL-CHAIN-ID", body)`.
+- The record's members are consensus's to check (W1, in `kestrel-execution`'s `genesis::admit`). `members()` reads them as `RecordMember { suite, public_key, weight }`, rechecking the record's head and that its declared count fills it exactly, so a hand-built `Genesis` is refused too.
+- `encode()` gives the bytes back. `chain_id(body)` is `H("KESTREL-CHAIN-ID", body)`, and `committee_hash(record)` is `H("KESTREL-COMMITTEE", record)`, the genesis header's `next_committee`.
 
-`state` (wallet-trust, State proof):
+`state` (wallet-trust, State proof; execution spec A2):
 - `scheme1(r)` is `H("KESTREL-STATE", 0x0001 ‖ r)`, the header's `state_root` for canonical root r; `SCHEME_1` is its number.
+- `Record` is every kind of state record. `Record::ALL` lists each kind, `tag()` gives its own tag (`KESTREL-BALANCE`, `KESTREL-KEYS`), and `key(account hash)` is `H(tag, account hash)`. Every state key comes from it; none is raw. The tags are distinct and prefix-free (`state_tags_are_unique`).
 
 ## Vectors
 

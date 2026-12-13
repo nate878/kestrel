@@ -6,7 +6,7 @@ use super::{serve::*, tests::*, *};
 use crate::{
     history,
     receipts::{self, Receipt},
-    state::{Encoding, Key, Value, scheme1},
+    state::{Encoding, Key, Record, Value, record_key, scheme1},
 };
 use commonware_cryptography::Sha256;
 use commonware_runtime::Supervisor as _;
@@ -50,13 +50,12 @@ pub(super) fn state_verifies(inputs: &StateInputs, account: &Key) -> Option<Opti
     if scheme1(&inputs.qmdb_root) != hdr(&inputs.anchor).state_root {
         return None;
     }
+    let key = record_key(Record::Balance, account);
     match &inputs.evidence {
         StateEvidence::Present(p, v) => p
-            .verify::<Sha256, Encoding>(account.clone(), v.clone(), &inputs.qmdb_root)
+            .verify::<Sha256, Encoding>(key, v.clone(), &inputs.qmdb_root)
             .then(|| Some(v.clone())),
-        StateEvidence::Absent(p) => p
-            .verify::<Sha256>(account, &inputs.qmdb_root)
-            .then_some(None),
+        StateEvidence::Absent(p) => p.verify::<Sha256>(&key, &inputs.qmdb_root).then_some(None),
     }
 }
 
@@ -65,7 +64,7 @@ pub(super) async fn receipt(store: &TestStore, height: u64) -> ReceiptInputs {
 }
 
 pub(super) async fn committed(ctx: &Ctx, blocks: &[Block], to: usize) -> TestStore {
-    let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+    let store = TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
         .await
         .unwrap();
     extend(store, &blocks[1..=to]).await
@@ -111,7 +110,7 @@ fn inputs_at_published_tip_across_commit() {
         let blocks = build(&ctx, "ref", &linear(5)).await;
         let store = committed(&ctx, &blocks, 4).await;
         let store = certify(store, &blocks[5]).await;
-        let (present, absent) = (key(1), key(9_999));
+        let (present, absent) = (account(1), account(9_999));
         let before = (
             receipt(&store, 2).await,
             receipt(&store, 4).await,
@@ -120,7 +119,7 @@ fn inputs_at_published_tip_across_commit() {
         );
         assert_eq!(before.0.anchor, blocks[4].header);
         assert_eq!(before.2.anchor, blocks[4].header);
-        let value = store.state().get(&present).await.unwrap();
+        let value = store.state().get(&key(1)).await.unwrap();
         assert!(value.is_some());
 
         let store = finalize(store, &blocks[5]).await;
@@ -135,7 +134,7 @@ fn inputs_at_published_tip_across_commit() {
         assert!(receipts_verify(&after, 4));
         let state = store.state_inputs(&present).await.unwrap();
         assert_eq!(state.anchor, blocks[5].header);
-        let now = store.state().get(&present).await.unwrap();
+        let now = store.state().get(&key(1)).await.unwrap();
         assert_eq!(state_verifies(&state, &present), Some(now));
         assert!(state_verifies(&before.2, &absent).is_none());
     });
@@ -151,8 +150,8 @@ fn prune_during_proof_job() {
         let store = committed(&ctx, &blocks, 9).await;
         let kind1 = receipt(&store, 2).await;
         let kind0 = receipt(&store, 9).await;
-        let (present, absent) = (key(1), key(9_999));
-        let value = store.state().get(&present).await.unwrap();
+        let (present, absent) = (account(1), account(9_999));
+        let value = store.state().get(&key(1)).await.unwrap();
         let state = (
             store.state_inputs(&present).await.unwrap(),
             store.state_inputs(&absent).await.unwrap(),
@@ -204,7 +203,7 @@ fn missing_retained_block_is_corrupt() {
             Err(Error::Corrupt(_))
         ));
         assert!(matches!(
-            store.state_inputs(&key(1)).await,
+            store.state_inputs(&account(1)).await,
             Err(Error::Corrupt(_))
         ));
         // Below the floor, a missing block is only expired.

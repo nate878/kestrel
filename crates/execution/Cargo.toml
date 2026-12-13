@@ -20,6 +20,9 @@ commonware-parallel = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
+# W1 admission and, from M1 PR 2d, the context and the pinned elector (M1 PR 2 plan, D-4).
+kestrel-consensus = { path = "../consensus" }
+kestrel-crypto = { path = "../crypto" }
 kestrel-protocol = { path = "../protocol" }
 
 [features]

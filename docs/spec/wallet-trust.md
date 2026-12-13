@@ -137,7 +137,7 @@ The proofs are Commonware's `current::ordered` codec encodings (CW `storage/src/
 **Scheme 1** (decision 0014): `state_root = H("KESTREL-STATE", scheme u16 ‖ qmdb_root)`, where `qmdb_root` is the root of a QMDB `current::ordered` database with:
 - the MMR family and SHA-256, with QMDB's own root bagging (`BackwardFold`, fixed by QMDB: CW `storage/src/qmdb/mod.rs:252-258`; storage spec);
 - 32-byte bitmap chunks;
-- key = the 32-byte account hash;
+- key = the account's balance-leaf key, `H("KESTREL-BALANCE", account hash)`, never the account hash itself (execution spec A2);
 - value = the execution spec's account encoding;
 - the canonical operation order of S3.
 
@@ -423,14 +423,16 @@ S1. A balance is the value in a kind-0 state proof for the account, verified aga
 - `state_root = H("KESTREL-STATE", scheme ‖ qmdb_root)` with `scheme = 1`;
 - `KeyValueProof::verify(key, value, qmdb_root)` holds (CW `qmdb/current/ordered/proof.rs:59-75`).
 
+In both proof kinds, `key` is the account's tagged balance-leaf key (scheme 1), which the wallet derives from the account hash.
+
 An account that does not exist is shown as zero only through a kind-1 proof, `ExclusionProof::verify(key, qmdb_root)` (CW `proof.rs:148-164`; generated at CW `current/ordered/db.rs:134-165`), including the empty-database `Commit` variant.
-- Proved by: vectors `wallet/vectors/state-proof-*.json` (present, absent between neighbours, absent in an empty database, wrong scheme, wrong root, wrong key, tampered value); T1.
+- Proved by: vectors `wallet/vectors/state-proof-*.json` (present, absent between neighbours, absent in an empty database, wrong scheme, wrong root, wrong key, tampered value); unit test `untagged_key_is_refused`; T1.
 
 S2. Nodes serve a state proof only against the state of a finalized header, sent with that header and its finalization. A `current` proof is built against the database's present root (CW `qmdb/current/db.rs:400-412`), so no historical state proof is used.
 - Proved by: `kestrel-node` test `state_proof_matches_served_header`.
 
 S3. **Canonical operation order.** Each block's state changes are applied to QMDB as exactly one batch:
-- each touched account is staged once, with its final value or a delete;
+- each touched state key is staged once, with its final value or a delete;
 - the batch is merkleized with the default `merkleize`, which uses `floor::Proportional` (CW `storage/src/qmdb/mod.rs:26-28`);
 - there is no commit metadata.
 
@@ -691,3 +693,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - replies are matched by peer and `id`, and duplicates and late replies are dropped;
   - P2's drops and `invalid` answers are stated exactly;
   - a terminal anchor's bundle carries its committee record.
+- 2026-12-12: scheme 1's key is the account's tagged balance-leaf key, not the account hash (execution spec A2, decision 0035). The state-proof vectors are regenerated.

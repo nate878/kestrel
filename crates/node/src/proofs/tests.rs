@@ -12,14 +12,14 @@ use kestrel_execution::{
 use kestrel_protocol::{header::Header, receipts::Receipt};
 use kestrel_wallet::proof::{ReceiptProof, StateProof};
 
-pub(super) use kestrel_execution::store::testing::{Ctx, build, key, linear, run};
+pub(super) use kestrel_execution::store::testing::{Ctx, account, build, linear, run};
 
 pub(super) type TestShared = Shared<Ctx, EightCap, Sequential>;
 pub(super) type TestService = Service<Ctx, EightCap, Sequential>;
 
 /// A store committed from genesis through `blocks[to]`, shared as the node shares it.
 pub(super) async fn shared(ctx: &Ctx, blocks: &[Block], to: usize) -> TestShared {
-    let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
+    let store = TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
         .await
         .unwrap();
     Arc::new(AsyncRwLock::new(Some(extend(store, &blocks[1..=to]).await)))

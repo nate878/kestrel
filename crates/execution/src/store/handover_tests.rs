@@ -3,7 +3,7 @@
 
 use super::{archive::BlockArchive, handover::Step, tests::*, *};
 use crate::state::{
-    self, scheme1,
+    self, Record, record_key, scheme1,
     sync_fixtures::{TestState, big_block, honest, offer_of},
 };
 use commonware_parallel::Sequential;
@@ -31,13 +31,17 @@ pub(super) async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
         .map(|n| {
             let mut spec = Spec::seeded(n.saturating_sub(1) as usize, n);
             if big && n > 0 {
-                spec.changes = big_block(n, false);
+                // The generic State fixture's keys are account hashes here: tag them (A2).
+                spec.changes = big_block(n, false)
+                    .into_iter()
+                    .map(|(account, value)| (record_key(Record::Balance, &account), value))
+                    .collect();
             }
             spec
         })
         .collect();
     let blocks = build_custom(ctx, label, specs).await;
-    let peer = TestStore::create(
+    let peer = TestStore::create_executed(
         ctx.child("peer"),
         &layout(&format!("{label}-peer")),
         blocks[0].clone(),
@@ -470,7 +474,7 @@ fn handover_drops_bad_peers_and_goes_on() {
 fn handover_refuses_a_directory_that_opens() {
     run(|ctx| async move {
         let chain = chain(&ctx, "refuses", false).await;
-        let store = TestStore::create(
+        let store = TestStore::create_executed(
             ctx.child("create"),
             &layout("node"),
             chain.blocks[0].clone(),

@@ -21,9 +21,10 @@ const POINTS: [Point; 8] = [
 fn crash_at(point: Point) -> deterministic::Checkpoint {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(5)).await;
-        let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-            .await
-            .unwrap();
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
         let mut store = extend(store, &blocks[1..3]).await;
         store.hooks.stop = Some(point);
         let stopped = match store.certify(blocks[3].clone()).await {
@@ -120,9 +121,10 @@ fn restart_halts_on_stores_off_the_boundary() {
     for (tamper, what) in cases {
         deterministic::Runner::default().start(|ctx| async move {
             let blocks = build(&ctx, "ref", &linear(3)).await;
-            let store = TestStore::create(ctx.child("create"), &layout("node"), blocks[0].clone())
-                .await
-                .unwrap();
+            let store =
+                TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                    .await
+                    .unwrap();
             drop(extend(store, &blocks[1..3]).await);
             let boundary = BoundaryStore::init(ctx.child("tamper"), "node")
                 .await
@@ -142,12 +144,12 @@ fn restart_halts_on_stores_off_the_boundary() {
 fn create_refuses_existing_storage() {
     deterministic::Runner::default().start(|ctx| async move {
         let blocks = build(&ctx, "ref", &linear(1)).await;
-        let store = TestStore::create(ctx.child("a"), &layout("node"), blocks[0].clone())
+        let store = TestStore::create_executed(ctx.child("a"), &layout("node"), blocks[0].clone())
             .await
             .unwrap();
         drop(store);
         assert!(
-            TestStore::create(ctx.child("b"), &layout("node"), blocks[0].clone())
+            TestStore::create_executed(ctx.child("b"), &layout("node"), blocks[0].clone())
                 .await
                 .is_err()
         );
@@ -155,7 +157,7 @@ fn create_refuses_existing_storage() {
         let mut bad = blocks[0].clone();
         bad.header[153] ^= 1;
         assert!(matches!(
-            TestStore::create(ctx.child("c"), &layout("bad"), bad).await,
+            TestStore::create_executed(ctx.child("c"), &layout("bad"), bad).await,
             Err(Error::BadGenesis(Reject::StateRoot))
         ));
         assert!(
