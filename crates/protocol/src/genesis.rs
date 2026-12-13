@@ -222,25 +222,25 @@ impl Genesis {
 }
 
 impl Genesis {
-    /// The committee record's members, in record order. A record [`Genesis::decode`] accepted
-    /// always reads; one built by hand whose members do not fill it exactly is refused.
+    /// The committee record's members, in record order, with [`Genesis::decode`]'s checks of
+    /// the record's head (P5: version, epoch 0, `activation_height` 1, 4 to 127 members) and
+    /// the declared count filling the record exactly.
     pub fn members(&self) -> Result<Vec<RecordMember>, GenesisError> {
-        let members = self.committee_record.get(RECORD_HEAD..).unwrap_or_default();
-        let (chunks, rest) = members.as_chunks::<MEMBER_BYTES>();
-        if !rest.is_empty() || self.committee_record.len() < RECORD_HEAD {
-            return Err(GenesisError::Trailing(rest.len()));
-        }
-        chunks
-            .iter()
-            .map(|chunk| {
-                let mut r = Reader::new(chunk);
+        let mut r = Reader::new(&self.committee_record);
+        let count = record_count(r.take(RECORD_HEAD)?)?;
+        let members = (0..count)
+            .map(|_| {
                 Ok(RecordMember {
                     suite: r.u16()?,
                     public_key: r.array()?,
                     weight: r.u64()?,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, GenesisError>>()?;
+        if r.remaining() != 0 {
+            return Err(GenesisError::Trailing(r.remaining()));
+        }
+        Ok(members)
     }
 }
 

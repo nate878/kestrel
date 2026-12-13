@@ -32,6 +32,17 @@ The record codecs match the specified bytes. `malformed_record_is_corruption` co
 
 | # | Severity | Finding | Response |
 | --- | --- | --- | --- |
-| 1 | High | Balance leaves and key records share one 32-byte key space | **Confirmed, and wider than genesis: an owner decision.** Recipients are arbitrary 32-byte hashes, so any funded account can send to `H("KESTREL-KEYS", victim)`. Every validator then reads the victim's 1,379-byte key record as a balance leaf, which is corruption under A1, and the chain halts. If the victim has no keys yet, the same transfer plants a leaf that the victim's first send overwrites. The cause is the spec: wallet-trust's scheme 1 puts the leaf under the account hash itself, and any 32-byte value can be an account hash. Options are with the owner. |
-| 2 | High | `Store::create` accepts a hand-built `Genesis` that never passed P5 | **To apply.** `create` takes the genesis body's bytes and decodes them (P5's body items, P2's bounds) before anything else. `Genesis::members()` checks the record head's declared count against its members. |
-| 3 | Medium | The CI guard can miss a resolved `test-utils` | **To apply.** Match the `test-utils` token in Cargo's resolved feature list (`--format '{p} {f}'`) for `kestrel-execution`. Test that it fails both with the feature in `kestrel-node`'s dependencies and with it enabled on the command line. |
+| 1 | High | Balance leaves and key records share one 32-byte key space | **Confirmed, and wider than genesis.** Any funded account could send to `H("KESTREL-KEYS", victim)` and halt the chain. Owner decision (2026-12-12): every state key is `H(unique tag, …)`, one tag per record kind, no raw keys (execution A2, decision 0035). It lands as its own PR, #59, and 2a is stacked on it. `leaf_key` is now `H("KESTREL-BALANCE", account hash)`. New test `every_state_key_is_tagged` covers the alias as an account and as a payout, and fails under the old raw key. |
+| 2 | High | `Store::create` accepts a hand-built `Genesis` that never passed P5 | **Applied.** `Store::create` takes the body's bytes and runs `Genesis::decode` (P5's body checks, P2's bounds) before W1 and before any storage. `Genesis::members()` rechecks the record head and that the declared count fills it exactly. A decoded genesis has at most 1,151 changes, and `largest_genesis_creates` shows P2's largest genesis fits the WAL entry. |
+| 3 | Medium | The CI guard can miss a resolved `test-utils` | **Applied.** The guard reads Cargo's resolved feature list for kestrel-execution (`cargo tree -e normal,build --format '{p} [{f}]'`), for the same packages as the release build. Run locally, it fails both with `--features kestrel-execution/test-utils` and with the feature in `kestrel-node`'s normal dependency, and passes on the branch. |
+
+Missing tests, applied:
+- `balance_leaf_roundtrip` compares the full key-record bytes and checks both tagged keys.
+- `genesis_header_fields` pins both empty BMT roots and the zero-leaf history root to their published vectors.
+- `genesis_committee_must_pass_w1` adds `MemberKey` and `Body` cases. It checks that Commonware's deterministic auditor records no event across each refusal, and that it does record one for a successful create.
+- `record_members_and_hash` adds a whole missing member, an extra member, a declared count one too high, a count below 4 and a wrong record version.
+- `every_state_key_is_tagged` and `largest_genesis_creates` (above).
+
+Simplify, declined: merkleizing the genesis once. `create` stages the genesis to build its header, and the shared commit path stages it again. That happens once per chain, on at most 1,151 changes. In exchange, every genesis block, executed here or elsewhere, goes through one commit path with the same checks.
+
+Rules added: execution A2 (in #59). Rules removed: none. Finding 2 reuses the decoder's checks rather than adding new ones.

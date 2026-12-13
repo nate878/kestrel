@@ -205,7 +205,7 @@ impl core::fmt::Display for Error {
             Self::Archive { op, source } => write!(f, "{op}: {source}"),
             Self::NotFresh => write!(f, "the data directory is not empty; wipe it"),
             Self::BadGenesis(r) => write!(f, "the genesis block fails certification: {r:?}"),
-            Self::Genesis(e) => write!(f, "the genesis committee is not admitted: {e:?}"),
+            Self::Genesis(e) => write!(f, "the genesis is refused: {e:?}"),
             Self::Corrupt(what) => write!(f, "storage is corrupt: {what}"),
             Self::Handover(what) => write!(f, "the sync handover failed: {what}"),
             Self::Partition {

@@ -37,14 +37,20 @@ fn balance_leaf_roundtrip() {
     assert_eq!(BalanceLeaf::decode(&bytes), Ok(leaf));
     let (address, record) = keyed();
     let bytes = record.encode();
+    let mut expected = vec![1, 0, 1];
+    expected.extend_from_slice(&record.public_key);
+    expected.extend_from_slice(&record.recovery);
+    assert_eq!(bytes, expected);
     assert_eq!(bytes.len(), KEY_RECORD_BYTES);
-    assert_eq!(&bytes[..3], &[1, 0, 1]);
     assert_eq!(KeyRecord::decode(&bytes, &address), Ok(record));
     assert_eq!(
         key_record_key(&address).as_ref(),
         &Sha256::hash(&[b"KESTREL-KEYS".as_slice(), address.hash()]).0
     );
-    assert_eq!(leaf_key(&address).as_ref(), address.hash());
+    assert_eq!(
+        leaf_key(&address).as_ref(),
+        &Sha256::hash(&[b"KESTREL-BALANCE".as_slice(), address.hash()]).0
+    );
 }
 
 /// A1: one case per way stored records can be wrong; each is corruption.

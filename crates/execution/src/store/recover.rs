@@ -88,15 +88,14 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    /// Creates every store in an empty data directory from the genesis (execution spec, Genesis
-    /// state; protocol spec, Genesis): admits its committee (W1), builds the genesis state and
-    /// header, and commits height 0 through G1–G3 like any other block. The storage
+    /// Creates every store in an empty data directory from the genesis body's bytes (execution
+    /// spec, Genesis state; protocol spec, Genesis). It decodes them (P5's body checks, P2's
+    /// bounds) and admits the committee (W1) before touching storage, then builds the genesis
+    /// state and header and commits height 0 through G1–G3 like any other block. The storage
     /// configuration ID is written last, so a stop part-way leaves nothing that opens (Q1).
-    pub async fn create(
-        context: E,
-        layout: &Layout<T, S>,
-        genesis: &Genesis,
-    ) -> Result<Self, Error> {
+    pub async fn create(context: E, layout: &Layout<T, S>, genesis: &[u8]) -> Result<Self, Error> {
+        let genesis = &Genesis::decode(genesis)
+            .map_err(|e| Error::Genesis(genesis::GenesisError::Body(e)))?;
         genesis::admit(genesis).map_err(Error::Genesis)?;
         let changes = genesis::changes(genesis);
         let fresh = Fresh::open(&context, layout).await?;

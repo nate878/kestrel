@@ -1,16 +1,14 @@
-//! Account records (execution spec, State and formats; A1): the balance leaf under the account
-//! hash, and the key record under `H("KESTREL-KEYS", account hash)`. Both are read exactly, and
-//! any disagreement between them is corruption.
+//! Account records (execution spec, State and formats; A1, A2): the balance leaf under
+//! `H("KESTREL-BALANCE", account hash)`, and the key record under `H("KESTREL-KEYS", account
+//! hash)`. Both are read exactly, and any disagreement between them is corruption.
 
-use crate::state::{Key, Value};
-use commonware_cryptography::{Hasher as _, Sha256};
+use crate::state::{Key, Record, Value};
 use kestrel_crypto::{address::Address, composite::CompositePublicKey, context::Suite};
 
 pub const RECORD_VERSION: u8 = 0x01;
 pub const LEAF_BYTES: usize = 32;
 pub const KEY_RECORD_BYTES: usize = 1_379;
 const PUBLIC_KEY_BYTES: usize = 1_344;
-const KEYS_TAG: &[u8] = b"KESTREL-KEYS";
 /// `flags` bit 0: the key record is stored.
 const HAS_KEYS: u8 = 0x01;
 
@@ -58,14 +56,14 @@ pub enum RecordError {
     KeysWithoutLeaf,
 }
 
-/// The state key of an account's balance leaf: its account hash.
+/// The state key of an account's balance leaf: `H("KESTREL-BALANCE", account hash)` (A2).
 pub fn leaf_key(account: &Address) -> Key {
-    Key::new(*account.hash())
+    Key::new(Record::Balance.key(account.hash()))
 }
 
-/// The state key of an account's key record: `H("KESTREL-KEYS", account hash)`.
+/// The state key of an account's key record: `H("KESTREL-KEYS", account hash)` (A2).
 pub fn key_record_key(account: &Address) -> Key {
-    Key::new(Sha256::hash(&[KEYS_TAG, account.hash()]).0)
+    Key::new(Record::Keys.key(account.hash()))
 }
 
 impl BalanceLeaf {

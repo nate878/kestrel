@@ -31,7 +31,7 @@ Owns the transaction, block header, certificate and handoff formats, and their c
   - at most 512 accounts (`ACCOUNTS_MAX`), checked before anything is allocated;
   - accounts in strictly ascending address order, with balances summing within a u64;
   - keys, where given, with suite `0x0001`, a valid composite key and the account's own A1 address.
-- The record's members are consensus's to check (W1, in `kestrel-execution`'s `genesis::admit`). `members()` reads them as `RecordMember { suite, public_key, weight }`.
+- The record's members are consensus's to check (W1, in `kestrel-execution`'s `genesis::admit`). `members()` reads them as `RecordMember { suite, public_key, weight }`, rechecking the record's head and that its declared count fills it exactly, so a hand-built `Genesis` is refused too.
 - `encode()` gives the bytes back. `chain_id(body)` is `H("KESTREL-CHAIN-ID", body)`, and `committee_hash(record)` is `H("KESTREL-COMMITTEE", record)`, the genesis header's `next_committee`.
 
 `state` (wallet-trust, State proof; execution spec A2):

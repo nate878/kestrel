@@ -85,7 +85,9 @@ jobs:
     # Decision D-3 (M1 PR 2 plan): the test-only executed-block path sits behind
     # kestrel-execution's `test-utils` feature. Release binaries are built per package (`-p`),
     # never with `--workspace`, whose feature unification would let the sim enable it; this
-    # resolves each release package's features alone and fails if that one is on.
+    # resolves each release package's features alone, as its release build does, and fails if
+    # Cargo's resolved feature list for kestrel-execution (`{f}`) holds `test-utils`, however
+    # it was enabled.
     name: release_has_no_test_utils
     runs-on: ubuntu-latest
     steps:
@@ -97,9 +99,9 @@ jobs:
       - run: |
           set -euo pipefail
           for p in kestrel-node kestrel-cli; do
-            feats=$(cargo tree -p "$p" -e normal,build,features --prefix none --locked)
+            feats=$(cargo tree -p "$p" -e normal,build --prefix none --locked --format '{p} [{f}]')
             grep -q "^$p " <<<"$feats"
-            if grep -F 'kestrel-execution feature "test-utils"' <<<"$feats"; then
+            if grep -m1 -E '^kestrel-execution .*\[([^]]*,)?test-utils(,[^]]*)?\]( \(\*\))?$' <<<"$feats"; then
               echo "::error::$p's release build enables kestrel-execution's test-utils (D-3)"; exit 1
             fi
           done

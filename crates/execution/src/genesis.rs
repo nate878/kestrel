@@ -18,11 +18,13 @@ use kestrel_protocol::{
     header::HeaderM1,
 };
 
-/// Why a genesis's committee cannot run consensus. The body's own checks are
-/// [`Genesis::decode`]'s.
+/// Why a genesis is refused: its body fails [`Genesis::decode`], or its committee cannot run
+/// consensus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GenesisError {
-    /// The committee record's members do not fill it.
+    /// The body fails P5's body checks or P2's bounds.
+    Body(body::GenesisError),
+    /// The committee record's head fails, or its members do not fill it.
     Record(body::GenesisError),
     /// The member at `index` has a suite other than `0x0001`.
     MemberSuite { index: usize, suite: u16 },
