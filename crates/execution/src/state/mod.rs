@@ -44,6 +44,7 @@ use commonware_storage::{
     translator::OrderedTranslator,
 };
 use commonware_utils::{NZU16, NZU64, NZUsize, sequence::FixedBytes};
+pub use kestrel_protocol::state::Record;
 
 pub(crate) use config::COMPRESSION;
 pub use config::{PINNED, StorageParams};
@@ -62,6 +63,13 @@ pub const VALUE_MAX: usize = 4_096;
 
 pub type Family = mmr::Family;
 pub type Key = FixedBytes<KEY_BYTES>;
+
+/// The state key of `account`'s record of `kind`: `H(tag, account hash)` (execution spec A2).
+pub fn record_key(kind: Record, account: &Key) -> Key {
+    let mut hash = [0; KEY_BYTES];
+    hash.copy_from_slice(account);
+    Key::new(kind.key(&hash))
+}
 pub type Value = Vec<u8>;
 /// The value encoding the database and every proof use.
 pub type Encoding = VariableEncoding<Value>;

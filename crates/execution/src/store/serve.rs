@@ -6,7 +6,10 @@
 use super::{Error, Header, Retained, Store};
 use crate::{
     history,
-    state::{self, AbsentProof, Family, Key, Offer, Op, PresentProof, QmdbError, Value},
+    state::{
+        self, AbsentProof, Family, Key, Offer, Op, PresentProof, QmdbError, Record, Value,
+        record_key,
+    },
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
@@ -57,13 +60,14 @@ where
     /// The inputs of a state proof for `account` at the published tip (P1).
     pub async fn state_inputs(&self, account: &Key) -> Result<StateInputs, Error> {
         let anchor = self.anchor().await?;
+        let key = record_key(Record::Balance, account);
         // CW answers `KeyNotFound` exactly when the key holds no current value.
-        let evidence = match self.state.prove_present(account).await {
+        let evidence = match self.state.prove_present(&key).await {
             Ok((proof, value)) => StateEvidence::Present(proof, value),
             Err(state::Error::Qmdb {
                 source: QmdbError::KeyNotFound,
                 ..
-            }) => StateEvidence::Absent(self.state.prove_absent(account).await?),
+            }) => StateEvidence::Absent(self.state.prove_absent(&key).await?),
             Err(e) => return Err(e.into()),
         };
         Ok(StateInputs {

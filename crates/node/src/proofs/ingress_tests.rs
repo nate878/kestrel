@@ -68,7 +68,12 @@ fn no_lookup_before_admission() {
         let held = store.write().await;
         assert!(ingress.admit_frame(FRAME_MAX));
         let state = ingress
-            .admit(Request::State { account: key(1) }, 0)
+            .admit(
+                Request::State {
+                    account: account(1),
+                },
+                0,
+            )
             .unwrap();
         let receipt = ingress
             .admit(
@@ -81,7 +86,7 @@ fn no_lookup_before_admission() {
             .unwrap();
         drop(held);
         let _running = ctx.child("service").spawn(|_| service.run());
-        assert!(wallet_state(&state.await.unwrap(), &key(1)).is_some());
+        assert!(wallet_state(&state.await.unwrap(), &account(1)).is_some());
         assert!(wallet_receipt(&receipt.await.unwrap(), 6, 0).is_some());
     });
 }

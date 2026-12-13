@@ -3,7 +3,7 @@
 
 use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_runtime::Runner as _;
-use kestrel_execution::state::Key;
+use kestrel_execution::state::{Key, Record, record_key};
 use kestrel_protocol::state::scheme1;
 use kestrel_wallet::proof::{Body, StateProof};
 
@@ -18,10 +18,11 @@ pub(super) fn sample(n: u64, s: u64) -> u64 {
     u64::from_be_bytes(digest.0[..8].try_into().expect("eight bytes")) % n
 }
 
-/// The wallet's encoding of a proof that `key` holds a value (or none), after the wallet
-/// verified it against the state root.
-pub(super) async fn proof(state: &MeasuredState, key: &Key, present: bool) -> Vec<u8> {
+/// The wallet's encoding of a proof that `account`'s balance leaf holds a value (or none),
+/// after the wallet verified it against the state root.
+pub(super) async fn proof(state: &MeasuredState, account: &Key, present: bool) -> Vec<u8> {
     let qmdb_root = state.root();
+    let key = &record_key(Record::Balance, account);
     let body = if present {
         let (proof, value) = state.prove_present(key).await.expect("prove present");
         Body::Present { value, proof }
@@ -29,7 +30,7 @@ pub(super) async fn proof(state: &MeasuredState, key: &Key, present: bool) -> Ve
         Body::Absent(state.prove_absent(key).await.expect("prove absent"))
     };
     let bytes = StateProof {
-        account: key.clone(),
+        account: account.clone(),
         qmdb_root,
         body,
     }
@@ -37,7 +38,7 @@ pub(super) async fn proof(state: &MeasuredState, key: &Key, present: bool) -> Ve
     .expect("encode");
     let value = StateProof::decode(&bytes)
         .expect("decode")
-        .verify(&scheme1(&qmdb_root), key)
+        .verify(&scheme1(&qmdb_root), account)
         .expect("the wallet verifies it");
     assert_eq!(value.is_some(), present);
     bytes

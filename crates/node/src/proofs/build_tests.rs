@@ -18,7 +18,7 @@ fn self_check_rejects_altered_inputs() {
             inputs.block.receipts[0][1] ^= 1;
             assert!(build::receipt(inputs, height, 0).is_err(), "block {height}");
         }
-        for account in [key(1), key(9_999)] {
+        for account in [account(1), account(9_999)] {
             let mut inputs = store.state_inputs(&account).await.unwrap();
             let mut root = inputs.qmdb_root.0;
             root[0] ^= 1;
@@ -50,7 +50,7 @@ fn response_size_bounded() {
             let reply = build::receipt(inputs, height, 0).unwrap();
             assert!(proof_len(&reply) <= RECEIPT_PROOF_MAX, "block {height}");
         }
-        for account in [key(1), key(9_999)] {
+        for account in [account(1), account(9_999)] {
             let inputs = store.state_inputs(&account).await.unwrap();
             let reply = build::state(inputs, &account).unwrap();
             assert!(proof_len(&reply) <= HEAD_BYTES + BODY_MAX);
