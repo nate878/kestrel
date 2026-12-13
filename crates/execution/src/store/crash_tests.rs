@@ -26,11 +26,11 @@ fn crash_at(point: Point) -> deterministic::Checkpoint {
                 .unwrap();
         let mut store = extend(store, &blocks[1..3]).await;
         store.hooks.stop = Some(point);
-        let stopped = match store.certify(blocks[3].clone(), Vec::new()).await {
+        let stopped = match store.certify_executed(blocks[3].clone(), Vec::new()).await {
             Err(e) => e,
             Ok((store, verdict)) => {
                 assert!(verdict.is_ok());
-                match store.deliver(blocks[3].clone()).await {
+                match store.deliver_executed(blocks[3].clone()).await {
                     Err(e) => e,
                     Ok(_) => unreachable!("{point:?} was not reached"),
                 }

@@ -76,15 +76,8 @@ impl From<Short> for BlockError {
 
 impl Block {
     pub fn decode(bytes: &[u8]) -> Result<Self, BlockError> {
-        if bytes.len() > BLOCK_MAX {
-            return Err(BlockError::TooLong(bytes.len()));
-        }
         let mut r = Reader::new(bytes);
-        let header_len = usize::from(r.u16()?);
-        if header_len != HEADER_M1 {
-            return Err(BlockError::HeaderLength(header_len));
-        }
-        let header = HeaderM1::decode(r.take(header_len)?).map_err(BlockError::Header)?;
+        let header = Self::header_from(&mut r, bytes.len())?;
         let context_len = usize::from(r.u16()?);
         if context_len > CONTEXT_MAX {
             return Err(BlockError::ContextLength(context_len));
@@ -113,6 +106,24 @@ impl Block {
             context: context.to_vec(),
             txs,
         })
+    }
+
+    /// The header of a block's bytes, read as [`Block::decode`] reads it, and nothing after it:
+    /// a gap is refused from the header alone (storage G5).
+    pub fn read_header(bytes: &[u8]) -> Result<HeaderM1, BlockError> {
+        Self::header_from(&mut Reader::new(bytes), bytes.len())
+    }
+
+    /// The bound on the whole block, then `header_len` and the header.
+    fn header_from(r: &mut Reader<'_>, len: usize) -> Result<HeaderM1, BlockError> {
+        if len > BLOCK_MAX {
+            return Err(BlockError::TooLong(len));
+        }
+        let header_len = usize::from(r.u16()?);
+        if header_len != HEADER_M1 {
+            return Err(BlockError::HeaderLength(header_len));
+        }
+        HeaderM1::decode(r.take(header_len)?).map_err(BlockError::Header)
     }
 
     /// The exact bytes. Refuses a block the decoder would refuse for its limits.

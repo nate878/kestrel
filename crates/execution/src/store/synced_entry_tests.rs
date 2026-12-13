@@ -243,7 +243,7 @@ fn synced_finalization_across_a_crash_at_x_plus_2() {
         ] {
             store.hooks.stop = Some(point);
             assert!(matches!(
-                store.deliver(next.clone()).await,
+                store.deliver_executed(next.clone()).await,
                 Err(Error::Stopped(p)) if p == point
             ));
             store = TestStore::open(ctx.child(label), &layout("node"))

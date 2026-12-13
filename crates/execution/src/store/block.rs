@@ -1,21 +1,17 @@
-//! The S4 stand-in for an executed block, and the write-ahead log entry (execution spec, WAL
-//! entry). The header, its bounds and the block limits are the protocol crate's (P6).
+//! An executed block, and the write-ahead log entry (execution spec, WAL entry). The header, its
+//! bounds and the block limits are the protocol crate's (P6).
 
 use super::Reject;
 use crate::{
     receipts::Receipt,
     state::{Changes, VALUE_MAX, VALUE_MIN},
 };
-use commonware_codec::{Encode as _, EncodeSize as _, RangeCfg};
-use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
+use commonware_codec::{EncodeSize as _, RangeCfg};
 use kestrel_consensus::finalization::{FINALIZATION_MAX, finalized_block};
 use kestrel_protocol::{
     block::{BLOCK_MAX, MAX_TXS},
     header::{HEADER_MAX, HEADER_PREFIX, Header, HeaderError, block_digest},
 };
-
-/// The domain tag of the test path's body commitment.
-const BODY_TAG: &[u8] = b"KESTREL-TEST-BODY";
 
 /// One receipt per transaction, and the block's tip receipt (protocol spec).
 pub const MAX_RECEIPTS: usize = MAX_TXS + 1;
@@ -26,7 +22,7 @@ pub const MAX_CHANGES: usize = 3 * MAX_RECEIPTS + 256;
 /// entry is bounded by the block's bytes plus its receipts and header; twice the block bytes.
 pub const MAX_ENTRY_BYTES: usize = 2 * BLOCK_MAX;
 
-/// An executed block as execution hands it to storage: the header bytes, the block's state
+/// An executed block as the ledger hands it to storage: the header bytes, the block's state
 /// changes (one batch, Q2) and its receipts in transaction order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -132,31 +128,6 @@ impl Block {
             + self.receipts.encode_size()
             + Vec::<u8>::new().encode_size()
     }
-}
-
-/// What the header's `tx_root` must be for a test-path block until 2d (owner, 2026-12-13):
-/// `H("KESTREL-TEST-BODY", changes ‖ receipts)`, each in CW's codec. 2d's blocks bind their body
-/// through BV1's `tx_root` and `context_digest` instead.
-pub fn body_root(changes: &Changes, receipts: &[Receipt]) -> Digest {
-    Sha256::hash(&[BODY_TAG, &changes.encode(), &receipts.to_vec().encode()])
-}
-
-/// A block as it enters the store, from consensus or as ancestry: its header read, its counts
-/// and size bounded, and its body bound to the header, before any lookup by digest. After
-/// this, the header digest is the block's only identity (G1, G5).
-pub(crate) fn admit(block: &Block) -> Result<Header, Reject> {
-    let header = decode_header(&block.header)?;
-    admit_body(block, &header)?;
-    Ok(header)
-}
-
-/// `admit`'s body half, for delivery, which refuses a gap from the header alone first (G5).
-pub(crate) fn admit_body(block: &Block, header: &Header) -> Result<(), Reject> {
-    super::commit::check_size(block)?;
-    if body_root(&block.changes, &block.receipts) != header.tx_root {
-        return Err(Reject::TxRoot);
-    }
-    Ok(())
 }
 
 /// Reads the HeaderV1 prefix (protocol P6), its error as a certification [`Reject`].

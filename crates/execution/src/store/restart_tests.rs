@@ -70,7 +70,7 @@ fn restart_removes_an_uncommitted_entry() {
         let blocks = build(&ctx, "ref", &linear(3)).await;
         let mut store = committed(&ctx, &blocks, 2).await;
         store.hooks.stop = Some(Point::AfterWal);
-        assert!(store.deliver(blocks[3].clone()).await.is_err());
+        assert!(store.deliver_executed(blocks[3].clone()).await.is_err());
     });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
         let blocks = build(&ctx, "ref2", &linear(3)).await;
@@ -138,7 +138,7 @@ fn restart_takes_nothing_from_consensus() {
         assert_eq!(store.wal.newest(), Some(2));
         let store = deliver(store, &blocks[5]).await;
         let (_, verdict) = store
-            .certify(blocks[4].clone(), vec![blocks[3].clone()])
+            .certify_executed(blocks[4].clone(), vec![blocks[3].clone()])
             .await
             .unwrap();
         assert!(matches!(verdict, Err(Reject::ForeignBranch)));
@@ -153,7 +153,7 @@ fn restart_before_pruning_resumes_it() {
         let store = committed(&ctx, &blocks, 4).await;
         let mut store = certify(store, &blocks[5]).await;
         store.hooks.stop = Some(Point::AfterPublish);
-        assert!(store.deliver(blocks[5].clone()).await.is_err());
+        assert!(store.deliver_executed(blocks[5].clone()).await.is_err());
     });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
         let store = open(&ctx, "open").await.unwrap();
@@ -194,9 +194,12 @@ fn torn_writes_inside_syncs_restart() {
                         });
                     }),
                 ));
-                let failed = match store.certify(blocks[target].clone(), Vec::new()).await {
+                let failed = match store
+                    .certify_executed(blocks[target].clone(), Vec::new())
+                    .await
+                {
                     Err(e) => e,
-                    Ok((store, _)) => match store.deliver(blocks[target].clone()).await {
+                    Ok((store, _)) => match store.deliver_executed(blocks[target].clone()).await {
                         Err(e) => e,
                         Ok(_) => unreachable!("{point:?}: no sync failed"),
                     },
@@ -233,7 +236,7 @@ fn rejected_blocks_leave_nothing_durable() {
         for at in [121, 153, 185, 57] {
             let mut bad = blocks[2].clone();
             bad.header[at] ^= 1;
-            let (s, verdict) = store.certify(bad, Vec::new()).await.unwrap();
+            let (s, verdict) = store.certify_executed(bad, Vec::new()).await.unwrap();
             assert!(verdict.is_err());
             store = s;
         }
@@ -324,7 +327,7 @@ fn restart_reads_up_to_the_replay_bound() {
             let h = if case == "old and next" {
                 // Block 3 committed with its WAL prune not run: the WAL holds 1, 2 and 3.
                 store.hooks.stop = Some(Point::AfterPublish);
-                let stopped = store.deliver(blocks[3].clone()).await;
+                let stopped = store.deliver_executed(blocks[3].clone()).await;
                 assert!(matches!(stopped, Err(Error::Stopped(Point::AfterPublish))));
                 3
             } else {
@@ -441,7 +444,7 @@ fn restart_checks_wal_receipts_before_the_archive() {
         let blocks = build(&ctx, "ref", &linear(2)).await;
         let mut store = committed(&ctx, &blocks, 1).await;
         store.hooks.stop = Some(Point::AfterState);
-        assert!(store.deliver(blocks[2].clone()).await.is_err());
+        assert!(store.deliver_executed(blocks[2].clone()).await.is_err());
     });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
         let blocks = build(&ctx, "ref2", &linear(2)).await;

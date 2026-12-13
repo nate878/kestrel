@@ -259,6 +259,25 @@ fn block_layout_rejected() {
     );
 }
 
+/// A block's header is read alone, as `decode` reads it: whatever follows it, and over
+/// `BLOCK_MAX` or with a malformed header it is refused as `decode` refuses it.
+#[test]
+fn header_read_alone() {
+    let b = block(&CONTEXT, vec![transfer(false), transfer(false)]);
+    let bytes = b.encode().unwrap();
+    assert_eq!(Block::read_header(&bytes), Ok(b.header));
+    let second = TX_LEN_AT + 4 + TX_MIN + 4;
+    let malformed_body = set(bytes.clone(), second, &[2]);
+    assert!(Block::decode(&malformed_body).is_err());
+    assert_eq!(Block::read_header(&malformed_body), Ok(b.header));
+    let mut too_long = bytes.clone();
+    too_long.resize(BLOCK_MAX + 1, 0);
+    for bad in [set(bytes.clone(), 2, &[2]), bytes[..100].to_vec(), too_long] {
+        assert!(Block::decode(&bad).is_err());
+        assert_eq!(Block::read_header(&bad).err(), Block::decode(&bad).err());
+    }
+}
+
 /// P4: the context is bound through `context_digest`, so another context is another digest.
 #[test]
 fn context_changes_digest() {

@@ -36,7 +36,12 @@ pub enum GenesisError {
 
 /// Admits the genesis committee for consensus (W1, P5).
 pub fn admit(genesis: &Genesis) -> Result<AdmittedCommittee, GenesisError> {
-    let members = genesis
+    AdmittedCommittee::admit(members(genesis)?).map_err(GenesisError::Committee)
+}
+
+/// The committee record's members as consensus keys, in record order.
+pub(crate) fn members(genesis: &Genesis) -> Result<Vec<Member>, GenesisError> {
+    genesis
         .members()
         .map_err(GenesisError::Record)?
         .into_iter()
@@ -55,8 +60,7 @@ pub fn admit(genesis: &Genesis) -> Result<AdmittedCommittee, GenesisError> {
                 weight: m.weight,
             })
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    AdmittedCommittee::admit(members).map_err(GenesisError::Committee)
+        .collect()
 }
 
 /// The genesis state: each account's balance leaf with nonce 0 and, where its entry carries

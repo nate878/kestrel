@@ -174,7 +174,7 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
     // answered from the archive without executing anything.
     for height in x.saturating_sub(MAX_PENDING_ACKS)..=x {
         let (s, verdict) = store
-            .deliver(chain.blocks[height as usize].clone())
+            .deliver_executed(chain.blocks[height as usize].clone())
             .await
             .unwrap();
         store = s;

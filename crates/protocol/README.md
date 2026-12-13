@@ -13,6 +13,7 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 
 `block` (protocol P1, P2, P4):
 - `Block::decode(bytes)` reads `header_len ‖ header ‖ context_len ‖ context ‖ tx_count ‖ (tx_len ‖ transaction) × tx_count`. It refuses a block over `BLOCK_MAX` (1,048,576), a `header_len` other than 281, a `context_len` over `CONTEXT_MAX` (1,536), a `tx_count` over `MAX_TXS` (392), a `tx_len` over `TX_MAX`, a transaction whose own length is not its `tx_len`, and trailing bytes (`BlockError`). Each length is checked before anything is allocated for it; the transaction list grows only as transactions decode.
+- `Block::read_header(bytes)` reads only the bound, `header_len` and the header, with `decode`'s checks and errors for them, so a block's height is known before its body is read (storage G5).
 - `encode()` gives the exact bytes back, and refuses a block over the same limits; `digest()` is the header's block digest.
 - The context is opaque here: `kestrel_consensus::context::canonical_context` checks it. Whether the header's roots and `context_digest` match the body is execution's (BV1).
 - `tx_root(txs)` is Commonware's BMT over `H("KESTREL-TX-BYTES", transaction)` for each transaction's exact bytes; `context_digest(context)` is `H("KESTREL-CONTEXT", context)`.

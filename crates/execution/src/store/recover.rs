@@ -98,7 +98,8 @@ where
     }
 
     /// Creates every store from a genesis block already executed elsewhere: S4's synthetic
-    /// genesis sets (M1 PR 2 plan, D-3; behind `test-utils` from 2d).
+    /// genesis sets (M1 PR 2 plan, D-3).
+    #[cfg(any(test, feature = "test-utils"))]
     pub async fn create_executed(
         context: E,
         layout: &Layout<T, S>,
@@ -137,6 +138,7 @@ where
         let history_batch = history.stage(None, &header.digest);
         let pending = Pending {
             header,
+            block: genesis,
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
@@ -145,7 +147,7 @@ where
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
         let store = Self::assemble(&context, state, history, boundary, wal, archive, header);
-        let store = store.commit(pending, genesis).await?;
+        let store = store.commit(pending).await?;
         State::record_id(config, layout).await?;
         Ok(store)
     }

@@ -1,8 +1,9 @@
 //! Certification, commit and publication of blocks across the state QMDB, the history MMR, the
 //! boundary record and the write-ahead log (storage spec G1–G5, Q4, M2).
 //!
-//! A block is certified once it is executed (its state batch staged on its parent's, its history
-//! leaf staged and its receipt tree built) and every header root is checked. Certification
+//! A block is certified once it passes block validity (execution BV1, V), is executed (its state
+//! batch staged on its parent's, its history leaf staged and its receipt tree built) and every
+//! header root is checked. Certification
 //! writes nothing durable: the executed state is a memory cache (G1; decision 0034). A finalized
 //! block, delivered in height order (G5), is written to the WAL and committed behind the
 //! boundary record (G2), and published only after the stores commit (G3). [`Store::open`]
@@ -40,8 +41,13 @@ mod handover_marker_tests;
 mod handover_memory_tests;
 #[cfg(test)]
 mod handover_tests;
+mod input;
 #[cfg(test)]
 mod prune_tests;
+#[cfg(test)]
+mod real_refusal_tests;
+#[cfg(test)]
+mod real_tests;
 mod rebuild;
 #[cfg(test)]
 mod rebuild_memory_tests;
@@ -62,6 +68,7 @@ mod tests;
 
 use crate::{
     history::{self, History},
+    ledger::validity::BlockReject,
     state::{self, State},
 };
 use commonware_cryptography::sha256::Digest;
@@ -69,14 +76,15 @@ use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::sync::RwLock;
+use kestrel_protocol::block::BlockError;
 use std::{collections::BTreeMap, sync::Arc};
 
 use archive::BlockArchive;
 pub(crate) use archive::PRODUCTION_SECTION;
 pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
-pub use block::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, body_root};
-pub(crate) use block::{admit, admit_body, decode_header};
+pub(crate) use block::decode_header;
+pub use block::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS};
 /// A synced entry's finalization bound, from the consensus crate that owns it (for the wallet,
 /// which depends on this crate and not on consensus).
 pub use kestrel_consensus::finalization::FINALIZATION_MAX;
@@ -151,8 +159,10 @@ fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
 pub enum Reject {
     HeaderLength(usize),
     HeaderVersion(u8),
-    /// The header's `tx_root` does not commit to the block's body (`block::admit`).
-    TxRoot,
+    /// The bytes are not a block (protocol P1, P2).
+    Block(BlockError),
+    /// The block, or one of its transactions, is invalid (execution BV1, V).
+    Invalid(BlockReject),
     /// The parent's executed state is not held, and the ancestry given does not lead from the
     /// committed block to it: the caller supplies the blocks from height `from` up (G1,
     /// execution AP5).
@@ -305,10 +315,12 @@ pub struct Roots {
     pub history_root: Digest,
 }
 
-/// An executed block above the committed one, held only in memory (G1): its staged batches and
-/// the history the next block must see.
+/// An executed block above the committed one, held only in memory (G1): its staged batches, the
+/// history the next block must see, and its executed form, which its WAL entry and its child's
+/// validity read (execution BV1).
 struct Pending<S: Strategy> {
     header: Header,
+    block: Block,
     state: state::Batch<S>,
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).

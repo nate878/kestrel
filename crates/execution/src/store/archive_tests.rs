@@ -51,7 +51,7 @@ fn crash_before_archive() -> deterministic::Checkpoint {
         let store = extend(store, &blocks[1..3]).await;
         let mut store = certify(store, &blocks[3]).await;
         store.hooks.stop = Some(Point::AfterState);
-        let stopped = store.deliver(blocks[3].clone()).await;
+        let stopped = store.deliver_executed(blocks[3].clone()).await;
         assert!(matches!(stopped, Err(Error::Stopped(Point::AfterState))));
     });
     checkpoint
