@@ -42,6 +42,9 @@ mod handover_memory_tests;
 mod handover_tests;
 #[cfg(test)]
 mod prune_tests;
+mod rebuild;
+#[cfg(test)]
+mod rebuild_memory_tests;
 mod recover;
 #[cfg(test)]
 mod restart_tests;
@@ -359,6 +362,7 @@ where
     /// Executed blocks above the committed one by (height, digest), at most [`MAX_EXECUTED`]:
     /// a memory cache, never written (G1).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
+    rebuilds: rebuild::Rebuilds,
     #[cfg(test)]
     pub(crate) hooks: Hooks,
 }

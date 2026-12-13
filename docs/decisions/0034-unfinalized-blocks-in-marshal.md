@@ -80,4 +80,11 @@ The owner kept §4's residual, with no cap on a rebuild's depth, and asked for i
 
 So a rebuild walks a chain of notarized blocks, one per view at most, since two notarizations in one view need equivocating stake above the faulty bound. Its depth is at most the number of notarized views since the committed block. Faulty validators alone cannot add one: each needs votes from more than two-thirds of the stake. The depth grows only while the committee notarizes without finalizing, which Simplex's liveness ends after the network stabilizes.
 
-The store records each rebuild's depth: a gauge of the deepest, and a counter and an error-level log for any deeper than the 32-state cache. Sim scenario `m1_rebuild_depth` measures the depth a long run without finalization produces, and the memory a rebuild of that depth takes.
+The store records each rebuild's depth: a gauge of the deepest, and a counter and an error-level log for any deeper than the 32-state cache.
+
+**Measured (2026-12-13).**
+- **Depth.** Sim scenario `m1_rebuild_depth`: n = 7, with every finalize vote dropped for 3 minutes after a healthy minute. The peak was 1,381 certified blocks above a member's last finalization, every one of them notarized, at the sim's 7.7 views a second. At the 250 ms target that rate is about 240 blocks a minute.
+- **Heap per block executed again.** `kestrel-execution`'s `rebuild_memory_grows_with_depth` measured 9.5 KB for an ordinary test block and 12.4 MiB for a block at the WAL entry's cap. Growth is linear: 184 MiB at depth 16 and 381 MiB at depth 32 for capped blocks. Certifying at depth d holds every layer from the committed block up, since CW stages a batch only on held ancestors. So it needs d times that, whatever the cache size.
+- **Rebuilt again for every block.** The cache can drop only leaves, so on a straight chain it keeps the 32 blocks above the committed one and drops each newer block once certified. Past depth 32, every certification executes blocks 33 … d − 1 again.
+
+So 3 minutes without finalization at the sim's rate, with capped blocks, puts a certification near 17 GB of heap; at the 250 ms target, near 9 GB. The owner decides whether to keep no cap (STATUS).

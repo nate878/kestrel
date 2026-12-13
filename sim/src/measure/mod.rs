@@ -5,7 +5,7 @@
 //! the drive), since the deterministic runtime keeps its "disk" on the heap.
 
 mod flush;
-mod million;
+pub(crate) mod million;
 mod receipt;
 mod state;
 mod t1;

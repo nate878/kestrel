@@ -5,6 +5,7 @@ mod coded_recovery;
 mod coded_smoke;
 mod harness_selftest;
 mod healthy;
+mod m1_rebuild_depth;
 mod s4_catch_up;
 mod s4_sync_from_empty;
 mod s5_power_loss;

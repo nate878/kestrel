@@ -2,7 +2,7 @@
 //! parent executed again from its ancestry (execution AP5), and foreign branches refused.
 
 use super::{tests::*, *};
-use commonware_runtime::Supervisor as _;
+use commonware_runtime::{Metrics as _, Supervisor as _};
 
 async fn created(ctx: &Ctx, blocks: &[Block]) -> TestStore {
     TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
@@ -192,5 +192,44 @@ fn another_body_under_a_held_header_refused() {
         assert_eq!(verdict.unwrap(), digest(&blocks[2]));
         let store = deliver(store, &blocks[2]).await;
         assert_eq!(tip_height(&store), 2);
+    });
+}
+
+/// The value of the metric whose name ends with `name`, in the runtime's encoding; 0 if absent.
+fn metric(ctx: &Ctx, name: &str) -> u64 {
+    ctx.encode()
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let key = parts.next()?;
+            key.ends_with(name).then(|| parts.next()?.parse().ok())?
+        })
+        .unwrap_or(0)
+}
+
+/// Each rebuild's depth is recorded: a gauge of the deepest, and a counter and an error-level
+/// log for one past the executed-state cache (decision 0034's addendum).
+#[test]
+fn rebuild_depth_recorded() {
+    run(|ctx| async move {
+        let n = MAX_EXECUTED + 4;
+        let blocks = build(&ctx, "ref", &linear(n as u64)).await;
+        let store = created(&ctx, &blocks).await;
+        let (store, verdict) = store
+            .certify(blocks[2].clone(), vec![blocks[1].clone()])
+            .await
+            .unwrap();
+        verdict.unwrap();
+        assert_eq!(metric(&ctx, "rebuild_depth_max"), 1);
+        assert_eq!(metric(&ctx, "deep_rebuilds_total"), 0);
+        // Blocks 1 and 2 are cached: 3 … n − 1 are executed again.
+        let (_store, verdict) = store
+            .certify(blocks[n].clone(), blocks[1..n].to_vec())
+            .await
+            .unwrap();
+        verdict.unwrap();
+        assert_eq!(metric(&ctx, "rebuild_depth_max"), (MAX_EXECUTED + 1) as u64);
+        assert_eq!(metric(&ctx, "deep_rebuilds_total"), 1);
     });
 }

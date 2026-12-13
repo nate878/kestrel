@@ -104,6 +104,7 @@ where
             Ok(found) => found,
             Err(r) => return Ok((self, Err(r))),
         };
+        self.rebuilds.record(chain.len(), header.height);
         // The missing ancestors, oldest first, each on the one before, then the block. Every
         // layer is held until the block's roots are checked.
         let mut executed: Vec<Pending<S>> = Vec::with_capacity(chain.len() + 1);

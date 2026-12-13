@@ -216,7 +216,7 @@ fn status_kib(field: &str) -> u64 {
 }
 
 /// Resident memory now and at its peak since the last reset, in MiB.
-fn resident() -> (u64, u64) {
+pub(crate) fn resident() -> (u64, u64) {
     (status_kib("VmRSS:") / 1_024, status_kib("VmHWM:") / 1_024)
 }
 
