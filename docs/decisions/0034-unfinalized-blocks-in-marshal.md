@@ -69,3 +69,15 @@ Residuals, both tested in PR 8 (`m1_state_sync`, owner, 2026-12-12):
 - **PR 2:** it changes S4's `Store::certify` to write nothing durable and moves the WAL write into the commit. `Store::open` stops taking finalizations from consensus (G4 step 6), and G5 accepts duplicates across marshal's acknowledgement window.
 - **The design:** its WAL lines and clock pause are aligned with this decision and decision 0033.
 - **Consensus B3:** unchanged. Its harness checks at certification, against marshal's cache or finalized archive. Patch 6 (consensus D1) makes a skipped write fail certification.
+
+## Addendum, 2026-12-13 (owner): rebuild depth is set by notarizations, not by attacker input
+
+The owner kept §4's residual, with no cap on a rebuild's depth, and asked for it to be verified at the pin. Every ancestor a rebuild executes again, above the last finalized block, carries a quorum's notarization:
+- **Verification needs a certified or finalized parent.** Under consensus O-C6 (rotating terms of one view, no optimistic views), `issuance_floor` returns `None` for every view (`simplex/mod.rs:803-811`). So `parent_payload` resolves the parent through `explicit_ancestry_payload` only: a certified or finalized round (`voter/state.rs:1534-1539`, `1504-1511`, `1798-1815`).
+- **A certified round is notarized.** Certification candidates are notarized rounds (`voter/state.rs:1355-1366`), and recording a certification expects the round's notarization (`voter/state.rs:1438-1447`).
+- **The same holds at certification.** A term-start proposal, which is every proposal under O-C6, needs no certified parent of its own at certification only because its notarization includes an honest vote, which was cast after verifying on explicitly certified ancestry (`voter/state.rs:1867-1870`, `1876-1890`).
+- **Marshal ties the block to that parent.** Before the application verifies a block, the coded marshal fetches the parent by consensus's parent commitment and requires `block.parent() == parent.digest()` (`marshal/coding/validation.rs:88-99`, called at `marshal/coding/marshaled.rs:442-463`). So the header's parent digest, which the rebuild walks, is that notarized block.
+
+So a rebuild walks a chain of notarized blocks, one per view at most, since two notarizations in one view need equivocating stake above the faulty bound. Its depth is at most the number of notarized views since the committed block. Faulty validators alone cannot add one: each needs votes from more than two-thirds of the stake. The depth grows only while the committee notarizes without finalizing, which Simplex's liveness ends after the network stabilizes.
+
+The store records each rebuild's depth: a gauge of the deepest, and a counter and an error-level log for any deeper than the 32-state cache. Sim scenario `m1_rebuild_depth` measures the depth a long run without finalization produces, and the memory a rebuild of that depth takes.

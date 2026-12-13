@@ -24,6 +24,8 @@ commonware-utils = "=2026.11.0"
 kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-protocol = { path = "../protocol" }
+# Decision 0034's rebuild-depth alarm.
+tracing = "0.1.44"
 
 [features]
 # Block and store fixtures (`store::testing`) for other crates' tests.
