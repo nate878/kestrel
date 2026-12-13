@@ -16,7 +16,7 @@ use commonware_utils::sync::{AsyncRwLock, Mutex};
 use kestrel_execution::history::SyncReject;
 use kestrel_execution::state::{Family, Key, Offer, Op, Peer, Reject};
 use kestrel_execution::store::{
-    BackfillReject, Backfilled, Finished, Handover, Retained, retention,
+    BackfillReject, Backfilled, Finished, Handover, Kept, Retained, retention,
 };
 use kestrel_node::proofs::{Reply, Request as Query, Service};
 use kestrel_protocol::{header::Header, state::scheme1};
@@ -234,7 +234,7 @@ fn t13_sync_from_empty_storage() {
             (x, offer, history)
         };
         assert_eq!(oracle.header_at(x.height).await, Some(x));
-        let b = retention(x.height + 1 - WINDOW, x.height).b;
+        let b = retention(x.height + 1 - WINDOW, x.height, Kept::for_tests(4)).b;
         let l = exec::layout("sync".into());
 
         // Killed mid-state-sync: a peer with one-operation batches is still serving.
@@ -243,7 +243,7 @@ fn t13_sync_from_empty_storage() {
         let task = context.child("attempt_1").spawn({
             let l = l.clone();
             move |context| async move {
-                let mut handover = Handover::begin(context.child("handover"), &l, x, b)
+                let mut handover = Handover::begin(context.child("handover"), &l, x, b, Kept::for_tests(4))
                     .await
                     .expect("begin");
                 drop(handover.sync_state([short]).await);
@@ -274,7 +274,7 @@ fn t13_sync_from_empty_storage() {
             let (l, store, other, offer, progress) =
                 (l.clone(), store.clone(), other.clone(), offer.clone(), progress.clone());
             move |context| async move {
-                let mut handover = Handover::begin(context.child("handover"), &l, x, b)
+                let mut handover = Handover::begin(context.child("handover"), &l, x, b, Kept::for_tests(4))
                     .await
                     .expect("resume");
                 let mut peers = faulty(&context, &store, &offer, &other);
@@ -307,7 +307,7 @@ fn t13_sync_from_empty_storage() {
 
         // Resumed again: the state is reused, the held run too; a broken header chain and wrong
         // pins are refused.
-        let mut handover = Handover::begin(context.child("attempt_3"), &l, x, b)
+        let mut handover = Handover::begin(context.child("attempt_3"), &l, x, b, Kept::for_tests(4))
             .await
             .expect("resume");
         let honest = peer(&context, &store, offer.clone(), 0);

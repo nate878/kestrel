@@ -110,6 +110,7 @@ pub(super) async fn hand_over(
         &layout("node"),
         header(&chain.blocks[x as usize]),
         b,
+        Kept::for_tests(4),
     )
     .await?;
     sync_state(ctx, chain, x, &mut handover, attempt).await;
@@ -214,7 +215,9 @@ fn finish_refuses_a_finalization_of_another_block() {
             ("oversized", oversized),
             ("empty", Vec::new()),
         ] {
-            let handover = Handover::begin(ctx.child(attempt), &l, x, B).await.unwrap();
+            let handover = Handover::begin(ctx.child(attempt), &l, x, B, Kept::for_tests(4))
+                .await
+                .unwrap();
             let mut handover = backfill_all(&chain, handover).await;
             sync_state(&ctx, &chain, X, &mut handover, attempt).await;
             let finished = handover.finish(pins.clone(), wrong).await;
@@ -268,9 +271,15 @@ fn crashed(crash: Crash) -> deterministic::Checkpoint {
         match crash {
             Crash::State => {
                 let x = header(&chain.blocks[X as usize]);
-                let mut handover = Handover::begin(ctx.child("handover"), &layout("node"), x, B)
-                    .await
-                    .unwrap();
+                let mut handover = Handover::begin(
+                    ctx.child("handover"),
+                    &layout("node"),
+                    x,
+                    B,
+                    Kept::for_tests(4),
+                )
+                .await
+                .unwrap();
                 sync_state(&ctx, &chain, X, &mut handover, "a").await;
             }
             Crash::At(step) => {
@@ -299,6 +308,7 @@ fn handover_crash_at_each_step() {
                     &layout("node"),
                     header(&chain.blocks[X as usize]),
                     B,
+                    Kept::for_tests(4),
                 )
                 .await;
                 assert!(matches!(
@@ -347,7 +357,7 @@ fn handover_restarts_with_another_x() {
         let chain = chain(&ctx, "lower", false).await;
         let l = layout("node");
         let x = header(&chain.blocks[X as usize]);
-        let first = Handover::begin(ctx.child("first"), &l, x, B - 1)
+        let first = Handover::begin(ctx.child("first"), &l, x, B - 1, Kept::for_tests(4))
             .await
             .unwrap();
         let blocks = vec![chain.peer.retained(X).await.unwrap().unwrap()];
@@ -393,7 +403,7 @@ pub(super) async fn backfill_all(chain: &Chain, mut handover: TestHandover) -> T
 }
 
 /// The node's own mistakes are refused before anything is written, never blamed on a peer: b
-/// inside G5's acknowledgement window at X (Y2), and finishing before the state is synced or the backfill complete. The handover
+/// inside R3's kept window at X (Y2; here a test's 4 heights), and finishing before the state is synced or the backfill complete. The handover
 /// syncs its state to X's root only: a peer at another height is dropped, and it is still not
 /// synced. The state is never passed in, so no state from elsewhere can reach `finish`.
 #[test]
@@ -403,26 +413,26 @@ fn handover_refuses_steps_out_of_order() {
         let l = layout("node");
         let x = header(&chain.blocks[X as usize]);
         for b in [X - MAX_PENDING_ACKS + 1, X, X + 1] {
-            let above = Handover::begin(ctx.child("above"), &l, x, b).await;
+            let above = Handover::begin(ctx.child("above"), &l, x, b, Kept::for_tests(4)).await;
             assert!(
                 matches!(
                     above,
-                    Err(Error::Handover(
-                        "b is inside G5's acknowledgement window at X"
-                    ))
+                    Err(Error::Handover("b is inside R3's kept window at X"))
                 ),
                 "b {b}"
             );
         }
         let pins = chain.peer.history().pins(B).await.unwrap();
-        let mut early = Handover::begin(ctx.child("early"), &l, x, B).await.unwrap();
+        let mut early = Handover::begin(ctx.child("early"), &l, x, B, Kept::for_tests(4))
+            .await
+            .unwrap();
         sync_state(&ctx, &chain, X, &mut early, "a").await;
         let finished = early.finish(pins.clone(), finalization(&x.digest)).await;
         assert!(matches!(
             finished,
             Err(Error::Handover("the backfill is not complete"))
         ));
-        let handover = Handover::begin(ctx.child("unsynced"), &l, x, B)
+        let handover = Handover::begin(ctx.child("unsynced"), &l, x, B, Kept::for_tests(4))
             .await
             .unwrap();
         let mut handover = backfill_all(&chain, handover).await;
@@ -457,7 +467,8 @@ fn handover_refuses_a_span_over_the_cap() {
             Header::decode(&bytes).unwrap()
         };
         for (height, b) in [(SPAN_MAX, 0), (SPAN_MAX + 6, 5)] {
-            let over = Handover::begin(ctx.child("over"), &l, at(height), b).await;
+            let over =
+                Handover::begin(ctx.child("over"), &l, at(height), b, Kept::for_tests(4)).await;
             assert!(
                 matches!(over, Err(Error::Handover("the span is over SPAN_MAX"))),
                 "{:?}",
@@ -467,10 +478,38 @@ fn handover_refuses_a_span_over_the_cap() {
             let floor = ctx.scan("node-archive-floor").await.unwrap_or_default();
             assert!(floor.is_empty());
         }
-        let at_cap = Handover::begin(ctx.child("cap"), &l, at(SPAN_MAX + 4), 5)
-            .await
-            .unwrap();
+        let at_cap = Handover::begin(
+            ctx.child("cap"),
+            &l,
+            at(SPAN_MAX + 4),
+            5,
+            Kept::for_tests(4),
+        )
+        .await
+        .unwrap();
         assert_eq!(at_cap.next(), Some(SPAN_MAX + 4));
+    });
+}
+
+/// Y2: under V2's window, b at X less 12,000 begins and one height more is refused before
+/// anything is written (storage R3).
+#[test]
+fn handover_keeps_v2_window() {
+    run(|ctx| async move {
+        let l = layout("node");
+        let zero = Digest::from([0; 32]);
+        let bytes = header_bytes(20_000, &zero, (&zero, &zero, &zero), HEADER_PREFIX);
+        let x = Header::decode(&bytes).unwrap();
+        let shallow = Handover::begin(ctx.child("shallow"), &l, x, 8_001, Kept::V2).await;
+        assert!(
+            matches!(shallow, Err(Error::Handover(_))),
+            "{:?}",
+            shallow.err()
+        );
+        let floor = ctx.scan("node-archive-floor").await.unwrap_or_default();
+        assert!(floor.is_empty());
+        let deep = Handover::begin(ctx.child("deep"), &l, x, 8_000, Kept::V2).await;
+        assert_eq!(deep.unwrap().next(), Some(20_000));
     });
 }
 
@@ -482,7 +521,7 @@ fn handover_drops_bad_peers_and_goes_on() {
         let chain = chain(&ctx, "bad", false).await;
         let l = layout("node");
         let x = header(&chain.blocks[X as usize]);
-        let handover = Handover::begin(ctx.child("handover"), &l, x, B)
+        let handover = Handover::begin(ctx.child("handover"), &l, x, B, Kept::for_tests(4))
             .await
             .unwrap();
         let skipped = vec![chain.peer.retained(X - 1).await.unwrap().unwrap()];
@@ -505,7 +544,9 @@ fn handover_drops_bad_peers_and_goes_on() {
         };
         assert_eq!(reject, BackfillReject::Chain { height: X - 1 });
         drop(handover);
-        let mut handover = Handover::begin(ctx.child("again"), &l, x, B).await.unwrap();
+        let mut handover = Handover::begin(ctx.child("again"), &l, x, B, Kept::for_tests(4))
+            .await
+            .unwrap();
         assert_eq!(handover.next(), Some(X));
         sync_state(&ctx, &chain, X, &mut handover, "a").await;
         // Synced again, from another peer: the first state is closed before the second sync.
@@ -546,6 +587,7 @@ fn handover_refuses_a_directory_that_opens() {
             &layout("node"),
             header(&chain.blocks[X as usize]),
             B,
+            Kept::for_tests(4),
         )
         .await;
         assert!(matches!(

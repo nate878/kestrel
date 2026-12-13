@@ -45,7 +45,11 @@ fn repeated_pruning_bounds_history_pins() {
         for b in &blocks[1..] {
             store = extend(store, std::slice::from_ref(b)).await;
             let tip = tip_height(&store);
-            store = store.prune_retained(tip).await.unwrap().0;
+            store = store
+                .prune_retained(tip, Kept::for_tests(4))
+                .await
+                .unwrap()
+                .0;
         }
         // The tip's parent is kept, so the last prune is at its period start.
         assert_eq!(
@@ -126,7 +130,11 @@ fn interrupted_prune_reopens() {
                     Err(Expired) => assert!(h < 8, "{case}: block {h} expired"),
                 }
             }
-            let store = store.prune_retained(12).await.unwrap().0;
+            let store = store
+                .prune_retained(12, Kept::for_tests(4))
+                .await
+                .unwrap()
+                .0;
             let store = deliver(store, &blocks[13]).await;
             let store = extend(store, &blocks[14..15]).await;
             let root = store.state().root();
@@ -155,26 +163,57 @@ fn retention_capped_at_span_max() {
     let tip = SPAN_MAX + 9;
     let lowest = 10;
     let kept = |b, capped| Retention { b, capped };
-    assert_eq!(retention(0, tip), kept(lowest, true));
-    assert_eq!(retention(lowest - 1, tip), kept(lowest, true));
-    assert_eq!(retention(lowest, tip), kept(lowest, false));
-    assert_eq!(retention(lowest + 1, tip), kept(lowest + 1, false));
+    assert_eq!(retention(0, tip, Kept::for_tests(4)), kept(lowest, true));
+    assert_eq!(
+        retention(lowest - 1, tip, Kept::for_tests(4)),
+        kept(lowest, true)
+    );
+    assert_eq!(
+        retention(lowest, tip, Kept::for_tests(4)),
+        kept(lowest, false)
+    );
+    assert_eq!(
+        retention(lowest + 1, tip, Kept::for_tests(4)),
+        kept(lowest + 1, false)
+    );
     // G5's acknowledgement window, the tip and the 4 heights below it, is always kept.
-    assert_eq!(retention(tip + 5, tip), kept(tip - 4, false));
-    assert_eq!(retention(tip, tip), kept(tip - 4, false));
-    assert_eq!(retention(tip - 1, tip), kept(tip - 4, false));
-    assert_eq!(retention(tip - 4, tip), kept(tip - 4, false));
-    assert_eq!(retention(tip - 5, tip), kept(tip - 5, false));
-    assert_eq!(retention(5, 0), kept(0, false));
-    assert_eq!(retention(5, 1), kept(0, false));
-    assert_eq!(retention(9, 6), kept(2, false));
+    assert_eq!(
+        retention(tip + 5, tip, Kept::for_tests(4)),
+        kept(tip - 4, false)
+    );
+    assert_eq!(
+        retention(tip, tip, Kept::for_tests(4)),
+        kept(tip - 4, false)
+    );
+    assert_eq!(
+        retention(tip - 1, tip, Kept::for_tests(4)),
+        kept(tip - 4, false)
+    );
+    assert_eq!(
+        retention(tip - 4, tip, Kept::for_tests(4)),
+        kept(tip - 4, false)
+    );
+    assert_eq!(
+        retention(tip - 5, tip, Kept::for_tests(4)),
+        kept(tip - 5, false)
+    );
+    assert_eq!(retention(5, 0, Kept::for_tests(4)), kept(0, false));
+    assert_eq!(retention(5, 1, Kept::for_tests(4)), kept(0, false));
+    assert_eq!(retention(9, 6, Kept::for_tests(4)), kept(2, false));
     for tip in [0, 7, SPAN_MAX - 1] {
-        assert_eq!(retention(0, tip), kept(0, false), "tip {tip}");
+        assert_eq!(
+            retention(0, tip, Kept::for_tests(4)),
+            kept(0, false),
+            "tip {tip}"
+        );
     }
-    assert_eq!(retention(0, SPAN_MAX), kept(1, true));
-    assert_eq!(retention(0, u64::MAX), kept(u64::MAX - SPAN_MAX + 1, true));
+    assert_eq!(retention(0, SPAN_MAX, Kept::for_tests(4)), kept(1, true));
+    assert_eq!(
+        retention(0, u64::MAX, Kept::for_tests(4)),
+        kept(u64::MAX - SPAN_MAX + 1, true)
+    );
     // A syncing node's span at X is at most SPAN_MAX (Y5 step 8).
-    assert_eq!(tip - retention(0, tip).b + 1, SPAN_MAX);
+    assert_eq!(tip - retention(0, tip, Kept::for_tests(4)).b + 1, SPAN_MAX);
 }
 
 /// A store at tip 32 with a cap of 16 heights for the test (P = 8): b = 0 is raised to 17 and
@@ -186,7 +225,7 @@ fn prune_retained_applies_the_cap() {
         let blocks = build(&ctx, "ref", &linear(32)).await;
         let mut store = committed(&ctx, &blocks, 32).await;
         store.hooks.retain_max = Some(16);
-        let (store, kept) = store.prune_retained(0).await.unwrap();
+        let (store, kept) = store.prune_retained(0, Kept::for_tests(4)).await.unwrap();
         assert_eq!(
             kept,
             Retention {
@@ -196,7 +235,7 @@ fn prune_retained_applies_the_cap() {
         );
         assert_eq!(store.retained_from(), Some(16));
         assert_eq!(store.history.oldest(), 16);
-        let (store, kept) = store.prune_retained(17).await.unwrap();
+        let (store, kept) = store.prune_retained(17, Kept::for_tests(4)).await.unwrap();
         assert_eq!(
             kept,
             Retention {
@@ -232,7 +271,11 @@ fn state_log_bounded_across_periods() {
             store = certify(store, b).await;
             let (floor, prunes) = (store.archive.floor(), store.hooks.state_prunes);
             let tip = tip_height(&store);
-            store = store.prune_retained(tip).await.unwrap().0;
+            store = store
+                .prune_retained(tip, Kept::for_tests(4))
+                .await
+                .unwrap()
+                .0;
             let retained = store.state.retained();
             if store.archive.floor() == floor {
                 assert_eq!(
@@ -267,4 +310,25 @@ fn state_log_bounded_across_periods() {
         assert_eq!(store.state().root(), root);
         assert_eq!(store.state.retained(), retained);
     });
+}
+
+/// R3: retention keeps V2's window, the 12,000 heights below the tip, which covers G5's
+/// acknowledgement window; 0 near genesis. A smaller window comes only from
+/// `Kept::for_tests`.
+#[test]
+fn retention_keeps_v2_window() {
+    let tip = 20_000;
+    assert_eq!(RECENT_HEIGHTS, 12_000);
+    assert_eq!(retention(tip, tip, Kept::V2).b, tip - RECENT_HEIGHTS);
+    assert_eq!(
+        retention(tip - RECENT_HEIGHTS + 1, tip, Kept::V2).b,
+        tip - RECENT_HEIGHTS
+    );
+    assert_eq!(
+        retention(tip - RECENT_HEIGHTS, tip, Kept::V2).b,
+        tip - RECENT_HEIGHTS
+    );
+    assert_eq!(retention(5, tip, Kept::V2).b, 5);
+    assert_eq!(retention(100, RECENT_HEIGHTS - 1, Kept::V2).b, 0);
+    assert_eq!(retention(100, 12, Kept::for_tests(4)).b, 8);
 }

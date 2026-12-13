@@ -195,7 +195,7 @@ fn redelivery_after_prune_keeps_the_window() {
         }
         // Pruning periods of eight heights in tests: the window 6 … 10 starts in the first
         // period, so nothing is pruned, where keeping only the tip's parent would prune below 8.
-        let (store, kept) = store.prune_retained(100).await.unwrap();
+        let (store, kept) = store.prune_retained(100, Kept::for_tests(4)).await.unwrap();
         assert_eq!(kept.b, 6);
         assert_eq!(store.retained_from(), Some(0));
         let mut store = store;
@@ -215,7 +215,7 @@ fn redelivery_after_prune_keeps_the_window() {
         }
         // At tip 12 the window starts at 8, a period start: the prune removes 0 … 7.
         let store = extend(store, &blocks[11..13]).await;
-        let (mut store, kept) = store.prune_retained(100).await.unwrap();
+        let (mut store, kept) = store.prune_retained(100, Kept::for_tests(4)).await.unwrap();
         assert_eq!(kept.b, 8);
         assert_eq!(store.retained_from(), Some(8));
         for b in &blocks[8..=12] {

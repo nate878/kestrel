@@ -4,7 +4,7 @@
 
 use super::real_tests::{bytes, child, child_at, created, genesis, genesis_block, transfer};
 use super::testing::{TestStore, layout};
-use super::{Block, Error, Reject};
+use super::{Block, Error, Kept, Reject};
 use crate::ledger::execute::{View, execute};
 use crate::ledger::validity::{self, BlockReject, Chain, RECENT_MS};
 use commonware_cryptography::sha256::Digest;
@@ -269,7 +269,7 @@ fn walk_stops_at_the_oldest_retained() {
             store = s;
             headers.push(b.header);
         }
-        let (store, kept) = store.prune_retained(100).await.unwrap();
+        let (store, kept) = store.prune_retained(100, Kept::for_tests(4)).await.unwrap();
         assert_eq!(kept.b, 8);
         assert_eq!(store.retained_from(), Some(8));
 

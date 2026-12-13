@@ -5,11 +5,12 @@
 //! leaves a directory that refuses to open, and the handover is redone.
 
 use super::{
-    Boundary, Error, Header, MAX_PENDING_ACKS, Retained, Store,
+    Boundary, Error, Header, Kept, Retained, Store,
     archive::BlockArchive,
     backfill::{Backfill, BackfillReject},
     block_digest, decode_header,
     disk::{BoundaryStore, Wal},
+    retention,
 };
 use crate::{
     history::{History, SyncFailure, SyncReject, Target},
@@ -123,9 +124,8 @@ where
 {
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
     /// blocks from b, at most [`SPAN_MAX`] of them. Refuses a directory that holds a
-    /// configuration ID: it opens through G4. The caller's b must be at most
-    /// `X.height.saturating_sub(12_000)` (storage R3: V2's floor), or a block whose V2 walk
-    /// needs a header below b stops the node.
+    /// configuration ID: it opens through G4. Refuses b above what R3 keeps below X under
+    /// `kept` (V2's window in production; Y2).
     ///
     /// What an earlier attempt left is reused only under this binary's staging marker. A stale
     /// one removes every partition a handover writes, unread; data with no marker are refused
@@ -136,12 +136,11 @@ where
         layout: &Layout<T, S>,
         x: Header,
         b: u64,
+        kept: Kept,
     ) -> Result<Self, Error> {
-        // Y2: b ≤ X.height − 4, since R3 keeps G5's acknowledgement window, or 0 near genesis.
-        if b > x.height.saturating_sub(MAX_PENDING_ACKS) {
-            return Err(Error::Handover(
-                "b is inside G5's acknowledgement window at X",
-            ));
+        // Y2: b keeps R3's window below X (V2's in production), or 0 near genesis.
+        if b > retention(b, x.height, kept).b {
+            return Err(Error::Handover("b is inside R3's kept window at X"));
         }
         // Y5 step 8: the span bounds the archive index, the one part of the heap that grows.
         if x.height - b >= SPAN_MAX {

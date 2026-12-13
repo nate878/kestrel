@@ -89,12 +89,12 @@ fn archive_pruned_at_retention_boundary() {
         let store = extend(store, &blocks[1..13]).await;
         // Pruning periods of eight heights in tests: b = 6 is inside the first, so nothing is
         // pruned yet.
-        let store = store.prune_retained(6).await.unwrap().0;
+        let store = store.prune_retained(6, Kept::for_tests(4)).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
         assert_holds(&store, &blocks, 0..=12).await;
         // A boundary past the tip prunes only below the period where G5's acknowledgement
         // window starts: it is reported as the window's start, 8, not capped.
-        let (store, kept) = store.prune_retained(100).await.unwrap();
+        let (store, kept) = store.prune_retained(100, Kept::for_tests(4)).await.unwrap();
         assert_eq!(
             kept,
             Retention {
@@ -106,7 +106,7 @@ fn archive_pruned_at_retention_boundary() {
         assert_holds(&store, &blocks, 8..=12).await;
         // A lower boundary later never lowers the durable floor: the reopen below would
         // otherwise find a hole between it and the tip.
-        let store = store.prune_retained(2).await.unwrap().0;
+        let store = store.prune_retained(2, Kept::for_tests(4)).await.unwrap().0;
         assert_eq!(store.archive.floor(), Some(8));
         let store = extend(store, &blocks[13..15]).await;
         assert_holds(&store, &blocks, 8..=14).await;
@@ -286,12 +286,20 @@ fn archive_pruned_to_the_tips_parent() {
                 .unwrap();
         // At tip 11, the window starts at 7, in the first period: nothing is pruned.
         let store = extend(store, &blocks[1..12]).await;
-        let store = store.prune_retained(100).await.unwrap().0;
+        let store = store
+            .prune_retained(100, Kept::for_tests(4))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(store.retained_from(), Some(0));
         // At tip 12, the window starts at 8, a period and section start: the archive keeps
         // 8 … 12.
         let store = extend(store, &blocks[12..13]).await;
-        let store = store.prune_retained(100).await.unwrap().0;
+        let store = store
+            .prune_retained(100, Kept::for_tests(4))
+            .await
+            .unwrap()
+            .0;
         assert_eq!(store.retained_from(), Some(8));
         assert_eq!(store.retained(7).await.unwrap(), None);
         assert_archive(&store, &blocks, 12).await;

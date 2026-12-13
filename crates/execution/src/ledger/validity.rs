@@ -22,6 +22,8 @@ use std::collections::BTreeMap;
 pub const RECENT_MS: u64 = 600_000;
 /// BV1: a block is at least this much later than its parent.
 pub const SPACING_MS: u64 = 50;
+/// V2's window in heights: BV1's spacing allows at most this many blocks in it.
+pub const RECENT_HEIGHTS: u64 = RECENT_MS / SPACING_MS;
 
 /// What a block is checked against, all from the chain's genesis (execution spec F2, BV1). Built
 /// only by [`Chain::of`] and never changed, so two values with one chain ID hold the same rules:
