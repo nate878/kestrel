@@ -93,6 +93,8 @@
 
 ## PR 1d: the genesis body (P5, body part)
 
+> **As built:** `Genesis { time_ms, epoch_length, fee_per_byte, sig_fee, creation_fee, committee_record, payouts: Vec<Address>, accounts }`, with `GenesisAccount { address: Address, balance, keys }`. The A1 check uses the new `Address::wallet_account_from_fingerprint` in `kestrel-crypto`. The record's head (version, epoch 0, activation height 1, count 4–127) is checked here, and its members in PR 2 (W1). `committee_hash` moves to PR 2 with the genesis header. The vector publishes rejections as edits to a small body. A fuzz target, `protocol_genesis_decode`, is added because every wire format has one.
+
 ### Task 1d.1: decode and check the genesis body
 
 **Files:**

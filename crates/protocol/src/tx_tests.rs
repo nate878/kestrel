@@ -97,6 +97,9 @@ fn unknown_suite_rejected() {
     for suite in [0x0000u16, 0x0002, 0x0101] {
         let keyed = set(transfer(true).encode(), KEY_SUITE_AT, &suite.to_be_bytes());
         assert_eq!(Transaction::decode(&keyed), Err(TxError::KeySuite(suite)));
+        // Refused on the suite even when the keys after it are cut.
+        let cut = &keyed[..KEY_SUITE_AT + 2];
+        assert_eq!(Transaction::decode(cut), Err(TxError::KeySuite(suite)));
         let auth = set(
             transfer(false).encode(),
             AUTH_SUITE_AT,

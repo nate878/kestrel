@@ -30,7 +30,8 @@ jobs:
       # fails the job loudly if any one does not build, and each run must report libFuzzer's
       # "Done N runs" with N > 0, so a target that never fuzzes fails too. Inputs may reach
       # 16,456 bytes, the largest B1 bound (a state proof), above libFuzzer's 4,096 default;
-      # the block decoder's inputs reach BLOCK_MAX + 1 bytes (protocol P2).
+      # the block decoder's inputs reach BLOCK_MAX + 1 bytes (protocol P2), and the genesis
+      # decoder's 902,615: one past the largest body (127 members, 512 accounts with keys).
       - name: Build every target
         working-directory: fuzz
         run: |
@@ -45,7 +46,10 @@ jobs:
           for t in $targets; do
             echo "::group::$t"
             max_len=16456
-            if [ "$t" = protocol_block_decode ]; then max_len=1048577; fi
+            case "$t" in
+              protocol_block_decode) max_len=1048577 ;;
+              protocol_genesis_decode) max_len=902615 ;;
+            esac
             cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$t" -- -max_total_time=600 -max_len="$max_len" 2>&1 | tee "run-$t.log"
             echo "::endgroup::"
             runs=$(grep -oE 'Done [0-9]+ runs' "run-$t.log" | tail -1 | grep -oE '[0-9]+' || true)

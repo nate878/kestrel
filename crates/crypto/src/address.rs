@@ -34,12 +34,21 @@ impl Address {
     /// The address of a wallet account (A1): its composite spending key and the fingerprint of
     /// its SLH-DSA recovery key.
     pub fn wallet_account(spending: &CompositePublicKey, recovery: &SlhPublicKey) -> Self {
+        Self::wallet_account_from_fingerprint(spending, &fingerprint(recovery))
+    }
+
+    /// The same address from the recovery key's fingerprint, as a genesis account or first-send
+    /// keys carry it (protocol spec).
+    pub fn wallet_account_from_fingerprint(
+        spending: &CompositePublicKey,
+        recovery_fingerprint: &[u8; 32],
+    ) -> Self {
         let mut h = Sha256::new();
         h.update(b"KESTREL-ADDR");
         h.update([WALLET_ACCOUNT.to_u8()]);
         h.update(Suite::Composite.id().to_be_bytes());
         h.update(spending.as_bytes());
-        h.update(fingerprint(recovery));
+        h.update(recovery_fingerprint);
         Self(h.finalize().into())
     }
 

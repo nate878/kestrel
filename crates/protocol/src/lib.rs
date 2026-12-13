@@ -9,6 +9,9 @@ pub mod block;
 mod block_tests;
 #[cfg(test)]
 mod fixtures;
+pub mod genesis;
+#[cfg(test)]
+mod genesis_tests;
 pub mod header;
 mod reader;
 pub mod receipts;

@@ -36,6 +36,24 @@ pub struct Keys {
     pub recovery: [u8; 32],
 }
 
+impl Keys {
+    /// Reads `public key ‖ recovery fingerprint`. The caller has read the suite first and
+    /// refused any but `0x0001`, so an unknown suite is refused even when the keys are cut.
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, Short> {
+        Ok(Self {
+            public_key: r.array()?,
+            recovery: r.array()?,
+        })
+    }
+
+    /// Writes `suite ‖ public key ‖ recovery fingerprint`.
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&Suite::Composite.id().to_be_bytes());
+        out.extend_from_slice(&self.public_key);
+        out.extend_from_slice(&self.recovery);
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transfer {
     pub recipient: Address,
@@ -117,12 +135,7 @@ impl Transaction {
                 if suite != Suite::Composite.id() {
                     return Err(TxError::KeySuite(suite));
                 }
-                let public_key = r.array()?;
-                let recovery = r.array()?;
-                Some(Keys {
-                    public_key,
-                    recovery,
-                })
+                Some(Keys::read(&mut r)?)
             }
             flag => return Err(TxError::KeysFlag(flag)),
         };
@@ -178,9 +191,7 @@ impl Transaction {
             None => out.push(0),
             Some(keys) => {
                 out.push(1);
-                out.extend_from_slice(&Suite::Composite.id().to_be_bytes());
-                out.extend_from_slice(&keys.public_key);
-                out.extend_from_slice(&keys.recovery);
+                keys.write(&mut out);
             }
         }
         out.extend_from_slice(&TRANSFER_PAYLOAD.to_be_bytes());
