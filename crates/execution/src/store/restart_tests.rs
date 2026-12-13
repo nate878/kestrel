@@ -394,3 +394,31 @@ fn interrupted_removal_reopens() {
         assert_eq!(entries_at(&ctx, "count", 3).await, 1);
     });
 }
+
+/// A complete WAL frame at h − 1 whose header is malformed, or names another height, halts
+/// restart even when the state is already at h and nothing is re-applied (G4).
+#[test]
+fn restart_halts_on_malformed_wal_parent() {
+    for case in ["version", "height"] {
+        run(move |ctx| async move {
+            let blocks = build(&ctx, "ref", &linear(3)).await;
+            drop(committed(&ctx, &blocks, 2).await);
+            let parent = match case {
+                "version" => {
+                    let mut parent = blocks[1].clone();
+                    parent.header[0] = 2;
+                    parent
+                }
+                _ => blocks[3].clone(),
+            };
+            Wal::remove(&ctx, "node").await.unwrap();
+            let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
+            let wal = wal.append_raw(1, 0, parent).await.unwrap();
+            drop(wal.append(2, blocks[2].clone()).await.unwrap());
+            assert!(
+                matches!(open(&ctx, "open").await, Err(Error::Corrupt(_))),
+                "{case}"
+            );
+        });
+    }
+}

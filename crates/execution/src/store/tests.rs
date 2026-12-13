@@ -23,8 +23,13 @@ fn certify_rejects_and_writes_nothing() {
             TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
                 .await
                 .unwrap();
+        // A body the header does not commit to; and one it does, with a value off its bounds.
+        let mut body = blocks[1].clone();
+        body.changes.insert(key(7), Some(b"v".to_vec()));
         let mut bad_value = blocks[1].clone();
         bad_value.changes.insert(key(7), Some(Vec::new()));
+        let tx_root = body_root(&bad_value.changes, &bad_value.receipts);
+        bad_value.header[89..121].copy_from_slice(&tx_root.0);
         let mut too_short = blocks[1].clone();
         too_short.header.truncate(HEADER_PREFIX - 1);
         // Height 3 on genesis.
@@ -35,6 +40,7 @@ fn certify_rejects_and_writes_nothing() {
             (tamper(&blocks[1], 121), "receipts root"),
             (tamper(&blocks[1], 185), "history root"),
             (tamper(&blocks[1], 57), "parent"),
+            (body, "body"),
             (bad_value, "value"),
             (too_short, "header"),
             (high, "height"),
@@ -55,6 +61,7 @@ fn certify_rejects_and_writes_nothing() {
                         "parent not certified",
                         Err(Reject::MissingAncestry { from: 1 })
                     )
+                    | ("body", Err(Reject::TxRoot))
                     | ("value", Err(Reject::Changes(_)))
                     | ("header", Err(Reject::HeaderLength(_)))
                     | ("height", Err(Reject::Height))

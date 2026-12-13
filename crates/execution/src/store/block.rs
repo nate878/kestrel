@@ -9,8 +9,12 @@ use crate::{
     receipts::Receipt,
     state::{Changes, VALUE_MAX, VALUE_MIN},
 };
-use commonware_codec::{EncodeSize as _, RangeCfg};
+use commonware_codec::{Encode as _, EncodeSize as _, RangeCfg};
+use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
 use kestrel_protocol::header::{HEADER_MAX, HEADER_PREFIX, Header, HeaderError};
+
+/// The domain tag of the test path's body commitment.
+const BODY_TAG: &[u8] = b"KESTREL-TEST-BODY";
 
 /// Provisional bounds (storage spec O-S4), derived from the design until the protocol and
 /// execution specs fix them. A block carries at most `BLOCK_BYTES` of transactions, sized so a
@@ -106,6 +110,25 @@ impl Block {
     pub fn entry_bytes(&self) -> usize {
         1 + self.header.encode_size() + self.changes.encode_size() + self.receipts.encode_size()
     }
+}
+
+/// What the header's `tx_root` must be for a test-path block until 2d (owner, 2026-12-13):
+/// `H("KESTREL-TEST-BODY", changes ‖ receipts)`, each in CW's codec. 2d's blocks bind their body
+/// through BV1's `tx_root` and `context_digest` instead.
+pub fn body_root(changes: &Changes, receipts: &[Receipt]) -> Digest {
+    Sha256::hash(&[BODY_TAG, &changes.encode(), &receipts.to_vec().encode()])
+}
+
+/// A block as it enters the store, from consensus or as ancestry: its header read, its counts
+/// and size bounded, and its body bound to the header, before any lookup by digest. After
+/// this, the header digest is the block's only identity (G1, G5).
+pub(crate) fn admit(block: &Block) -> Result<Header, Reject> {
+    let header = decode_header(&block.header)?;
+    super::commit::check_size(block)?;
+    if body_root(&block.changes, &block.receipts) != header.tx_root {
+        return Err(Reject::TxRoot);
+    }
+    Ok(header)
 }
 
 /// Reads the HeaderV1 prefix (protocol P6), its error as a certification [`Reject`].

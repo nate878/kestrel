@@ -72,10 +72,10 @@ use archive::BlockArchive;
 pub(crate) use archive::PRODUCTION_SECTION;
 pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
-pub(crate) use block::decode_header;
 pub use block::{
-    BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES,
+    BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, body_root,
 };
+pub(crate) use block::{admit, decode_header};
 // The protocol crate owns the HeaderV1 reader (protocol P6); the store uses it under this path.
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
@@ -145,6 +145,8 @@ fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
 pub enum Reject {
     HeaderLength(usize),
     HeaderVersion(u8),
+    /// The header's `tx_root` does not commit to the block's body (`block::admit`).
+    TxRoot,
     /// The parent's executed state is not held, and the ancestry given does not lead from the
     /// committed block to it: the caller supplies the blocks from height `from` up (G1,
     /// execution AP5).
@@ -297,12 +299,10 @@ pub struct Roots {
     pub history_root: Digest,
 }
 
-/// An executed block above the committed one, held only in memory (G1): the block it was
-/// executed from, which its commit writes to the WAL and the archive, its staged batches and
+/// An executed block above the committed one, held only in memory (G1): its staged batches and
 /// the history the next block must see.
 struct Pending<S: Strategy> {
     header: Header,
-    block: Block,
     state: state::Batch<S>,
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).

@@ -4,7 +4,6 @@ use super::{
     Block, Error, Header, Pending, Published, Reject, Retained, Store, Tip,
     archive::BlockArchive,
     block::Kind,
-    block_digest,
     commit::{check_roots, check_size, reject_changes},
     decode_header,
     disk::{BoundaryStore, Wal},
@@ -65,19 +64,6 @@ where
 
 fn corrupt(what: impl Into<String>) -> Error {
     Error::Corrupt(what.into())
-}
-
-/// The header of the WAL block in section `section`, which must be at that height.
-fn decode_at(section: u64, bytes: &[u8]) -> Result<Header, Error> {
-    let header = decode_header(bytes)
-        .map_err(|r| corrupt(format!("WAL block in section {section}: {r:?}")))?;
-    if header.height != section {
-        return Err(corrupt(format!(
-            "WAL block in section {section} is at height {}",
-            header.height
-        )));
-    }
-    Ok(header)
 }
 
 impl<E, T, S> Store<E, T, S>
@@ -150,7 +136,6 @@ where
         let history_batch = history.stage(None, &header.digest);
         let pending = Pending {
             header,
-            block: genesis,
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
@@ -159,7 +144,7 @@ where
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
         let store = Self::assemble(state, history, boundary, wal, archive, header);
-        let store = store.commit(pending).await?;
+        let store = store.commit(pending, genesis).await?;
         State::record_id(config, layout).await?;
         Ok(store)
     }
@@ -184,15 +169,14 @@ where
         let (wal, replay) = Wal::init(context.child("wal"), prefix, h).await?;
         let at = replay
             .tip
-            .filter(|at| block_digest(&at.header) == record.digest)
+            .filter(|at| at.header.digest == record.digest)
             .ok_or_else(|| {
                 corrupt(format!(
                     "block {h} of the boundary record is not in the WAL"
                 ))
             })?;
-        let kind = at.kind;
+        let (kind, header) = (at.kind, at.header);
         let (_, block) = wal.get(h, at.offset).await?;
-        let header = decode_at(h, &block.header)?;
 
         // 1. The history MMR, opened whole: a complete leaf past h + 1, which no G2 step writes,
         // is seen rather than truncated away. Commonware recovers a torn tail to the last
@@ -223,13 +207,10 @@ where
                     "block {h}'s synced boundary entry is never re-applied, and the state is not at its root"
                 )));
             }
-            let at_parent = match (h.checked_sub(1), &replay.parent) {
-                (Some(p), Some(parent)) => {
-                    let parent = decode_at(p, &parent.header)?;
-                    parent.digest == header.parent && scheme1(&state.root()) == parent.state_root
-                }
-                _ => false,
-            };
+            let at_parent = replay.parent.as_ref().is_some_and(|parent| {
+                parent.header.digest == header.parent
+                    && scheme1(&state.root()) == parent.header.state_root
+            });
             if !at_parent {
                 return Err(corrupt(format!(
                     "state is at neither block {h} nor its parent"
@@ -293,8 +274,7 @@ where
 
         // 5. A block at h + 1 whose commit stopped before its boundary record: it must extend
         // block h. Its removal is done before anything is appended; marshal delivers it again.
-        if let Some(bytes) = replay.next {
-            let next = decode_at(leaves, &bytes)?;
+        if let Some(next) = replay.next {
             if next.parent != record.digest {
                 return Err(corrupt(format!(
                     "WAL block {} at height {leaves} does not extend committed block {h}",

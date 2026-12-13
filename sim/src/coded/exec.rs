@@ -69,16 +69,23 @@ fn contents(pay: &PayBlock) -> (Changes, Vec<Receipt>) {
     (changes, receipts)
 }
 
-/// A HeaderV1 prefix (wallet-trust): chain, height, epoch 0, the `PayBlock`'s time, parent and
-/// roots; the transaction root and next committee are zero.
-fn header(height: u64, parent: &KDigest, time: u64, roots: [&KDigest; 3]) -> Vec<u8> {
+/// A HeaderV1 prefix (wallet-trust): chain, height, epoch 0, the `PayBlock`'s time, parent,
+/// the body's commitment as `tx_root` (`store::body_root`) and roots; the next committee is
+/// zero.
+fn header(
+    height: u64,
+    parent: &KDigest,
+    time: u64,
+    (changes, receipts): (&Changes, &[Receipt]),
+    roots: [&KDigest; 3],
+) -> Vec<u8> {
     let mut b = vec![0x01];
     b.extend_from_slice(&h("sim-chain", 0));
     b.extend_from_slice(&height.to_be_bytes());
     b.extend_from_slice(&0u64.to_be_bytes());
     b.extend_from_slice(&time.to_be_bytes());
     b.extend_from_slice(&parent.0);
-    b.extend_from_slice(&[0; 32]);
+    b.extend_from_slice(&store::body_root(changes, receipts).0);
     for root in roots {
         b.extend_from_slice(&root.0);
     }
@@ -106,7 +113,7 @@ async fn genesis(context: deterministic::Context) -> Block {
     let empty = history.root().expect("empty history root");
     let roots = [&receipts::root(&[]), &scheme1(&state.root()), &empty];
     Block {
-        header: header(0, &KDigest::from([0; 32]), 0, roots),
+        header: header(0, &KDigest::from([0; 32]), 0, (&changes, &[]), roots),
         changes,
         receipts: Vec::new(),
     }
@@ -170,7 +177,13 @@ impl Oracle {
             .expect("proposal roots");
         let roots = [&roots.receipts_root, &roots.state_root, &roots.history_root];
         let block = Block {
-            header: header(tip.height + 1, &tip.digest, pay.inner().timestamp, roots),
+            header: header(
+                tip.height + 1,
+                &tip.digest,
+                pay.inner().timestamp,
+                (&changes, &receipts),
+                roots,
+            ),
             changes,
             receipts,
         };

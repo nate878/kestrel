@@ -123,3 +123,30 @@ Round 1 added a check at `deliver`; round 2 found the one missing at `certify`. 
 - **Medium, the restart read bound.** The real bound is 6 decodes of at most 3 entries, plus CW's frame buffering, which is limited by each blob's size on disk. Proposed: state that bound in the Limits row rather than patch CW.
 - **Medium, quadratic eviction after a long rebuild.** To be fixed: evict from a leaf set kept as blocks are inserted, and move payloads into `Pending` instead of cloning them.
 - **Low, `begin` accepts a floor inside G5's window.** To be fixed: `begin` refuses b > X − 4, as `retention` gives.
+
+## Round 2 responses, after the owner's decisions (2026-12-13)
+
+The owner approved design (A): the body is checked against the header once, at entry, and the digest is the only identity afterwards. Round 2's other fixes apply too. Round 3 is the last.
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | Certification can succeed for an unexecuted payload | **Fixed by (A).** `block::admit` runs first in `certify`, in `deliver` and for every ancestry block. It reads the header, bounds the counts and size, and requires `tx_root` = `body_root(changes, receipts)`, which is H("KESTREL-TEST-BODY", changes ‖ receipts) until 2d's BV1. After `admit`, every digest lookup (cache, committed, the walk's base) is sound. `deliver`'s payload comparison and `Pending`'s copy of the block are deleted, and `commit` takes the delivered block. New test `another_body_under_a_held_header_refused`: another body and an oversized one, each under a cached header and under a committed header, are refused and nothing changes. With `admit` reverted to a header-only read in `certify`, it fails, as does the new "body" case of `certify_rejects_and_writes_nothing`. `delivered_payload_checked_against_its_roots` fails if `deliver` skips `admit`. |
+| 2 | Medium | Restart accepts a malformed WAL parent header | **Fixed.** `Wal::init` decodes each replayed header once and requires its height to equal its section. The slots hold the parsed `Header`, so `open` no longer reads it again (the suggested simplification). New test `restart_halts_on_malformed_wal_parent`: a parent frame with a wrong version byte, and one at another height, with the state already at h. Both halt, and the height case fails without the check. |
+| 3 | Medium | The read bound is not what the spec states | **Stated in the spec, not patched.** The Limits row now gives the real bound: at most 6 decodes (3 in the replay, h again, up to 2 when G4 step 5 rewinds), each frame buffered up to its blob's size on disk. Opening every section before counting, and buffering a frame by the length declared on disk, are Commonware's own journal behaviour and are bounded by what is on disk. No network input reaches them. |
+| 4 | Medium | Quadratic eviction after a long rebuild | **Fixed.** `evict` counts children once, keeps the leaves in an ordered set, and adds a parent when its last cached child goes, so it runs in O(n log n). `execute` no longer clones the block, because `Pending` no longer holds one. The cache tests' `assert_closed` fails if a parent is not added back as a leaf. |
+| 5 | Low | `begin` accepts a floor inside G5's window | **Fixed.** `begin` refuses b > X.height − `MAX_PENDING_ACKS`, and Y2 step 2 says so. `handover_refuses_steps_out_of_order` checks X − 3, X and X + 1, and fails with the old bound. `assert_handed_over` redelivers the whole window at X after a handover. |
+| — | Missing test | Recertifying a cached header with another or oversized body | **Applied** (#1). |
+| — | Missing test | A malformed WAL parent with the state already applied | **Applied** (#2). |
+| — | Missing test | A duplicate at the window's oldest height after a prune that removes a section, and after handover | **Applied.** `redelivery_after_prune_keeps_the_window` continues to tip 12: the prune removes 0 … 7, blocks 8 … 12 are answered again, and 7 halts. The handover case is in `assert_handed_over`, used by `handover_opens_at_x` and the crash tests. |
+| — | Simplify | Parsed headers in the replay slots | **Applied** (#2). Stale comments about keeping only the tip's parent were updated in R3, `capped_at` and `begin`. |
+
+Rules added:
+- the body check at entry, which replaces the per-site payload checks;
+- a WAL header must decode at its section's height;
+- handover's b ≤ X − 4, which replaces b < X.
+
+Rules removed:
+- `deliver`'s payload equality;
+- `Pending.block`;
+- `check_size` inside `execute` (`admit` does it once);
+- `decode_at` in `open`.

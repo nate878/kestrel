@@ -2,9 +2,9 @@
 //! committed (G2 step 1).
 
 use super::{
-    Error, Retained,
+    Error, Header, Retained,
     block::{Block, Entry, Kind, SYNCED, entry_cfg, logged},
-    corrupt,
+    corrupt, decode_header,
 };
 use commonware_codec::{Buf, EncodeSize, Read, ReadExt as _, Write};
 use commonware_cryptography::sha256::Digest;
@@ -108,11 +108,12 @@ pub(super) struct Wal<E: commonware_storage::Context> {
     journal: Journal<E, Entry>,
 }
 
-/// A WAL entry as `open` reads it, without its changes and receipts.
+/// A WAL entry as `open` reads it: its header, decoded and at its section's height, without
+/// its changes and receipts.
 pub(super) struct Logged {
     pub offset: u64,
     pub kind: Kind,
-    pub header: Vec<u8>,
+    pub header: Header,
 }
 
 /// What `Wal::init` found around the boundary, without holding any block whole.
@@ -120,9 +121,9 @@ pub(super) struct Replay {
     /// The entries at the boundary's parent and at the boundary.
     pub parent: Option<Logged>,
     pub tip: Option<Logged>,
-    /// The header bytes of a block one above the boundary, whose commit stopped before its
-    /// boundary record (G4 step 5).
-    pub next: Option<Vec<u8>>,
+    /// A block one above the boundary, whose commit stopped before its boundary record (G4
+    /// step 5).
+    pub next: Option<Header>,
 }
 
 fn journal_cfg(prefix: &str) -> JournalConfig<super::block::EntryCfg> {
@@ -173,6 +174,14 @@ impl<E: commonware_storage::Context> Wal<E> {
             }
             let (kind, block) = logged(entry)
                 .map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))?;
+            let header = decode_header(&block.header)
+                .map_err(|r| Error::Corrupt(format!("WAL section {section}: {r:?}")))?;
+            if header.height != section {
+                return Err(Error::Corrupt(format!(
+                    "WAL section {section} holds a block at height {}",
+                    header.height
+                )));
+            }
             if kind == Kind::Synced && section > boundary {
                 return Err(Error::Corrupt(format!(
                     "a synced boundary entry at height {section} is above the boundary {boundary}; it is never executed"
@@ -181,7 +190,7 @@ impl<E: commonware_storage::Context> Wal<E> {
             let found = Logged {
                 offset,
                 kind,
-                header: block.header,
+                header,
             };
             if section == boundary {
                 replay.tip = Some(found);

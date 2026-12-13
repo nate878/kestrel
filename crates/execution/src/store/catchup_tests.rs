@@ -180,11 +180,12 @@ fn deliver_halts_off_the_committed_chain() {
 }
 
 /// R3 keeps G5's acknowledgement window: after a prune past the tip, and across a restart,
-/// every block in it is answered again, and the block below it halts the node (G5 step 1, R3).
+/// every block in it is answered again, also once the prune removes the section below the
+/// window's oldest block; the block below the window halts the node (G5 step 1, R3).
 #[test]
 fn redelivery_after_prune_keeps_the_window() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(10)).await;
+        let blocks = build(&ctx, "ref", &linear(12)).await;
         let mut store = created(&ctx, &blocks).await;
         for b in &blocks[1..=10] {
             store = deliver(store, b).await;
@@ -209,8 +210,18 @@ fn redelivery_after_prune_keeps_the_window() {
             store = s;
             assert!(verdict.is_ok(), "{}", header(b).height);
         }
+        // At tip 12 the window starts at 8, a period start: the prune removes 0 … 7.
+        let store = extend(store, &blocks[11..13]).await;
+        let (mut store, kept) = store.prune_retained(100).await.unwrap();
+        assert_eq!(kept.b, 8);
+        assert_eq!(store.retained_from(), Some(8));
+        for b in &blocks[8..=12] {
+            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            store = s;
+            assert!(verdict.is_ok(), "{}", header(b).height);
+        }
         assert!(matches!(
-            store.deliver(blocks[5].clone()).await,
+            store.deliver(blocks[7].clone()).await,
             Err(Error::Corrupt(_))
         ));
     });

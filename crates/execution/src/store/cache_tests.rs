@@ -100,7 +100,7 @@ fn evicted_state_executed_again() {
             .certify(blocks[3].clone(), vec![bad, blocks[2].clone()])
             .await
             .unwrap();
-        assert!(matches!(verdict, Err(Reject::StateRoot)));
+        assert!(matches!(verdict, Err(Reject::TxRoot)));
         assert!(store.pending_blocks().is_empty());
         let (store, verdict) = store
             .certify(blocks[3].clone(), blocks[1..3].to_vec())
@@ -135,11 +135,14 @@ fn certify_refuses_foreign_branch() {
         let store = deliver(store, &blocks[1]).await;
         assert!(store.pending_blocks().is_empty());
         // 3b's ancestry leads down to 1b, a sibling of the committed block 1. The walk refuses
-        // it before anything runs: 2b's changes are wrong, and executing it would fail its root.
+        // it before anything runs: 2b' carries a wrong state root, under a header that still
+        // commits to its body, and 3b' names it as parent, so executing either would fail.
         let mut bad = blocks[4].clone();
-        bad.changes = changes(999);
+        bad.header[153..185].copy_from_slice(&[7; 32]);
+        let mut child = blocks[5].clone();
+        child.header[57..89].copy_from_slice(&digest(&bad).0);
         let (store, verdict) = store
-            .certify(blocks[5].clone(), vec![blocks[3].clone(), bad])
+            .certify(child, vec![blocks[3].clone(), bad])
             .await
             .unwrap();
         assert!(matches!(verdict, Err(Reject::ForeignBranch)));
@@ -154,5 +157,40 @@ fn certify_refuses_foreign_branch() {
             }
         }
         assert!(store.pending_blocks().is_empty());
+    });
+}
+
+/// A held state, cached or committed, answers only for its own block: the same header with
+/// another body, or with an oversized one, is refused at entry and changes nothing, and the
+/// block itself still certifies and commits (G1).
+#[test]
+fn another_body_under_a_held_header_refused() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        let store = deliver(created(&ctx, &blocks).await, &blocks[1]).await;
+        let mut store = certify(store, &blocks[2]).await;
+        let held = vec![(2, digest(&blocks[2]))];
+        for (b, label) in [(&blocks[1], "committed"), (&blocks[2], "cached")] {
+            let mut other = b.clone();
+            other.receipts = block_receipts(999);
+            let mut oversized = b.clone();
+            oversized.changes = (0..=MAX_CHANGES as u64)
+                .map(|i| (key(i), Some(vec![1])))
+                .collect();
+            for (block, refusal) in [(other, "body"), (oversized, "size")] {
+                let (s, verdict) = store.certify(block, Vec::new()).await.unwrap();
+                store = s;
+                let ok = matches!(
+                    (refusal, verdict),
+                    ("body", Err(Reject::TxRoot)) | ("size", Err(Reject::TooManyChanges(_)))
+                );
+                assert!(ok, "{label}: {refusal}");
+                assert_eq!(store.pending_blocks(), held, "{label}: {refusal}");
+            }
+        }
+        let (store, verdict) = store.certify(blocks[2].clone(), Vec::new()).await.unwrap();
+        assert_eq!(verdict.unwrap(), digest(&blocks[2]));
+        let store = deliver(store, &blocks[2]).await;
+        assert_eq!(tip_height(&store), 2);
     });
 }

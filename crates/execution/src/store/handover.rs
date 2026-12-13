@@ -5,7 +5,7 @@
 //! leaves a directory that refuses to open, and the handover is redone.
 
 use super::{
-    Boundary, Error, Header, Retained, Store,
+    Boundary, Error, Header, MAX_PENDING_ACKS, Retained, Store,
     archive::BlockArchive,
     backfill::{Backfill, BackfillReject},
     block_digest, decode_header,
@@ -134,9 +134,11 @@ where
         x: Header,
         b: u64,
     ) -> Result<Self, Error> {
-        // Y2: b < X.height, since R3 keeps the tip's parent, or b = 0 at genesis.
-        if b >= x.height.max(1) {
-            return Err(Error::Handover("b is not below X"));
+        // Y2: b ≤ X.height − 4, since R3 keeps G5's acknowledgement window, or 0 near genesis.
+        if b > x.height.saturating_sub(MAX_PENDING_ACKS) {
+            return Err(Error::Handover(
+                "b is inside G5's acknowledgement window at X",
+            ));
         }
         // Y5 step 8: the span bounds the archive index, the one part of the heap that grows.
         if x.height - b >= SPAN_MAX {
