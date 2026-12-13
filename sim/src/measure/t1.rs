@@ -32,9 +32,9 @@ use rand::{SeedableRng as _, rngs::StdRng};
 
 use super::state::{proof, sample};
 use super::{Fields, Shape, TempDir, absent, account, build, header};
-use crate::coded::GENESIS_CODING;
 use crate::coded::block::Commit;
 use crate::committee::CHAIN;
+use kestrel_consensus::genesis::GENESIS_CODING;
 
 /// Catch-up bundles, as wallet-trust's Sizes row counts them.
 const CATCH_UP: u64 = 7;

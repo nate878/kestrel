@@ -76,7 +76,7 @@ The HeaderV1 prefix (wallet-trust spec, 249 bytes), then:
 
 - **The context** is Commonware's encoding of the `simplex::Context` the block was proposed under: the round, the leader's key and the parent's view and coding commitment. Coded certification reads it back through `CertifiableBlock::context` when a node never verified the block itself. Commonware requires the block digest to bind it, which it does through `context_digest`.
 - **Who decodes it:** `kestrel-protocol` treats the context as opaque bytes of bounded length. `kestrel-consensus` decodes them with Commonware's codec and re-encodes them, and a block whose bytes differ is malformed. So the encoding is canonical, and the protocol crate needs no Commonware runtime or storage.
-- **Genesis** carries no context bytes (`context_len = 0`). Its `CertifiableBlock::context` is the fixed value round (0, 0), the committee's first member as leader, and as parent view 0 with the commitment the simulation already builds: three zero digests and the coding configuration of one minimum and one extra shard (`sim/src/coded/block.rs`, `genesis_parent`). Its own coding commitment is precomputed as the simulation does: the genesis digest twice, the hash of that context, and the same configuration (`sim/src/coded/node.rs:48-64`). Commonware never certifies genesis.
+- **Genesis** carries no context bytes (`context_len = 0`). Its `CertifiableBlock::context` is the fixed value round (0, 0), the committee's first member as leader, and as parent view 0 with the commitment the simulation already builds: three zero digests and the coding configuration of one minimum and one extra shard (`kestrel_consensus::genesis::genesis_context`). Its own coding commitment is precomputed as the simulation does: the genesis digest twice, the hash of that context, and the same configuration (`kestrel_consensus::genesis::genesis_commitment`). Commonware never certifies genesis.
 - **What the digest binds:** the block digest hashes the header alone. The transactions are bound through `tx_root`, the context through `context_digest`, and a block's exact bytes through Commonware's coding commitment.
 
 ### Genesis
@@ -127,7 +127,7 @@ P5. A genesis is canonical only with:
 - one payout per member;
 - L = 2⁶³ in M1 and M2;
 - a genesis block with no transactions.
-- Proved by: vector `vectors/protocol-genesis.json` (a valid genesis with 512 accounts, its `chain_id`, genesis header, coding commitment and a valid first child; one rejection per item).
+- Proved by: vectors `vectors/protocol-genesis.json` (the body: a valid genesis with 512 accounts and its `chain_id`; one rejection per body item) and `crates/execution/vectors/protocol-genesis-full.json` (the same size of genesis, its `chain_id`, the genesis header the store creates, its coding commitment and a valid first child with one transfer; one rejection per P5 item, a committee W1 refuses and a genesis block with a transaction included), tested by `genesis_vector_matches`.
 
 P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them. The crate depends on no `commonware-runtime`, and on no `std` feature of `commonware-storage`, whose BMT it uses.
 - Proved by: review; CI check `protocol_has_no_storage` (`cargo tree -p kestrel-protocol`).
