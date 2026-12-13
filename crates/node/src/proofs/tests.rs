@@ -12,7 +12,7 @@ use kestrel_execution::{
 use kestrel_protocol::{header::Header, receipts::Receipt};
 use kestrel_wallet::proof::{ReceiptProof, StateProof};
 
-pub(super) use kestrel_execution::store::testing::{Ctx, build, key, linear, run};
+pub(super) use kestrel_execution::store::testing::{Ctx, account, build, key, linear, run};
 
 pub(super) type TestShared = Shared<Ctx, EightCap, Sequential>;
 pub(super) type TestService = Service<Ctx, EightCap, Sequential>;

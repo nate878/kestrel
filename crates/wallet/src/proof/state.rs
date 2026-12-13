@@ -15,7 +15,8 @@ use super::{Error, FORMAT, Reader, bounded};
 use commonware_codec::{Copying, Decode as _, Encode as _, RangeCfg};
 use commonware_cryptography::{Sha256, sha256::Digest};
 use kestrel_execution::state::{
-    AbsentProof, Encoding, KEY_BYTES, Key, PresentProof, VALUE_MAX, VALUE_MIN, Value,
+    AbsentProof, Encoding, KEY_BYTES, Key, PresentProof, Record, VALUE_MAX, VALUE_MIN, Value,
+    record_key,
 };
 use kestrel_protocol::state::{SCHEME_1, scheme1};
 
@@ -145,9 +146,10 @@ impl StateProof {
         })
     }
 
-    /// S1: the account's value (`None` for a proved absence) at the header whose `state_root`
-    /// is given. The proof must be for `account`, scheme 1 must bind its root to `state_root`,
-    /// and Commonware's verifier must accept it against that root.
+    /// S1: the account's balance leaf (`None` for a proved absence) at the header whose
+    /// `state_root` is given. The proof must be for `account`, scheme 1 must bind its root to
+    /// `state_root`, and Commonware's verifier must accept it for the account's tagged balance
+    /// key (execution spec A2) against that root.
     pub fn verify(self, state_root: &Digest, account: &Key) -> Result<Option<Value>, Error> {
         if self.account != *account {
             return Err(Error::Account);
@@ -156,11 +158,12 @@ impl StateProof {
             return Err(Error::StateRoot);
         }
         let root = self.qmdb_root;
+        let key = record_key(Record::Balance, account);
         match self.body {
             Body::Present { value, proof } => proof
-                .verify::<Sha256, Encoding>(account.clone(), value.clone(), &root)
+                .verify::<Sha256, Encoding>(key, value.clone(), &root)
                 .then_some(Some(value)),
-            Body::Absent(proof) => proof.verify::<Sha256>(account, &root).then_some(None),
+            Body::Absent(proof) => proof.verify::<Sha256>(&key, &root).then_some(None),
         }
         .ok_or(Error::Proof)
     }

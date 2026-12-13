@@ -34,8 +34,9 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 - The record's members are consensus's to check (W1). The genesis header, its coding commitment and the genesis block come in M1 PR 2.
 - `encode()` gives the bytes back. `chain_id(body)` is `H("KESTREL-CHAIN-ID", body)`.
 
-`state` (wallet-trust, State proof):
+`state` (wallet-trust, State proof; execution spec A2):
 - `scheme1(r)` is `H("KESTREL-STATE", 0x0001 ‖ r)`, the header's `state_root` for canonical root r; `SCHEME_1` is its number.
+- `Record` is every kind of state record. `Record::ALL` lists each kind, `tag()` gives its own tag (`KESTREL-BALANCE`, `KESTREL-KEYS`), and `key(account hash)` is `H(tag, account hash)`. Every state key comes from it; none is raw. The tags are distinct and prefix-free (`state_tags_are_unique`).
 
 ## Vectors
 

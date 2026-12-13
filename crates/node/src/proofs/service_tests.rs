@@ -76,7 +76,7 @@ fn state_proof_matches_served_header() {
         });
         let mut anchors = BTreeSet::new();
         for _ in 0..20 {
-            for account in [key(1), key(9_999)] {
+            for account in [account(1), account(9_999)] {
                 let request = Request::State {
                     account: account.clone(),
                 };

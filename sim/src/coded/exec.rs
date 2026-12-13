@@ -22,7 +22,7 @@ use commonware_utils::sync::{AsyncMutex, AsyncRwLock, Mutex};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
 use kestrel_execution::history::History;
-use kestrel_execution::state::{self, Changes, Key, Layout, State};
+use kestrel_execution::state::{self, Changes, Key, Layout, Record, State, record_key};
 use kestrel_execution::store::{self, Block, Published, Store};
 use kestrel_protocol::header::Header;
 use kestrel_protocol::receipts::{self, Receipt};
@@ -58,14 +58,8 @@ pub fn h(label: &str, i: u64) -> [u8; 32] {
 fn contents(pay: &PayBlock) -> (Changes, Vec<Receipt>) {
     let height = pay.height().get();
     let mut changes = Changes::new();
-    changes.insert(
-        Key::new(h("acct", height % 8)),
-        Some(h("bal", pay.cumulative).to_vec()),
-    );
-    changes.insert(
-        Key::new(h("acct", 8 + height % 3)),
-        Some(h("fee", height).to_vec()),
-    );
+    changes.insert(acct(height % 8), Some(h("bal", pay.cumulative).to_vec()));
+    changes.insert(acct(8 + height % 3), Some(h("fee", height).to_vec()));
     let receipts = (0..u64::from(pay.payments.min(4)))
         .map(|j| {
             let seed = h("receipt", height * 8 + j);
@@ -92,10 +86,15 @@ fn header(height: u64, parent: &KDigest, time: u64, roots: [&KDigest; 3]) -> Vec
     b
 }
 
+/// Account `i`'s balance-leaf key (execution spec A2).
+fn acct(i: u64) -> Key {
+    record_key(Record::Balance, &Key::new(h("acct", i)))
+}
+
 /// The genesis block every member's store starts from.
 async fn genesis(context: deterministic::Context) -> Block {
     let changes: Changes = (0..4)
-        .map(|i| (Key::new(h("acct", i)), Some(h("bal", i).to_vec())))
+        .map(|i| (acct(i), Some(h("bal", i).to_vec())))
         .collect();
     let l = layout("exec-genesis".into());
     let state = State::create(context.child("state"), &l, &changes)

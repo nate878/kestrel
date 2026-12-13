@@ -16,7 +16,7 @@ use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_parallel::Sequential;
 use commonware_runtime::{Supervisor as _, tokio};
 use commonware_storage::translator::EightCap;
-use kestrel_execution::state::{Changes, Key, Layout, State};
+use kestrel_execution::state::{Changes, Key, Layout, Record, State, record_key};
 
 /// The state type every measurement builds.
 pub type MeasuredState = State<tokio::Context, EightCap, Sequential>;
@@ -53,17 +53,23 @@ fn hashed(label: &str, i: u64) -> Key {
     Key::new(Sha256::hash(&[label.as_bytes(), &i.to_be_bytes()]).0)
 }
 
-/// Account `i`'s balance leaf key (or its only record's key, in the leaf shape).
+/// Account `i`'s hash.
 pub fn account(i: u64) -> Key {
     hashed("account", i)
 }
 
-/// Account `i`'s key record key (keys stored apart).
-pub fn key_record(i: u64) -> Key {
-    hashed("keys", i)
+/// Account `i`'s balance-leaf key (or its only record's key, in the leaf shape; execution
+/// spec A2).
+pub fn leaf(i: u64) -> Key {
+    record_key(Record::Balance, &account(i))
 }
 
-/// A key no account holds.
+/// Account `i`'s key-record key (keys stored apart).
+pub fn key_record(i: u64) -> Key {
+    record_key(Record::Keys, &account(i))
+}
+
+/// The hash of an account that holds nothing.
 pub fn absent(i: u64) -> Key {
     hashed("absent", i)
 }
@@ -87,11 +93,11 @@ pub fn records(shape: Shape, range: std::ops::Range<u64>) -> Changes {
     for i in range {
         match shape {
             Shape::Apart => {
-                changes.insert(account(i), Some(filler(i, BALANCE)));
+                changes.insert(leaf(i), Some(filler(i, BALANCE)));
                 changes.insert(key_record(i), Some(filler(i, KEY_RECORD)));
             }
             Shape::InLeaf => {
-                changes.insert(account(i), Some(filler(i, BALANCE + KEY_RECORD)));
+                changes.insert(leaf(i), Some(filler(i, BALANCE + KEY_RECORD)));
             }
         }
     }

@@ -21,7 +21,7 @@ The ledger: what an account holds, when a transaction is valid, what it changes,
 ## Definitions
 
 - **Account hash**: an address hash (crypto spec, Addresses).
-- **Balance leaf**: the account's record under its account hash.
+- **Balance leaf**: the account's record under `H("KESTREL-BALANCE", account hash)`.
 - **Key record**: the account's stored keys, under `H("KESTREL-KEYS", account hash)`.
 - **Parameters**: `fee_per_byte`, `sig_fee`, `creation_fee`, the payouts and L, all from the genesis body (protocol spec). They change only with a new genesis.
 - **Leader of a round**: the member Commonware's pinned elector chooses for the round (consensus spec O-C6).
@@ -58,6 +58,9 @@ The wallet-trust spec's provisional receipt, adopted unchanged: one per transact
 
 A1. Account records are decoded exactly. A malformed record, a flag that disagrees with the key record's presence, or a key record whose keys do not hash to its account is corruption.
 - Proved by: unit tests `balance_leaf_roundtrip`, `malformed_record_is_corruption` (one case each).
+
+A2. Every state key is `H(tag, …)`: one tag per record kind, no tag a prefix of another, and no raw keys. The tags are `KESTREL-BALANCE` (balance leaf) and `KESTREL-KEYS` (key record). M3's staking records follow the same rule (decision 0035).
+- Proved by: unit tests `state_tags_are_unique` (kestrel-protocol; lists every tag) and `every_state_key_is_tagged` (every key genesis and execution write).
 
 ### Transfer validity (V)
 
@@ -205,3 +208,4 @@ Each rule names its proving tests.
 - 2026-12-12: first draft for M1 (decision 0033).
 - 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).
 - 2026-12-12 (owner's process rules): the acknowledgement hold and the startup waits of Codex rounds 7–10 removed; B3 is checked at certification; AP6 starts Simplex from marshal's newest finalization; Commonware line citations moved to decisions 0033 and 0034.
+- 2026-12-12: A2, tagged state keys; the balance leaf moves off the raw account hash (Codex, M1 PR 2a; decision 0035).
