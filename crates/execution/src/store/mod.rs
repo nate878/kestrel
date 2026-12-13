@@ -128,8 +128,8 @@ const _: () = assert!(PRUNE_PERIOD.is_multiple_of(archive::SECTION));
 const _: () = assert!(PRODUCTION_PRUNE_PERIOD.is_multiple_of(PRODUCTION_SECTION));
 
 /// What R3 keeps at a published tip: the lowest height `b`, the retention rule's raised so that
-/// b … tip is at most [`SPAN_MAX`] heights and lowered to keep G5's acknowledgement window, and
-/// whether it was raised. A raised b means the
+/// b … tip is at most [`SPAN_MAX`] heights and lowered to keep the [`Kept`] window (V2's, which
+/// holds G5's acknowledgement window), and whether it was raised. A raised b means the
 /// rule's window holds more than `SPAN_MAX` heights, and the node raises an alarm (R3,
 /// wallet-trust RT1).
 #[must_use]
@@ -152,8 +152,9 @@ impl Kept {
     /// V2's window: [`RECENT_HEIGHTS`] (12,000) heights.
     pub const V2: Self = Self(RECENT_HEIGHTS);
 
-    /// A smaller window, at least G5's, for tests' short chains only (`test-utils`, which no
-    /// release build enables).
+    /// A smaller window, at least G5's, for tests' short chains only: in unit tests and under
+    /// `test-utils`, which CI's `release_has_no_test_utils` keeps out of the node's and the
+    /// CLI's release builds.
     #[cfg(any(test, feature = "test-utils"))]
     pub const fn for_tests(heights: u64) -> Self {
         assert!(heights >= MAX_PENDING_ACKS);

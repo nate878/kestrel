@@ -492,7 +492,7 @@ fn handover_refuses_a_span_over_the_cap() {
 }
 
 /// Y2: under V2's window, b at X less 12,000 begins and one height more is refused before
-/// anything is written (storage R3).
+/// anything is written (storage R3); near genesis only b = 0 begins.
 #[test]
 fn handover_keeps_v2_window() {
     run(|ctx| async move {
@@ -509,7 +509,17 @@ fn handover_keeps_v2_window() {
         let floor = ctx.scan("node-archive-floor").await.unwrap_or_default();
         assert!(floor.is_empty());
         let deep = Handover::begin(ctx.child("deep"), &l, x, 8_000, Kept::V2).await;
-        assert_eq!(deep.unwrap().next(), Some(20_000));
+        let deep = deep.unwrap();
+        assert_eq!(deep.next(), Some(20_000));
+        drop(deep);
+        // Near genesis, only b = 0 keeps the window.
+        let bytes = header_bytes(100, &zero, (&zero, &zero, &zero), HEADER_PREFIX);
+        let near = Header::decode(&bytes).unwrap();
+        let l = layout("near");
+        let one = Handover::begin(ctx.child("one"), &l, near, 1, Kept::V2).await;
+        assert!(matches!(one, Err(Error::Handover(_))), "{:?}", one.err());
+        let zero_b = Handover::begin(ctx.child("zero"), &l, near, 0, Kept::V2).await;
+        assert_eq!(zero_b.unwrap().next(), Some(100));
     });
 }
 
