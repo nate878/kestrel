@@ -156,15 +156,12 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
     }
     let reopen = async |store: TestStore, n: usize| {
         drop(store);
-        let (store, unresolved) = TestStore::open(
+        TestStore::open(
             ctx.child(["reopen0", "reopen1", "reopen2"][n]),
             &layout("node"),
-            &BTreeMap::new(),
         )
         .await
-        .unwrap();
-        assert!(unresolved.is_empty());
-        store
+        .unwrap()
     };
     let mut store = reopen(store, 0).await;
     at(&store, x);
@@ -237,10 +234,9 @@ fn handover_crash_at_each_step() {
     for crash in CRASHES {
         deterministic::Runner::from(crashed(crash)).start(|ctx| async move {
             let chain = chain(&ctx, "crash2", false).await;
-            let opened =
-                TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new()).await;
+            let opened = TestStore::open(ctx.child("open"), &layout("node")).await;
             let store = if crash == Crash::At(Step::Id) {
-                let (store, _) = opened.unwrap();
+                let store = opened.unwrap();
                 let again = Handover::begin(
                     ctx.child("again"),
                     &layout("node"),
@@ -379,7 +375,7 @@ fn handover_refuses_steps_out_of_order() {
             finished,
             Err(Error::Handover("the state is not synced"))
         ));
-        let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
+        let opened = TestStore::open(ctx.child("open"), &l).await;
         assert!(matches!(
             opened,
             Err(Error::State(state::Error::ConfigIdMissing))

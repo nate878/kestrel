@@ -19,10 +19,7 @@ use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::sync::RwLock;
 use kestrel_protocol::genesis::Genesis;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Every store, opened in an empty data directory.
 struct Fresh<E: commonware_storage::Context + Spawner, T: OrderedTranslator, S: Strategy> {
@@ -155,31 +152,21 @@ where
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
-            retained: Retained {
-                header: genesis.header.clone(),
-                receipts: genesis.receipts.clone(),
-            },
         };
 
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
-        let mut store = Self::assemble(state, history, boundary, wal, archive, header);
-        store.wal = store.wal.append(0, genesis).await?;
-        store = store.commit(pending).await?;
+        let store = Self::assemble(state, history, boundary, wal, archive, header);
+        let store = store.commit(pending, genesis).await?;
         State::record_id(config, layout).await?;
         Ok(store)
     }
 
-    /// Reopens storage after any stop (G4): recovers both stores to the boundary record, resumes
-    /// WAL pruning, replays the WAL's certified blocks above the boundary checking their lineage,
-    /// commits those consensus reports in `finalized` (height to digest) in parent order, and
-    /// only then publishes. Returns the finalized blocks above the boundary that the WAL does not
-    /// hold: the caller delivers them (G5).
-    pub async fn open(
-        context: E,
-        layout: &Layout<T, S>,
-        finalized: &BTreeMap<u64, Digest>,
-    ) -> Result<(Self, BTreeMap<u64, Digest>), Error> {
+    /// Reopens storage after any stop (G4): recovers the stores to the boundary record, redoing
+    /// at most its block's commit, removes an uncommitted block above it, and only then
+    /// publishes. It takes nothing from consensus: marshal delivers every finalized block above
+    /// the boundary again (G5).
+    pub async fn open(context: E, layout: &Layout<T, S>) -> Result<Self, Error> {
         let prefix = &layout.prefix;
         // Checks the configuration ID before any database opens (Q1). QMDB rewinds to its last
         // committed batch, which is never past the boundary: it commits after the record.
@@ -306,64 +293,24 @@ where
         let mut store = Self::assemble(state, history, boundary, wal, archive, header);
         store.wal = store.wal.prune(h.saturating_sub(1)).await?;
 
-        // 5. Replay certified blocks above h in height order. A block whose parent is the
-        // committed block or a replayed one is executed again; one whose parent is a sibling of
-        // a committed block, or a descendant of one, is stale; any other parent is missing.
-        let mut stale: BTreeSet<(u64, Digest)> = near
-            .into_keys()
-            .filter(|&(height, digest)| height == h && digest != record.digest)
-            .collect();
-        for (section, offset) in replay.later {
-            // `Wal::init` refused a synced entry here: every later block is executed (G4 step 5).
-            let (_, block) = store.wal.get(section, offset).await?;
-            let header = decode_at(section, &block.header)?;
-            if store.pending.contains_key(&(section, header.digest)) {
-                continue;
+        // 5. A block at h + 1 whose commit stopped before its boundary record: it must extend
+        // block h. Its removal is done before anything is appended; marshal delivers it again.
+        if let Some(bytes) = replay.next {
+            let next = decode_at(leaves, &bytes)?;
+            if next.parent != record.digest {
+                return Err(corrupt(format!(
+                    "WAL block {} at height {leaves} does not extend committed block {h}",
+                    next.digest
+                )));
             }
-            match store.execute(&block).await? {
-                Ok(p) => {
-                    store.pending.insert((section, header.digest), p);
-                }
-                Err(Reject::UnknownParent) if stale.contains(&(section - 1, header.parent)) => {
-                    stale.insert((section, header.digest));
-                }
-                Err(r) => {
-                    return Err(corrupt(format!(
-                        "WAL block {} at height {section} fails: {r:?}",
-                        header.digest
-                    )));
-                }
-            }
+            store.wal = store
+                .wal
+                .remove_above(context.child("wal_rewind"), prefix, h)
+                .await?;
         }
 
-        // 6. Sort consensus's finalizations: committed, replayed, stale or not held.
-        let mut unresolved = BTreeMap::new();
-        for (&height, &digest) in finalized {
-            let committed = if height == h {
-                Some(record.digest)
-            } else if height.checked_add(1) == Some(h) {
-                Some(header.parent)
-            } else {
-                None
-            };
-            if height <= h {
-                if committed.is_some_and(|d| d != digest) {
-                    return Err(corrupt(format!(
-                        "block {digest} finalized at height {height} conflicts with the committed chain"
-                    )));
-                }
-            } else if store.pending.contains_key(&(height, digest)) {
-                store.finalized.insert(digest);
-            } else if stale.contains(&(height, digest)) {
-                return Err(corrupt(format!(
-                    "block {digest} finalized at height {height} is on a fork the committed chain left"
-                )));
-            } else {
-                unresolved.insert(height, digest);
-            }
-        }
-        // 7. Publish: the handle exists only once `open` returns.
-        Ok((store.advance().await?, unresolved))
+        // 6. Nothing from consensus. 7. Publish: the handle exists only once `open` returns.
+        Ok(store)
     }
 
     fn assemble(
@@ -383,7 +330,6 @@ where
             applied,
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
-            finalized: BTreeSet::new(),
             #[cfg(test)]
             hooks: Default::default(),
         }

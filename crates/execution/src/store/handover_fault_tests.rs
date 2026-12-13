@@ -17,7 +17,7 @@ use commonware_storage::translator::EightCap;
 use commonware_utils::probability;
 
 async fn refuses_to_open(ctx: &Ctx) {
-    let opened = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new()).await;
+    let opened = TestStore::open(ctx.child("open"), &layout("node")).await;
     assert!(
         matches!(opened, Err(Error::State(state::Error::ConfigIdMissing))),
         "{:?}",

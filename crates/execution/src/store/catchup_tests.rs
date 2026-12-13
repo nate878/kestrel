@@ -59,7 +59,7 @@ fn deliver_after_crash_before_ack() {
             });
         deterministic::Runner::from(checkpoint).start(|ctx| async move {
             let blocks = build(&ctx, "ref2", &linear(4)).await;
-            let (store, _) = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new())
+            let store = TestStore::open(ctx.child("open"), &layout("node"))
                 .await
                 .unwrap();
             let store = deliver(store, &blocks[3]).await;
@@ -67,6 +67,53 @@ fn deliver_after_crash_before_ack() {
             assert_eq!(tip_height(&store), 4, "{point:?}");
         });
     }
+}
+
+/// Marshal delivers again up to `MAX_PENDING_ACKS` committed blocks below the tip, and the tip:
+/// each is answered with nothing changed. A different block at such a height, or any block
+/// below the window, halts the node (G5 step 1, Review Focus 5).
+#[test]
+fn deliver_duplicates_in_ack_window() {
+    run(|ctx| async move {
+        // genesis ← 1 ← … ← 7, and 3 ← 4b.
+        let mut specs = linear(7);
+        specs.push((3, 1_004));
+        let blocks = build(&ctx, "ref", &specs).await;
+        let mut store = created(&ctx, &blocks).await;
+        for b in &blocks[1..=7] {
+            store = deliver(store, b).await;
+        }
+        let before = (
+            store.state().root(),
+            store.history().leaves(),
+            store.wal.oldest(),
+            store.wal.newest(),
+        );
+        assert_eq!(7 - MAX_PENDING_ACKS, 3);
+        for b in &blocks[3..=7] {
+            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            store = s;
+            assert!(verdict.is_ok(), "{}", header(b).height);
+        }
+        let after = (
+            store.state().root(),
+            store.history().leaves(),
+            store.wal.oldest(),
+            store.wal.newest(),
+        );
+        assert_eq!(after, before);
+        assert_eq!(tip_height(&store), 7);
+        drop(store);
+        for (label, b) in [("sibling", &blocks[8]), ("below", &blocks[2])] {
+            let store = TestStore::open(ctx.child(label), &layout("node"))
+                .await
+                .unwrap();
+            assert!(
+                matches!(store.deliver(b.clone()).await, Err(Error::Corrupt(_))),
+                "{label}"
+            );
+        }
+    });
 }
 
 fn roots_of(b: &Block) -> Roots {
@@ -105,7 +152,7 @@ fn propose_gives_the_roots_a_block_must_carry() {
         assert_eq!(roots, roots_of(&blocks[2]));
         assert!(matches!(
             propose(&store, Digest::from([5; 32]), &blocks[2]).await,
-            Err(Reject::UnknownParent)
+            Err(Reject::MissingAncestry { from: 1 })
         ));
     });
 }

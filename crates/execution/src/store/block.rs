@@ -1,4 +1,4 @@
-//! The S4 stand-in for a certified block, and the provisional write-ahead log entry.
+//! The S4 stand-in for an executed block, and the provisional write-ahead log entry.
 //!
 //! The protocol spec will own the header and the execution spec the write-ahead log format
 //! (storage spec, Scope). Until then this reads only the HeaderV1 prefix the wallet-trust spec
@@ -26,12 +26,8 @@ pub const MAX_CHANGES: usize = 3 * MAX_RECEIPTS + 256;
 /// One encoded WAL entry. A transaction's state writes are smaller than the transaction, so an
 /// entry is bounded by the block's bytes plus its receipts and header; twice the block bytes.
 pub const MAX_ENTRY_BYTES: usize = 2 * BLOCK_BYTES;
-/// Certified, unfinalized blocks held at once, and their entry bytes (G1). Certification answers
-/// failure beyond either.
-pub const MAX_PENDING_BLOCKS: usize = 32;
-pub const MAX_PENDING_BYTES: usize = 16 * MAX_ENTRY_BYTES;
 
-/// A certified block as execution hands it to storage: the header bytes, the block's state
+/// An executed block as execution hands it to storage: the header bytes, the block's state
 /// changes (one batch, Q2) and its receipts in transaction order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -74,7 +70,7 @@ pub(super) fn entry_cfg() -> EntryCfg {
 /// What a WAL entry holds (O-S4, Y5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// Kind 0: a block certified through G1, with its changes.
+    /// Kind 0: a finalized block, written at commit (G2 step 1), with its changes.
     Executed,
     /// Kind 1: a synced boundary entry, X's header and receipts with no changes (Y5). It is
     /// never executed or re-applied (G4).

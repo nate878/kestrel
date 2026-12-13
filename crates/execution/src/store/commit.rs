@@ -1,7 +1,7 @@
-//! G1 (certification) and G2–G3 (finalized application and publication).
+//! G1 (certification), G2–G3 (finalized application and publication) and G5 (delivery).
 
 use super::{
-    Block, Error, Header, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_PENDING_BLOCKS, MAX_PENDING_BYTES,
+    Block, Error, Header, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_EXECUTED, MAX_PENDING_ACKS,
     MAX_RECEIPTS, Pending, Point, Reject, Retained, Roots, Store, Tip, decode_header,
     disk::Boundary,
 };
@@ -14,6 +14,9 @@ use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use std::collections::BTreeSet;
+
+/// Blocks to execute in order, each with its decoded header.
+type Chain = Vec<(Header, Block)>;
 
 /// Checks a header's three roots against the block's executed results (G1 step 2, M2).
 pub(super) fn check_roots(
@@ -70,62 +73,128 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    /// Answers a block's certification (G1). `Ok` only once the block is executed, every header
-    /// root is checked and the block is synced to the WAL. The outer error is a storage fault.
-    /// A speculative block is refused while the WAL holds `MAX_PENDING_BLOCKS` blocks or
-    /// `MAX_PENDING_BYTES` above the committed height.
-    pub async fn certify(self, block: Block) -> Result<(Self, Result<Digest, Reject>), Error> {
-        self.write(block, true).await
-    }
-
-    /// G1 steps 1–3; `capped` applies the speculative bounds.
-    async fn write(
+    /// Answers a block's certification (G1): `Ok` once the block is executed on its parent's
+    /// state and every header root is checked. It writes nothing durable: the executed state is
+    /// cached in memory. When the parent's state is not held (evicted, or lost in a restart),
+    /// `ancestry` supplies the blocks above the committed one up to the parent, oldest first, and
+    /// they are executed again first (execution AP5). A block at or below the committed height
+    /// certifies only if it is the committed one there. The outer error is a storage fault.
+    pub async fn certify(
         mut self,
         block: Block,
-        capped: bool,
+        ancestry: Vec<Block>,
     ) -> Result<(Self, Result<Digest, Reject>), Error> {
-        let pending = match self.execute(&block).await? {
-            Ok(pending) => pending,
-            Err(reject) => return Ok((self, Err(reject))),
+        let header = match decode_header(&block.header) {
+            Ok(h) => h,
+            Err(r) => return Ok((self, Err(r))),
         };
-        let (height, digest) = (pending.header.height, pending.header.digest);
-        if self.pending.contains_key(&(height, digest)) {
-            return Ok((self, Ok(digest)));
+        if header.height <= self.applied.height {
+            let verdict = match self.committed(header.height, &header.digest).await? {
+                true => Ok(header.digest),
+                false => Err(Reject::ForeignBranch),
+            };
+            return Ok((self, verdict));
         }
-        let (blocks, bytes) = self.wal.above(self.applied.height);
-        if capped
-            && (blocks >= MAX_PENDING_BLOCKS
-                || bytes.saturating_add(block.entry_bytes()) > MAX_PENDING_BYTES)
-        {
-            return Ok((self, Err(Reject::TooManyPending)));
+        if self.pending.contains_key(&(header.height, header.digest)) {
+            return Ok((self, Ok(header.digest)));
         }
-        self.stop_at(Point::BeforeWal)?;
-        self.wal = self.wal.append(height, block).await?;
-        self.stop_at(Point::AfterWal)?;
-        self.pending.insert((height, digest), pending);
-        Ok((self, Ok(digest)))
+        let (base, chain) = match self.ancestors(&header, ancestry) {
+            Ok(found) => found,
+            Err(r) => return Ok((self, Err(r))),
+        };
+        // The missing ancestors, oldest first, each on the one before, then the block. Every
+        // layer is held until the block's roots are checked.
+        let mut executed: Vec<Pending<S>> = Vec::with_capacity(chain.len() + 1);
+        for (header, block) in chain.iter().chain([(header, block)].iter()) {
+            let parent = executed
+                .last()
+                .or(base.and_then(|key| self.pending.get(&key)));
+            match self.execute(block, header, parent).await? {
+                Ok(p) => executed.push(p),
+                Err(r) => return Ok((self, Err(r))),
+            }
+        }
+        for p in executed {
+            self.cache(p);
+        }
+        Ok((self, Ok(header.digest)))
     }
 
-    /// Executes `block` on its parent and checks its header (G1 steps 1–2): stages its state
-    /// batch on the parent's, rebuilds its receipt tree, and stages its history leaf on the
-    /// parent's staged MMR. Writes nothing.
-    pub(super) async fn execute(&self, block: &Block) -> Result<Result<Pending<S>, Reject>, Error> {
-        let header = match decode_header(&block.header).and_then(|h| {
-            check_size(block)?;
-            Ok(h)
-        }) {
-            Ok(h) => h,
-            Err(r) => return Ok(Err(r)),
-        };
-        let parent = if header.parent == self.applied.digest {
-            None
-        } else {
-            let key = (header.height.wrapping_sub(1), header.parent);
-            match self.pending.get(&key) {
-                Some(p) => Some(p),
-                None => return Ok(Err(Reject::UnknownParent)),
+    /// Where `header`'s parent chain meets a held state: the cached block it hangs from (`None`
+    /// for the committed block), and the blocks above it, oldest first, taken from `ancestry`
+    /// by parent digest. A chain that passes the committed height without meeting the committed
+    /// block is a foreign branch (G1).
+    fn ancestors(
+        &self,
+        header: &Header,
+        ancestry: Vec<Block>,
+    ) -> Result<(Option<(u64, Digest)>, Chain), Reject> {
+        let applied = self.applied;
+        let from = applied.height.saturating_add(1);
+        let mut chain = Vec::new();
+        let mut ancestry = ancestry.into_iter().rev();
+        let (mut height, mut digest) = (header.height.saturating_sub(1), header.parent);
+        let base = loop {
+            if digest == applied.digest {
+                if height != applied.height {
+                    return Err(Reject::Height);
+                }
+                break None;
             }
+            if let Some(p) = self.pending.values().find(|p| p.header.digest == digest) {
+                if p.header.height != height {
+                    return Err(Reject::Height);
+                }
+                break Some((height, digest));
+            }
+            if height <= applied.height {
+                return Err(Reject::ForeignBranch);
+            }
+            let block = ancestry.next().ok_or(Reject::MissingAncestry { from })?;
+            let found = decode_header(&block.header)?;
+            if found.digest != digest {
+                return Err(Reject::MissingAncestry { from });
+            }
+            if found.height != height {
+                return Err(Reject::Height);
+            }
+            (height, digest) = (height.saturating_sub(1), found.parent);
+            chain.push((found, block));
         };
+        chain.reverse();
+        Ok((base, chain))
+    }
+
+    /// Holds an executed state, evicting the lowest height past [`MAX_EXECUTED`] (G1).
+    fn cache(&mut self, pending: Pending<S>) {
+        let key = (pending.header.height, pending.header.digest);
+        self.pending.insert(key, pending);
+        while self.pending.len() > MAX_EXECUTED {
+            self.pending.pop_first();
+        }
+    }
+
+    /// Whether the committed chain holds `digest` at `height`, at or below the committed
+    /// height: the committed block, or the retained-block archive (R3).
+    async fn committed(&self, height: u64, digest: &Digest) -> Result<bool, Error> {
+        if height == self.applied.height {
+            return Ok(*digest == self.applied.digest);
+        }
+        self.archive.has_at(height, digest).await
+    }
+
+    /// Executes `block` on `parent`'s staged state, or the committed state for `None`, and
+    /// checks its header (G1 steps 1–2): stages its state batch, rebuilds its receipt tree, and
+    /// stages its history leaf on the parent's staged MMR. Writes nothing.
+    pub(super) async fn execute(
+        &self,
+        block: &Block,
+        header: &Header,
+        parent: Option<&Pending<S>>,
+    ) -> Result<Result<Pending<S>, Reject>, Error> {
+        if let Err(r) = check_size(block) {
+            return Ok(Err(r));
+        }
         let parent_height = parent.map_or(self.applied.height, |p| p.header.height);
         if parent_height.checked_add(1) != Some(header.height) {
             return Ok(Err(Reject::Height));
@@ -142,7 +211,7 @@ where
             Some(p) => p.history_next,
             None => (self.history.leaves(), self.history.root()?),
         };
-        if let Err(r) = check_roots(&header, &state.root(), &block.receipts, history_before) {
+        if let Err(r) = check_roots(header, &state.root(), &block.receipts, history_before) {
             return Ok(Err(r));
         }
         let history = self
@@ -150,14 +219,10 @@ where
             .stage(parent.map(|p| &p.history), &header.digest);
         let history_next = history::batch_root(&history)?;
         Ok(Ok(Pending {
-            header,
+            header: *header,
             state,
             history,
             history_next,
-            retained: Retained {
-                header: block.header.clone(),
-                receipts: block.receipts.clone(),
-            },
         }))
     }
 
@@ -177,7 +242,10 @@ where
         } else {
             match self.pending.values().find(|p| p.header.digest == *parent) {
                 Some(p) => Some(p),
-                None => return Ok(Err(Reject::UnknownParent)),
+                None => {
+                    let from = self.applied.height.saturating_add(1);
+                    return Ok(Err(Reject::MissingAncestry { from }));
+                }
             }
         };
         let (height, history_root) = match parent {
@@ -196,118 +264,83 @@ where
         }))
     }
 
-    /// Catch-up (G5): executes, certifies and commits a block consensus has finalized, delivered
-    /// in height order. Idempotent: the committed block, or its parent, is acknowledged again;
-    /// a different block at either height contradicts finality and is corruption. A block past
-    /// the next height is refused (a gap). A finalized block is never refused for the
-    /// speculative bounds. The outer error is a storage fault, after which the caller must not
+    /// Catch-up (G5): commits a block consensus has finalized, delivered in height order. A
+    /// committed block in the acknowledgement window, `MAX_PENDING_ACKS` heights below the
+    /// committed one, is answered again with nothing changed; a different block there, or any
+    /// block below it, contradicts finality and is corruption. A block past the next height is
+    /// refused (a gap). The next block must extend the committed one; it is executed again unless
+    /// its state is cached. The outer error is a storage fault, after which the caller must not
     /// acknowledge the block.
-    pub async fn deliver(self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
+    pub async fn deliver(mut self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
         let header = match decode_header(&block.header) {
             Ok(h) => h,
             Err(r) => return Ok((self, Err(r))),
         };
-        let applied = self.applied;
-        let committed = if header.height == applied.height {
-            Some(applied.digest)
-        } else if header.height.checked_add(1) == Some(applied.height) {
-            Some(applied.parent)
-        } else if header.height < applied.height {
-            // Below what restart keeps; marshal redelivers only above its processed height.
-            None
-        } else if header.height == applied.height + 1 {
-            return self.deliver_next(block, header).await;
-        } else {
-            return Ok((self, Err(Reject::Height)));
-        };
-        if committed.is_some_and(|d| d != header.digest) {
-            return Err(Error::Corrupt(format!(
-                "finalized block {} at height {} differs from the committed one",
-                header.digest, header.height
-            )));
+        let h = self.applied.height;
+        if header.height <= h {
+            if header.height < h.saturating_sub(MAX_PENDING_ACKS) {
+                return Err(Error::Corrupt(format!(
+                    "finalized block {} at height {} is below the acknowledgement window of committed height {h}",
+                    header.digest, header.height
+                )));
+            }
+            if !self.committed(header.height, &header.digest).await? {
+                return Err(Error::Corrupt(format!(
+                    "finalized block {} at height {} differs from the committed one",
+                    header.digest, header.height
+                )));
+            }
+            return Ok((self, Ok(())));
         }
-        Ok((self, Ok(())))
-    }
-
-    async fn deliver_next(
-        self,
-        block: Block,
-        header: Header,
-    ) -> Result<(Self, Result<(), Reject>), Error> {
+        if header.height - 1 != h {
+            return Ok((self, Err(Reject::Height)));
+        }
         if header.parent != self.applied.digest {
             return Err(Error::Corrupt(format!(
                 "finalized block {} at height {} does not extend the committed block",
                 header.digest, header.height
             )));
         }
-        let (mut store, verdict) = self.write(block, false).await?;
-        if let Err(r) = verdict {
-            return Ok((store, Err(r)));
-        }
-        store.finalized.insert(header.digest);
-        let store = store.advance().await?;
-        if store.applied.digest != header.digest {
-            return Err(Error::Corrupt(format!(
-                "finalized block {} at height {} was certified but not committed",
-                header.digest, header.height
-            )));
-        }
-        Ok((store, Ok(())))
+        let pending = match self.pending.remove(&(header.height, header.digest)) {
+            Some(p) => p,
+            None => match self.execute(&block, &header, None).await? {
+                Ok(p) => p,
+                Err(r) => return Ok((self, Err(r))),
+            },
+        };
+        Ok((self.commit(pending, block).await?, Ok(())))
     }
 
-    /// Records that `digest` is finalized, then commits every finalized block whose parent is
-    /// committed, in height order (G2, G3). A block never certified here, or made stale by a
-    /// finalized sibling, is refused and changes nothing; so is one already committed.
-    pub async fn finalize(mut self, digest: Digest) -> Result<(Self, Result<(), Reject>), Error> {
-        if !self.pending.keys().any(|(_, d)| *d == digest) {
-            return Ok((self, Err(Reject::NotCertified)));
-        }
-        self.finalized.insert(digest);
-        Ok((self.advance().await?, Ok(())))
-    }
-
-    /// Commits finalized blocks while the next one's parent is committed (G2: a block finalized
-    /// ahead of its parent waits).
-    pub(super) async fn advance(mut self) -> Result<Self, Error> {
-        loop {
-            let Some(next) = self.applied.height.checked_add(1) else {
-                return Ok(self);
-            };
-            let key = self
-                .pending
-                .range((next, Digest::from([0; 32]))..)
-                .take_while(|((h, _), _)| *h == next)
-                .find(|((_, d), p)| {
-                    p.header.parent == self.applied.digest && self.finalized.contains(d)
-                })
-                .map(|(k, _)| *k);
-            let Some(pending) = key.and_then(|k| self.pending.remove(&k)) else {
-                return Ok(self);
-            };
-            self = self.commit(pending).await?;
-        }
-    }
-
-    /// G2 steps 1–4 for one block. Each block's own batches are applied, never a descendant's.
-    pub(super) async fn commit(mut self, block: Pending<S>) -> Result<Self, Error> {
-        let header = block.header;
-        let state_root = self.expected_root(block.state.root());
+    /// G2 steps 1–5 for one finalized block whose parent is committed. Each block's own batches
+    /// are applied, never a descendant's.
+    pub(super) async fn commit(mut self, pending: Pending<S>, block: Block) -> Result<Self, Error> {
+        let Pending {
+            header,
+            state,
+            history,
+            history_next,
+        } = pending;
+        let retained = Retained {
+            header: block.header.clone(),
+            receipts: block.receipts.clone(),
+        };
+        let state_root = self.expected_root(state.root());
         let record = Boundary {
             height: header.height,
             digest: header.digest,
             state_root,
-            history_leaves: block.history_next.0,
-            history_root: block.history_next.1,
+            history_leaves: history_next.0,
+            history_root: history_next.1,
         };
-        // 1. The commit point.
-        self.stop_at(Point::BeforeBoundary)?;
+        // 1. The WAL entry, then the commit point.
+        self.stop_at(Point::BeforeWal)?;
+        self.wal = self.wal.append(header.height, block).await?;
+        self.stop_at(Point::AfterWal)?;
         self.boundary = self.boundary.put(record).await?;
         self.stop_at(Point::AfterBoundary)?;
         // 2. The history leaf.
-        self.history = self.history.apply(&block.history).await?;
-        if (self.history.leaves(), self.history.root()?)
-            != self.expected_history(block.history_next)
-        {
+        self.history = self.history.apply(&history).await?;
+        if (self.history.leaves(), self.history.root()?) != self.expected_history(history_next) {
             return Err(Error::Corrupt(format!(
                 "history MMR after block {} differs from its staged root",
                 header.height
@@ -315,7 +348,7 @@ where
         }
         self.stop_at(Point::AfterHistory)?;
         // 3. The state batch, committed durably (Q4).
-        self.state = self.state.apply(block.state).await.map_err(|e| match e {
+        self.state = self.state.apply(state).await.map_err(|e| match e {
             state::Error::StaleBatch => {
                 Error::Corrupt(format!("block {}'s state batch is stale", header.height))
             }
@@ -331,7 +364,7 @@ where
         // 4. The retained-block archive (R3), synced.
         self.archive = self
             .archive
-            .put(header.height, header.digest, block.retained)
+            .put(header.height, header.digest, retained)
             .await?;
         self.stop_at(Point::AfterArchive)?;
         // 5. Publication (G3).
@@ -355,7 +388,6 @@ where
             }
             keep
         });
-        self.finalized.retain(|d| live.contains(d));
     }
 
     #[cfg(not(test))]

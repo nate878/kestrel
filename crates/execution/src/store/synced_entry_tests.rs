@@ -29,7 +29,7 @@ fn retained(block: &Block) -> Retained {
 }
 
 async fn opens_corrupt(ctx: &Ctx, prefix: &str, what: &str) {
-    let opened = TestStore::open(ctx.child("open"), &layout(prefix), &BTreeMap::new()).await;
+    let opened = TestStore::open(ctx.child("open"), &layout(prefix)).await;
     assert!(
         matches!(&opened, Err(Error::Corrupt(m)) if m.contains(what)),
         "{prefix}: {:?}",
@@ -107,12 +107,12 @@ fn wal_entry_kinds_decode_strictly() {
                 .0;
             drop(wal.append_raw(X, kind, block).await.unwrap());
             if kind == 0 {
-                // The control: an executed block above the boundary replays.
-                let (store, _) =
-                    TestStore::open(ctx.child("open"), &layout(prefix), &BTreeMap::new())
-                        .await
-                        .unwrap();
-                assert_eq!(store.pending_blocks(), vec![(X, digest(x))]);
+                // The control: a finalized block above the boundary, removed for redelivery.
+                let store = TestStore::open(ctx.child("open"), &layout(prefix))
+                    .await
+                    .unwrap();
+                assert_eq!(tip_height(&store), X - 1);
+                assert_eq!(store.wal.newest(), Some(X - 1));
             } else {
                 opens_corrupt(&ctx, prefix, "kind").await;
             }

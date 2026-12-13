@@ -19,7 +19,6 @@ use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::{qmdb::sync::Source, translator::OrderedTranslator};
-use std::collections::BTreeMap;
 
 /// The most blocks a handover keeps, X.height − b + 1 (storage spec Y5 step 8, Limits): CW's
 /// archive index is the one part of its heap that grows with the span.
@@ -306,7 +305,7 @@ where
             ..
         } = self;
         drop(archive);
-        let (store, _) = Store::open(context.child("open"), &layout, &BTreeMap::new()).await?;
+        let store = Store::open(context.child("open"), &layout).await?;
         Ok(Finished::Open(store))
     }
 

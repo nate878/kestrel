@@ -36,12 +36,10 @@ pub(super) async fn assert_archive(store: &TestStore, blocks: &[Block], tip: u64
 }
 
 async fn open_node(ctx: &Ctx, label: &'static str) -> Result<TestStore, Error> {
-    TestStore::open(ctx.child(label), &layout("node"), &BTreeMap::new())
-        .await
-        .map(|(store, _)| store)
+    TestStore::open(ctx.child(label), &layout("node")).await
 }
 
-/// Commits blocks 1 and 2, then certifies and finalizes block 3, stopping after its QMDB commit
+/// Commits blocks 1 and 2, then certifies and delivers block 3, stopping after its QMDB commit
 /// and before its archive write. Returns the storage that crash leaves.
 fn crash_before_archive() -> deterministic::Checkpoint {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
@@ -53,7 +51,7 @@ fn crash_before_archive() -> deterministic::Checkpoint {
         let store = extend(store, &blocks[1..3]).await;
         let mut store = certify(store, &blocks[3]).await;
         store.hooks.stop = Some(Point::AfterState);
-        let stopped = store.finalize(digest(&blocks[3])).await;
+        let stopped = store.deliver(blocks[3].clone()).await;
         assert!(matches!(stopped, Err(Error::Stopped(Point::AfterState))));
     });
     checkpoint

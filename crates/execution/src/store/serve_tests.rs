@@ -101,7 +101,7 @@ fn receipt_inputs_at_published_tip() {
     });
 }
 
-/// The anchor during a commit: inputs taken while the next block is certified but not finalized
+/// The anchor during a commit: inputs taken while the next block is certified but not delivered
 /// are at the published tip, and still verify after that block commits; inputs taken after are
 /// at the new tip.
 #[test]
@@ -122,7 +122,7 @@ fn inputs_at_published_tip_across_commit() {
         let value = store.state().get(&key(1)).await.unwrap();
         assert!(value.is_some());
 
-        let store = finalize(store, &blocks[5]).await;
+        let store = deliver(store, &blocks[5]).await;
         assert!(receipts_verify(&before.0, 2));
         assert!(receipts_verify(&before.1, 4));
         assert_eq!(state_verifies(&before.2, &present), Some(value));
@@ -170,7 +170,7 @@ fn prune_during_proof_job() {
         assert!(receipts_verify(&receipt(&store, 9).await, 9));
         drop(store);
         // Pruned history reopens, and still proves what it kept.
-        let (store, _) = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new())
+        let store = TestStore::open(ctx.child("open"), &layout("node"))
             .await
             .unwrap();
         assert!(receipts_verify(&receipt(&store, 8).await, 8));

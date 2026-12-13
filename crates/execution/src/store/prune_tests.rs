@@ -29,10 +29,9 @@ async fn history_pins(ctx: &Ctx) -> usize {
 }
 
 async fn reopen(ctx: &Ctx, label: &'static str) -> TestStore {
-    TestStore::open(ctx.child(label), &layout("node"), &BTreeMap::new())
+    TestStore::open(ctx.child(label), &layout("node"))
         .await
         .unwrap()
-        .0
 }
 
 /// Pruning requested after every block writes at most one pin entry per pruning period passed
@@ -92,8 +91,8 @@ fn pruned_start(state_boundary: u64) -> u64 {
 /// alone (Q8's first step), after the state and the archive's floor, after the state and the
 /// archive (this store's order), and with the history MMR pruned and nothing else (another
 /// order). The state's log has crossed a section, so its prune removes one. The WAL replays the
-/// child, each retained block either verifies or is expired, the next prune completes, and the
-/// child then finalizes.
+/// child is gone (certification wrote nothing), each retained block either verifies or is
+/// expired, the next prune completes, and the child is then delivered.
 #[test]
 fn interrupted_prune_reopens() {
     for case in [
@@ -120,11 +119,7 @@ fn interrupted_prune_reopens() {
             }
             drop(store);
             let store = reopen(&ctx, "open").await;
-            assert_eq!(
-                store.pending_blocks(),
-                vec![(10, digest(&blocks[10]))],
-                "{case}"
-            );
+            assert!(store.pending_blocks().is_empty(), "{case}");
             for h in 0..=9 {
                 match store.receipt_inputs(h).await.unwrap() {
                     Ok(inputs) => assert!(receipts_verify(&inputs, h), "{case}: block {h}"),
@@ -132,7 +127,7 @@ fn interrupted_prune_reopens() {
                 }
             }
             let store = store.prune_retained(9).await.unwrap().0;
-            let store = finalize(store, &blocks[10]).await;
+            let store = deliver(store, &blocks[10]).await;
             let store = extend(store, &blocks[11..12]).await;
             let root = store.state().root();
             drop(store);
@@ -219,7 +214,7 @@ fn prune_retained_applies_the_cap() {
 /// floor rounded down to a bitmap chunk, and so the log to the start of the section holding it.
 /// Right after it, the log holds at most 3n + 1 operations past the floor for n active keys
 /// (CW's `Proportional`), plus less than one section from that rounding. The state is pruned
-/// exactly once per period, with a certified child pending each time, which then finalizes. The
+/// exactly once per period, with a certified child cached each time, which is then delivered. The
 /// store reopens at the same root holding the same log.
 #[test]
 fn state_log_bounded_across_periods() {
@@ -253,7 +248,7 @@ fn state_log_bounded_across_periods() {
                     "{held} operations held after a prune, bound {bound}"
                 );
             }
-            store = finalize(store, b).await;
+            store = deliver(store, b).await;
         }
         let retained = store.state.retained();
         assert!(periods >= 5, "{periods} periods");

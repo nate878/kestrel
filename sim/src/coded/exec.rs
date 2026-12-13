@@ -233,8 +233,8 @@ pub fn spawn(
         let l = layout(format!("exec-{node}"));
         // A killed instance's store goes first: the restart opens its own.
         drop(member.store.write().await.take());
-        let store = match ExecStore::open(context.child("open"), &l, &BTreeMap::new()).await {
-            Ok((store, _)) => store,
+        let store = match ExecStore::open(context.child("open"), &l).await {
+            Ok(store) => store,
             Err(store::Error::State(state::Error::ConfigIdMissing)) => {
                 ExecStore::create_executed(context.child("create"), &l, oracle.genesis.clone())
                     .await

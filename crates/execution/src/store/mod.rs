@@ -1,11 +1,13 @@
 //! Certification, commit and publication of blocks across the state QMDB, the history MMR, the
-//! boundary record and the write-ahead log (storage spec G1–G4, Q4, M2).
+//! boundary record and the write-ahead log (storage spec G1–G5, Q4, M2).
 //!
-//! A block is certified only once it is executed (its state batch staged on its parent's, its
-//! history leaf staged and its receipt tree built), every header root is checked, and it is
-//! synced to the WAL (G1). A finalized block is committed in parent order behind the boundary
-//! record (G2) and published only after both stores commit (G3). [`Store::open`] recovers both
-//! stores to the boundary before replaying the WAL and publishing (G4).
+//! A block is certified once it is executed (its state batch staged on its parent's, its history
+//! leaf staged and its receipt tree built) and every header root is checked. Certification
+//! writes nothing durable: the executed state is a memory cache (G1; decision 0034). A finalized
+//! block, delivered in height order (G5), is written to the WAL and committed behind the
+//! boundary record (G2), and published only after the stores commit (G3). [`Store::open`]
+//! recovers the stores to the boundary, redoing at most that block's commit, before publishing
+//! (G4).
 
 mod archive;
 #[cfg(test)]
@@ -16,6 +18,8 @@ mod backfill_tests;
 mod block;
 #[cfg(test)]
 mod bounds_tests;
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod catchup_tests;
 mod commit;
@@ -62,10 +66,7 @@ use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::sync::RwLock;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use archive::BlockArchive;
 pub(crate) use archive::PRODUCTION_SECTION;
@@ -73,8 +74,7 @@ pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
 pub(crate) use block::decode_header;
 pub use block::{
-    BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_PENDING_BLOCKS, MAX_PENDING_BYTES,
-    MAX_RECEIPTS, SMALLEST_TX_BYTES,
+    BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES,
 };
 // The protocol crate owns the HeaderV1 reader (protocol P6); the store uses it under this path.
 pub use disk::Boundary;
@@ -91,6 +91,16 @@ pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 /// stand-in for the epoch boundary (M2 has one epoch); from M3, the epoch length L. A multiple
 /// of the archive's section.
 pub(crate) const PRODUCTION_PRUNE_PERIOD: u64 = 1 << 18;
+
+/// Executed states held in memory (storage Limits; decision 0034). Past it, the lowest height
+/// is evicted first: G5 executes the next block to commit again from the committed state, with
+/// no ancestry, while a higher one would need its chain executed again (G1).
+pub const MAX_EXECUTED: usize = 32;
+
+/// Committed heights below the tip that marshal can deliver again: blocks it dispatched whose
+/// acknowledgements it had not yet synced (G5 step 1; decision 0034). Marshal's
+/// `max_pending_acks` in M1.
+pub const MAX_PENDING_ACKS: u64 = 4;
 #[cfg(not(test))]
 pub(crate) const PRUNE_PERIOD: u64 = PRODUCTION_PRUNE_PERIOD;
 #[cfg(test)]
@@ -131,18 +141,20 @@ fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
 pub enum Reject {
     HeaderLength(usize),
     HeaderVersion(u8),
-    /// The parent is neither the applied tip nor a certified, unfinalized block.
-    UnknownParent,
+    /// The parent's executed state is not held, and the ancestry given does not lead from the
+    /// committed block to it: the caller supplies the blocks from height `from` up (G1,
+    /// execution AP5).
+    MissingAncestry {
+        from: u64,
+    },
+    /// The block's branch does not descend from the committed block (G1).
+    ForeignBranch,
     /// The height is not the parent's plus one.
     Height,
     TooManyChanges(usize),
     TooManyReceipts(usize),
     /// The block's WAL entry exceeds `MAX_ENTRY_BYTES`.
     TooLarge(usize),
-    /// The WAL already holds `MAX_PENDING_BLOCKS` blocks, or `MAX_PENDING_BYTES`, above the
-    /// committed height: a speculative block waits for a commit (G1; a finalized block
-    /// delivered under G5 is never refused for this).
-    TooManyPending,
     /// A state value outside the bounds (Q1).
     Changes(state::Error),
     StateRoot,
@@ -150,8 +162,6 @@ pub enum Reject {
     /// The MMR with the unfinalized ancestors staged does not hold `height` leaves with root
     /// `history_root` (M2).
     HistoryRoot,
-    /// `finalize` named a block this store has not certified, or one made stale by a sibling.
-    NotCertified,
 }
 
 #[derive(Debug)]
@@ -283,23 +293,22 @@ pub struct Roots {
     pub history_root: Digest,
 }
 
-/// A certified, unfinalized block: its staged batches and the history the next block must see.
+/// An executed block above the committed one, held only in memory (G1): its staged batches and
+/// the history the next block must see.
 struct Pending<S: Strategy> {
     header: Header,
     state: state::Batch<S>,
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).
     history_next: (u64, Digest),
-    /// What G2 step 4 archives (R3).
-    retained: Retained,
 }
 
-/// The points a crash test stops at: before and after G1 step 3 and each of G2 steps 1–5.
+/// The points a crash test stops at: before and after G2 step 1's WAL write, after its boundary
+/// record, and after each of G2 steps 2–5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
     BeforeWal,
     AfterWal,
-    BeforeBoundary,
     AfterBoundary,
     AfterHistory,
     AfterState,
@@ -341,10 +350,9 @@ where
     /// The committed block; equal to the published tip outside `commit`.
     applied: Header,
     published: Published,
-    /// Certified, unfinalized blocks by (height, digest).
+    /// Executed blocks above the committed one by (height, digest), at most [`MAX_EXECUTED`]:
+    /// a memory cache, never written (G1).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
-    /// Finalized blocks not yet committed.
-    finalized: BTreeSet<Digest>,
     #[cfg(test)]
     pub(crate) hooks: Hooks,
 }
@@ -418,7 +426,7 @@ where
         SPAN_MAX
     }
 
-    /// The certified, unfinalized blocks, by (height, digest).
+    /// The executed blocks held in memory, by (height, digest).
     #[cfg(test)]
     pub(crate) fn pending_blocks(&self) -> Vec<(u64, Digest)> {
         self.pending.keys().copied().collect()

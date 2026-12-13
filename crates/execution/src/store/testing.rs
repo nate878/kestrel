@@ -185,8 +185,9 @@ pub fn header(b: &Block) -> Header {
     Header::decode(&b.header).unwrap()
 }
 
+/// Certifies `b`, whose parent's state is held, and expects success.
 pub async fn certify(store: TestStore, b: &Block) -> TestStore {
-    let (store, verdict) = store.certify(b.clone()).await.unwrap();
+    let (store, verdict) = store.certify(b.clone(), Vec::new()).await.unwrap();
     assert_eq!(verdict.unwrap(), digest(b));
     store
 }
@@ -198,12 +199,6 @@ pub async fn certify_all(mut store: TestStore, blocks: &[Block]) -> TestStore {
     store
 }
 
-pub async fn finalize(store: TestStore, b: &Block) -> TestStore {
-    let (store, verdict) = store.finalize(digest(b)).await.unwrap();
-    assert!(verdict.is_ok());
-    store
-}
-
 /// Delivers a finalized block (G5) and expects it committed.
 pub async fn deliver(store: TestStore, b: &Block) -> TestStore {
     let (store, verdict) = store.deliver(b.clone()).await.unwrap();
@@ -212,11 +207,11 @@ pub async fn deliver(store: TestStore, b: &Block) -> TestStore {
     store
 }
 
-/// Certifies and finalizes `blocks` in order.
+/// Certifies and delivers `blocks` in order, each committing from its cached state.
 pub async fn extend(mut store: TestStore, blocks: &[Block]) -> TestStore {
     for b in blocks {
         store = certify(store, b).await;
-        store = finalize(store, b).await;
+        store = deliver(store, b).await;
     }
     store
 }

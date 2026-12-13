@@ -1,7 +1,8 @@
-//! The storage boundary record (G2) and the write-ahead log of certified blocks (G1).
+//! The storage boundary record (G2) and the write-ahead log of the finalized block being
+//! committed (G2 step 1).
 
 use super::{
-    Error, MAX_PENDING_BLOCKS, Retained,
+    Error, Retained,
     block::{Block, Entry, Kind, SYNCED, entry_cfg, logged},
     corrupt,
 };
@@ -14,7 +15,6 @@ use commonware_storage::{
     metadata::{Config as MetadataConfig, Metadata},
 };
 use commonware_utils::{NZU16, NZUsize, sequence::U64};
-use std::collections::BTreeMap;
 
 /// The single durable record of the height both stores are committed to, and the roots they
 /// must then have (G2).
@@ -98,58 +98,59 @@ pub(crate) const PAGE_SIZE: u16 = 4_096;
 pub(super) const PAGE_CACHE_PAGES: usize = 256;
 pub(super) const IO_BUFFER: usize = 1 << 16;
 
-/// The most WAL blocks `open` reads from the boundary's parent up. Above the committed height
-/// the WAL holds at most `MAX_PENDING_BLOCKS` speculative blocks and one delivered finalized
-/// block (G1, G5), so each section from the boundary's parent up holds at most that many.
-pub(crate) const MAX_REPLAY_BLOCKS: usize = 3 * (MAX_PENDING_BLOCKS + 1);
+/// The most WAL blocks `open` reads from the boundary's parent up: the boundary's parent, the
+/// boundary, and one finalized block above it whose commit had not reached its boundary record
+/// (storage Limits, G4).
+pub(crate) const MAX_REPLAY_BLOCKS: usize = 3;
 
 /// The write-ahead log: one CW segmented journal section per block height.
 pub(super) struct Wal<E: commonware_storage::Context> {
     journal: Journal<E, Entry>,
-    /// Blocks and entry bytes per retained section.
-    sizes: BTreeMap<u64, (usize, usize)>,
 }
 
 /// What `Wal::init` found from the boundary's parent up, without holding any block whole.
 pub(super) struct Replay {
     /// Section, offset, kind and header bytes of each block at or below the boundary.
     pub near: Vec<(u64, u64, Kind, Vec<u8>)>,
-    /// Section and offset of each block above the boundary, in height order.
-    pub later: Vec<(u64, u64)>,
+    /// The header bytes of a block one above the boundary, whose commit stopped before its
+    /// boundary record (G4 step 5).
+    pub next: Option<Vec<u8>>,
+}
+
+fn journal_cfg(prefix: &str) -> JournalConfig<super::block::EntryCfg> {
+    JournalConfig {
+        partition: partition(prefix),
+        compression: crate::state::COMPRESSION,
+        codec_config: entry_cfg(),
+        page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
+        write_buffer: NZUsize!(IO_BUFFER),
+        replay_buffer: NZUsize!(IO_BUFFER),
+    }
 }
 
 impl<E: commonware_storage::Context> Wal<E> {
     /// Opens the log, which drops a torn tail, and lists the blocks from height `from` up,
     /// split at `boundary`. A complete frame that does not decode is corruption, as is an
-    /// entry of another kind, a synced entry with changes, or one above `boundary` (G4).
+    /// entry of another kind, a synced entry with changes or above `boundary`, any entry above
+    /// `boundary` + 1, or more than [`MAX_REPLAY_BLOCKS`] from `from` up (G4).
     pub(super) async fn init(
         context: E,
         prefix: &str,
         from: u64,
         boundary: u64,
     ) -> Result<(Self, Replay), Error> {
-        let cfg = JournalConfig {
-            partition: partition(prefix),
-            compression: crate::state::COMPRESSION,
-            codec_config: entry_cfg(),
-            page_cache: CacheRef::new(NZU16!(PAGE_SIZE), NZUsize!(PAGE_CACHE_PAGES)),
-            write_buffer: NZUsize!(IO_BUFFER),
-            replay_buffer: NZUsize!(IO_BUFFER),
-        };
-        let mut recovery = Journal::<E, Entry>::init(context, cfg, ReadOptions::default())
-            .await
-            .map_err(wal_err("open the write-ahead log"))?;
-        let mut sizes = BTreeMap::<u64, (usize, usize)>::new();
+        let mut recovery =
+            Journal::<E, Entry>::init(context, journal_cfg(prefix), ReadOptions::default())
+                .await
+                .map_err(wal_err("open the write-ahead log"))?;
         let mut replay = Replay {
             near: Vec::new(),
-            later: Vec::new(),
+            next: None,
         };
+        let mut read = 0;
         while let Some(item) = recovery.next().await {
             let (section, offset, _, entry) =
                 item.map_err(wal_err("replay the write-ahead log"))?;
-            let size = sizes.entry(section).or_default();
-            size.0 += 1;
-            size.1 += entry.encode_size();
             let (kind, block) = logged(entry)
                 .map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))?;
             if kind == Kind::Synced && section > boundary {
@@ -160,21 +161,46 @@ impl<E: commonware_storage::Context> Wal<E> {
             if section < from {
                 continue;
             }
-            if replay.near.len() + replay.later.len() >= MAX_REPLAY_BLOCKS {
+            read += 1;
+            if read > MAX_REPLAY_BLOCKS {
                 return Err(Error::Corrupt(format!(
                     "the write-ahead log holds more than {MAX_REPLAY_BLOCKS} blocks from height {from}"
                 )));
             }
             if section <= boundary {
                 replay.near.push((section, offset, kind, block.header));
+            } else if section == boundary.saturating_add(1) && replay.next.is_none() {
+                replay.next = Some(block.header);
             } else {
-                replay.later.push((section, offset));
+                return Err(Error::Corrupt(format!(
+                    "the write-ahead log holds a block at height {section}; no commit writes one past {}",
+                    boundary.saturating_add(1)
+                )));
             }
         }
         let journal = recovery
             .finish()
             .map_err(wal_err("finish replaying the write-ahead log"))?;
-        Ok((Self { journal, sizes }, replay))
+        Ok((Self { journal }, replay))
+    }
+
+    /// Removes every section above `height` and returns the log through it (G4 step 5). CW's
+    /// `init_at_most` removes the later sections unread and returns once the removal is done.
+    pub(super) async fn remove_above(
+        self,
+        context: E,
+        prefix: &str,
+        height: u64,
+    ) -> Result<Self, Error> {
+        let end = self
+            .journal
+            .size(height)
+            .map_err(wal_err("size the write-ahead log"))?;
+        drop(self);
+        let journal = Journal::<E, Entry>::init_at_most(context, journal_cfg(prefix), height, end)
+            .await
+            .map_err(wal_err("remove the write-ahead log's uncommitted block"))?;
+        Ok(Self { journal })
     }
 
     /// Reads the entry at `section` and `offset`: its kind and block.
@@ -187,13 +213,12 @@ impl<E: commonware_storage::Context> Wal<E> {
         logged(entry).map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))
     }
 
-    /// Appends `block` at `height` and syncs it (G1 step 3).
+    /// Appends `block` at `height` and syncs it (G2 step 1).
     pub(super) async fn append(self, height: u64, block: Block) -> Result<Self, Error> {
         self.append_entry(height, block.into_entry()).await
     }
 
     async fn append_entry(self, height: u64, entry: Entry) -> Result<Self, Error> {
-        let bytes = entry.encode_size();
         let (journal, _, _) = self
             .journal
             .append(height, &entry)
@@ -203,11 +228,7 @@ impl<E: commonware_storage::Context> Wal<E> {
             .sync(height)
             .await
             .map_err(wal_err("sync the write-ahead log"))?;
-        let mut sizes = self.sizes;
-        let size = sizes.entry(height).or_default();
-        size.0 += 1;
-        size.1 += bytes;
-        Ok(Self { journal, sizes })
+        Ok(Self { journal })
     }
 
     /// Appends X's synced boundary entry at `height` and syncs it (Y5 step 4): kind 1, its
@@ -239,18 +260,8 @@ impl<E: commonware_storage::Context> Wal<E> {
         }
     }
 
-    /// Blocks and entry bytes the log holds above `height`.
-    pub(super) fn above(&self, height: u64) -> (usize, usize) {
-        let Some(from) = height.checked_add(1) else {
-            return (0, 0);
-        };
-        self.sizes
-            .range(from..)
-            .fold((0, 0), |(n, b), (_, (dn, db))| (n + dn, b + db))
-    }
-
     pub(super) fn is_empty(&self) -> bool {
-        self.sizes.is_empty()
+        self.journal.is_empty()
     }
 }
 
@@ -262,15 +273,18 @@ impl<E: commonware_storage::Context> Wal<E> {
             .prune(height)
             .await
             .map_err(wal_err("prune the write-ahead log"))?;
-        let mut sizes = self.sizes;
-        sizes = sizes.split_off(&height);
-        Ok(Self { journal, sizes })
+        Ok(Self { journal })
     }
 
-    /// The lowest height the log still holds.
+    /// The lowest and highest heights the log holds.
     #[cfg(test)]
     pub(super) fn oldest(&self) -> Option<u64> {
         self.journal.oldest_section()
+    }
+
+    #[cfg(test)]
+    pub(super) fn newest(&self) -> Option<u64> {
+        self.journal.newest_section()
     }
 }
 
