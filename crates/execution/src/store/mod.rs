@@ -51,6 +51,9 @@ mod real_tests;
 mod rebuild;
 #[cfg(test)]
 mod rebuild_memory_tests;
+mod recent;
+#[cfg(test)]
+mod recent_tests;
 mod recover;
 #[cfg(test)]
 mod restart_tests;

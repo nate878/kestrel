@@ -10,6 +10,7 @@ use crate::ledger::{
     records::{BalanceLeaf, leaf_key},
     validity::{self, BlockReject, Chain},
 };
+use commonware_cryptography::sha256::Digest;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use kestrel_crypto::address::Address;
 use kestrel_protocol::{block::Block, tx::Transaction};
@@ -35,7 +36,7 @@ fn another_chain_refused() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
         let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
@@ -94,12 +95,20 @@ fn malformed_body_behind_a_gap_refused() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
         let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
         assert!(verdict.is_ok());
-        let b2 = child(&store, &chain, &g, &b1.header, 2, vec![transfer(&chain, 1)]).await;
+        let b2 = child(
+            &store,
+            &chain,
+            &g,
+            &b1.header,
+            2,
+            vec![transfer(&chain, genesis.digest(), 1)],
+        )
+        .await;
         let malformed = |b: &Block| {
             let mut bytes = bytes(b);
             bytes.push(0);
@@ -128,15 +137,31 @@ fn tampered_ancestry_refused() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
         let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
         assert!(verdict.is_ok());
-        let b2 = child(&store, &chain, &g, &b1.header, 2, vec![transfer(&chain, 1)]).await;
+        let b2 = child(
+            &store,
+            &chain,
+            &g,
+            &b1.header,
+            2,
+            vec![transfer(&chain, genesis.digest(), 1)],
+        )
+        .await;
         let (store, verdict) = store.certify(&chain, &bytes(&b2), &[]).await.unwrap();
         assert!(verdict.is_ok());
-        let b3 = child(&store, &chain, &g, &b2.header, 3, vec![transfer(&chain, 2)]).await;
+        let b3 = child(
+            &store,
+            &chain,
+            &g,
+            &b2.header,
+            3,
+            vec![transfer(&chain, genesis.digest(), 2)],
+        )
+        .await;
         drop(store);
         let mut store = TestStore::open(ctx.child("open"), &layout("node"))
             .await
@@ -144,7 +169,7 @@ fn tampered_ancestry_refused() {
         let wal = store.wal.newest();
 
         let mut other_body = b1.clone();
-        other_body.txs = vec![transfer(&chain, 1)];
+        other_body.txs = vec![transfer(&chain, genesis.digest(), 1)];
         let mut other_context = b1.clone();
         other_context.context.push(0);
         for (ancestor, refusal) in [(other_body, "body"), (other_context, "context")] {
@@ -161,7 +186,7 @@ fn tampered_ancestry_refused() {
             assert_eq!(store.wal.newest(), wal, "{refusal}");
         }
         let mut tampered_b2 = b2.clone();
-        tampered_b2.txs = vec![transfer(&chain, 0)];
+        tampered_b2.txs = vec![transfer(&chain, genesis.digest(), 0)];
         let (s, verdict) = store
             .certify(&chain, &bytes(&b3), &[bytes(&tampered_b2)])
             .await
@@ -181,11 +206,12 @@ fn tampered_ancestry_refused() {
     });
 }
 
-/// Wallet 0's transfer at `nonce` paying `tip`.
-fn tipped(chain: &Chain, nonce: u64, tip: u64) -> Transaction {
+/// Wallet 0's transfer at `nonce` naming `recent` and paying `tip`.
+fn tipped(chain: &Chain, recent: Digest, nonce: u64, tip: u64) -> Transaction {
     let w = wallet(0);
     let mut t = tx(&w, nonce, fresh(1), 1, tip, nonce == 0);
     t.chain_id = chain.params().chain_id;
+    t.recent = recent;
     sign(&w, &mut t);
     t
 }
@@ -216,7 +242,7 @@ fn tip_paid_after_prune() {
                 &g,
                 &parent,
                 view,
-                vec![tipped(&chain, view - 1, 5)],
+                vec![tipped(&chain, parent.digest(), view - 1, 5)],
             );
             let b = b.await;
             let (s, verdict) = store.deliver(&chain, &bytes(&b)).await.unwrap();
@@ -228,7 +254,15 @@ fn tip_paid_after_prune() {
         assert_eq!(kept.b, 8);
         assert_eq!(store.retained_from(), Some(8));
 
-        let b = child(&store, &chain, &g, &parent, 13, vec![tipped(&chain, 12, 7)]).await;
+        let b = child(
+            &store,
+            &chain,
+            &g,
+            &parent,
+            13,
+            vec![tipped(&chain, parent.digest(), 12, 7)],
+        )
+        .await;
         let payout = validity::check(&chain, &b, &parent).unwrap();
         let before = balance(&store, &payout).await;
         let (store, verdict) = store.deliver(&chain, &bytes(&b)).await.unwrap();

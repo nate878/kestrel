@@ -116,17 +116,19 @@ where
 
     /// Executes a bound block on `parent`'s state, or the committed state for `None`, then
     /// stages it and checks its roots (G1 steps 1–2). A real block first passes BV1's header and
-    /// context items against its parent's header, and every transaction V, as the ledger
-    /// executes it. Its executed form is then held to the changes, receipts and WAL entry
-    /// bounds before it is staged (Limits).
+    /// context items against its parent's header, V2 over its ancestors (`lineage`: the blocks
+    /// this call executed, oldest first), and every other V item as the ledger executes it. Its
+    /// executed form is then held to the changes, receipts and WAL entry bounds before it is
+    /// staged (Limits).
     pub(super) async fn run(
         &self,
         input: Input<'_>,
         header: &Header,
         parent: Option<&Pending<S>>,
+        lineage: &[Pending<S>],
     ) -> Result<Result<Pending<S>, Reject>, Error> {
         let block = match input {
-            Input::Real(chain, bytes) => match self.execute(chain, bytes, parent).await? {
+            Input::Real(chain, bytes) => match self.execute(chain, bytes, parent, lineage).await? {
                 Ok(executed) => executed,
                 Err(r) => return Ok(Err(r)),
             },
@@ -136,13 +138,14 @@ where
         self.stage(block, header, parent).await
     }
 
-    /// BV1 and the ledger for a real block on `parent`: its executed form. It is decoded and
+    /// BV1, V2 and the ledger for a real block on `parent`: its executed form. It is decoded and
     /// bound here, an ancestor for the first time.
     async fn execute(
         &self,
         chain: &Chain,
         bytes: &[u8],
         parent: Option<&Pending<S>>,
+        lineage: &[Pending<S>],
     ) -> Result<Result<Block, Reject>, Error> {
         let block = match decode_bound(chain, bytes) {
             Ok(block) => block,
@@ -163,6 +166,9 @@ where
             Ok(payout) => payout,
             Err(r) => return Ok(Err(Reject::Invalid(r))),
         };
+        if let Err(r) = self.check_recent(&block, &parent_header, lineage).await? {
+            return Ok(Err(r));
+        }
         let view = View {
             state: &self.state,
             parent: parent.map(|p| &p.state),

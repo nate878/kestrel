@@ -10,6 +10,7 @@ use crate::ledger::{
     validity::{self, BlockReject, Chain},
     validity_tests::{context, leader},
 };
+use commonware_cryptography::sha256::Digest;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use kestrel_crypto::context::Suite;
 use kestrel_protocol::{
@@ -52,22 +53,37 @@ pub(super) async fn genesis_block(store: &TestStore) -> Block {
     }
 }
 
-/// Wallet 0's transfer of 1 to a fresh account, with its first-send keys at nonce 0.
-pub(super) fn transfer(chain: &Chain, nonce: u64) -> Transaction {
+/// Wallet 0's transfer of 1 to a fresh account naming `recent`, with its first-send keys at
+/// nonce 0.
+pub(super) fn transfer(chain: &Chain, recent: Digest, nonce: u64) -> Transaction {
     let w = wallet(0);
     let mut t = tx(&w, nonce, fresh(1), 1, 0, nonce == 0);
     t.chain_id = chain.params().chain_id;
+    t.recent = recent;
     sign(&w, &mut t);
     t
 }
 
-/// A valid block at `view` on `parent`, whose state `store` holds, with `txs`: its roots are
-/// what the store's execution gives.
+/// A valid block at `view` on `parent`, 250 ms after it, whose state `store` holds, with
+/// `txs`: its roots are what the store's execution gives.
 pub(super) async fn child(
     store: &TestStore,
     chain: &Chain,
     g: &Genesis,
     parent: &HeaderM1,
+    view: u64,
+    txs: Vec<Transaction>,
+) -> Block {
+    let at = parent.timestamp_ms + 250;
+    child_at(store, chain, g, (parent, at), view, txs).await
+}
+
+/// As [`child`], at `timestamp_ms`.
+pub(super) async fn child_at(
+    store: &TestStore,
+    chain: &Chain,
+    g: &Genesis,
+    (parent, timestamp_ms): (&HeaderM1, u64),
     view: u64,
     txs: Vec<Transaction>,
 ) -> Block {
@@ -77,7 +93,7 @@ pub(super) async fn child(
             chain_id: chain.params().chain_id,
             height: parent.height + 1,
             epoch: 0,
-            timestamp_ms: parent.timestamp_ms + 250,
+            timestamp_ms,
             parent: parent.digest(),
             tx_root: tx_root(&txs),
             receipts_root: parent.receipts_root,
@@ -150,7 +166,7 @@ fn another_body_under_a_held_header_refused() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
         let (s, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
@@ -158,7 +174,7 @@ fn another_body_under_a_held_header_refused() {
         store = s;
         for (held, label) in [(&genesis, "committed"), (&b1, "cached")] {
             let mut other = held.clone();
-            other.txs = vec![transfer(&chain, 1)];
+            other.txs = vec![transfer(&chain, genesis.digest(), 1)];
             let mut oversized = bytes(held);
             oversized.resize(BLOCK_MAX + 1, 0);
             for (block, refusal) in [(bytes(&other), "body"), (oversized, "size")] {
@@ -174,12 +190,12 @@ fn another_body_under_a_held_header_refused() {
             }
         }
         let mut other = b1.clone();
-        other.txs = vec![transfer(&chain, 1)];
+        other.txs = vec![transfer(&chain, genesis.digest(), 1)];
         let stopped = store.deliver(&chain, &bytes(&other)).await;
         assert!(matches!(stopped, Err(Error::Corrupt(_))), "cached");
         let store = created(&ctx, "fresh", &g).await;
         let mut other = genesis.clone();
-        other.txs = vec![transfer(&chain, 0)];
+        other.txs = vec![transfer(&chain, genesis.digest(), 0)];
         let stopped = store.deliver(&chain, &bytes(&other)).await;
         assert!(matches!(stopped, Err(Error::Corrupt(_))), "committed");
     });
@@ -199,13 +215,21 @@ fn delivery_refuses_a_gap_before_its_body() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
         let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
         assert!(verdict.is_ok());
-        let mut b2 = child(&store, &chain, &g, &b1.header, 2, vec![transfer(&chain, 1)]).await;
-        b2.txs = vec![transfer(&chain, 5)];
+        let mut b2 = child(
+            &store,
+            &chain,
+            &g,
+            &b1.header,
+            2,
+            vec![transfer(&chain, b1.digest(), 1)],
+        )
+        .await;
+        b2.txs = vec![transfer(&chain, genesis.digest(), 5)];
         let (_, verdict) = store.deliver(&chain, &bytes(&b2)).await.unwrap();
         assert!(matches!(verdict, Err(Reject::Height)));
     });
@@ -226,7 +250,7 @@ fn real_blocks_certify_and_finalize() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
         let mut wrong = b1.clone();
@@ -239,7 +263,15 @@ fn real_blocks_certify_and_finalize() {
 
         let (store, verdict) = store.deliver(&chain, &bytes(&b1)).await.unwrap();
         assert!(verdict.is_ok());
-        let b2 = child(&store, &chain, &g, &b1.header, 2, vec![transfer(&chain, 1)]).await;
+        let b2 = child(
+            &store,
+            &chain,
+            &g,
+            &b1.header,
+            2,
+            vec![transfer(&chain, b1.digest(), 1)],
+        )
+        .await;
         let (store, verdict) = store.deliver(&chain, &bytes(&b2)).await.unwrap();
         assert!(verdict.is_ok());
         assert_eq!(store.published().tip().header.digest, b2.digest());
@@ -260,13 +292,13 @@ fn finalized_invalid_block_stops() {
             &g,
             &genesis.header,
             1,
-            vec![transfer(&chain, 0)],
+            vec![transfer(&chain, genesis.digest(), 0)],
         )
         .await;
 
         // V3: nonce 1 where the sender's is 0, its body still bound to its header.
         let mut bad_tx = good.clone();
-        bad_tx.txs = vec![transfer(&chain, 1)];
+        bad_tx.txs = vec![transfer(&chain, genesis.digest(), 1)];
         bad_tx.header.tx_root = tx_root(&bad_tx.txs);
         // BV1: the leader of another view.
         let mut bad_leader = good.clone();
@@ -301,7 +333,7 @@ fn execution_is_deterministic() {
         let mut second = created(&ctx, "second", &g).await;
         let mut parent = genesis_block(&first).await.header;
         for view in 1..=1_000 {
-            let txs = vec![transfer(&chain, view - 1)];
+            let txs = vec![transfer(&chain, parent.digest(), view - 1)];
             let b = child(&first, &chain, &g, &parent, view, txs).await;
             let (next, verdict) = first.deliver(&chain, &bytes(&b)).await.unwrap();
             assert!(verdict.is_ok());
