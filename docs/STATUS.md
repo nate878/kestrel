@@ -632,6 +632,8 @@
 - M3 staking spec: state and prove the accountability invariant (wallet-trust C0: fork evidence across views, evidence inclusion within 12 h, historical stake liability), and set L, about one day of blocks.
 - M3 staking spec, epoch length (owner, 2026-12-11; daily epochs decided, design open question 6): epochs are a fixed block count, but block intervals vary, about 0.3 s when busy and 2 s for idle heartbeats, so a fixed L would make an epoch last about 1 to 8 days. The staking spec must keep an epoch at about one day while staying compatible with Commonware's epocher, which needs each epoch's end height in advance: for example, set epoch e+1's end height at the start of epoch e from certified timestamps. That replaces wallet-trust's fixed `FixedEpocher` L (epoch(h) = ⌊h / L⌋) from M3, so the wallet-trust spec changes with it. Retention pruning follows the epoch boundary from M3 (storage R3).
 
+- 2026-12-13: PR 6's carried requirements (`docs/superpowers/plans/2026-12-13-m1-pr6-node.md`): read ancestry only as deep as the store lacks state, store work on a long-lived task, the sim driving the real node with its stand-ins deleted (sim line count before: 11,617, stand-ins 1,298). Upstream draft for the restarted-validator catch-up lag: `docs/research/cw-restart-catch-up-in-stall-issue.md` (to reproduce on stock CW first).
+
 ## Open questions for the owner
 
 - **V2's retention floor (2d2, #67):** storage states it (R3) but does not enforce it. Enforcing means widening `retention`'s kept window from G5's 4 heights to 12,000, with a smaller window for the handover tests' fixtures. Recommended: enforce it, so no caller's b can make a valid block halt the node.
