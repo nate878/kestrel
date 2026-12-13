@@ -181,20 +181,21 @@ where
 
     /// Keeps the path from the committed block to `newest`, the block this certification just
     /// executed, whole, so the next block on it executes alone (G1; decision 0037). A cache hit,
-    /// a committed block's recheck and a refusal do not call it: a hit's path is already held. Off that path it evicts leaves,
-    /// lowest height first, until at most [`MAX_EXECUTED`] states are held or only the path is.
+    /// a committed block's recheck and a refusal do not call it: a hit's path is already held.
+    /// Off that path it evicts leaves, lowest height first, until at most [`MAX_EXECUTED`]
+    /// states are held in all, the path included, or only the path is.
     /// A leaf is a block no cached block builds on, so every cached block's parent stays cached
     /// or committed, as CW requires to stage on it. Removing a leaf can make its parent one.
     fn evict(&mut self, newest: (u64, Digest)) {
         if self.pending.len() <= MAX_EXECUTED {
             return;
         }
-        let mut path = BTreeSet::new();
-        let mut at = newest;
-        while let Some(p) = self.pending.get(&at) {
-            path.insert(at);
-            at = (at.0.saturating_sub(1), p.header.parent);
+        // Every cached block's parent is cached or committed, so a path as long as the cache
+        // is all of it: nothing to evict, and no working sets to build.
+        if self.path(newest).count() == self.pending.len() {
+            return;
         }
+        let path: BTreeSet<(u64, Digest)> = self.path(newest).collect();
         let mut children: BTreeMap<Digest, usize> = BTreeMap::new();
         for p in self.pending.values() {
             *children.entry(p.header.parent).or_default() += 1;
@@ -220,6 +221,15 @@ where
                 }
             }
         }
+    }
+
+    /// The cached blocks from `newest` down through their cached parents.
+    fn path(&self, newest: (u64, Digest)) -> impl Iterator<Item = (u64, Digest)> + '_ {
+        std::iter::successors(Some(newest), |at| {
+            let p = self.pending.get(at)?;
+            Some((at.0.saturating_sub(1), p.header.parent))
+        })
+        .take_while(|at| self.pending.contains_key(at))
     }
 
     /// Whether the committed chain holds `digest` at `height`, at or below the committed

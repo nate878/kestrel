@@ -1,6 +1,6 @@
 //! Decision 0034's rebuild-depth alarm. A rebuild executes again the blocks between the
 //! committed one and a certified block whose parent state is not held (execution AP5). The
-//! cache keeps the path to the newest certified block (decision 0037), so that happens only
+//! cache keeps the path to the block the newest certification executed (decision 0037), so that happens only
 //! after a restart or when the node certifies a block on another branch. Every rebuilt block is
 //! notarized, so the depth is large only while notarization runs far ahead of finalization or
 //! of this node's commits; nothing caps it (open finding F6), and these metrics show how deep
