@@ -67,3 +67,59 @@ Rules removed:
 - The WAL layout string's change.
 - `Replay.near` and its map.
 - The frame filter below h − 1.
+
+
+## Round 2 (commit 3bfce22), verbatim
+
+**Verdict — reject.** G5 now binds delivery to the executed payload. G1 still accepts a different payload on a cache hit, and round two drops an unconditional WAL corruption check.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | [commit.rs:98](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:98), G1 | Certification can succeed for an unexecuted payload. | Certify a valid block, then submit the same header with altered changes, receipts, or an oversized payload. The digest-only hit returns success before bounds and root checks. `origin/main` executed before taking the hit. Production network reachability is **unverified**. | Reuse the exact-block check from delivery. Validate mismatches and preserve the cached batch that descendants already reference. |
+| Medium | [recover.rs:226](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:226), G4 | Restart accepts a malformed WAL parent header once QMDB is at the boundary root. | `8178945` decoded the parent and checked its section height unconditionally. Now both checks run only when QMDB needs reapplication. A complete frame with a wrong header version or height can survive restart. | Decode each replayed header once and validate its section height before storing the slot. |
+| Medium | [disk.rs:150](/home/nate/kestrel-wt/review/crates/execution/src/store/disk.rs:150), WAL Limits | The three-entry counter leaves restart reads and allocation above the stated limits. | A legal three-entry WAL can incur six decodes: three on replay, one `get`, two on `init_at_most`. Pinned CW `variable.rs:831–868` buffers the disk-declared frame before codec validation, up to roughly 4 GiB for a sufficiently large blob. `Manager::init` also opens every section before counting begins. | Bound section setup and frame length in CW before buffering. Avoid repeat decodes or state the actual read bound in the spec. |
+| Medium | [commit.rs:117](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:117) | Round two adds quadratic eviction work to a long rebuild. | All rebuilt layers enter `pending` before eviction. Every removal rebuilds the parent set over the remaining map. `execute` also clones each layer’s full payload. | Track leaves and update parent counts as each leaf is removed. Move payloads into `Pending`. |
+| Low | [handover.rs:137](/home/nate/kestrel-wt/review/crates/execution/src/store/handover.rs:137), Y5 | The public handover API accepts a floor that omits part of G5’s window. | At `X = 12`, `b = 11` passes `begin` and G4’s parent-floor check. A finished store can then classify an honest height-8 delivery as corrupt. Y5 callers using `retention` are safe. | Enforce Y5’s window precondition in `begin`. |
+
+**Round-two verification.** Pinned CW `qmdb/current/batch.rs:1195–1202` confirms the ancestor requirement. Every cached parent edge decreases height, so a leaf exists and each eviction shrinks the cache. Height-ordered `drop_stale` retains only descendants of the committed tip. G5 compares header bytes, changes and receipts, commits the executed payload, reports failed validation as corruption and refuses gaps as `Reject::Height`.
+
+R3’s saturated arithmetic preserves the window, Y2’s nonempty range above genesis, Y5’s span and G4’s floor check, including at `u64::MAX`. The three-frame WAL limit admits the legitimate crash states checked. Before the boundary advances, the third frame can be `h + 1`. After publication and before pruning, it can be `h − 2`. Genesis and kind-1 handover start with one frame. Pinned CW removes the suffix newest-first and syncs directory removal before returning.
+
+By inspection, both cache tests catch the old eviction rule. The payload test catches removal of the G5 equality guard or corruption mapping. The retention tests catch the old floor. The duplicate and “old and next” cases catch removal of their respective replay checks. Test execution and mutation runs are **unverified**.
+
+**Missing tests**
+
+- Recertify a cached header with altered or oversized payload.
+- Reopen with fully applied state and a complete WAL parent frame containing a malformed header.
+- Exercise a valid duplicate at the oldest window height after a prune that actually removes a section, and after handover.
+
+**Anything to simplify**
+
+- Store parsed headers in replay slots and update the stale parent-only retention comments.
+
+## Round 2 responses: stopped under process rule 3
+
+Rejected, with one High. I checked it against the code. At `commit.rs:98`, `certify` returns success when the header digest matches a cached state, before any bound or root check, so a different payload under the same header certifies without being executed. The committed-height path does the same.
+
+This is the second round in a row with a High in the same place: the executed-state cache and its payload binding (round 1's H1 and H2, now this one). So nothing more was patched. Rule 3 asks for a simpler design and a report to the owner, and that is below.
+
+**Why it recurs.** The store identifies an executed block by its header digest, and the header does not bind the test-path block's changes and receipts. Every lookup by digest therefore needs its own payload check:
+- the cache hit in `certify`;
+- the cache hit in `deliver`;
+- the committed path;
+- the walk's cached base.
+
+Round 1 added a check at `deliver`; round 2 found the one missing at `certify`. 2d's real blocks have the same shape: the block digest hashes the header alone (protocol.md, "What the digest binds"). So a digest hit there would skip BV1 for another body under the same header.
+
+**Proposed simpler design: bind the body once, at the store's entry, then let the digest be the only identity.**
+- **Real blocks (2d).** BV1's body checks are hashes and need no execution: `tx_root` over the transactions and `context_digest` over the context. They run first in `certify` and `deliver`, before any lookup. Two bodies that pass them cannot share a header, so every digest lookup after that is sound, the committed path and the walk included. Changes and receipts are execution's output, never its input, so the WAL and the archive always hold what was executed. That matches the owner's "keep header" WAL entry.
+- **The 2c1 test path, until then.** The test block gets the same binding: its header's `tx_root` = H(changes ‖ receipts), checked first.
+  - Rule added: a body is bound to its header at the store's entry.
+  - Rules removed: `deliver`'s payload equality check, and `Pending`'s copy of the block, which existed only to make that comparison.
+- **Alternative: fold 2c1 into 2d,** so only real blocks reach the store. That is one large PR.
+
+**Rest of round 2**, held until the design is chosen:
+- **Medium, WAL parent header not checked when QMDB is at the boundary root.** To be fixed: decode each replayed header once in `Wal::init` and check its section height. This also takes the suggested simplification of parsed headers in the replay slots.
+- **Medium, the restart read bound.** The real bound is 6 decodes of at most 3 entries, plus CW's frame buffering, which is limited by each blob's size on disk. Proposed: state that bound in the Limits row rather than patch CW.
+- **Medium, quadratic eviction after a long rebuild.** To be fixed: evict from a leaf set kept as blocks are inserted, and move payloads into `Pending` instead of cloning them.
+- **Low, `begin` accepts a floor inside G5's window.** To be fixed: `begin` refuses b > X − 4, as `retention` gives.
