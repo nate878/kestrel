@@ -30,6 +30,8 @@ rand_core = { version = "0.10.1", default-features = false }
 test-hedged-vote = ["kestrel-crypto/test-hedged-vote"]
 
 [dev-dependencies]
+# Commonware's coded commitment, the parent a real block's context names (tests/context.rs).
+commonware-coding = "=2026.11.0"
 # Rebuilding the crypto spec's non-canonical fixtures over votes (tests/noncanonical.rs); the
 # same pinned versions as kestrel-crypto.
 curve25519-dalek-ng = { version = "=4.1.1", default-features = false, features = ["std", "u64_backend"] }

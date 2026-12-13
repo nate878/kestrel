@@ -90,3 +90,10 @@ path = "fuzz_targets/protocol_transaction_decode.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "protocol_block_decode"
+path = "fuzz_targets/protocol_block_decode.rs"
+test = false
+doc = false
+bench = false

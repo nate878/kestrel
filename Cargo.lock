@@ -2597,6 +2597,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "commonware-codec",
+ "commonware-coding",
  "commonware-consensus",
  "commonware-cryptography",
  "commonware-parallel",

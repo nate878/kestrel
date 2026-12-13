@@ -1,13 +1,12 @@
 //! Transaction tests (protocol P1–P3) and the `protocol-transaction.json` vector.
 
-use crate::tx::{KEYS_BYTES, Keys, TX_MAX, TX_MIN, Transaction, Transfer, TxError};
-use commonware_cryptography::sha256::Digest;
+use crate::{
+    fixtures::{CHAIN, hex, spending, transfer, tx_ctx, unhex},
+    tx::{KEYS_BYTES, TX_MAX, TX_MIN, Transaction, TxError},
+};
 use kestrel_crypto::{
-    address::{Address, fingerprint},
-    composite::{CompositePublicKey, CompositePurpose, CompositeSigningKey, SIGNATURE_LEN},
-    context::{ChainId, CompositeContext, CompositeRole},
+    composite::{CompositePublicKey, SIGNATURE_LEN},
     id::message_id,
-    slh::{SlhPurpose, SlhSigningKey},
 };
 use serde_json::{Value as Json, json};
 
@@ -15,7 +14,6 @@ const VECTOR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/vectors/protocol-transaction.json"
 );
-const CHAIN: ChainId = ChainId([0xc4; 32]);
 /// Offsets in a transfer without keys.
 const TYPE_AT: usize = 33;
 const KEYS_FLAG_AT: usize = 123;
@@ -23,40 +21,6 @@ const PAYLOAD_LEN_AT: usize = 124;
 const AUTH_SUITE_AT: usize = 176;
 /// The keys' suite, in a transfer with keys.
 const KEY_SUITE_AT: usize = 124;
-
-fn spending() -> CompositeSigningKey {
-    CompositeSigningKey::from_bytes(&[7; 64], CompositePurpose::AccountSpending).unwrap()
-}
-
-fn tx_ctx() -> CompositeContext {
-    CompositeContext::new(CompositeRole::Tx, &CHAIN)
-}
-
-/// A signed transfer from the wallet account of the fixed keys, with or without first-send keys.
-fn transfer(keys: bool) -> Transaction {
-    let spending = spending();
-    let recovery = SlhSigningKey::from_seed(&[9; 48], SlhPurpose::AccountRecovery).public_key();
-    let mut tx = Transaction {
-        chain_id: CHAIN,
-        sender: Address::wallet_account(&spending.public_key(), &recovery),
-        nonce: 3,
-        recent: Digest::from([0x5e; 32]),
-        max_fee_per_byte: 10,
-        tip: 1,
-        keys: keys.then(|| Keys {
-            public_key: *spending.public_key().as_bytes(),
-            recovery: fingerprint(&recovery),
-        }),
-        transfer: Transfer {
-            recipient: Address::from_hash([0xa1; 32]),
-            amount: 1_000,
-            reference: 42,
-        },
-        signature: [0; SIGNATURE_LEN],
-    };
-    tx.signature = spending.sign(&tx_ctx(), &tx.message()).unwrap();
-    tx
-}
 
 fn set(mut bytes: Vec<u8>, at: usize, value: &[u8]) -> Vec<u8> {
     bytes[at..at + value.len()].copy_from_slice(value);
@@ -193,17 +157,6 @@ fn over_tx_max_rejected() {
         Transaction::decode(&vec![0; usize::from(u16::MAX)]),
         Err(TxError::TooLong(usize::from(u16::MAX)))
     );
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
 }
 
 /// Each rejection: a name, its bytes and the error the decoder gives.

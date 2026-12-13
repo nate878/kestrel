@@ -2,6 +2,7 @@
 
 mod certificate;
 mod committee;
+mod context;
 mod noncanonical;
 mod scheme;
 mod vectors;

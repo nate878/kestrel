@@ -72,6 +72,8 @@
 
 ## PR 1c: header, block, context digest and limits (P1, P2, P4)
 
+> **As built:** the limits live in `block.rs` (no `limits.rs`). `HeaderM1` is a whole typed header (every HeaderV1 field and `context_digest`) with `encode`/`decode`/`digest`, not a wrapper around `Header`, so blocks can be built in tests and in PR 3. `canonical_context::<D>` returns a Simplex `Context<D, ValidatorKey>`, generic over the parent digest D: no spec pins the coding scheme, so PR 2 plugs in the block type's coded commitment. Tests use a thread-local allocation counter (`alloc_count.rs`, as `kestrel-consensus`'s tests do).
+
 ### Task 1c.1: the M1 header and the block
 
 **Files:**
