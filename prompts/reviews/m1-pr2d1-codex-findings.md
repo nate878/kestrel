@@ -39,3 +39,15 @@ Execution uses integer arithmetic and ordered changes. `execution_is_determinist
 - A malformed-body gap against an eligible malformed block: `malformed_body_behind_a_gap_refused`.
 - Tampered ancestry, with no WAL write: `tampered_ancestry_refused`.
 - A real child after pruning, with a tip credited to the genesis payout: `tip_paid_after_prune`. After a handover: not added. A real handover needs a state sync from peers, which the sim wiring (PR 6) brings. The round confirms that a handover keeps the committed header in the archive.
+
+## Round 2
+
+Prompt: `m1-pr2d1-codex-r2.md`. Verdict: approve with fixes. The verbatim output was not saved before the session hit its usage limit; the owner relayed its Medium, below. Round 3 rechecks the whole diff.
+
+## Round 2 responses
+
+No High.
+
+| # | Severity | Finding | Verified | Response | Rules added / removed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Medium | `Chain::of` must decode the genesis bytes so each member has exactly one payout | **Yes.** `Chain::of` took a `Genesis` value, whose fields are public and need not have passed P5. It zipped the members with `payouts`, so a short list left a member with no payout (its blocks refused as `Payout`, which the code says is never met), and it dropped a key that did not decode instead of refusing it. | `Chain::of(genesis_bytes)` decodes the body (P5 reads exactly one payout per member) and takes the members' keys from `genesis::members`, the same decoding `admit` uses, which refuses an undecodable key. Test `chain_of_decodes_genesis_bytes` (a body missing one payout is refused). | **Removed:** `Chain::of`'s own key decoding and its silent drop. **Moved:** `admit`'s member decoding into `genesis::members`, shared with `Chain::of`. |

@@ -21,10 +21,10 @@ use kestrel_protocol::{block::Block, tx::Transaction};
 fn another_chain_refused() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let mut other_genesis = g.clone();
         other_genesis.fee_per_byte += 1;
-        let other = Chain::of(&other_genesis).unwrap();
+        let other = Chain::of(&other_genesis.encode()).unwrap();
         assert_ne!(other.params().chain_id, chain.params().chain_id);
 
         let store = created(&ctx, "node", &g).await;
@@ -65,7 +65,7 @@ fn another_chain_refused() {
 fn genesis_context_must_be_empty() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let mut genesis = genesis_block(&store).await;
         genesis.context = vec![7];
@@ -85,7 +85,7 @@ fn genesis_context_must_be_empty() {
 fn malformed_body_behind_a_gap_refused() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let b1 = child(
@@ -118,7 +118,7 @@ fn malformed_body_behind_a_gap_refused() {
 fn tampered_ancestry_refused() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let b1 = child(
@@ -189,7 +189,7 @@ async fn balance(store: &TestStore, account: &Address) -> u64 {
 fn tip_paid_after_prune() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let mut store = created(&ctx, "node", &g).await;
         let mut parent = genesis_block(&store).await.header;
         for view in 1..=12 {

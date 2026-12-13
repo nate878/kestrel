@@ -21,7 +21,7 @@ The HeaderV1 reader, the receipt leaf and state scheme 1 are `kestrel-protocol`'
 - `Params::of(genesis)` takes the chain ID and fees from the genesis. `cost(params, tx, creates_recipient)` is F1, with checked arithmetic.
 
 `ledger::validity` (execution BV1):
-- `Chain::of(genesis)` holds what a block is checked against: the `Params`, L, the leader schedule of the genesis committee (which must pass W1) and each member's payout.
+- `Chain::of(genesis_bytes)` decodes the genesis body (P5), so each member has exactly one payout, and holds what a block is checked against: the `Params`, L, the leader schedule of the genesis committee (which must pass W1) and each member's payout.
 - `Chain` is built only by `Chain::of` and never changed, so two values with one chain ID hold the same rules; `params()` gives the chain ID and fees.
 - `bind(chain, block)` is what is checked before a block is looked up by digest: its chain ID, `tx_root`, and `context_digest`, or at genesis (whose `context_digest` is zero) no context bytes (protocol, Block).
 - `check(chain, block, parent)` is BV1's header and context items for a bound block on its parent's header: the parent is this chain's, height, epoch, 50 ms spacing, parent digest, zero `next_committee`, and `kestrel_consensus::context::check`. It returns the leader's payout, which E3 credits. A refusal is a `BlockReject`, which also carries a transaction's `Invalid`.

@@ -125,7 +125,7 @@ pub(super) fn bytes(b: &Block) -> Vec<u8> {
 fn genesis_redelivered_is_accepted() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let (store, verdict) = store.deliver(&chain, &bytes(&genesis)).await.unwrap();
@@ -141,7 +141,7 @@ fn genesis_redelivered_is_accepted() {
 fn another_body_under_a_held_header_refused() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let mut store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let b1 = child(
@@ -190,7 +190,7 @@ fn another_body_under_a_held_header_refused() {
 fn delivery_refuses_a_gap_before_its_body() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let b1 = child(
@@ -217,7 +217,7 @@ fn delivery_refuses_a_gap_before_its_body() {
 fn real_blocks_certify_and_finalize() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let b1 = child(
@@ -251,7 +251,7 @@ fn real_blocks_certify_and_finalize() {
 fn finalized_invalid_block_stops() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let good = child(
@@ -296,7 +296,7 @@ fn finalized_invalid_block_stops() {
 fn execution_is_deterministic() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis();
-        let chain = Chain::of(&g).unwrap();
+        let chain = Chain::of(&g.encode()).unwrap();
         let mut first = created(&ctx, "first", &g).await;
         let mut second = created(&ctx, "second", &g).await;
         let mut parent = genesis_block(&first).await.header;

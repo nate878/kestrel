@@ -4,6 +4,7 @@
 use super::execute::{Invalid, Params};
 use crate::genesis::{self, GenesisError};
 use commonware_cryptography::sha256::Digest;
+use kestrel_consensus::committee::AdmittedCommittee;
 use kestrel_consensus::{
     context::{self, ContextReject},
     key::ValidatorKey,
@@ -32,18 +33,17 @@ pub struct Chain {
 }
 
 impl Chain {
-    /// The genesis committee must pass W1, as at creation (`genesis::admit`).
-    pub fn of(genesis: &Genesis) -> Result<Self, GenesisError> {
-        let committee = genesis::admit(genesis)?;
-        let members = genesis.members().map_err(GenesisError::Record)?;
+    /// From the genesis body's bytes, which must decode (P5), so each member has exactly one
+    /// payout, and whose committee must pass W1, as at creation (`Store::create`).
+    pub fn of(genesis: &[u8]) -> Result<Self, GenesisError> {
+        let genesis = &Genesis::decode(genesis).map_err(GenesisError::Body)?;
+        let members = genesis::members(genesis)?;
         let payouts = members
             .iter()
-            .zip(&genesis.payouts)
-            .filter_map(|(m, payout)| {
-                let key = ValidatorKey::from_bytes(&m.public_key).ok()?;
-                Some((key, *payout))
-            })
+            .map(|m| m.key.clone())
+            .zip(genesis.payouts.iter().copied())
             .collect();
+        let committee = AdmittedCommittee::admit(members).map_err(GenesisError::Committee)?;
         Ok(Self {
             params: Params::of(genesis),
             epoch_length: genesis.epoch_length,
@@ -69,7 +69,7 @@ pub enum BlockReject {
     NextCommittee,
     ContextDigest,
     Context(ContextReject),
-    /// The leader has no payout: the genesis gives every member one, so this is never met.
+    /// The leader has no payout: a decoded genesis gives every member one, so this is never met.
     Payout,
     TxRoot,
     Tx(Invalid),

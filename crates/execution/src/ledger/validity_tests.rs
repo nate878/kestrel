@@ -56,7 +56,7 @@ fn child(genesis: &Genesis, parent: &HeaderM1, view: u64) -> Block {
     let context = context(view, &leader(genesis, view), &parent.digest());
     Block {
         header: HeaderM1 {
-            chain_id: Chain::of(genesis).unwrap().params().chain_id,
+            chain_id: Chain::of(&genesis.encode()).unwrap().params().chain_id,
             height: parent.height + 1,
             epoch: 0,
             timestamp_ms: parent.timestamp_ms + 50,
@@ -79,7 +79,7 @@ fn child(genesis: &Genesis, parent: &HeaderM1, view: u64) -> Block {
 #[test]
 fn block_validity() {
     let g = crate::genesis_tests::genesis(4, Suite::Composite.id());
-    let chain = Chain::of(&g).unwrap();
+    let chain = Chain::of(&g.encode()).unwrap();
     let parent = genesis_header(&g, d(4), d(5));
     let good = child(&g, &parent, 1);
     let members = g.members().unwrap();
@@ -162,4 +162,18 @@ fn leader_of_view_1(b: &Block) -> ValidatorKey {
     kestrel_consensus::context::canonical_context::<CodedCommitment>(&b.context)
         .unwrap()
         .leader
+}
+
+/// `Chain::of` reads the genesis body's bytes (P5), so every member has exactly one payout: a
+/// body with a member's payout missing does not decode, and no chain is built from it.
+#[test]
+fn chain_of_decodes_genesis_bytes() {
+    let g = crate::genesis_tests::genesis(4, Suite::Composite.id());
+    assert!(Chain::of(&g.encode()).is_ok());
+    let mut short = g.clone();
+    short.payouts.pop();
+    assert!(matches!(
+        Chain::of(&short.encode()),
+        Err(genesis::GenesisError::Body(_))
+    ));
 }
