@@ -11,4 +11,6 @@ Targets:
 - `fuzz_receipt_proof`: arbitrary bytes through the wallet's receipt-proof decoder; any accepted input must re-encode to itself, and is verified against its own header and, for kind 1, an anchor matching its `anchor_digest` and `mmr_leaves` (wallet-trust B1, H1).
 - `consensus_vote_decode`: arbitrary bytes through Commonware's Simplex vote decoder with Kestrel's scheme; any accepted input must re-encode to itself (consensus spec V7).
 
-Add one per wire format with `cargo fuzz add <format>`.
+Add one per wire format with `cargo fuzz add <format>`, and give it seeds in `seed_corpus.py`.
+
+Seeds: before each nightly run, `seed_corpus.py` writes the valid inputs of the published vectors into `corpus/<target>/` (ignored by git), so each target starts past its decoder's first checks. The script fails if a listed target has no seeds or a seed entry names no target. Run it locally from `fuzz/` with `python3 -I seed_corpus.py $(cargo +nightly fuzz list)`.
