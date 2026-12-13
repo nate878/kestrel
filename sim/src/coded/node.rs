@@ -5,6 +5,7 @@
 //! (`node.rs`). Every sender is metered (`meter.rs`).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use commonware_actor::Feedback;
 use commonware_consensus::marshal::coding::types::{CodedBlock, hash_context};
@@ -32,6 +33,7 @@ use kestrel_consensus::scheme::Scheme;
 
 use crate::coded::app::{Load, PayApp};
 use crate::coded::block::{Commit, PayBlock};
+use crate::coded::certify::Certifier;
 use crate::coded::gate::Gate;
 use crate::coded::retransmit::Retransmit;
 use crate::coded::votes::Votes;
@@ -80,8 +82,9 @@ pub struct Spec<'a> {
     pub profile: &'a Home,
     /// The run's vote and view timings (`votes.rs`).
     pub votes: Votes,
-    /// Execution of finalized blocks (`exec.rs`), when the run enables it.
-    pub exec: Option<(Arc<exec::Oracle>, exec::Member)>,
+    /// Execution of finalized blocks (`exec.rs`), when the run enables it, and the cost per
+    /// executed block when members also certify through their stores (`certify.rs`).
+    pub exec: Option<(Arc<exec::Oracle>, exec::Member, Option<Duration>)>,
 }
 
 /// A coded node's task, shared so a check can abort it at the instant it observes something
@@ -251,8 +254,16 @@ pub async fn start(
             },
         );
         shard_engine.start(shard_net);
-        let exec =
-            exec.map(|(oracle, member)| exec::spawn(context.child("exec"), node, oracle, member));
+        let certify = exec.as_ref().and_then(|(oracle, member, cost)| {
+            cost.map(|cost| Certifier {
+                oracle: oracle.clone(),
+                member: member.clone(),
+                cost,
+            })
+        });
+        let exec = exec.map(|(oracle, member, cost)| {
+            exec::spawn(context.child("exec"), node, oracle, member, cost)
+        });
         let app = PayApp {
             context: Arc::new(context.child("app")),
             node,
@@ -261,6 +272,7 @@ pub async fn start(
             meter: meter.clone(),
             ledger,
             exec,
+            certify,
         };
         let (actor, marshal, _floor) = Actor::<_, Variant, _, _, _, _, _, _>::init(
             context.child("marshal"),

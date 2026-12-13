@@ -70,6 +70,9 @@ pub struct PayApp {
     /// When set, each finalized block goes to the member's executor, which acknowledges it
     /// once committed (`exec.rs`).
     pub exec: Option<futures::channel::mpsc::UnboundedSender<crate::coded::exec::Delivery>>,
+    /// When set, the member certifies each block it verifies or proposes through its store
+    /// (`certify.rs`).
+    pub certify: Option<crate::coded::certify::Certifier>,
 }
 
 impl Application<deterministic::Context> for PayApp {
@@ -84,9 +87,9 @@ impl Application<deterministic::Context> for PayApp {
         mut ancestry: impl Ancestry<PayBlock>,
         _: (),
     ) -> Option<Digested<PayBlock>> {
-        let parent = ancestry.next().await?;
-        let parent_digest = parent.digest();
-        let parent = parent.inner();
+        let parent_block = ancestry.next().await?;
+        let parent_digest = parent_block.digest();
+        let parent = parent_block.inner();
         let due = UNIX_EPOCH + Duration::from_millis(parent.timestamp) + self.load.interval;
         if context.current() < due {
             context.sleep_until(due).await;
@@ -117,18 +120,34 @@ impl Application<deterministic::Context> for PayApp {
             },
         );
         self.ledger.record_parent(digest, (view, parent_digest));
-        Some(Digested::precomputed(block, digest))
+        let block = Digested::precomputed(block, digest);
+        // The leader executes the block it builds.
+        if let Some(certify) = &self.certify {
+            let head = vec![block.clone(), parent_block.clone()];
+            certify.certify(&context, head, ancestry).await;
+        }
+        Some(block)
     }
 
     async fn verify(
         &mut self,
-        _: (deterministic::Context, Ctx),
+        (context, _): (deterministic::Context, Ctx),
         mut ancestry: impl Ancestry<PayBlock>,
     ) -> bool {
         let (Some(block), Some(parent)) = (ancestry.next().await, ancestry.next().await) else {
             return false;
         };
-        block.inner().extends(parent.inner())
+        if !block.inner().extends(parent.inner()) {
+            return false;
+        }
+        match &self.certify {
+            Some(certify) => {
+                certify
+                    .certify(&context, vec![block, parent], ancestry)
+                    .await
+            }
+            None => true,
+        }
     }
 }
 

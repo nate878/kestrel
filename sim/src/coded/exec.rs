@@ -14,7 +14,7 @@ use commonware_consensus::Heightable as _;
 use commonware_cryptography::sha256::Digest as KDigest;
 use commonware_cryptography::{Digested, Digestible as _, Hasher as _, Sha256};
 use commonware_parallel::Sequential;
-use commonware_runtime::{Spawner as _, Supervisor as _, deterministic};
+use commonware_runtime::{Clock as _, Spawner as _, Supervisor as _, deterministic};
 use commonware_storage::translator::EightCap;
 use commonware_utils::Acknowledgement as _;
 use commonware_utils::acknowledgement::Exact;
@@ -113,7 +113,10 @@ async fn genesis(context: deterministic::Context) -> Block {
     }
 }
 
-/// The reference executor: one store fed the finalized chain once, in height order.
+/// The reference executor and builder: the Kestrel block of any `PayBlock`, finalized or not,
+/// built once on its parent's with the oracle's own store, which certifies every block it
+/// builds (G1) and commits the finalized chain once, in height order. It costs no simulated
+/// time.
 pub struct Oracle {
     genesis: Block,
     inner: AsyncMutex<OracleInner>,
@@ -122,7 +125,82 @@ pub struct Oracle {
 struct OracleInner {
     store: Option<ExecStore>,
     by_pay: BTreeMap<D, Block>,
+    /// Every built block by its Kestrel digest, for the ancestry a certification needs.
+    by_digest: BTreeMap<KDigest, Block>,
     by_height: BTreeMap<u64, Header>,
+}
+
+fn parsed(block: &Block) -> Header {
+    Header::decode(&block.header).expect("a built header")
+}
+
+impl OracleInner {
+    /// The block for `pay` on `parent`, built and certified on the oracle's store the first
+    /// time; `None` when `parent` is off the oracle's finalized chain (G1's `ForeignBranch`).
+    async fn build(&mut self, parent: &Block, pay: &Digested<PayBlock>) -> Option<Block> {
+        if let Some(block) = self.by_pay.get(&pay.digest()) {
+            return Some(block.clone());
+        }
+        let mut store = self.store.take().expect("oracle store");
+        let parent = parsed(parent);
+        let (changes, receipts) = contents(pay.inner());
+        let roots = loop {
+            match store.propose(&parent.digest, &changes, &receipts).await {
+                Ok(Ok(roots)) => break roots,
+                // Evicted from the oracle's cache: certify it again from its ancestry.
+                Ok(Err(store::Reject::MissingAncestry { .. })) => {
+                    match self.recertify(store, parent.digest).await {
+                        (again, true) => store = again,
+                        (again, false) => {
+                            self.store = Some(again);
+                            return None;
+                        }
+                    }
+                }
+                other => unreachable!("oracle proposal on {}: {other:?}", parent.height),
+            }
+        };
+        let roots = [&roots.receipts_root, &roots.state_root, &roots.history_root];
+        let time = pay.inner().timestamp;
+        let block = Block {
+            header: header(parent.height + 1, &parent.digest, time, roots),
+            changes,
+            receipts,
+        };
+        let (store, verdict) = store
+            .certify_executed(block.clone(), Vec::new())
+            .await
+            .expect("oracle certify");
+        verdict.expect("oracle block refused");
+        self.store = Some(store);
+        self.by_pay.insert(pay.digest(), block.clone());
+        self.by_digest.insert(parsed(&block).digest, block.clone());
+        Some(block)
+    }
+
+    /// Certifies the built block `digest` again on `store`, with every built block between it
+    /// and the oracle's committed tip as ancestry; false when it does not descend from the tip.
+    async fn recertify(&self, store: ExecStore, digest: KDigest) -> (ExecStore, bool) {
+        let tip = store.published().tip().header;
+        let block = self.by_digest.get(&digest).expect("a built block").clone();
+        let mut ancestry = Vec::new();
+        let mut at = parsed(&block);
+        while at.parent != tip.digest {
+            if at.height <= tip.height + 1 {
+                return (store, false);
+            }
+            let ancestor = self.by_digest.get(&at.parent).expect("a built ancestor");
+            at = parsed(ancestor);
+            ancestry.push(ancestor.clone());
+        }
+        ancestry.reverse();
+        let (store, verdict) = store
+            .certify_executed(block, ancestry)
+            .await
+            .expect("oracle certify again");
+        verdict.expect("oracle block refused again");
+        (store, true)
+    }
 }
 
 impl Oracle {
@@ -137,44 +215,77 @@ impl Oracle {
         .expect("oracle store");
         let tip = store.published().tip().header;
         Arc::new(Self {
-            genesis,
+            genesis: genesis.clone(),
             inner: AsyncMutex::new(OracleInner {
                 store: Some(store),
                 by_pay: BTreeMap::new(),
+                by_digest: BTreeMap::from([(tip.digest, genesis)]),
                 by_height: BTreeMap::from([(0, tip)]),
             }),
         })
     }
 
-    /// The Kestrel block for finalized `pay`, built on the oracle's tip the first time.
+    /// The Kestrel blocks of `chain`, oldest first, each `PayBlock` the parent of the next.
+    /// The first is genesis's or its parent's block is built; the rest are built as needed.
+    /// `None` when the chain is off the oracle's finalized chain.
+    pub async fn blocks(&self, chain: &[Digested<PayBlock>]) -> Option<Vec<Block>> {
+        let mut inner = self.inner.lock().await;
+        let mut out: Vec<Block> = Vec::with_capacity(chain.len());
+        for pay in chain {
+            if pay.height().get() == 0 {
+                out.push(self.genesis.clone());
+                continue;
+            }
+            let parent = match out.last() {
+                Some(parent) => parent.clone(),
+                None => inner
+                    .by_pay
+                    .get(&pay.inner().parent)
+                    .cloned()
+                    .or_else(|| (pay.height().get() == 1).then(|| self.genesis.clone()))
+                    .expect("a chain starts on a built block"),
+            };
+            out.push(inner.build(&parent, pay).await?);
+        }
+        Some(out)
+    }
+
+    /// The height of the highest block the oracle has built, finalized or not.
+    pub async fn highest_built(&self) -> u64 {
+        let inner = self.inner.lock().await;
+        inner
+            .by_pay
+            .values()
+            .map(|b| parsed(b).height)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The block `PayBlock` `pay` stands for, as a block the oracle has built.
+    pub async fn built(&self, pay: &D) -> Option<Block> {
+        self.inner.lock().await.by_pay.get(pay).cloned()
+    }
+
+    /// The Kestrel block for finalized `pay`, committed on the oracle's store the first time.
     async fn block(&self, pay: &Digested<PayBlock>) -> Block {
         // Marshal delivers the genesis block too.
         if pay.height().get() == 0 {
             return self.genesis.clone();
         }
+        let block = self
+            .blocks(std::slice::from_ref(pay))
+            .await
+            .expect("a finalized block is on the finalized chain")
+            .remove(0);
         let mut inner = self.inner.lock().await;
-        if let Some(block) = inner.by_pay.get(&pay.digest()) {
-            return block.clone();
-        }
         let store = inner.store.take().expect("oracle store");
         let tip = store.published().tip().header;
-        assert_eq!(
-            tip.height + 1,
-            pay.height().get(),
-            "finalized blocks out of order"
-        );
-        let (changes, receipts) = contents(pay.inner());
-        let roots = store
-            .propose(&tip.digest, &changes, &receipts)
-            .await
-            .expect("propose")
-            .expect("proposal roots");
-        let roots = [&roots.receipts_root, &roots.state_root, &roots.history_root];
-        let block = Block {
-            header: header(tip.height + 1, &tip.digest, pay.inner().timestamp, roots),
-            changes,
-            receipts,
-        };
+        let height = pay.height().get();
+        if height <= tip.height {
+            inner.store = Some(store);
+            return block;
+        }
+        assert_eq!(tip.height + 1, height, "finalized blocks out of order");
         let (store, verdict) = store
             .deliver_executed(block.clone())
             .await
@@ -182,7 +293,6 @@ impl Oracle {
         verdict.expect("oracle block refused");
         let tip = store.published().tip().header;
         inner.store = Some(store);
-        inner.by_pay.insert(pay.digest(), block.clone());
         inner.by_height.insert(tip.height, tip);
         block
     }
@@ -204,6 +314,26 @@ impl Oracle {
     }
 }
 
+/// The blocks a certification of `chain`'s last block executes on `store` (G1): none if that
+/// block is held, otherwise it and every block of `chain` above the newest one held. `chain` is
+/// oldest first, each block the parent of the next, the first on the committed tip or a held
+/// block. Read through the store's public API alone: `propose` on a held block (cached, or the
+/// committed tip) is `Ok`, and writes nothing.
+pub async fn charge(store: &ExecStore, chain: &[Block]) -> usize {
+    for (i, block) in chain.iter().enumerate().rev() {
+        let digest = kestrel_protocol::header::block_digest(&block.header);
+        let held = store
+            .propose(&digest, &Changes::new(), &[])
+            .await
+            .expect("propose")
+            .is_ok();
+        if held {
+            return chain.len() - 1 - i;
+        }
+    }
+    chain.len()
+}
+
 /// One member's view of its executor, shared with the test across restarts.
 #[derive(Clone, Default)]
 pub struct Member {
@@ -216,11 +346,17 @@ pub struct Member {
     pub held: Arc<Mutex<bool>>,
     /// Blocks delivered again at or below the committed height (G5's idempotence).
     pub redelivered: Arc<Mutex<usize>>,
+    /// Every certification the member's store refused (`certify.rs`).
+    pub refusals: Arc<Mutex<Vec<store::Reject>>>,
 }
 
 impl Member {
     pub fn tip(&self) -> Option<Header> {
         self.published.lock().as_ref().map(|p| p.tip().header)
+    }
+
+    pub fn refused(&self, reject: store::Reject) {
+        self.refusals.lock().push(reject);
     }
 }
 
@@ -231,6 +367,7 @@ pub fn spawn(
     node: usize,
     oracle: Arc<Oracle>,
     member: Member,
+    cost: Option<std::time::Duration>,
 ) -> mpsc::UnboundedSender<Delivery> {
     let (tx, mut rx) = mpsc::unbounded::<Delivery>();
     context.spawn(move |context| async move {
@@ -257,9 +394,18 @@ pub fn spawn(
             {
                 let mut slot = member.store.write().await;
                 let store = slot.take().expect("the member's store");
+                // A block certified on this store commits from its cache; any other executes.
+                let fresh = pay.height().get() > published.tip().header.height;
+                let executed = match cost {
+                    Some(_) if fresh => charge(&store, std::slice::from_ref(&block)).await,
+                    _ => 0,
+                };
                 let (next, verdict) = store.deliver_executed(block).await.expect("deliver");
                 verdict.expect("a finalized block was refused");
                 *slot = Some(next);
+                if let Some(cost) = cost {
+                    context.sleep(cost * executed as u32).await;
+                }
             }
             if *member.hold.lock() == Some(pay.height().get()) {
                 *member.held.lock() = true;
@@ -270,3 +416,7 @@ pub fn spawn(
     });
     tx
 }
+
+#[cfg(test)]
+#[path = "exec_tests.rs"]
+mod tests;
