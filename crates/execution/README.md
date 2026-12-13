@@ -104,8 +104,9 @@ The HeaderV1 reader, the receipt leaf and state scheme 1 are `kestrel-protocol`'
 
 - `vectors/state-genesis-root.json`: the storage configuration ID, a fixed genesis set, its canonical root and `state_root`.
 - `vectors/history-root.json`: history roots over 0, 1, 2, 3, 7 and 64 leaves (M1).
+- `vectors/protocol-genesis-full.json`: protocol P5's full genesis: a 512-account body, its chain ID, the genesis header the store creates, its coding commitment, a valid first child, one rejection per P5 item and a genesis block with a transaction (`genesis_vector_matches`). Its child's signature is hedged, so a regenerated file has other child bytes.
 
-Regenerated only with a spec change (`cargo nextest run -p kestrel-execution --run-ignored only regenerate_vectors`).
+Regenerated only with a spec change: `cargo nextest run -p kestrel-execution --run-ignored only regenerate_vectors` for the first two, and `-E 'test(genesis_vector_tests::regenerate_vector)'` with `--run-ignored only` for the third.
 
 ## Features
 

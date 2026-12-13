@@ -18,6 +18,7 @@ use kestrel_consensus::finalization::{AnyBlock, CodedCommitment};
 use kestrel_consensus::genesis::genesis_commitment;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_crypto::address::Address;
+use kestrel_crypto::context::Suite;
 use kestrel_protocol::block::Block;
 use kestrel_protocol::block::tx_root;
 use kestrel_protocol::genesis::{ACCOUNTS_MAX, Genesis, GenesisAccount, chain_id};
@@ -113,7 +114,11 @@ fn rejections() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("record-epoch-not-0", in_record(1, &1u64.to_be_bytes())),
         ("activation-height-not-1", in_record(9, &2u64.to_be_bytes())),
-        ("committee-refused-by-w1", swapped.encode()),
+        ("committee-keys-not-ascending", swapped.encode()),
+        (
+            "committee-not-3f-plus-1",
+            crate::genesis_tests::genesis(5, Suite::Composite.id()).encode(),
+        ),
         (
             "payouts-cut-short",
             // The body cut 16 bytes into the payouts, which follow the record.

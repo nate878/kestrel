@@ -36,3 +36,33 @@ No High.
 
 **Missing tests:** all three added as above.
 
+## Round 2
+
+Prompt: `m1-pr2e-codex-r2.md`, at commit 66f4a59. Output, verbatim:
+
+**Verdict: approve with fixes.** The genesis commitment matches the protocol and Commonware `2a4fd93`. It uses the genesis digest twice, SHA-256 over Commonware’s encoding of the fixed Simplex context, and 1+1 coding. W1 requires strictly ascending keys, so the first member is uniquely the lowest key. The sim supplies the same key and block constructor inputs, preserving its genesis block and `Floor::Genesis` payload. [Commonware harness](vendor/commonware-consensus/src/marshal/mocks/harness.rs:2903) · [Sim wiring](sim/src/coded/node.rs:49)
+
+All three round 1 fixes check out. The stored child carries the scheduled view-1 leader and the full genesis commitment at parent view 0. The payout fixture ends 16 bytes into the payout field, so decoding reports truncation at offset 5476. The two height-zero fixtures cover both forms of the P5 violation: the original header rejects the body with `TxRoot`, and recomputing the root produces a different header that certification rejects with `ForeignBranch`. [Vector test](crates/execution/src/store/genesis_vector_tests.rs:218) · [Certification](crates/execution/src/store/commit.rs:96)
+
+I independently recomputed the chain ID, genesis header digest, coding commitment, child context hash, transaction ID, and transaction roots from the stored bytes. Hedged signing is the only randomness I found. The protocol’s Block section, consensus README, and STATUS agree with the implementation.
+
+| Severity | File:line or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [genesis_vector_tests.rs:116](crates/execution/src/store/genesis_vector_tests.rs:116) | The P5 committee fixture leaves W1’s additional admission checks unexercised by the full vector. | Swapped members fail E3 ordering before W1’s shape and stake-cap checks. The existing `genesis_committee_must_pass_w1` test already supplies a five-member record that reaches the shape check. | Reuse the five-member fixture in the vector and expect `NotThreeFPlusOne`. |
+| Low | [execution README:103](crates/execution/README.md:103) | The execution vector inventory omits the new fixture. | Its regeneration command selects `regenerate_vectors`, while this fixture uses `regenerate_vector`. | List the fixture and its specific regeneration command. |
+
+**Missing tests**
+
+- A full-vector `Store::create` rejection for an E3-valid committee that fails W1 admission.
+
+**Unverified:** Rust test execution, including signature verification and state-root certification, and Clippy. Cargo could not create its build directory in the read-only checkout. `cargo fmt --all --check` passed.
+
+## Round 2 responses
+
+No High and no Medium: no further round.
+
+| # | Severity | Finding | Verified | Response | Rules added / removed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Low | The swapped committee stops at ordering, before W1's shape check | **Yes.** | A second committee case, `committee-not-3f-plus-1`, uses the five-member test record, refused as `NotThreeFPlusOne { n: 5 }`; the swapped one is renamed `committee-keys-not-ascending`. The vector is regenerated. | None. |
+| 2 | Low | The README's vector list omits the new vector | **Yes.** | Listed, with its own regeneration command. | None. |
+
