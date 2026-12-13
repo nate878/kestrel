@@ -1,5 +1,6 @@
-//! G1's executed-state cache: at most `MAX_EXECUTED` states in memory, an evicted or lost
-//! parent executed again from its ancestry (execution AP5), and foreign branches refused.
+//! G1's executed-state cache: the path to the newest certified block whole and at most
+//! `MAX_EXECUTED` states off it, an evicted or lost parent executed again from its ancestry
+//! (execution AP5), and foreign branches refused.
 
 use super::{tests::*, *};
 use commonware_runtime::{Metrics as _, Supervisor as _};
@@ -10,11 +11,9 @@ async fn created(ctx: &Ctx, blocks: &[Block]) -> TestStore {
         .unwrap()
 }
 
-/// Every held block's parent is held or committed, as CW requires to stage on it, and at most
-/// `MAX_EXECUTED` are held.
+/// Every held block's parent is held or committed, as CW requires to stage on it.
 fn assert_closed(store: &TestStore) {
     let applied = store.published().tip().header.digest;
-    assert!(store.pending.len() <= MAX_EXECUTED);
     for ((height, _), p) in &store.pending {
         let parent = (height - 1, p.header.parent);
         assert!(
@@ -24,30 +23,56 @@ fn assert_closed(store: &TestStore) {
     }
 }
 
-/// At most `MAX_EXECUTED` executed states are held. Past it a leaf is evicted, lowest height
-/// first: a stale fork's leaf before the chain, and in one chain the newest block. Delivering
-/// an evicted block executes it again from the committed state (G1, G5).
+fn held(blocks: &[Block], heights: impl IntoIterator<Item = usize>) -> Vec<(u64, Digest)> {
+    heights
+        .into_iter()
+        .map(|i| (header(&blocks[i]).height, digest(&blocks[i])))
+        .collect()
+}
+
+/// The path from the committed block to the newest certified one is held whole, however long,
+/// so each block on it executes alone. Off it, at most `MAX_EXECUTED` states are held in all:
+/// a leaf is evicted, lowest height first. When a block on another branch is certified, the
+/// old path is evicted down to the cache, and a block on it later executes its evicted
+/// ancestors again. Delivering commits the path (G1, G5; decision 0037).
 #[test]
-fn executed_states_capped() {
+fn certified_path_kept_side_branches_capped() {
     run(|ctx| async move {
-        // genesis ← 1 ← … ← 33, and 1 ← 2b.
-        let n = MAX_EXECUTED + 1;
-        let mut specs = linear(n as u64);
+        // genesis ← 1 ← … ← n + 1, and 1 ← 2b.
+        let n = MAX_EXECUTED + 8;
+        let mut specs = linear(n as u64 + 1);
         specs.push((1, 1_002));
         let blocks = build(&ctx, "ref", &specs).await;
-        let chain: Vec<_> = (1..n).map(|i| (i as u64, digest(&blocks[i]))).collect();
-        let store = certify_all(created(&ctx, &blocks).await, &blocks[1..n]).await;
-        assert_eq!(store.pending_blocks(), chain);
-        let store = certify(store, &blocks[n + 1]).await;
-        assert_eq!(store.pending_blocks(), chain);
-        let store = certify(store, &blocks[n]).await;
-        assert_eq!(store.pending_blocks(), chain);
+        let side = n + 2;
+        let store = certify_all(created(&ctx, &blocks).await, &blocks[1..=n]).await;
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
+        assert_eq!(metric(&ctx, "rebuild_depth_max"), 0);
+        assert_closed(&store);
+
+        // 2b is the newest certified: the old path is evicted from its top, down to the cache.
+        let store = certify(store, &blocks[side]).await;
+        let mut kept = held(&blocks, 1..MAX_EXECUTED);
+        kept.insert(2, (2, digest(&blocks[side])));
+        assert_eq!(store.pending_blocks(), kept);
+        assert_closed(&store);
+
+        // n + 1 executes its evicted ancestors again; its whole path is held and 2b evicted.
+        let (store, verdict) = store
+            .certify(blocks[n + 1].clone(), blocks[MAX_EXECUTED..=n].to_vec())
+            .await
+            .unwrap();
+        assert_eq!(verdict.unwrap(), digest(&blocks[n + 1]));
+        assert_eq!(
+            metric(&ctx, "rebuild_depth_max"),
+            (n + 1 - MAX_EXECUTED) as u64
+        );
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n + 1));
         assert_closed(&store);
         let mut store = store;
-        for b in &blocks[1..=n] {
+        for b in &blocks[1..=n + 1] {
             store = deliver(store, b).await;
         }
-        assert_eq!(tip_height(&store), n as u64);
+        assert_eq!(tip_height(&store), n as u64 + 1);
         assert!(store.pending_blocks().is_empty());
     });
 }
@@ -55,34 +80,14 @@ fn executed_states_capped() {
 /// A certification whose parent's state was evicted, or lost in a restart, executes the parent
 /// chain again from the ancestry given, from the nearest held state up, checking each
 /// ancestor's roots. Without the blocks it is refused with the height to start from, and a bad
-/// ancestor fails it; neither holds anything. A chain longer than the cache certifies block by
-/// block (G1, AP5).
+/// ancestor fails it; neither holds anything (G1, AP5).
 #[test]
 fn evicted_state_executed_again() {
     run(|ctx| async move {
         let n = MAX_EXECUTED + 4;
         let blocks = build(&ctx, "ref", &linear(n as u64)).await;
-        let mut store = created(&ctx, &blocks).await;
-        for i in 1..=n {
-            let (s, verdict) = store.certify(blocks[i].clone(), Vec::new()).await.unwrap();
-            store = s;
-            if i <= MAX_EXECUTED + 1 {
-                assert_eq!(verdict.unwrap(), digest(&blocks[i]), "{i}");
-            } else {
-                // The parent was evicted: the node fetches from the committed height up.
-                assert!(
-                    matches!(verdict, Err(Reject::MissingAncestry { from: 1 })),
-                    "{i}"
-                );
-                let (s, verdict) = store
-                    .certify(blocks[i].clone(), blocks[1..i].to_vec())
-                    .await
-                    .unwrap();
-                store = s;
-                assert_eq!(verdict.unwrap(), digest(&blocks[i]), "{i}");
-            }
-            assert_closed(&store);
-        }
+        let store = certify_all(created(&ctx, &blocks).await, &blocks[1..=n]).await;
+        assert_closed(&store);
 
         // Lost in a restart: block 3 needs blocks 1 and 2 again, oldest first.
         drop(store);

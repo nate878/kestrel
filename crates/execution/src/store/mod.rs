@@ -96,8 +96,9 @@ pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 /// of the archive's section.
 pub(crate) const PRODUCTION_PRUNE_PERIOD: u64 = 1 << 18;
 
-/// Executed states held in memory (storage Limits; decision 0034). Past it, a leaf is evicted,
-/// lowest height first: CW stages a child only while every unapplied ancestor's batch is held
+/// Executed states held in memory, the path to the newest certified block excepted (storage
+/// Limits; decisions 0034, 0037). Past it, a leaf off that path is evicted, lowest height first:
+/// CW stages a child only while every unapplied ancestor's batch is held
 /// (`qmdb/current/batch.rs`, `new_batch`), so each cached block's parent stays cached or
 /// committed.
 pub const MAX_EXECUTED: usize = 32;
@@ -360,8 +361,9 @@ where
     /// The committed block; equal to the published tip outside `commit`.
     applied: Header,
     published: Published,
-    /// Executed blocks above the committed one by (height, digest), at most [`MAX_EXECUTED`]:
-    /// a memory cache, never written (G1).
+    /// Executed blocks above the committed one by (height, digest): the path to the newest
+    /// certified block, and at most [`MAX_EXECUTED`] in all off it. A memory cache, never
+    /// written (G1).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
     rebuilds: rebuild::Rebuilds,
     /// The finalization in the synced entry the WAL held at open, if any (execution AP6).

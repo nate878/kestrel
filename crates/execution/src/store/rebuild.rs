@@ -1,8 +1,10 @@
 //! Decision 0034's rebuild-depth alarm. A rebuild executes again the blocks between the
-//! committed one and a certified block whose parent state is not held (execution AP5). Every
-//! one of them is notarized, so for a fixed committed block the depth grows only while
-//! notarization runs ahead of finalization or of this node's commits; nothing caps it (open
-//! finding F6), and these metrics show how deep it gets.
+//! committed one and a certified block whose parent state is not held (execution AP5). The
+//! cache keeps the path to the newest certified block (decision 0037), so that happens only
+//! after a restart or when the node certifies a block on another branch. Every rebuilt block is
+//! notarized, so the depth is large only while notarization runs far ahead of finalization or
+//! of this node's commits; nothing caps it (open finding F6), and these metrics show how deep
+//! it gets.
 
 use commonware_runtime::{
     Metrics,
@@ -48,8 +50,9 @@ impl Rebuilds {
                 depth,
                 height,
                 cache = MAX_EXECUTED,
-                "certification executed again more blocks than the executed-state cache holds: \
-                 finalization, or this node's commits, lag far behind notarization (decision 0034)"
+                "certification executed again more blocks than the executed-state cache holds, \
+                 after a restart or a branch switch: finalization, or this node's commits, lag far \
+                 behind notarization (decisions 0034, 0037)"
             );
         }
     }
