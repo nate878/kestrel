@@ -20,7 +20,7 @@ use kestrel_protocol::{
 };
 
 /// Four members, and wallet 0 funded without keys.
-fn genesis() -> Genesis {
+pub(super) fn genesis() -> Genesis {
     let mut g = genesis_tests::genesis(4, Suite::Composite.id());
     g.accounts.push(GenesisAccount {
         address: wallet(0).address,
@@ -32,14 +32,18 @@ fn genesis() -> Genesis {
     g
 }
 
-async fn created(ctx: &deterministic::Context, label: &'static str, g: &Genesis) -> TestStore {
+pub(super) async fn created(
+    ctx: &deterministic::Context,
+    label: &'static str,
+    g: &Genesis,
+) -> TestStore {
     TestStore::create(ctx.child(label), &layout(label), &g.encode())
         .await
         .unwrap()
 }
 
 /// The committed genesis as marshal delivers it: its header and no transactions.
-async fn genesis_block(store: &TestStore) -> Block {
+pub(super) async fn genesis_block(store: &TestStore) -> Block {
     let retained = store.retained(0).await.unwrap().unwrap();
     Block {
         header: HeaderM1::decode(&retained.header).unwrap(),
@@ -49,17 +53,17 @@ async fn genesis_block(store: &TestStore) -> Block {
 }
 
 /// Wallet 0's transfer of 1 to a fresh account, with its first-send keys at nonce 0.
-fn transfer(chain: &Chain, nonce: u64) -> Transaction {
+pub(super) fn transfer(chain: &Chain, nonce: u64) -> Transaction {
     let w = wallet(0);
     let mut t = tx(&w, nonce, fresh(1), 1, 0, nonce == 0);
-    t.chain_id = chain.params.chain_id;
+    t.chain_id = chain.params().chain_id;
     sign(&w, &mut t);
     t
 }
 
 /// A valid block at `view` on `parent`, whose state `store` holds, with `txs`: its roots are
 /// what the store's execution gives.
-async fn child(
+pub(super) async fn child(
     store: &TestStore,
     chain: &Chain,
     g: &Genesis,
@@ -70,7 +74,7 @@ async fn child(
     let context = context(view, &leader(g, view), &parent.digest());
     let mut block = Block {
         header: HeaderM1 {
-            chain_id: chain.params.chain_id,
+            chain_id: chain.params().chain_id,
             height: parent.height + 1,
             epoch: 0,
             timestamp_ms: parent.timestamp_ms + 250,
@@ -93,7 +97,7 @@ async fn child(
     };
     let executed = execute(
         &view,
-        &chain.params,
+        chain.params(),
         block.header.height,
         &block.txs,
         &payout,
@@ -112,7 +116,7 @@ async fn child(
     block
 }
 
-fn bytes(b: &Block) -> Vec<u8> {
+pub(super) fn bytes(b: &Block) -> Vec<u8> {
     b.encode().unwrap()
 }
 

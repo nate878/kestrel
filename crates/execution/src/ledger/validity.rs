@@ -20,9 +20,11 @@ use std::collections::BTreeMap;
 /// BV1: a block is at least this much later than its parent.
 pub const SPACING_MS: u64 = 50;
 
-/// What a block is checked against, all from the chain's genesis (execution spec F2, BV1).
+/// What a block is checked against, all from the chain's genesis (execution spec F2, BV1). Built
+/// only by [`Chain::of`] and never changed, so two values with one chain ID hold the same rules:
+/// the chain ID hashes the genesis body they come from (protocol, Genesis).
 pub struct Chain {
-    pub params: Params,
+    params: Params,
     epoch_length: u64,
     schedule: Schedule,
     /// Each member's payout (protocol P5: one per member, in record order).
@@ -49,6 +51,11 @@ impl Chain {
             payouts,
         })
     }
+
+    /// The chain ID and fees (F2).
+    pub fn params(&self) -> &Params {
+        &self.params
+    }
 }
 
 /// Why a block is invalid (BV1), or which transaction is (V).
@@ -68,25 +75,34 @@ pub enum BlockReject {
     Tx(Invalid),
 }
 
-/// BV1's body items: `tx_root` commits to the transactions and, above genesis,
-/// `context_digest` to the context. Genesis's is zero (protocol P5): its context is bound by its
-/// coding commitment instead. A block that passes is the one its header's digest names.
-pub fn bind(block: &Block) -> Result<(), BlockReject> {
+/// BV1's items checked before a block is looked up by digest: it is this chain's, and its body
+/// is the one its header commits to: `tx_root`, and `context_digest` to the context. Genesis
+/// has a zero `context_digest` and carries no context bytes (protocol, Block). A block that
+/// passes is the one its header's digest names, under these rules.
+pub fn bind(chain: &Chain, block: &Block) -> Result<(), BlockReject> {
     let header = &block.header;
+    if header.chain_id != chain.params.chain_id {
+        return Err(BlockReject::ChainId);
+    }
     if header.tx_root != tx_root(&block.txs) {
         return Err(BlockReject::TxRoot);
     }
-    if header.height > 0 && header.context_digest != context_digest(&block.context) {
+    let context_bound = match header.height {
+        0 => block.context.is_empty(),
+        _ => header.context_digest == context_digest(&block.context),
+    };
+    if !context_bound {
         return Err(BlockReject::ContextDigest);
     }
     Ok(())
 }
 
-/// BV1's header and context items, for a bound `block` on `parent`. Returns the payout of the
-/// block's leader, to whom E3 credits the tips.
+/// BV1's header and context items, for a bound `block` on `parent`. The parent must be this
+/// chain's too, so rules from another genesis never execute on this chain's state. Returns the
+/// payout of the block's leader, to whom E3 credits the tips.
 pub fn check(chain: &Chain, block: &Block, parent: &HeaderM1) -> Result<Address, BlockReject> {
     let header = &block.header;
-    if header.chain_id != chain.params.chain_id {
+    if parent.chain_id != chain.params.chain_id {
         return Err(BlockReject::ChainId);
     }
     if parent.height.checked_add(1) != Some(header.height) {

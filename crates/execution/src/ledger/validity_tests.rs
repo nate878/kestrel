@@ -56,7 +56,7 @@ fn child(genesis: &Genesis, parent: &HeaderM1, view: u64) -> Block {
     let context = context(view, &leader(genesis, view), &parent.digest());
     Block {
         header: HeaderM1 {
-            chain_id: Chain::of(genesis).unwrap().params.chain_id,
+            chain_id: Chain::of(genesis).unwrap().params().chain_id,
             height: parent.height + 1,
             epoch: 0,
             timestamp_ms: parent.timestamp_ms + 50,
@@ -74,7 +74,8 @@ fn child(genesis: &Genesis, parent: &HeaderM1, view: u64) -> Block {
 }
 
 /// A valid block binds, passes and names the leader's payout; each BV1 item changed alone is
-/// refused for that item. Genesis's zero `context_digest` binds any context.
+/// refused for that item, and so is a block whose parent is another chain's. Genesis binds only
+/// with no context bytes (protocol, Block).
 #[test]
 fn block_validity() {
     let g = crate::genesis_tests::genesis(4, Suite::Composite.id());
@@ -86,14 +87,26 @@ fn block_validity() {
         .iter()
         .position(|m| ValidatorKey::from_bytes(&m.public_key).unwrap() == leader(&g, 1))
         .unwrap();
-    let verdict = |b: &Block| bind(b).and_then(|()| check(&chain, b, &parent));
+    let verdict = |b: &Block| bind(&chain, b).and_then(|()| check(&chain, b, &parent));
     assert_eq!(verdict(&good).unwrap(), g.payouts[led]);
-    let genesis = Block {
+    let mut genesis = Block {
         header: parent,
-        context: vec![7],
+        context: Vec::new(),
         txs: Vec::new(),
     };
-    assert!(bind(&genesis).is_ok());
+    assert!(bind(&chain, &genesis).is_ok());
+    genesis.context = vec![7];
+    assert!(matches!(
+        bind(&chain, &genesis),
+        Err(BlockReject::ContextDigest)
+    ));
+    let mut foreign = parent;
+    foreign.chain_id.0[0] ^= 1;
+    let on_foreign = child(&g, &foreign, 1);
+    assert!(matches!(
+        bind(&chain, &on_foreign).and_then(|()| check(&chain, &on_foreign, &foreign)),
+        Err(BlockReject::ChainId)
+    ));
 
     let other = (2..)
         .map(|view| leader(&g, view))

@@ -1,6 +1,8 @@
 //! What certification and delivery take (G1, G5): a real block, bound to its header, checked
 //! under block validity and executed by the ledger (execution BV1, V), or, behind `test-utils`,
-//! a block already executed elsewhere (M1 PR 2 plan, D-3).
+//! a block already executed elsewhere (M1 PR 2 plan, D-3). A real block is read for its header
+//! alone until it is bound or executed, and decoded then, so an ancestry walk holds no decoded
+//! bodies and a gap is refused before its body is read.
 
 use super::{Block, Error, Header, Pending, Reject, Store, commit::refused, decode_header};
 use crate::ledger::{
@@ -15,9 +17,8 @@ use kestrel_protocol::{block::Block as ProtocolBlock, header::HeaderM1};
 
 /// A block as certification and delivery execute it.
 pub(super) enum Input<'a> {
-    /// A decoded block, and the chain's rules it is checked under. Boxed: its header is most of
-    /// the enum's size, and the block is moved through the ancestry walk.
-    Real(&'a Chain, Box<ProtocolBlock>),
+    /// A real block's bytes, and the chain's rules it is checked under.
+    Real(&'a Chain, &'a [u8]),
     /// A block executed elsewhere, trusted as given (D-3).
     #[cfg(any(test, feature = "test-utils"))]
     Executed(Block),
@@ -28,18 +29,25 @@ impl Input<'_> {
     /// carries no body to bind.
     pub(super) fn bind(&self) -> Result<(), Reject> {
         match self {
-            Input::Real(_, block) => validity::bind(block).map_err(Reject::Invalid),
+            Input::Real(chain, bytes) => decode_bound(chain, bytes).map(|_| ()),
             #[cfg(any(test, feature = "test-utils"))]
             Input::Executed(_) => Ok(()),
         }
     }
 }
 
-/// Decodes a real block and reads its header (protocol P1, P2, P6). Not yet bound.
-fn decode<'a>(chain: &'a Chain, bytes: &[u8]) -> Result<(Header, Input<'a>), Reject> {
+/// Reads a real block's header alone (protocol P1, P2, P6).
+fn read<'a>(chain: &'a Chain, bytes: &'a [u8]) -> Result<(Header, Input<'a>), Reject> {
+    let header = ProtocolBlock::read_header(bytes).map_err(Reject::Block)?;
+    let header = decode_header(&header.encode())?;
+    Ok((header, Input::Real(chain, bytes)))
+}
+
+/// Decodes a real block whole and binds it (BV1's binding items).
+fn decode_bound(chain: &Chain, bytes: &[u8]) -> Result<ProtocolBlock, Reject> {
     let block = ProtocolBlock::decode(bytes).map_err(Reject::Block)?;
-    let header = decode_header(&block.header.encode())?;
-    Ok((header, Input::Real(chain, Box::new(block))))
+    validity::bind(chain, &block).map_err(Reject::Invalid)?;
+    Ok(block)
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -63,22 +71,23 @@ where
         block: &[u8],
         ancestry: &[Vec<u8>],
     ) -> Result<(Self, Result<Digest, Reject>), Error> {
-        let first = match decode(chain, block) {
+        let first = match read(chain, block) {
             Ok(found) => found,
             Err(r) => return Ok((self, Err(r))),
         };
-        self.certify_input(first, ancestry.iter(), |b| decode(chain, b))
+        self.certify_input(first, ancestry.iter(), |b| read(chain, b))
             .await
     }
 
-    /// Delivery (G5) of a finalized real block's bytes, under `chain`'s rules. Bytes that are
-    /// not a block are corruption (execution BV3). See [`Store::deliver_input`].
+    /// Delivery (G5) of a finalized real block's bytes, under `chain`'s rules. Bytes whose
+    /// header cannot be read, and a block that is not one past a gap, are corruption (execution
+    /// BV3). See [`Store::deliver_input`].
     pub async fn deliver(
         self,
         chain: &Chain,
         block: &[u8],
     ) -> Result<(Self, Result<(), Reject>), Error> {
-        let (header, input) = decode(chain, block).map_err(refused)?;
+        let (header, input) = read(chain, block).map_err(refused)?;
         self.deliver_input(header, input).await
     }
 
@@ -115,7 +124,7 @@ where
         parent: Option<&Pending<S>>,
     ) -> Result<Result<Pending<S>, Reject>, Error> {
         let block = match input {
-            Input::Real(chain, block) => match self.execute(chain, block, parent).await? {
+            Input::Real(chain, bytes) => match self.execute(chain, bytes, parent).await? {
                 Ok(executed) => executed,
                 Err(r) => return Ok(Err(r)),
             },
@@ -125,13 +134,18 @@ where
         self.stage(block, header, parent).await
     }
 
-    /// BV1 and the ledger for a real block on `parent`: its executed form.
+    /// BV1 and the ledger for a real block on `parent`: its executed form. It is decoded and
+    /// bound here, an ancestor for the first time.
     async fn execute(
         &self,
         chain: &Chain,
-        block: Box<ProtocolBlock>,
+        bytes: &[u8],
         parent: Option<&Pending<S>>,
     ) -> Result<Result<Block, Reject>, Error> {
+        let block = match decode_bound(chain, bytes) {
+            Ok(block) => block,
+            Err(r) => return Ok(Err(r)),
+        };
         let parent_header = match parent {
             Some(p) => p.block.header.clone(),
             None => self.committed_header().await?,
@@ -152,7 +166,7 @@ where
             parent: parent.map(|p| &p.state),
         };
         let height = block.header.height;
-        let executed = execute::execute(&view, &chain.params, height, &block.txs, &payout)
+        let executed = execute::execute(&view, chain.params(), height, &block.txs, &payout)
             .await
             .map_err(ledger_error)?;
         Ok(match executed {

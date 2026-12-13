@@ -142,8 +142,9 @@ where
 
     /// Where `header`'s parent chain meets a held state: the cached block it hangs from (`None`
     /// for the committed block), and the blocks above it, oldest first, taken from `ancestry`
-    /// by parent digest. A chain that passes the committed height without meeting the committed
-    /// block is a foreign branch (G1).
+    /// by parent digest. Only their headers are read: each is bound as it executes, and nothing
+    /// is looked up by its digest before. A chain that passes the committed height without
+    /// meeting the committed block is a foreign branch (G1).
     fn ancestors<'a, B>(
         &self,
         header: &Header,
@@ -173,7 +174,6 @@ where
             }
             let next = ancestry.next().ok_or(Reject::MissingAncestry { from })?;
             let (found, input) = admit(next)?;
-            input.bind()?;
             if found.digest != digest {
                 return Err(Reject::MissingAncestry { from });
             }
