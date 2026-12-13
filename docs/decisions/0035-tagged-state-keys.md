@@ -15,5 +15,5 @@ Every state key is `H(tag, …)` with one tag per record kind. No tag is a prefi
 
 ## Consequences
 - Two record kinds can share a key only through a SHA-256 collision. A new record kind is one variant and one tag, checked by `state_tags_are_unique` and `every_state_key_is_tagged`.
-- The wallet's state-proof vectors are regenerated. The proof format, its sizes and S4's measurements are unchanged, because the key is still 32 bytes.
-- The storage format version stays 2. No build has written account records yet, since the ledger first arrives in M1 PR 2a, so no data directory holds the old keys.
+- The wallet's state-proof vectors are regenerated. The proof's wire layout and the key's width are unchanged. S4's measured proof sizes are historical: they were taken under raw keys, and tagged keys change which neighbours a sample proves against.
+- The storage format version stays 2. No ledger data directory holds account records: the ledger first arrives in M1 PR 2a, and only test fixtures wrote synthetic records before it. The QMDB and WAL encodings are unchanged.

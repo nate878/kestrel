@@ -131,7 +131,9 @@ fn self_check_failure_disables_proof_service() {
         for answer in queued {
             assert_eq!(answer.await.unwrap(), Reply::Busy);
         }
-        let later = Request::State { account: key(1) };
+        let later = Request::State {
+            account: account(1),
+        };
         assert_eq!(ingress.admit(later, 0).err(), Some(Reply::Busy));
         commit(&store, &blocks[7..8]).await;
         assert_eq!(published(&store).await.tip().header.height, 7);
@@ -170,7 +172,9 @@ fn store_error_stops_builders() {
         let store = shared(&ctx, &blocks, 6).await;
         let (service, ingress) = service(&ctx, &store).await;
         let running = ctx.child("service").spawn(|_| service.run());
-        let request = Request::State { account: key(1) };
+        let request = Request::State {
+            account: account(1),
+        };
         let answer = ingress
             .admit_faulty(request.clone(), Fault::StoreError)
             .unwrap();
@@ -204,7 +208,9 @@ fn proof_task_panic_exits_process() {
             let store = shared(&ctx, &blocks, 2).await;
             let (service, ingress) = service(&ctx, &store).await;
             let running = ctx.child("service").spawn(|_| service.run());
-            let request = Request::State { account: key(1) };
+            let request = Request::State {
+                account: account(1),
+            };
             let answer = ingress.admit_faulty(request, Fault::Panic).unwrap();
             let _ = answer.await;
             let _ = running.await;
