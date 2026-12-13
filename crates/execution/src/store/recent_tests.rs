@@ -248,3 +248,48 @@ async fn executed_form(
         receipts: executed.receipts,
     }
 }
+
+/// After a prune, a block naming the oldest retained ancestor certifies and finalizes: the walk
+/// stops at the match and never reads the pruned height below it. An empty block reads no
+/// ancestor at all (Codex 2d2 round 2).
+#[test]
+fn walk_stops_at_the_oldest_retained() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis();
+        let chain = Chain::of(&g.encode()).unwrap();
+        let mut store = created(&ctx, "node", &g).await;
+        let genesis = genesis_block(&store).await;
+        let mut headers = vec![genesis.header];
+        for view in 1..=12u64 {
+            let parent = headers[headers.len() - 1];
+            let txs = vec![transfer(&chain, parent.digest(), view - 1)];
+            let b = child(&store, &chain, &g, &parent, view, txs).await;
+            let (s, verdict) = store.deliver(&chain, &bytes(&b)).await.unwrap();
+            assert!(verdict.is_ok());
+            store = s;
+            headers.push(b.header);
+        }
+        let (store, kept) = store.prune_retained(100).await.unwrap();
+        assert_eq!(kept.b, 8);
+        assert_eq!(store.retained_from(), Some(8));
+
+        let parent = headers[12];
+        let oldest = headers[8].digest();
+        let b13 = child(
+            &store,
+            &chain,
+            &g,
+            &parent,
+            13,
+            vec![transfer(&chain, oldest, 12)],
+        )
+        .await;
+        let (store, verdict) = store.certify(&chain, &bytes(&b13), &[]).await.unwrap();
+        assert_eq!(verdict.unwrap(), b13.digest());
+        let empty = child(&store, &chain, &g, &b13.header, 14, Vec::new()).await;
+        let (store, verdict) = store.deliver(&chain, &bytes(&b13)).await.unwrap();
+        assert!(verdict.is_ok());
+        let (_, verdict) = store.deliver(&chain, &bytes(&empty)).await.unwrap();
+        assert!(verdict.is_ok());
+    });
+}

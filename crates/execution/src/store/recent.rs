@@ -1,7 +1,7 @@
 //! V2's lookup (execution spec; plan D-5): a block's ancestors are walked by parent link from
 //! its parent, through the blocks this call executed, the cache, then the retained-block
 //! archive by height, until every transaction's `recent` is found or an ancestor falls outside
-//! the window. BV1's 50 ms spacing bounds the walk to 12,000 ancestors. PR 3's index of the
+//! the window. BV1's 50 ms spacing bounds the headers it reads to 12,000. PR 3's index of the
 //! last hour replaces it.
 
 use super::{Error, Pending, Reject, Store};
