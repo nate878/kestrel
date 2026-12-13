@@ -6,7 +6,7 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 - `kestrel_consensus::genesis`: `GENESIS_CODING`, `genesis_context::<B>(first_member)` and `genesis_commitment::<B>(genesis_digest, first_member)`, moved from the sim, which now uses them (one owner). The first member is the lowest key, since W1 admits only ascending keys.
 - P5's full vector `crates/execution/vectors/protocol-genesis-full.json` and `genesis_vector_matches`: a 512-account genesis, its chain ID, the genesis header the store creates, its coding commitment, a valid first child with one transfer (hedged signature, so checked by certifying its stored bytes), one rejection per P5 item through `Store::create`, and a genesis block with a transaction refused by certification.
 
-**Review** `git diff origin/m1/pr2d3-stall...HEAD` (or `origin/main...HEAD` once #68 merges).
+**Review** `git diff origin/main...HEAD`.
 
 ## Check
 
