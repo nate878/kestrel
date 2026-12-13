@@ -37,6 +37,13 @@ jobs:
         run: |
           set -euo pipefail
           cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+      # Each target starts from the valid inputs of the published vectors, written into its
+      # corpus here and never checked in. A target with no seeds fails the step.
+      - name: Seed every target from the published vectors
+        working-directory: fuzz
+        run: |
+          set -euo pipefail
+          python3 -I seed_corpus.py $(cargo +nightly fuzz list)
       - name: Run every target for 10 minutes
         working-directory: fuzz
         run: |

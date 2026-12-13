@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 1, the protocol crate, in four stacked PRs (plan `docs/superpowers/plans/2026-12-12-m1-pr1-protocol-crate.md`; the owner approved it and decisions D-1 and D-2 on 2026-12-12). 1a (#53, the move of the HeaderV1 reader, the receipt leaf and scheme 1, with CI check `protocol_has_no_storage`) and 1b (#54, the transaction, P1–P3) are merged. 1c (#55) adds M1's header, the block, `tx_root`, `context_digest` and the limits (P1, P2, P4), and the canonical-context check in `kestrel-consensus`. It has had 2 Codex rounds with no High and waits for the owner. 1d (#56, stacked on 1c) adds the genesis body and chain ID (P5's body items). Codex approved it in round 2 and it waits for the owner. With 1d, M1 PR 1 is complete. The genesis header, coding commitment, W1 check and P5's full vector come in PR 2. Open with the owner: seed inputs for the fuzz targets (Codex, 1b and 1c). #50 (M1's specs) and Patch 6 (#52, decision 0033 PR 0) are merged. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 2: the genesis header and its coding commitment, the committee check (consensus W1), block validity (execution BV1) and P5's full vector. M1 PR 1, the protocol crate, is merged: 1a (#53), 1b (#54), 1c (#55) and 1d (#56). Fuzz seeds, approved by the owner on 2026-12-13, are in their own PR: each nightly run writes the valid inputs of the published vectors into each target's corpus, and no seed files are checked in. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
 
 ## Done
 
@@ -475,6 +475,13 @@
     - Medium (tests): T13 requires each rejection's exact reason, compares the history root and leaf count and every member's blocks, and bounds the state sync's refetch after the kill. Its 190-operation journal lies within the undurable tail Y1.5 lets CW lose, so reuse is left to `sync_resumes_after_interruption`.
   - **Codex round 2:** approve with fixes; no High or behaviour-changing Medium, so the rounds end. Applied: T13 counts the boundary operation and checks that the second restart reuses the synced state; Y6 states when a historical request stays serviceable and both reply limits; a pruned member (s > 0) serves while committing (`pruned_offer_syncs_while_the_member_commits`).
   - **Found by T13:** the sim's synthetic receipts had no version byte, so the node's own check refused their proofs (P5) and dropped the reply. The fixture now writes the wallet's version byte, as the execution crate's fixtures do.
+- 2026-12-13: M1 PR 1, the protocol crate, merged in four PRs (plan `docs/superpowers/plans/2026-12-12-m1-pr1-protocol-crate.md`):
+  - 1a (#53): the HeaderV1 reader, the receipt leaf and scheme 1 move into `kestrel-protocol`, with no change in behaviour, and the CI check `protocol_has_no_storage` is added;
+  - 1b (#54): the transaction (P1–P3);
+  - 1c (#55): M1's header, the block, `tx_root`, `context_digest` and the limits (P1, P2, P4), and `canonical_context` in `kestrel-consensus`;
+  - 1d (#56): the genesis body and chain ID (P5's body items).
+  - Codex used 2 of 3 rounds each on 1b, 1c and 1d, with no High; reviews in `prompts/reviews/m1-pr1*-codex-findings.md`. The owner approved fuzz seeds.
+- 2026-12-12: #50 (M1's specs) and Patch 6 (#52, decision 0033 PR 0: below marshal's prune floor a verified write fails) merged.
 - 2026-12-12: owner decisions on PR #50 (decisions 0033, 0034):
   - unfinalized blocks live in marshal's cache, as Commonware and alto do, so storage G1 writes nothing durable;
   - the devnet waits for S3 with no hard-rule exceptions;
