@@ -123,7 +123,8 @@ where
 {
     /// Starts or resumes a handover to X, already verified through its certificate, keeping
     /// blocks from b, at most [`SPAN_MAX`] of them. Refuses a directory that holds a
-    /// configuration ID: it opens through G4.
+    /// configuration ID: it opens through G4. The caller's b must keep V2's window, the 12,000
+    /// heights below X (storage R3), or the next block naming one of them stops the node.
     ///
     /// What an earlier attempt left is reused only under this binary's staging marker. A stale
     /// one removes every partition a handover writes, unread; data with no marker are refused

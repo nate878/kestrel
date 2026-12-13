@@ -4,9 +4,12 @@
 
 use super::real_tests::{bytes, child, child_at, created, genesis, genesis_block, transfer};
 use super::testing::{TestStore, layout};
-use super::{Error, Reject};
-use crate::ledger::validity::{BlockReject, Chain, RECENT_MS};
+use super::{Block, Error, Reject};
+use crate::ledger::execute::{View, execute};
+use crate::ledger::validity::{self, BlockReject, Chain, RECENT_MS};
+use commonware_cryptography::sha256::Digest;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use kestrel_protocol::{block::Block as ProtocolBlock, header::HeaderM1};
 
 /// An ancestor 599,999 ms older is in the window and one 600,000 ms older is not: the block is
 /// refused by the transaction's index and nothing is held; finalized, it stops the node.
@@ -149,4 +152,99 @@ fn recent_must_be_ancestor() {
         let (_, verdict) = store.certify(&chain, &bytes(&b4), &[]).await.unwrap();
         assert_eq!(verdict.unwrap(), b4.digest());
     });
+}
+
+/// An ancestor replayed from ancestry is held to V2 too: one whose `recent` names no ancestor,
+/// cached here only through the executed-block form, is refused when a restart makes the
+/// store execute it again, and nothing is held or written.
+#[test]
+fn replayed_ancestor_held_to_recent() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis();
+        let chain = Chain::of(&g.encode()).unwrap();
+        let store = created(&ctx, "node", &g).await;
+        let genesis = genesis_block(&store).await;
+        let b1 = child(
+            &store,
+            &chain,
+            &g,
+            &genesis.header,
+            1,
+            vec![transfer(&chain, genesis.digest(), 0)],
+        )
+        .await;
+        let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
+        assert!(verdict.is_ok());
+        let nowhere = Digest::from([0x77; 32]);
+        let b2 = child(
+            &store,
+            &chain,
+            &g,
+            &b1.header,
+            2,
+            vec![transfer(&chain, nowhere, 1)],
+        )
+        .await;
+        let executed = executed_form(&store, &chain, &b2, &b1.header).await;
+        let (store, verdict) = store.certify_executed(executed, Vec::new()).await.unwrap();
+        assert!(verdict.is_ok());
+        let b3 = child(
+            &store,
+            &chain,
+            &g,
+            &b2.header,
+            3,
+            vec![transfer(&chain, b1.digest(), 2)],
+        )
+        .await;
+        drop(store);
+
+        let store = TestStore::open(ctx.child("open"), &layout("node"))
+            .await
+            .unwrap();
+        let wal = store.wal.newest();
+        let ancestry = [bytes(&b1), bytes(&b2)];
+        let (store, verdict) = store.certify(&chain, &bytes(&b3), &ancestry).await.unwrap();
+        assert!(
+            matches!(
+                verdict,
+                Err(Reject::Invalid(BlockReject::Recent { index: 0 }))
+            ),
+            "{verdict:?}"
+        );
+        assert!(store.pending.is_empty());
+        assert_eq!(store.wal.newest(), wal);
+    });
+}
+
+/// `block`'s executed form on `parent`, whose state `store` holds, without V2.
+async fn executed_form(
+    store: &TestStore,
+    chain: &Chain,
+    block: &ProtocolBlock,
+    parent: &HeaderM1,
+) -> Block {
+    let payout = validity::check(chain, block, parent).unwrap();
+    let view = View {
+        state: &store.state,
+        parent: store
+            .pending
+            .get(&(parent.height, parent.digest()))
+            .map(|p| &p.state),
+    };
+    let executed = execute(
+        &view,
+        chain.params(),
+        block.header.height,
+        &block.txs,
+        &payout,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    Block {
+        header: block.header.encode().to_vec(),
+        changes: executed.changes,
+        receipts: executed.receipts,
+    }
 }

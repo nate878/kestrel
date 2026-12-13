@@ -30,9 +30,10 @@ where
     ) -> Result<Result<(), Reject>, Error> {
         let mut wanted: BTreeSet<Digest> = block.txs.iter().map(|tx| tx.recent).collect();
         let mut at = *parent;
-        while !wanted.is_empty() && in_window(block.header.timestamp_ms, at.timestamp_ms) {
+        while in_window(block.header.timestamp_ms, at.timestamp_ms) {
             wanted.remove(&at.digest());
-            let Some(height) = at.height.checked_sub(1) else {
+            // Nothing more is read once every `recent` is found.
+            let (false, Some(height)) = (wanted.is_empty(), at.height.checked_sub(1)) else {
                 break;
             };
             at = self.ancestor(height, &at.parent, lineage).await?;
@@ -56,10 +57,14 @@ where
         lineage: &[Pending<S>],
     ) -> Result<HeaderM1, Error> {
         let key = (height, *digest);
-        let held = lineage
-            .iter()
-            .rev()
-            .find(|p| (p.header.height, p.header.digest) == key)
+        // `lineage` is one block per height, oldest first, so its block at `height` is found by
+        // offset; its digest is checked as a cached block's key is.
+        let in_lineage = lineage.first().and_then(|first| {
+            let offset = height.checked_sub(first.header.height)?;
+            lineage.get(usize::try_from(offset).ok()?)
+        });
+        let held = in_lineage
+            .filter(|p| (p.header.height, p.header.digest) == key)
             .or_else(|| self.pending.get(&key));
         let bytes = match held {
             Some(p) => p.block.header.clone(),
