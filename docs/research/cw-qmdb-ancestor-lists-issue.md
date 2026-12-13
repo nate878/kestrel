@@ -8,12 +8,12 @@ For the owner to file on `commonwarexyz/monorepo`. This is F6's option O3 (decis
 
 **Body:**
 
-Version: v2026.11.0 (`2a4fd93`). The code is unchanged in these respects on `main` (`c0a2c46`, 2026-12-12).
+Version: v2026.11.0 (`2a4fd93`). On `main` (`c0a2c46`, 2026-12-12), the bitmap's representation has changed, but every term below still holds one entry per ancestor in each batch.
 
 **What happens.** Each batch in a chain of unapplied batches keeps its own list of every reachable unapplied ancestor:
 - `qmdb::any` batches keep `ancestor_diffs`, one `Arc` per ancestor's diff (`storage/src/qmdb/any/batch.rs:511`; `:571` on `main`), 1:1 with `bounds.ancestors`. Both are collected when the batch is built (`into_parts`, `batch.rs:2045-2046`).
 - Merkle batches keep `ancestors`, one `Arc<BatchData>` per non-empty ancestor (`storage/src/merkle/batch.rs:802`; `:830` on `main`).
-- `qmdb::current` builds each child's bitmap parent with `trim_committed` (`storage/src/qmdb/current/batch.rs:1210`), which allocates a new `BitmapBatchLayer` wrapper for every uncommitted layer below it (`:1024-1043`). So each batch owns its own copy of the chain of wrappers.
+- `qmdb::current` gives each child its own copy of its ancestors' bitmap layers. At the pin, `new_batch` calls `trim_committed` (`storage/src/qmdb/current/batch.rs:1210`), which allocates a new `BitmapBatchLayer` wrapper for every uncommitted layer (`:1024-1043`). On `main`, a batch's bitmap is `Overlays`, a `Vec<Arc<ChunkOverlay>>` with one entry per ancestor, which `new_batch` clones (`:978`, `:1179`).
 
 A chain of d unapplied batches therefore holds about d²/2 entries in each of these, even when every batch is empty. The lists can't be shortened: dropping an unapplied ancestor makes a descendant's merkleize fail with `StaleBatch` (`qmdb/chain.rs:19-24`). `trim_committed` (`qmdb/current/batch.rs:1024`) only collapses layers that are already applied.
 
@@ -31,4 +31,4 @@ At 4 blocks a second, 16 GB is reached after about an hour of lag.
 
 **Expected.** A batch's memory is its own changes plus O(1) for its link to the ancestors. Memory is then linear in the depth.
 
-**Suggested approach.** Share each ancestor list as a persistent structure, for example a cons list in which every batch holds an `Arc` to its parent's node. Building a batch then costs O(1). Reads walk the shared list in the same root-to-tip order as `ancestor_diffs` and `bounds.ancestors` today. The weak links that detect a dropped ancestor can stay as they are. The bitmap chain needs the same treatment: reuse the parent's layer chain when nothing below it was committed since, instead of rebuilding it in `trim_committed`.
+**Suggested approach.** Share each ancestor list as a persistent structure, for example a cons list in which every batch holds an `Arc` to its parent's node. Building a batch then costs O(1). Reads walk the shared list in the same root-to-tip order as `ancestor_diffs` and `bounds.ancestors` today. The weak links that detect a dropped ancestor can stay as they are. The bitmap's overlays need the same treatment: a child shares its parent's list instead of copying it.
