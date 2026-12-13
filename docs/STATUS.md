@@ -632,6 +632,10 @@
   - **Memory.** A certification at depth d holds d layers: 12.4 MiB each for capped blocks, 9.5 KB each for the test blocks.
   - **Repeated rebuilds.** The cache keeps the oldest 32, because CW stages only on held ancestors. Past depth 32, every certification executes d − 33 blocks again.
   - **Scale.** About a minute without finalization at 250 ms puts a certification of capped blocks near 3 GB, and 3 minutes near 9 GB.
+  - **Codex on #62 (1 round, rejected, budget spent):**
+    - the sim's figure is notarized views above the last finalization, an upper bound and not a measured rebuild;
+    - the heap has a d² term (≈ 69 B × d²), now measured to depth 2,048 (`prompts/reviews/m1-pr2c1b-codex-findings.md`);
+    - the fixes are proposed there and wait for the owner.
   - **Decision needed:** keep no cap, or cap certification at the committed height + N. Under the cap, a node past it answers "not certified", so views time out into nullifications until finalization catches up.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
