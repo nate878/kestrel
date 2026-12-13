@@ -18,7 +18,7 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 
 **Review** `git diff origin/m1/o2-certified-path...HEAD`. The base branch is reviewed separately; ignore its changes.
 
-Round 1 rejected it. Its findings and the responses are in `prompts/reviews/m1-pr2d1-codex-findings.md`, and the fixes are in the last commit (`git show HEAD`).
+Round 1 rejected it. Its findings and the responses are in `prompts/reviews/m1-pr2d1-codex-findings.md`, and the fixes are in commit 8f090ad (`git show 8f090ad`).
 
 ## Check
 
