@@ -10,6 +10,46 @@ pub type Receipt = [u8; RECEIPT_BYTES];
 pub type Proof = bmt::Proof<Digest>;
 
 const RECEIPT_TAG: &[u8] = b"KESTREL-RECEIPT";
+const RECEIPT_VERSION: u8 = 0x01;
+
+/// A receipt's fields (wallet-trust, Receipt; adopted by the execution spec). `sender` and
+/// `recipient` are address hashes, zero where there is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fields {
+    pub tx_id: [u8; 32],
+    pub status: u8,
+    pub tx_type: u16,
+    pub sender: [u8; 32],
+    pub sender_nonce: u64,
+    pub fee_paid: u64,
+    pub recipient: [u8; 32],
+    pub amount: u64,
+    pub reference: u64,
+}
+
+impl Fields {
+    /// `version ‖ tx_id ‖ status ‖ tx_type ‖ sender ‖ sender_nonce ‖ fee_paid ‖ recipient ‖
+    /// amount ‖ reference`, 132 bytes.
+    pub fn encode(&self) -> Receipt {
+        let mut out = [0u8; RECEIPT_BYTES];
+        let mut at = 0;
+        let mut put = |bytes: &[u8]| {
+            out[at..at + bytes.len()].copy_from_slice(bytes);
+            at += bytes.len();
+        };
+        put(&[RECEIPT_VERSION]);
+        put(&self.tx_id);
+        put(&[self.status]);
+        put(&self.tx_type.to_be_bytes());
+        put(&self.sender);
+        put(&self.sender_nonce.to_be_bytes());
+        put(&self.fee_paid.to_be_bytes());
+        put(&self.recipient);
+        put(&self.amount.to_be_bytes());
+        put(&self.reference.to_be_bytes());
+        out
+    }
+}
 
 /// A receipt's leaf digest: `H("KESTREL-RECEIPT", receipt)`.
 pub fn leaf(receipt: &Receipt) -> Digest {
@@ -52,6 +92,33 @@ mod tests {
 
     fn receipts(n: usize) -> Vec<Receipt> {
         (0..n as u64).map(receipt).collect()
+    }
+
+    /// Each field at the wallet-trust table's offset.
+    #[test]
+    fn fields_at_their_offsets() {
+        let r = Fields {
+            tx_id: [1; 32],
+            status: 2,
+            tx_type: 0x0304,
+            sender: [5; 32],
+            sender_nonce: 6,
+            fee_paid: 7,
+            recipient: [8; 32],
+            amount: 9,
+            reference: 10,
+        }
+        .encode();
+        assert_eq!(r[0], 1);
+        assert_eq!(&r[1..33], &[1; 32]);
+        assert_eq!(r[33], 2);
+        assert_eq!(&r[34..36], &[3, 4]);
+        assert_eq!(&r[36..68], &[5; 32]);
+        assert_eq!(&r[68..76], &6u64.to_be_bytes());
+        assert_eq!(&r[76..84], &7u64.to_be_bytes());
+        assert_eq!(&r[84..116], &[8; 32]);
+        assert_eq!(&r[116..124], &9u64.to_be_bytes());
+        assert_eq!(&r[124..132], &10u64.to_be_bytes());
     }
 
     fn hex(d: &Digest) -> String {

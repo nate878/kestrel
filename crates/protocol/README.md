@@ -18,6 +18,7 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 - `tx_root(txs)` is Commonware's BMT over `H("KESTREL-TX-BYTES", transaction)` for each transaction's exact bytes; `context_digest(context)` is `H("KESTREL-CONTEXT", context)`.
 
 `receipts` (storage spec R1–R2):
+- `Fields { tx_id, status, tx_type, sender, sender_nonce, fee_paid, recipient, amount, reference }::encode()` is the 132-byte receipt at the wallet-trust table's offsets (`fields_at_their_offsets`).
 - `leaf(receipt)` is `H("KESTREL-RECEIPT", receipt)`; `root(receipts)` is the header's `receipts_root`, Commonware's BMT over the leaves; `proof(receipts, index)` rebuilds the tree from the stored receipts. The caller bounds the receipt count.
 
 `tx` (protocol P1–P3):
