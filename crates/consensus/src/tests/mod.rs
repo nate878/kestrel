@@ -4,6 +4,7 @@ mod certificate;
 mod committee;
 mod context;
 mod finalization;
+mod genesis;
 mod leader;
 mod noncanonical;
 mod scheme;

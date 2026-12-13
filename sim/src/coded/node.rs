@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use commonware_actor::Feedback;
-use commonware_consensus::marshal::coding::types::{CodedBlock, hash_context};
+use commonware_consensus::marshal::coding::types::CodedBlock;
 use commonware_consensus::marshal::coding::{Marshaled, MarshaledConfig, shards};
 use commonware_consensus::marshal::core::Actor;
 use commonware_consensus::marshal::resolver::p2p as resolver;
@@ -17,9 +17,8 @@ use commonware_consensus::simplex::Engine;
 use commonware_consensus::simplex::config::{self, ForwardPolicy, SkipBudget, SkipPolicy};
 use commonware_consensus::simplex::mocks::reporter;
 use commonware_consensus::simplex::types::Activity;
-use commonware_consensus::types::coding::Commitment;
 use commonware_consensus::types::{FixedEpocher, ViewDelta};
-use commonware_consensus::{CertifiableBlock as _, Reporter, Reporters, Viewable as _};
+use commonware_consensus::{Reporter, Reporters, Viewable as _};
 use commonware_cryptography::{Digested, Digestible as _, Sha256};
 use commonware_p2p::simulated::Oracle;
 use commonware_parallel::Sequential;
@@ -37,7 +36,7 @@ use crate::coded::certify::Certifier;
 use crate::coded::gate::Gate;
 use crate::coded::retransmit::Retransmit;
 use crate::coded::votes::Votes;
-use crate::coded::{EPOCH, GENESIS_CODING, Provider, Variant, exec, store};
+use crate::coded::{EPOCH, Provider, Variant, exec, store};
 use crate::committee::Validators;
 use crate::ledger::Ledger;
 use crate::meter::Meter;
@@ -56,12 +55,8 @@ pub fn genesis(
 ) {
     let inner = PayBlock::genesis(validators.keys[0].clone());
     let digest = inner.digest();
-    let commitment = Commitment::from((
-        digest,
-        digest,
-        hash_context::<Sha256, _>(&inner.context()),
-        GENESIS_CODING,
-    ));
+    let commitment =
+        kestrel_consensus::genesis::genesis_commitment::<PayBlock>(digest, &validators.keys[0]);
     let block = CodedBlock::precomputed(Digested::precomputed(inner, digest), commitment);
     (Arc::new(block), commitment)
 }

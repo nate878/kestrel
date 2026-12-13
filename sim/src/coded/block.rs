@@ -96,22 +96,14 @@ impl PayBlock {
     }
 
     pub fn genesis(leader: ValidatorKey) -> Self {
-        let context = Ctx {
-            round: Round::zero(),
-            leader,
-            parent: (View::zero(), genesis_parent()),
-        };
+        // The fixed genesis context, as a node derives it (protocol spec, Block: Genesis).
+        let context = kestrel_consensus::genesis::genesis_context::<Self>(&leader);
         Self::new(context, D::EMPTY, Height::zero(), 0, 0, 0, 0)
     }
 
     fn padding(&self) -> usize {
         self.payments as usize * self.payment_bytes as usize
     }
-}
-
-/// The commitment genesis names as its parent (CW's coding harness: all zeros, one shard).
-fn genesis_parent() -> Commit {
-    Commitment::from((D::EMPTY, D::EMPTY, D::EMPTY, crate::coded::GENESIS_CODING))
 }
 
 /// A coded payload names its block by the block digest inside the commitment.
@@ -235,7 +227,7 @@ mod tests {
         let context = Ctx {
             round: Round::new(crate::coded::EPOCH, View::new(1)),
             leader,
-            parent: (View::zero(), genesis_parent()),
+            parent: genesis.context.parent,
         };
         let block = PayBlock::new(
             context,

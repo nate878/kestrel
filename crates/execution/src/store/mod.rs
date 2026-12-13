@@ -30,6 +30,8 @@ mod corrupt_tests;
 #[cfg(test)]
 mod crash_tests;
 mod disk;
+#[cfg(test)]
+mod genesis_vector_tests;
 mod handover;
 #[cfg(test)]
 mod handover_fault_tests;

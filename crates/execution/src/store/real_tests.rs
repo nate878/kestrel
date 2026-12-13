@@ -88,6 +88,17 @@ pub(super) async fn child_at(
     txs: Vec<Transaction>,
 ) -> Block {
     let context = context(view, &leader(g, view), &parent.digest());
+    child_in(store, chain, (parent, timestamp_ms), context, txs).await
+}
+
+/// As [`child_at`], under the given context bytes.
+pub(super) async fn child_in(
+    store: &TestStore,
+    chain: &Chain,
+    (parent, timestamp_ms): (&HeaderM1, u64),
+    context: Vec<u8>,
+    txs: Vec<Transaction>,
+) -> Block {
     let mut block = Block {
         header: HeaderM1 {
             chain_id: chain.params().chain_id,
