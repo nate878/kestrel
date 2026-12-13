@@ -11,6 +11,7 @@ use super::{
 use crate::{
     genesis,
     history::{self, History},
+    receipts,
     state::{Layout, State, scheme1},
 };
 use commonware_cryptography::sha256::Digest;
@@ -19,10 +20,7 @@ use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::sync::RwLock;
 use kestrel_protocol::genesis::Genesis;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Every store, opened in an empty data directory.
 struct Fresh<E: commonware_storage::Context + Spawner, T: OrderedTranslator, S: Strategy> {
@@ -46,7 +44,7 @@ where
         let history =
             History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
         let boundary = BoundaryStore::init(context.child("boundary"), prefix).await?;
-        let (wal, _) = Wal::init(context.child("wal"), prefix, 0, 0).await?;
+        let (wal, _) = Wal::init(context.child("wal"), prefix, u64::MAX).await?;
         let archive = BlockArchive::init(context.child("archive"), prefix).await?;
         if history.leaves() != 0
             || boundary.get().is_some()
@@ -67,19 +65,6 @@ where
 
 fn corrupt(what: impl Into<String>) -> Error {
     Error::Corrupt(what.into())
-}
-
-/// The header of the WAL block in section `section`, which must be at that height.
-fn decode_at(section: u64, bytes: &[u8]) -> Result<Header, Error> {
-    let header = decode_header(bytes)
-        .map_err(|r| corrupt(format!("WAL block in section {section}: {r:?}")))?;
-    if header.height != section {
-        return Err(corrupt(format!(
-            "WAL block in section {section} is at height {}",
-            header.height
-        )));
-    }
-    Ok(header)
 }
 
 impl<E, T, S> Store<E, T, S>
@@ -155,31 +140,21 @@ where
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
-            retained: Retained {
-                header: genesis.header.clone(),
-                receipts: genesis.receipts.clone(),
-            },
         };
 
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
-        let mut store = Self::assemble(state, history, boundary, wal, archive, header);
-        store.wal = store.wal.append(0, genesis).await?;
-        store = store.commit(pending).await?;
+        let store = Self::assemble(state, history, boundary, wal, archive, header);
+        let store = store.commit(pending, genesis).await?;
         State::record_id(config, layout).await?;
         Ok(store)
     }
 
-    /// Reopens storage after any stop (G4): recovers both stores to the boundary record, resumes
-    /// WAL pruning, replays the WAL's certified blocks above the boundary checking their lineage,
-    /// commits those consensus reports in `finalized` (height to digest) in parent order, and
-    /// only then publishes. Returns the finalized blocks above the boundary that the WAL does not
-    /// hold: the caller delivers them (G5).
-    pub async fn open(
-        context: E,
-        layout: &Layout<T, S>,
-        finalized: &BTreeMap<u64, Digest>,
-    ) -> Result<(Self, BTreeMap<u64, Digest>), Error> {
+    /// Reopens storage after any stop (G4): recovers the stores to the boundary record, redoing
+    /// at most its block's commit, removes an uncommitted block above it, and only then
+    /// publishes. It takes nothing from consensus: marshal delivers every finalized block above
+    /// the boundary again (G5).
+    pub async fn open(context: E, layout: &Layout<T, S>) -> Result<Self, Error> {
         let prefix = &layout.prefix;
         // Checks the configuration ID before any database opens (Q1). QMDB rewinds to its last
         // committed batch, which is never past the boundary: it commits after the record.
@@ -192,19 +167,23 @@ where
         let leaves = h
             .checked_add(1)
             .ok_or_else(|| corrupt("boundary height overflows"))?;
-        let (wal, replay) = Wal::init(context.child("wal"), prefix, h.saturating_sub(1), h).await?;
-        let mut near = BTreeMap::new();
-        for (section, offset, _, bytes) in replay.near {
-            let header = decode_at(section, &bytes)?;
-            near.insert((header.height, header.digest), offset);
+        let (wal, replay) = Wal::init(context.child("wal"), prefix, h).await?;
+        let at = replay
+            .tip
+            .filter(|at| at.header.digest == record.digest)
+            .ok_or_else(|| {
+                corrupt(format!(
+                    "block {h} of the boundary record is not in the WAL"
+                ))
+            })?;
+        let (kind, header) = (at.kind, at.header);
+        let (_, block) = wal.get(h, at.offset).await?;
+        // Step 3 may rewrite the archive's entry from this frame: its receipts must be h's.
+        if receipts::root(&block.receipts) != header.receipts_root {
+            return Err(corrupt(format!(
+                "block {h}'s WAL receipts are not its header's"
+            )));
         }
-        let offset = near.get(&(h, record.digest)).copied().ok_or_else(|| {
-            corrupt(format!(
-                "block {h} of the boundary record is not in the WAL"
-            ))
-        })?;
-        let (kind, block) = wal.get(h, offset).await?;
-        let header = decode_at(h, &block.header)?;
 
         // 1. The history MMR, opened whole: a complete leaf past h + 1, which no G2 step writes,
         // is seen rather than truncated away. Commonware recovers a torn tail to the last
@@ -235,16 +214,10 @@ where
                     "block {h}'s synced boundary entry is never re-applied, and the state is not at its root"
                 )));
             }
-            let at_parent = match h.checked_sub(1) {
-                Some(p) => match near.get(&(p, header.parent)) {
-                    Some(&o) => {
-                        let (_, parent) = wal.get(p, o).await?;
-                        scheme1(&state.root()) == decode_at(p, &parent.header)?.state_root
-                    }
-                    None => false,
-                },
-                None => false,
-            };
+            let at_parent = replay.parent.as_ref().is_some_and(|parent| {
+                parent.header.digest == header.parent
+                    && scheme1(&state.root()) == parent.header.state_root
+            });
             if !at_parent {
                 return Err(corrupt(format!(
                     "state is at neither block {h} nor its parent"
@@ -306,64 +279,23 @@ where
         let mut store = Self::assemble(state, history, boundary, wal, archive, header);
         store.wal = store.wal.prune(h.saturating_sub(1)).await?;
 
-        // 5. Replay certified blocks above h in height order. A block whose parent is the
-        // committed block or a replayed one is executed again; one whose parent is a sibling of
-        // a committed block, or a descendant of one, is stale; any other parent is missing.
-        let mut stale: BTreeSet<(u64, Digest)> = near
-            .into_keys()
-            .filter(|&(height, digest)| height == h && digest != record.digest)
-            .collect();
-        for (section, offset) in replay.later {
-            // `Wal::init` refused a synced entry here: every later block is executed (G4 step 5).
-            let (_, block) = store.wal.get(section, offset).await?;
-            let header = decode_at(section, &block.header)?;
-            if store.pending.contains_key(&(section, header.digest)) {
-                continue;
+        // 5. A block at h + 1 whose commit stopped before its boundary record: it must extend
+        // block h. Its removal is done before anything is appended; marshal delivers it again.
+        if let Some(next) = replay.next {
+            if next.parent != record.digest {
+                return Err(corrupt(format!(
+                    "WAL block {} at height {leaves} does not extend committed block {h}",
+                    next.digest
+                )));
             }
-            match store.execute(&block).await? {
-                Ok(p) => {
-                    store.pending.insert((section, header.digest), p);
-                }
-                Err(Reject::UnknownParent) if stale.contains(&(section - 1, header.parent)) => {
-                    stale.insert((section, header.digest));
-                }
-                Err(r) => {
-                    return Err(corrupt(format!(
-                        "WAL block {} at height {section} fails: {r:?}",
-                        header.digest
-                    )));
-                }
-            }
+            store.wal = store
+                .wal
+                .remove_above(context.child("wal_rewind"), prefix, h)
+                .await?;
         }
 
-        // 6. Sort consensus's finalizations: committed, replayed, stale or not held.
-        let mut unresolved = BTreeMap::new();
-        for (&height, &digest) in finalized {
-            let committed = if height == h {
-                Some(record.digest)
-            } else if height.checked_add(1) == Some(h) {
-                Some(header.parent)
-            } else {
-                None
-            };
-            if height <= h {
-                if committed.is_some_and(|d| d != digest) {
-                    return Err(corrupt(format!(
-                        "block {digest} finalized at height {height} conflicts with the committed chain"
-                    )));
-                }
-            } else if store.pending.contains_key(&(height, digest)) {
-                store.finalized.insert(digest);
-            } else if stale.contains(&(height, digest)) {
-                return Err(corrupt(format!(
-                    "block {digest} finalized at height {height} is on a fork the committed chain left"
-                )));
-            } else {
-                unresolved.insert(height, digest);
-            }
-        }
-        // 7. Publish: the handle exists only once `open` returns.
-        Ok((store.advance().await?, unresolved))
+        // 6. Nothing from consensus. 7. Publish: the handle exists only once `open` returns.
+        Ok(store)
     }
 
     fn assemble(
@@ -383,7 +315,6 @@ where
             applied,
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
-            finalized: BTreeSet::new(),
             #[cfg(test)]
             hooks: Default::default(),
         }

@@ -28,6 +28,7 @@ pub enum HeaderError {
 pub struct Header {
     pub height: u64,
     pub parent: Digest,
+    pub tx_root: Digest,
     pub receipts_root: Digest,
     pub state_root: Digest,
     pub history_root: Digest,
@@ -53,6 +54,7 @@ impl Header {
         Ok(Self {
             height: p.height,
             parent: p.parent,
+            tx_root: p.tx_root,
             receipts_root: p.receipts_root,
             state_root: p.state_root,
             history_root: p.history_root,

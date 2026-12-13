@@ -45,7 +45,7 @@ fn reopened_store_survives_a_stop_between_id_syncs() {
             stopped(&ctx, &chain).await;
             put_in_one_copy(&ctx, ID_KEY, PINNED.id()).await;
             let l = layout("node");
-            let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
+            let opened = TestStore::open(ctx.child("open"), &l).await;
             drop(opened.unwrap());
             damage(&ctx, "node-state-config", Some(&[copy])).await;
             let begun = begin(&ctx, &chain).await;
@@ -57,7 +57,7 @@ fn reopened_store_survives_a_stop_between_id_syncs() {
                 "{copy:?}: {:?}",
                 begun.err()
             );
-            let reopened = TestStore::open(ctx.child("reopen"), &l, &BTreeMap::new()).await;
+            let reopened = TestStore::open(ctx.child("reopen"), &l).await;
             assert!(reopened.is_ok(), "{copy:?}: {:?}", reopened.err());
         });
     }
@@ -103,12 +103,10 @@ fn create_stopped_between_id_syncs_opens() {
             let store = store.sync().await.unwrap();
             drop(store);
             put_in_one_copy(&ctx, ID_KEY, PINNED.id()).await;
-            let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
+            let opened = TestStore::open(ctx.child("open"), &l).await;
             drop(opened.unwrap());
             damage(&ctx, "node-state-config", Some(&[copy])).await;
-            let (store, _) = TestStore::open(ctx.child("reopen"), &l, &BTreeMap::new())
-                .await
-                .unwrap();
+            let store = TestStore::open(ctx.child("reopen"), &l).await.unwrap();
             assert_eq!(store.published().tip().header, header(&chain.blocks[0]));
         });
     }

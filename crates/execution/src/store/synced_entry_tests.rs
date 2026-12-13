@@ -29,7 +29,7 @@ fn retained(block: &Block) -> Retained {
 }
 
 async fn opens_corrupt(ctx: &Ctx, prefix: &str, what: &str) {
-    let opened = TestStore::open(ctx.child("open"), &layout(prefix), &BTreeMap::new()).await;
+    let opened = TestStore::open(ctx.child("open"), &layout(prefix)).await;
     assert!(
         matches!(&opened, Err(Error::Corrupt(m)) if m.contains(what)),
         "{prefix}: {:?}",
@@ -45,7 +45,7 @@ fn synced_entry_never_reapplied() {
         let chain = chain(&ctx, "reapply", false).await;
         store_below_x(&ctx, &chain, "node").await;
         let x = &chain.blocks[X as usize];
-        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
             .await
             .unwrap()
             .0;
@@ -76,7 +76,7 @@ fn synced_entry_above_boundary_is_corrupt() {
     run(|ctx| async move {
         let chain = chain(&ctx, "above", false).await;
         store_below_x(&ctx, &chain, "node").await;
-        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
             .await
             .unwrap()
             .0;
@@ -101,18 +101,18 @@ fn wal_entry_kinds_decode_strictly() {
             ("executed", 0, x.clone()),
         ] {
             store_below_x(&ctx, &chain, prefix).await;
-            let wal = Wal::init(ctx.child("wal"), prefix, u64::MAX, u64::MAX)
+            let wal = Wal::init(ctx.child("wal"), prefix, u64::MAX)
                 .await
                 .unwrap()
                 .0;
             drop(wal.append_raw(X, kind, block).await.unwrap());
             if kind == 0 {
-                // The control: an executed block above the boundary replays.
-                let (store, _) =
-                    TestStore::open(ctx.child("open"), &layout(prefix), &BTreeMap::new())
-                        .await
-                        .unwrap();
-                assert_eq!(store.pending_blocks(), vec![(X, digest(x))]);
+                // The control: a finalized block above the boundary, removed for redelivery.
+                let store = TestStore::open(ctx.child("open"), &layout(prefix))
+                    .await
+                    .unwrap();
+                assert_eq!(tip_height(&store), X - 1);
+                assert_eq!(store.wal.newest(), Some(X - 1));
             } else {
                 opens_corrupt(&ctx, prefix, "kind").await;
             }

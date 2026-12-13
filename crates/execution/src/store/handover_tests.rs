@@ -156,20 +156,25 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
     }
     let reopen = async |store: TestStore, n: usize| {
         drop(store);
-        let (store, unresolved) = TestStore::open(
+        TestStore::open(
             ctx.child(["reopen0", "reopen1", "reopen2"][n]),
             &layout("node"),
-            &BTreeMap::new(),
         )
         .await
-        .unwrap();
-        assert!(unresolved.is_empty());
-        store
+        .unwrap()
     };
     let mut store = reopen(store, 0).await;
     at(&store, x);
-    // G5: X delivered again is the committed block, answered without executing anything.
-    store = deliver(store, &chain.blocks[x as usize]).await;
+    // G5: each block of the acknowledgement window at X delivered again is a committed block,
+    // answered from the archive without executing anything.
+    for height in x.saturating_sub(MAX_PENDING_ACKS)..=x {
+        let (s, verdict) = store
+            .deliver(chain.blocks[height as usize].clone())
+            .await
+            .unwrap();
+        store = s;
+        assert!(verdict.is_ok(), "{height}");
+    }
     at(&store, x);
     for (n, height) in [x + 1, x + 2].into_iter().enumerate() {
         store = extend(store, &chain.blocks[height as usize..=height as usize]).await;
@@ -237,10 +242,9 @@ fn handover_crash_at_each_step() {
     for crash in CRASHES {
         deterministic::Runner::from(crashed(crash)).start(|ctx| async move {
             let chain = chain(&ctx, "crash2", false).await;
-            let opened =
-                TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new()).await;
+            let opened = TestStore::open(ctx.child("open"), &layout("node")).await;
             let store = if crash == Crash::At(Step::Id) {
-                let (store, _) = opened.unwrap();
+                let store = opened.unwrap();
                 let again = Handover::begin(
                     ctx.child("again"),
                     &layout("node"),
@@ -340,7 +344,7 @@ pub(super) async fn backfill_all(chain: &Chain, mut handover: TestHandover) -> T
 }
 
 /// The node's own mistakes are refused before anything is written, never blamed on a peer: b
-/// at or above X (Y2), and finishing before the state is synced or the backfill complete. The handover
+/// inside G5's acknowledgement window at X (Y2), and finishing before the state is synced or the backfill complete. The handover
 /// syncs its state to X's root only: a peer at another height is dropped, and it is still not
 /// synced. The state is never passed in, so no state from elsewhere can reach `finish`.
 #[test]
@@ -349,10 +353,15 @@ fn handover_refuses_steps_out_of_order() {
         let chain = chain(&ctx, "order", false).await;
         let l = layout("node");
         let x = header(&chain.blocks[X as usize]);
-        for b in [X, X + 1] {
+        for b in [X - MAX_PENDING_ACKS + 1, X, X + 1] {
             let above = Handover::begin(ctx.child("above"), &l, x, b).await;
             assert!(
-                matches!(above, Err(Error::Handover("b is not below X"))),
+                matches!(
+                    above,
+                    Err(Error::Handover(
+                        "b is inside G5's acknowledgement window at X"
+                    ))
+                ),
                 "b {b}"
             );
         }
@@ -379,7 +388,7 @@ fn handover_refuses_steps_out_of_order() {
             finished,
             Err(Error::Handover("the state is not synced"))
         ));
-        let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
+        let opened = TestStore::open(ctx.child("open"), &l).await;
         assert!(matches!(
             opened,
             Err(Error::State(state::Error::ConfigIdMissing))

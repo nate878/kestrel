@@ -101,7 +101,7 @@ fn receipt_inputs_at_published_tip() {
     });
 }
 
-/// The anchor during a commit: inputs taken while the next block is certified but not finalized
+/// The anchor during a commit: inputs taken while the next block is certified but not delivered
 /// are at the published tip, and still verify after that block commits; inputs taken after are
 /// at the new tip.
 #[test]
@@ -122,7 +122,7 @@ fn inputs_at_published_tip_across_commit() {
         let value = store.state().get(&key(1)).await.unwrap();
         assert!(value.is_some());
 
-        let store = finalize(store, &blocks[5]).await;
+        let store = deliver(store, &blocks[5]).await;
         assert!(receipts_verify(&before.0, 2));
         assert!(receipts_verify(&before.1, 4));
         assert_eq!(state_verifies(&before.2, &present), Some(value));
@@ -146,22 +146,23 @@ fn inputs_at_published_tip_across_commit() {
 #[test]
 fn prune_during_proof_job() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(11)).await;
-        let store = committed(&ctx, &blocks, 9).await;
+        let blocks = build(&ctx, "ref", &linear(14)).await;
+        let store = committed(&ctx, &blocks, 12).await;
         let kind1 = receipt(&store, 2).await;
-        let kind0 = receipt(&store, 9).await;
+        let kind0 = receipt(&store, 12).await;
         let (present, absent) = (account(1), account(9_999));
         let value = store.state().get(&key(1)).await.unwrap();
         let state = (
             store.state_inputs(&present).await.unwrap(),
             store.state_inputs(&absent).await.unwrap(),
         );
-        // Sections of four in tests: b past the tip 9 prunes both stores below 8, once.
+        // Sections of four in tests: b past the tip 12 keeps G5's window from 8, and prunes
+        // both stores below 8, once.
         let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.history.oldest(), 8);
-        let store = extend(store, &blocks[10..12]).await;
+        let store = extend(store, &blocks[13..15]).await;
         assert!(receipts_verify(&kind1, 2));
-        assert!(receipts_verify(&kind0, 9));
+        assert!(receipts_verify(&kind0, 12));
         assert_eq!(state_verifies(&state.0, &present), Some(value));
         assert_eq!(state_verifies(&state.1, &absent), Some(None));
         assert_eq!(store.receipt_inputs(2).await.unwrap().err(), Some(Expired));
@@ -170,7 +171,7 @@ fn prune_during_proof_job() {
         assert!(receipts_verify(&receipt(&store, 9).await, 9));
         drop(store);
         // Pruned history reopens, and still proves what it kept.
-        let (store, _) = TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new())
+        let store = TestStore::open(ctx.child("open"), &layout("node"))
             .await
             .unwrap();
         assert!(receipts_verify(&receipt(&store, 8).await, 8));
@@ -183,19 +184,19 @@ fn prune_during_proof_job() {
 #[test]
 fn missing_retained_block_is_corrupt() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(9)).await;
-        let store = committed(&ctx, &blocks, 9).await;
-        let mut store = store.prune_retained(9).await.unwrap().0;
+        let blocks = build(&ctx, "ref", &linear(12)).await;
+        let store = committed(&ctx, &blocks, 12).await;
+        let mut store = store.prune_retained(12).await.unwrap().0;
         assert_eq!(store.archive.floor(), Some(8));
         store.hooks.hide_retained = Some(8);
         assert!(matches!(
             store.receipt_inputs(8).await,
             Err(Error::Corrupt(_))
         ));
-        assert!(receipts_verify(&receipt(&store, 9).await, 9));
-        store.hooks.hide_retained = Some(9);
+        assert!(receipts_verify(&receipt(&store, 12).await, 12));
+        store.hooks.hide_retained = Some(12);
         assert!(matches!(
-            store.receipt_inputs(9).await,
+            store.receipt_inputs(12).await,
             Err(Error::Corrupt(_))
         ));
         assert!(matches!(

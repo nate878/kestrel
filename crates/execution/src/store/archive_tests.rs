@@ -36,12 +36,10 @@ pub(super) async fn assert_archive(store: &TestStore, blocks: &[Block], tip: u64
 }
 
 async fn open_node(ctx: &Ctx, label: &'static str) -> Result<TestStore, Error> {
-    TestStore::open(ctx.child(label), &layout("node"), &BTreeMap::new())
-        .await
-        .map(|(store, _)| store)
+    TestStore::open(ctx.child(label), &layout("node")).await
 }
 
-/// Commits blocks 1 and 2, then certifies and finalizes block 3, stopping after its QMDB commit
+/// Commits blocks 1 and 2, then certifies and delivers block 3, stopping after its QMDB commit
 /// and before its archive write. Returns the storage that crash leaves.
 fn crash_before_archive() -> deterministic::Checkpoint {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
@@ -53,7 +51,7 @@ fn crash_before_archive() -> deterministic::Checkpoint {
         let store = extend(store, &blocks[1..3]).await;
         let mut store = certify(store, &blocks[3]).await;
         store.hooks.stop = Some(Point::AfterState);
-        let stopped = store.finalize(digest(&blocks[3])).await;
+        let stopped = store.deliver(blocks[3].clone()).await;
         assert!(matches!(stopped, Err(Error::Stopped(Point::AfterState))));
     });
     checkpoint
@@ -83,39 +81,39 @@ fn archive_holds_every_committed_block() {
 #[test]
 fn archive_pruned_at_retention_boundary() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(12)).await;
+        let blocks = build(&ctx, "ref", &linear(14)).await;
         let store =
             TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
                 .await
                 .unwrap();
-        let store = extend(store, &blocks[1..11]).await;
+        let store = extend(store, &blocks[1..13]).await;
         // Pruning periods of eight heights in tests: b = 6 is inside the first, so nothing is
         // pruned yet.
         let store = store.prune_retained(6).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
-        assert_holds(&store, &blocks, 0..=10).await;
-        // A boundary past the tip prunes only below the period of the tip's parent: the tip
-        // and its parent stay. It is reported as the parent, not capped.
+        assert_holds(&store, &blocks, 0..=12).await;
+        // A boundary past the tip prunes only below the period where G5's acknowledgement
+        // window starts: it is reported as the window's start, 8, not capped.
         let (store, kept) = store.prune_retained(100).await.unwrap();
         assert_eq!(
             kept,
             Retention {
-                b: 9,
+                b: 8,
                 capped: false
             }
         );
         assert_eq!(store.retained_from(), Some(8));
-        assert_holds(&store, &blocks, 8..=10).await;
+        assert_holds(&store, &blocks, 8..=12).await;
         // A lower boundary later never lowers the durable floor: the reopen below would
         // otherwise find a hole between it and the tip.
         let store = store.prune_retained(2).await.unwrap().0;
         assert_eq!(store.archive.floor(), Some(8));
-        let store = extend(store, &blocks[11..13]).await;
-        assert_holds(&store, &blocks, 8..=12).await;
+        let store = extend(store, &blocks[13..15]).await;
+        assert_holds(&store, &blocks, 8..=14).await;
         drop(store);
         let store = open_node(&ctx, "open").await.unwrap();
         assert_eq!(store.retained_from(), Some(8));
-        assert_holds(&store, &blocks, 8..=12).await;
+        assert_holds(&store, &blocks, 8..=14).await;
     });
 }
 
@@ -275,31 +273,32 @@ fn pre_archive_directory_refused() {
     });
 }
 
-/// b past a tip that starts a section: only the tip's section is kept, and the store reopens
-/// (its floor is the tip) and extends.
+/// b past the tip keeps G5's acknowledgement window, the tip and the 4 heights below it, which
+/// includes the tip's parent. When the window starts a section, only that section is kept, and
+/// the store reopens and extends.
 #[test]
 fn archive_pruned_to_the_tips_parent() {
     run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(11)).await;
+        let blocks = build(&ctx, "ref", &linear(14)).await;
         let store =
             TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
                 .await
                 .unwrap();
-        // At tip 8, a period and section start, b past it keeps the parent's period: nothing
-        // is pruned.
-        let store = extend(store, &blocks[1..9]).await;
+        // At tip 11, the window starts at 7, in the first period: nothing is pruned.
+        let store = extend(store, &blocks[1..12]).await;
         let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(0));
-        // At tip 9, the parent 8 starts a section: the archive keeps 8 and 9.
-        let store = extend(store, &blocks[9..10]).await;
+        // At tip 12, the window starts at 8, a period and section start: the archive keeps
+        // 8 … 12.
+        let store = extend(store, &blocks[12..13]).await;
         let store = store.prune_retained(100).await.unwrap().0;
         assert_eq!(store.retained_from(), Some(8));
         assert_eq!(store.retained(7).await.unwrap(), None);
-        assert_archive(&store, &blocks, 9).await;
+        assert_archive(&store, &blocks, 12).await;
         drop(store);
         let store = open_node(&ctx, "open").await.unwrap();
-        assert_archive(&store, &blocks, 9).await;
-        let store = extend(store, &blocks[10..12]).await;
-        assert_archive(&store, &blocks, 11).await;
+        assert_archive(&store, &blocks, 12).await;
+        let store = extend(store, &blocks[13..15]).await;
+        assert_archive(&store, &blocks, 14).await;
     });
 }

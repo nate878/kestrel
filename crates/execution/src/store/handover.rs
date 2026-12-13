@@ -5,7 +5,7 @@
 //! leaves a directory that refuses to open, and the handover is redone.
 
 use super::{
-    Boundary, Error, Header, Retained, Store,
+    Boundary, Error, Header, MAX_PENDING_ACKS, Retained, Store,
     archive::BlockArchive,
     backfill::{Backfill, BackfillReject},
     block_digest, decode_header,
@@ -19,7 +19,6 @@ use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::{qmdb::sync::Source, translator::OrderedTranslator};
-use std::collections::BTreeMap;
 
 /// The most blocks a handover keeps, X.height − b + 1 (storage spec Y5 step 8, Limits): CW's
 /// archive index is the one part of its heap that grows with the span.
@@ -135,9 +134,11 @@ where
         x: Header,
         b: u64,
     ) -> Result<Self, Error> {
-        // Y2: b < X.height, since R3 keeps the tip's parent, or b = 0 at genesis.
-        if b >= x.height.max(1) {
-            return Err(Error::Handover("b is not below X"));
+        // Y2: b ≤ X.height − 4, since R3 keeps G5's acknowledgement window, or 0 near genesis.
+        if b > x.height.saturating_sub(MAX_PENDING_ACKS) {
+            return Err(Error::Handover(
+                "b is inside G5's acknowledgement window at X",
+            ));
         }
         // Y5 step 8: the span bounds the archive index, the one part of the heap that grows.
         if x.height - b >= SPAN_MAX {
@@ -276,7 +277,7 @@ where
         let x_block = self.held(self.x.height).await?;
         let prefix = &self.layout.prefix;
         Wal::remove(&self.context, prefix).await?;
-        let (wal, _) = Wal::init(self.context.child("wal"), prefix, u64::MAX, u64::MAX).await?;
+        let (wal, _) = Wal::init(self.context.child("wal"), prefix, u64::MAX).await?;
         let wal = wal.append_synced(self.x.height, x_block).await?;
         self.stop_at(Step::Wal)?;
 
@@ -306,7 +307,7 @@ where
             ..
         } = self;
         drop(archive);
-        let (store, _) = Store::open(context.child("open"), &layout, &BTreeMap::new()).await?;
+        let store = Store::open(context.child("open"), &layout).await?;
         Ok(Finished::Open(store))
     }
 

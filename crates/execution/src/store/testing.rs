@@ -63,10 +63,21 @@ pub fn block_receipts(s: u64) -> Vec<Receipt> {
 }
 
 /// A HeaderV1 prefix with the given roots, padded with zeros to `len` bytes; the other fields
-/// are fixed per height.
+/// are fixed per height, `tx_root` included. For a header with no block body (backfill).
 pub fn header_bytes(
     height: u64,
     parent: &Digest,
+    roots: (&Digest, &Digest, &Digest),
+    len: usize,
+) -> Vec<u8> {
+    block_header(height, parent, &Digest::from(h("tx", height)), roots, len)
+}
+
+/// As [`header_bytes`], with the `tx_root` a block's body commits to ([`body_root`]).
+pub fn block_header(
+    height: u64,
+    parent: &Digest,
+    tx_root: &Digest,
     roots: (&Digest, &Digest, &Digest),
     len: usize,
 ) -> Vec<u8> {
@@ -77,7 +88,7 @@ pub fn header_bytes(
     b.extend_from_slice(&0u64.to_be_bytes());
     b.extend_from_slice(&(1_000 * height).to_be_bytes());
     b.extend_from_slice(&parent.0);
-    b.extend_from_slice(&h("tx", height));
+    b.extend_from_slice(&tx_root.0);
     b.extend_from_slice(&receipts_root.0);
     b.extend_from_slice(&state_root.0);
     b.extend_from_slice(&history_root.0);
@@ -125,9 +136,10 @@ pub async fn build_custom(ctx: &Ctx, label: &'static str, specs: Vec<Spec>) -> V
         .await
         .unwrap();
     let genesis = Block {
-        header: header_bytes(
+        header: block_header(
             0,
             &Digest::from([0; 32]),
+            &body_root(&genesis_spec.changes, &genesis_spec.receipts),
             (
                 &receipts::root(&genesis_spec.receipts),
                 &scheme1(&state.root()),
@@ -150,9 +162,10 @@ pub async fn build_custom(ctx: &Ctx, label: &'static str, specs: Vec<Spec>) -> V
             .unwrap();
         let (leaves, history_root) = batch_root(&history_batches[p]).unwrap();
         assert_eq!(leaves, heights[p] + 1);
-        let header = header_bytes(
+        let header = block_header(
             heights[p] + 1,
             &block_digest(&blocks[p].header),
+            &body_root(&spec.changes, &spec.receipts),
             (
                 &receipts::root(&spec.receipts),
                 &scheme1(&sb.root()),
@@ -185,8 +198,9 @@ pub fn header(b: &Block) -> Header {
     Header::decode(&b.header).unwrap()
 }
 
+/// Certifies `b`, whose parent's state is held, and expects success.
 pub async fn certify(store: TestStore, b: &Block) -> TestStore {
-    let (store, verdict) = store.certify(b.clone()).await.unwrap();
+    let (store, verdict) = store.certify(b.clone(), Vec::new()).await.unwrap();
     assert_eq!(verdict.unwrap(), digest(b));
     store
 }
@@ -198,12 +212,6 @@ pub async fn certify_all(mut store: TestStore, blocks: &[Block]) -> TestStore {
     store
 }
 
-pub async fn finalize(store: TestStore, b: &Block) -> TestStore {
-    let (store, verdict) = store.finalize(digest(b)).await.unwrap();
-    assert!(verdict.is_ok());
-    store
-}
-
 /// Delivers a finalized block (G5) and expects it committed.
 pub async fn deliver(store: TestStore, b: &Block) -> TestStore {
     let (store, verdict) = store.deliver(b.clone()).await.unwrap();
@@ -212,11 +220,11 @@ pub async fn deliver(store: TestStore, b: &Block) -> TestStore {
     store
 }
 
-/// Certifies and finalizes `blocks` in order.
+/// Certifies and delivers `blocks` in order, each committing from its cached state.
 pub async fn extend(mut store: TestStore, blocks: &[Block]) -> TestStore {
     for b in blocks {
         store = certify(store, b).await;
-        store = finalize(store, b).await;
+        store = deliver(store, b).await;
     }
     store
 }

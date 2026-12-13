@@ -275,8 +275,7 @@ fn config_partition_survives_one_damaged_copy() {
             let chain = chain(&ctx, "handed", false).await;
             drop(hand_over(&ctx, &chain, X, B, None, "a").await.unwrap());
             damage(&ctx, "node-state-config", Some(copies)).await;
-            let opened =
-                TestStore::open(ctx.child("open"), &layout("node"), &BTreeMap::new()).await;
+            let opened = TestStore::open(ctx.child("open"), &layout("node")).await;
             let begun = begin(&ctx, &chain).await;
             if one {
                 assert!(opened.is_ok(), "{copies:?}: {:?}", opened.err());
@@ -318,7 +317,7 @@ fn config_partition_survives_one_damaged_copy() {
                 TestStore::create_executed(ctx.child("create"), &l, chain.blocks[0].clone()).await,
             );
             damage(&ctx, "node-state-config", Some(copies)).await;
-            let opened = TestStore::open(ctx.child("open"), &l, &BTreeMap::new()).await;
+            let opened = TestStore::open(ctx.child("open"), &l).await;
             assert_eq!(opened.is_ok(), one, "{copies:?}: {:?}", opened.err());
         });
     }
