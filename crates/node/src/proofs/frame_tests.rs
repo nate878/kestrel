@@ -78,7 +78,13 @@ fn invalid_request_rejected_before_queue() {
         let store = shared(&ctx, &blocks, 6).await;
         let (service, ingress) = service(&ctx, &store).await;
         let held = store.write().await;
-        let state = request(3, Digest::from([0; 32]), Query::State { account: key(1) });
+        let state = request(
+            3,
+            Digest::from([0; 32]),
+            Query::State {
+                account: account(1),
+            },
+        );
         let mut malformed = vec![state.encode()[..69].to_vec(), state.encode()[..5].to_vec()];
         let mut unknown = state.encode();
         unknown[37] = 9;

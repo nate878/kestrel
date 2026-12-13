@@ -3,7 +3,7 @@
 
 use super::{archive::BlockArchive, handover::Step, tests::*, *};
 use crate::state::{
-    self, scheme1,
+    self, Record, record_key, scheme1,
     sync_fixtures::{TestState, big_block, honest, offer_of},
 };
 use commonware_parallel::Sequential;
@@ -31,7 +31,11 @@ pub(super) async fn chain(ctx: &Ctx, label: &'static str, big: bool) -> Chain {
         .map(|n| {
             let mut spec = Spec::seeded(n.saturating_sub(1) as usize, n);
             if big && n > 0 {
-                spec.changes = big_block(n, false);
+                // The generic State fixture's keys are account hashes here: tag them (A2).
+                spec.changes = big_block(n, false)
+                    .into_iter()
+                    .map(|(account, value)| (record_key(Record::Balance, &account), value))
+                    .collect();
             }
             spec
         })
