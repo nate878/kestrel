@@ -83,12 +83,17 @@ pub(super) async fn state_with(
         .iter()
         .map(|(a, l)| (leaf_key(a), Some(l.encode())))
         .collect();
+    state_raw(ctx, label, &changes).await
+}
+
+/// A state holding exactly `changes`, created as genesis under prefix `label`.
+pub(super) async fn state_raw(ctx: &Ctx, label: &str, changes: &Changes) -> TestState {
     let layout = Layout {
         prefix: label.into(),
         translator: EightCap,
         strategy: Sequential,
     };
-    State::create(ctx.child("state"), &layout, &changes)
+    State::create(ctx.child("state"), &layout, changes)
         .await
         .unwrap()
 }

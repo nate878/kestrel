@@ -194,6 +194,11 @@ where
         view,
         writes: Changes::new(),
     };
+    // Genesis creates every payout's leaf and M1 never deletes one. It is checked first, so
+    // that no transfer to it can recreate a missing one and hide the corruption.
+    if overlay.account(payout).await?.is_none() {
+        return Err(Error::PayoutMissing(*payout));
+    }
     let mut receipts = Vec::with_capacity(txs.len() + 1);
     let mut tips = 0u64;
     for (index, tx) in txs.iter().enumerate() {
@@ -278,7 +283,14 @@ where
         }));
     }
     let recipient = tx.transfer.recipient;
-    let existing = overlay.account(&recipient).await?;
+    let existing = if recipient == tx.sender {
+        Some(sender.leaf)
+    } else {
+        overlay
+            .account(&recipient)
+            .await?
+            .map(|account| account.leaf)
+    };
     let Some(cost) = cost(params, tx, existing.is_none()) else {
         return Ok(Err(Reason::Overflow));
     };
@@ -301,7 +313,7 @@ where
     };
     let mut credited = match existing {
         _ if recipient == tx.sender => sender_leaf,
-        Some(account) => account.leaf,
+        Some(leaf) => leaf,
         None => BalanceLeaf {
             balance: 0,
             nonce: 0,

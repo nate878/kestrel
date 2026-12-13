@@ -1,9 +1,11 @@
 //! Transfer effects, fees and receipts (execution spec E1–E5, F1), and Review Focus 2.
 
-use super::execute::{Params, cost};
+use super::execute::{Params, Reason, cost};
 use super::fixtures::*;
 use super::records::{BalanceLeaf, key_record_key, leaf_key};
+use crate::state::Key;
 use commonware_cryptography::{Hasher as _, Sha256};
+use kestrel_crypto::address::Address;
 
 /// E1: the sender pays amount plus cost, its nonce rises, and its keys are stored; the
 /// receipt carries every field.
@@ -114,11 +116,27 @@ fn fees_burned_tip_paid() {
             .await
             .unwrap();
         assert_eq!(untipped.receipts.len(), 1);
+        // The tips are credited after the last transaction: a payout cannot spend in its block
+        // what the tips before would have covered.
+        let txs = [
+            tx(&b, 0, fresh(1), 100, 5, true),
+            tx(
+                &a,
+                0,
+                fresh(2),
+                FUNDS - FIRST - PARAMS.creation_fee + 1,
+                0,
+                true,
+            ),
+        ];
+        let invalid = exec_to(&s, None, &txs, &a.address).await.unwrap_err();
+        assert_eq!(invalid.index, 1);
+        assert!(matches!(invalid.reason, Reason::Insufficient { .. }));
     });
 }
 
-/// E4: every account whose balance changes is named by a receipt, as sender or recipient,
-/// when sender, recipient and payout coincide.
+/// E4 (wallet-trust H5): the receipts account exactly for every balance change, and the tip
+/// receipt comes last, when sender, recipient and payout coincide.
 #[test]
 fn receipts_name_every_balance_change() {
     run(|ctx| async move {
@@ -140,15 +158,25 @@ fn receipts_name_every_balance_change() {
         let accounts = [a.address, b.address, fresh(1), payout()];
         for (n, (txs, to)) in blocks.into_iter().enumerate() {
             let ex = exec_to(&s, None, &txs, &to).await.unwrap();
+            let tipped = txs.iter().any(|t| t.tip > 0);
+            let last_is_tip = ex.receipts.last().map(|r| r[34..36] == [0, 0]);
+            assert_eq!(last_is_tip, Some(tipped), "block {n}");
+            // Each receipt moves `amount` from its sender, who also pays `fee_paid`, to its
+            // recipient; the account's balance change is exactly their sum.
             for acc in &accounts {
-                if balance(&s, None, acc).await == balance(&s, Some(&ex), acc).await {
-                    continue;
+                let mut named = 0i128;
+                for r in &ex.receipts {
+                    let amount = i128::from(u64_at(r, 116));
+                    if sender_of(r) == acc.hash() {
+                        named -= amount + i128::from(fee_of(r));
+                    }
+                    if recipient_of(r) == acc.hash() {
+                        named += amount;
+                    }
                 }
-                let named = ex
-                    .receipts
-                    .iter()
-                    .any(|r| sender_of(r) == acc.hash() || recipient_of(r) == acc.hash());
-                assert!(named, "block {n}: {acc:?} changed with no receipt");
+                let before = i128::from(balance(&s, None, acc).await);
+                let after = i128::from(balance(&s, Some(&ex), acc).await);
+                assert_eq!(named, after - before, "block {n}: {acc:?}");
             }
         }
     });
@@ -218,5 +246,26 @@ fn creation_fee_once_per_account() {
         assert_eq!(fee_of(&ex.receipts[0]), FIRST + PARAMS.creation_fee);
         assert_eq!(fee_of(&ex.receipts[1]), FIRST);
         assert_eq!(balance(&s, Some(&ex), &fresh(1)).await, 30);
+    });
+}
+
+/// A2: every key a block writes is a tagged key of an account it touches, derived here apart
+/// from the ledger's helpers: a first send's leaf and key record, a new recipient and the
+/// payout.
+#[test]
+fn every_state_key_is_tagged() {
+    run(|ctx| async move {
+        let s = state(&ctx, "a2").await;
+        let a = wallet(0);
+        let ex = exec(&s, &[tx(&a, 0, fresh(1), 10, 2, true)]).await.unwrap();
+        let tagged = |tag: &[u8], acc: &Address| Key::new(Sha256::hash(&[tag, acc.hash()]).0);
+        let mut expected = vec![
+            tagged(b"KESTREL-BALANCE", &a.address),
+            tagged(b"KESTREL-KEYS", &a.address),
+            tagged(b"KESTREL-BALANCE", &fresh(1)),
+            tagged(b"KESTREL-BALANCE", &payout()),
+        ];
+        expected.sort();
+        assert_eq!(ex.changes.keys().cloned().collect::<Vec<_>>(), expected);
     });
 }

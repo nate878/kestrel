@@ -1,8 +1,10 @@
 //! Transfer validity (execution spec V1, V3–V6): each rule's named cases on a small funded
 //! state.
 
-use super::execute::{Invalid, Reason};
+use super::execute::{Error, Invalid, Reason, View, execute};
 use super::fixtures::*;
+use super::records::{KeyRecord, RecordError, key_record_key, leaf_key};
+use crate::state::Changes;
 use kestrel_crypto::composite::SIGNATURE_LEN;
 use kestrel_crypto::context::ChainId;
 use kestrel_protocol::tx::{Keys, Transaction, TxError};
@@ -61,7 +63,12 @@ fn nonce_must_match() {
 fn nonce_overflow_refused() {
     run(|ctx| async move {
         let w = wallet(0);
-        let s = state_with(&ctx, "max", &[(w.address, leaf(FUNDS, u64::MAX))]).await;
+        let s = state_with(
+            &ctx,
+            "max",
+            &[(w.address, leaf(FUNDS, u64::MAX)), (payout(), leaf(0, 0))],
+        )
+        .await;
         let invalid = refused(exec(&s, &[tx(&w, u64::MAX, fresh(1), 5, 0, true)]).await);
         assert_eq!(invalid.reason, Reason::NonceExhausted);
     });
@@ -134,8 +141,22 @@ fn keys_only_once() {
         let batch = s.stage(None, &ex.changes).await.unwrap();
         let later = exec_to(&s, Some(&batch), &[tx(&w, 1, to, 5, 0, true)], &payout()).await;
         assert_eq!(refused(later).reason, Reason::KeysStored);
-        let plain = exec_to(&s, Some(&batch), &[tx(&w, 1, to, 5, 0, false)], &payout()).await;
-        assert!(plain.is_ok());
+        let second = exec_to(&s, Some(&batch), &[tx(&w, 1, to, 5, 0, false)], &payout()).await;
+        // Through two staged ancestors: block 1's key record and block 2's nonce are read
+        // through block 2's batch.
+        let batch2 = s
+            .stage(Some(&batch), &second.unwrap().changes)
+            .await
+            .unwrap();
+        for (nonce, keys, expected) in [
+            (2, true, Some(Reason::KeysStored)),
+            (1, false, Some(Reason::Nonce { expected: 2 })),
+            (2, false, None),
+        ] {
+            let txs = [tx(&w, nonce, to, 5, 0, keys)];
+            let third = exec_to(&s, Some(&batch2), &txs, &payout()).await;
+            assert_eq!(third.err().map(|i| i.reason), expected, "nonce {nonce}");
+        }
     });
 }
 
@@ -237,5 +258,89 @@ fn overflow_refused() {
                 reason: Reason::Overflow
             }
         );
+    });
+}
+
+/// A payout without a leaf is corruption, since genesis creates every one. A transfer to it,
+/// tipped or not, cannot recreate it: the block is never executed.
+#[test]
+fn payout_missing_is_corruption() {
+    run(|ctx| async move {
+        let a = wallet(0);
+        let s = state_with(&ctx, "nopayout", &[(a.address, leaf(FUNDS, 0))]).await;
+        for tip in [0, 3] {
+            let txs = [tx(&a, 0, payout(), 10, tip, true)];
+            let view = View {
+                state: &s,
+                parent: None,
+            };
+            let result = execute(&view, &PARAMS, HEIGHT, &txs, &payout()).await;
+            assert!(
+                matches!(result, Err(Error::PayoutMissing(p)) if p == payout()),
+                "tip {tip}"
+            );
+        }
+    });
+}
+
+/// Corrupt records (A1), as sender or recipient, and a stale staged view are errors that stop
+/// the node, never an invalid block.
+#[test]
+fn corrupt_or_stale_state_is_an_error() {
+    run(|ctx| async move {
+        let (a, b) = (wallet(0), wallet(1));
+        let mut changes = Changes::new();
+        let mut reserved = leaf(FUNDS, 0).encode();
+        reserved[2] = 1;
+        changes.insert(leaf_key(&a.address), Some(reserved));
+        let orphan = KeyRecord {
+            public_key: *b.key.public_key().as_bytes(),
+            recovery: b.recovery,
+        };
+        changes.insert(key_record_key(&b.address), Some(orphan.encode()));
+        let c = wallet(2);
+        changes.insert(leaf_key(&c.address), Some(leaf(FUNDS, 0).encode()));
+        changes.insert(leaf_key(&payout()), Some(leaf(0, 0).encode()));
+        let s = state_raw(&ctx, "corrupt", &changes).await;
+        let view = View {
+            state: &s,
+            parent: None,
+        };
+        let cases = [
+            (
+                tx(&a, 0, c.address, 5, 0, true),
+                a.address,
+                RecordError::LeafReserved,
+            ),
+            (
+                tx(&c, 0, b.address, 5, 0, true),
+                b.address,
+                RecordError::KeysWithoutLeaf,
+            ),
+        ];
+        for (t, who, expected) in cases {
+            let result = execute(&view, &PARAMS, HEIGHT, &[t], &payout()).await;
+            assert!(
+                matches!(result, Err(Error::Corrupt { account, error }) if account == who && error == expected),
+                "{expected:?}"
+            );
+        }
+
+        let s = state(&ctx, "stale").await;
+        let fork = |n: u8| {
+            let mut c = Changes::new();
+            c.insert(leaf_key(&fresh(n)), Some(leaf(1, 0).encode()));
+            c
+        };
+        let ours = s.stage(None, &fork(1)).await.unwrap();
+        let stale = s.stage(None, &fork(2)).await.unwrap();
+        let s = s.apply(ours).await.unwrap();
+        let view = View {
+            state: &s,
+            parent: Some(&stale),
+        };
+        let txs = [tx(&a, 0, c.address, 5, 0, true)];
+        let result = execute(&view, &PARAMS, HEIGHT, &txs, &payout()).await;
+        assert!(matches!(result, Err(Error::State(_))));
     });
 }
