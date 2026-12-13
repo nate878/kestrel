@@ -30,6 +30,12 @@ fn certify_rejects_and_writes_nothing() {
         bad_value.changes.insert(key(7), Some(Vec::new()));
         let tx_root = body_root(&bad_value.changes, &bad_value.receipts);
         bad_value.header[89..121].copy_from_slice(&tx_root.0);
+        // A value past its bound is refused before the codec sizes or hashes the body: CW's
+        // `encode_size` panics on a length over `u32::MAX` (Limits).
+        let mut long_value = blocks[1].clone();
+        long_value
+            .changes
+            .insert(key(7), Some(vec![1; crate::state::VALUE_MAX + 1]));
         let mut too_short = blocks[1].clone();
         too_short.header.truncate(HEADER_PREFIX - 1);
         // Height 3 on genesis.
@@ -42,6 +48,7 @@ fn certify_rejects_and_writes_nothing() {
             (tamper(&blocks[1], 57), "parent"),
             (body, "body"),
             (bad_value, "value"),
+            (long_value, "long value"),
             (too_short, "header"),
             (high, "height"),
             (blocks[2].clone(), "parent not certified"),
@@ -63,6 +70,7 @@ fn certify_rejects_and_writes_nothing() {
                     )
                     | ("body", Err(Reject::TxRoot))
                     | ("value", Err(Reject::Changes(_)))
+                    | ("long value", Err(Reject::Changes(_)))
                     | ("header", Err(Reject::HeaderLength(_)))
                     | ("height", Err(Reject::Height))
             );

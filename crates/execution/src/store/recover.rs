@@ -11,6 +11,7 @@ use super::{
 use crate::{
     genesis,
     history::{self, History},
+    receipts,
     state::{Layout, State, scheme1},
 };
 use commonware_cryptography::sha256::Digest;
@@ -177,6 +178,12 @@ where
             })?;
         let (kind, header) = (at.kind, at.header);
         let (_, block) = wal.get(h, at.offset).await?;
+        // Step 3 may rewrite the archive's entry from this frame: its receipts must be h's.
+        if receipts::root(&block.receipts) != header.receipts_root {
+            return Err(corrupt(format!(
+                "block {h}'s WAL receipts are not its header's"
+            )));
+        }
 
         // 1. The history MMR, opened whole: a complete leaf past h + 1, which no G2 step writes,
         // is seen rather than truncated away. Commonware recovers a torn tail to the last

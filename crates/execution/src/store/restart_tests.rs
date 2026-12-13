@@ -422,3 +422,27 @@ fn restart_halts_on_malformed_wal_parent() {
         });
     }
 }
+
+/// A checksummed WAL frame at h whose receipts are not its header's halts restart before the
+/// archive's missing entry is rewritten from it (G4 step 3).
+#[test]
+fn restart_checks_wal_receipts_before_the_archive() {
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(2)).await;
+        let mut store = committed(&ctx, &blocks, 1).await;
+        store.hooks.stop = Some(Point::AfterState);
+        assert!(store.deliver(blocks[2].clone()).await.is_err());
+    });
+    deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        let blocks = build(&ctx, "ref2", &linear(2)).await;
+        let mut altered = blocks[2].clone();
+        altered
+            .receipts
+            .push(core::array::from_fn(|k| u8::from(k == 0)));
+        Wal::remove(&ctx, "node").await.unwrap();
+        let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
+        let wal = wal.append(1, blocks[1].clone()).await.unwrap();
+        drop(wal.append(2, altered).await.unwrap());
+        assert!(matches!(open(&ctx, "open").await, Err(Error::Corrupt(_))));
+    });
+}

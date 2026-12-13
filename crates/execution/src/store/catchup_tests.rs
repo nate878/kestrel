@@ -42,6 +42,30 @@ fn deliver_commits_in_height_order_and_is_idempotent() {
     });
 }
 
+/// G5 step 2 comes first: a gap is refused whatever its body. Inside the acknowledgement
+/// window, a committed header with another body halts (G1's body check).
+#[test]
+fn delivery_refuses_a_gap_before_its_body() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(4)).await;
+        let mut store = created(&ctx, &blocks).await;
+        for b in &blocks[1..3] {
+            store = deliver(store, b).await;
+        }
+        let other = |b: &Block| {
+            let mut b = b.clone();
+            b.receipts.push(core::array::from_fn(|k| u8::from(k == 0)));
+            b
+        };
+        let (store, verdict) = store.deliver(other(&blocks[4])).await.unwrap();
+        assert!(matches!(verdict, Err(Reject::Height)));
+        assert!(matches!(
+            store.deliver(other(&blocks[2])).await,
+            Err(Error::Corrupt(_))
+        ));
+    });
+}
+
 /// Delivery that stops after the commit (before marshal's acknowledgement) or after the WAL
 /// write: the redelivered block is acknowledged or committed on restart.
 #[test]

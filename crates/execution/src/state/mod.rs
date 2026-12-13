@@ -12,6 +12,22 @@ mod sync;
 pub(crate) mod sync_fixtures;
 #[cfg(test)]
 mod sync_tests;
+/// Refuses a value outside `VALUE_MIN..=VALUE_MAX` bytes (Q1). The store runs it before its
+/// codec sizes a block, since CW's `encode_size` panics on a length over `u32::MAX`.
+pub(crate) fn check_values(changes: &Changes) -> Result<(), Error> {
+    for (key, value) in changes {
+        if let Some(v) = value
+            && !(VALUE_MIN..=VALUE_MAX).contains(&v.len())
+        {
+            return Err(Error::ValueLength {
+                key: key.clone(),
+                len: v.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;
 mod window;
@@ -332,15 +348,8 @@ where
             Some(p) => p.new_batch::<Sha256>(),
             None => self.db.new_batch(),
         };
+        check_values(changes)?;
         for (key, value) in changes {
-            if let Some(v) = value
-                && !(VALUE_MIN..=VALUE_MAX).contains(&v.len())
-            {
-                return Err(Error::ValueLength {
-                    key: key.clone(),
-                    len: v.len(),
-                });
-            }
             batch = batch.write(key.clone(), value.clone());
         }
         batch.merkleize(&self.db).await.map_err(|e| match e {

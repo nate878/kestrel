@@ -196,3 +196,21 @@ Rejected, with one High. Round 3 was the last of safety code's three, and this i
   - `deliver` refuses a gap before checking the body.
 - **(b) Fix all five now and grant a fourth round.** Finding 2 then needs a height-0 rule: genesis is answered by its digest alone, because the store built or checked it at creation.
 - **(c) Fold 2c1 into 2d,** so the store only ever sees real blocks. One large PR.
+
+## Owner's decision on round 3 (2026-12-13): option (a)
+
+2c1 is accepted with the genesis High and Medium open and assigned to 2d. The three local fixes were applied test-first, with no fourth round:
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | A synthetic genesis bypasses `admit` | **OPEN, assigned to 2d.** 2d deletes the stand-in body hash, so changes and receipts are execution's outputs, never its inputs. 2d adds two tests: a redelivered protocol genesis is accepted, and a different body under the genesis digest is refused. D-3's CI guard, which keeps `test-utils` out of release builds, lands in or before 2d. |
+| 2 | Medium | A redelivered protocol genesis is `Corrupt` | **OPEN, assigned to 2d,** with #1. |
+| 3 | Medium | Restart can rebuild the archive from a WAL frame with altered receipts | **Fixed.** `open` checks h's WAL receipts against its header's receipts root right after reading the frame, before any store moves. This applies to every kind, genesis included. Test `restart_checks_wal_receipts_before_the_archive`: block 2 stops after the QMDB commit, and its WAL frame is rewritten with one more receipt. Restart halts, and without the check it rebuilt the archive from that frame. |
+| 4 | Medium | Sizing can panic on a value over `u32::MAX` bytes | **Fixed, with no new rule.** The value-length check moved out of `State::stage` into `state::check_values`, which both `stage` and `check_size` call, before the block is sized or hashed. New case "long value" (`VALUE_MAX` + 1 bytes, the header unchanged) in `certify_rejects_and_writes_nothing` gives `Changes(ValueLength)`. Before the fix it gave `TxRoot`, because the body was hashed first. |
+| 5 | Low | A gap with a bad body is `Corrupt`, not `Reject::Height` | **Fixed by reordering.** `deliver` reads the header, refuses a gap, then calls `admit_body` (the body half of `admit`). Test `delivery_refuses_a_gap_before_its_body`: a gap with another body gives `Reject::Height`, and another body under a committed header in the window halts. Before the fix, the gap case panicked on the `Corrupt`. |
+
+Rules added: restart checks the receipts root.
+
+Rules moved, not added: the value-length rule, and the gap check, which now comes before the body check.
+
+Rules removed: none.
