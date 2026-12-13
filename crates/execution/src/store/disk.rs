@@ -2,7 +2,7 @@
 //! committed (G2 step 1).
 
 use super::{
-    Error, Header, Retained,
+    Error, Header, MAX_ENTRY_BYTES, Retained,
     block::{Block, Entry, Kind, SYNCED, entry_cfg, logged},
     corrupt, decode_header,
 };
@@ -161,8 +161,14 @@ impl<E: commonware_storage::Context> Wal<E> {
         };
         let (mut frames, mut last) = (0, None);
         while let Some(item) = recovery.next().await {
-            let (section, offset, _, entry) =
+            let (section, offset, size, entry) =
                 item.map_err(wal_err("replay the write-ahead log"))?;
+            // The commit's bound (G2 step 1); the WAL is uncompressed, so `size` is the entry's.
+            if size as usize > MAX_ENTRY_BYTES {
+                return Err(Error::Corrupt(format!(
+                    "WAL section {section} holds a {size}-byte entry, over MAX_ENTRY_BYTES"
+                )));
+            }
             frames += 1;
             if frames > MAX_REPLAY_BLOCKS {
                 return Err(Error::Corrupt(format!(

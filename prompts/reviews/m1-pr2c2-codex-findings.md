@@ -67,3 +67,31 @@ Round 1's High and both Mediums are closed. No High in round 2, so process rule 
 - Two kind-1 entries: `synced_entry_after_another_entry_is_corrupt`.
 - A finalization of `FINALIZATION_MAX` + 1 bytes at replay: the "oversized" case in `wal_entry_kinds_decode_strictly` is corrupt at open. It passed without a code change.
 - Each shard count zeroed separately: `malformed_finalization_names_no_block` now has both cases. A test comparing the helper with the sim's concrete commitment type is not added: the consensus crate has no block type, and Codex verified that both types accept the same bytes, since CW's checks depend only on the 32-byte SHA-256 digest types and the config. The sim's `coded_stack_finalizes_loaded_blocks` checks real finalizations of the concrete type with the helper.
+
+## Round 3 (commit 835033c), verbatim
+
+**Verdict — approve with fixes.** The round-2 ordering check is sound. The remaining finding is a mismatch between the new WAL spec and replay’s size checks.
+
+| Severity | File:line or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [disk.rs:164](/home/nate/kestrel-wt/review/crates/execution/src/store/disk.rs:164), [WAL entry spec](/home/nate/kestrel-wt/review/docs/spec/execution.md:57) | Replay accepts entries above the specified `2 × BLOCK_MAX` limit. | Replay discards Commonware’s encoded payload length. A kind-0 parent frame with 513 changes of 4,096 bytes each fits every field bound but exceeds 2 MiB before encoding overhead. With a valid header and QMDB already at the boundary root, recovery accepts it. The gap predates this PR, and the new format explicitly specifies the read bound. | Reject a replayed payload above `MAX_ENTRY_BYTES` as corruption. The pinned journal reports the encoded payload length, and WAL compression is disabled. |
+
+Y5 removes the whole WAL before writing X. G2 appends kind 0 at increasing heights. Step 5 prunes a prefix, and restart removes only sections above the boundary. Pinned Commonware drains numerically ordered sections from offset zero and skips empty sections, so the frame count correctly identifies the oldest entry. No writer or interrupted deletion can put another frame before a surviving X. [Commonware replay](/home/nate/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/commonware-storage-2026.11.0/src/journal/segmented/variable.rs:489)
+
+After recovery, `synced_finalization()` returns X at boundaries X and X+1, including when an uncommitted successor is removed. At X+2 it returns `None` even if X survived the crash, because recovery finishes pruning before returning. Test execution and end-to-end AP6 startup are **unverified**. [Recovery](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:182)
+
+**Missing tests**
+
+- Reopen with an oversized kind-0 parent frame whose individual fields are within bounds and require corruption.
+- After handover, crash after syncing X+2’s WAL entry but before its boundary update, then again after its boundary update but before pruning. Assert `Some(X)` and `None`, respectively.
+## Round 3 responses
+
+The round budget (3, safety code) is spent: these fixes have no further Codex round.
+
+| # | Severity | Finding | Verified | Fix | Rules added / removed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Medium | Replay accepts an entry over `MAX_ENTRY_BYTES` | **Yes.** It predates this PR. Replay dropped CW's frame size (`Recovery::next` yields `(section, offset, size, item)`, the item's encoded length, `variable.rs:777-890`). The WAL is uncompressed (`COMPRESSION = None`), so the size is the entry's. The commit refuses a block whose `entry_bytes()` is over the bound, so no writer produces one. | `Wal::init` refuses a frame over `MAX_ENTRY_BYTES` as corruption. Test first: `oversized_wal_frame_is_corrupt` (513 changes of `VALUE_MAX` bytes, each field within its bound) opened before the fix. Execution spec (WAL entry) and the execution README name it. | One check added. It makes the read side match the write-side bound the spec already states. |
+
+**Missing tests:**
+- Oversized kind-0 frame: `oversized_wal_frame_is_corrupt`.
+- A crash in X + 2's commit: `synced_finalization_across_a_crash_at_x_plus_2` stops after the WAL entry (`Some(X)`) and after the boundary record (`None`). It passed without a code change, as Codex's reading said. With the parent case removed from recovery, it fails (checked, then restored).

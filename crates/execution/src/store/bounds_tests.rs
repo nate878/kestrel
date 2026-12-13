@@ -129,3 +129,36 @@ fn wrong_applied_history_root_halts() {
         assert_eq!(reader.tip().header.height, 0);
     });
 }
+
+/// A WAL frame over `MAX_ENTRY_BYTES` is corrupt at replay, though every field is within its
+/// own bound: no commit writes one.
+#[test]
+fn oversized_wal_frame_is_corrupt() {
+    run(|ctx| async move {
+        let small = vec![
+            Spec::seeded(0, 0),
+            Spec {
+                parent: 0,
+                changes: accounts(10_000, 1, 1),
+                receipts: Vec::new(),
+                header_len: HEADER_PREFIX,
+            },
+        ];
+        let blocks = build_custom(&ctx, "frame", small).await;
+        drop(created(&ctx, &blocks).await);
+        let mut block = blocks[1].clone();
+        block.changes = accounts(30_000, MAX_ENTRY_BYTES / VALUE_MAX + 1, VALUE_MAX);
+        assert!(block.changes.len() <= MAX_CHANGES && block.entry_bytes() > MAX_ENTRY_BYTES);
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
+            .await
+            .unwrap()
+            .0;
+        drop(wal.append_raw(1, 0, block, Vec::new()).await.unwrap());
+        let opened = TestStore::open(ctx.child("open"), &layout("node")).await;
+        assert!(
+            matches!(&opened, Err(Error::Corrupt(m)) if m.contains("MAX_ENTRY_BYTES")),
+            "{:?}",
+            opened.err()
+        );
+    });
+}

@@ -225,3 +225,31 @@ fn synced_entry_after_another_entry_is_corrupt() {
         opens_corrupt(&ctx, "node", "oldest").await;
     });
 }
+
+/// AP6 across a crash in X + 2's commit: stopped after its WAL entry, the boundary is still
+/// X + 1 and X's finalization is given; stopped after its boundary record, recovery finishes the
+/// commit, prunes X's entry and gives none.
+#[test]
+fn synced_finalization_across_a_crash_at_x_plus_2() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "crash", false).await;
+        let (store, _) = hand_over(&ctx, &chain, X, B, None, "crash").await.unwrap();
+        let x_final = finalization(&digest(&chain.blocks[X as usize]));
+        let mut store = extend(store, &chain.blocks[X as usize + 1..=X as usize + 1]).await;
+        let next = &chain.blocks[X as usize + 2];
+        for (label, point, after) in [
+            ("wal", Point::AfterWal, Some(x_final.as_slice())),
+            ("boundary", Point::AfterBoundary, None),
+        ] {
+            store.hooks.stop = Some(point);
+            assert!(matches!(
+                store.deliver(next.clone()).await,
+                Err(Error::Stopped(p)) if p == point
+            ));
+            store = TestStore::open(ctx.child(label), &layout("node"))
+                .await
+                .unwrap();
+            assert_eq!(store.synced_finalization(), after, "{label}");
+        }
+    });
+}
