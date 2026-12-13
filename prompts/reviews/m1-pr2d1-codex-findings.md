@@ -76,3 +76,40 @@ No High.
 - An incomplete payout map whose encoding matches the canonical genesis: a `Chain` can no longer be built from a `Genesis` value, only from bytes; `chain_of_decodes_genesis_bytes` refuses a body short of one payout.
 - Several ancestors with a malformed body and a missing predecessor: added to `tampered_ancestry_refused`.
 - A real tipped child after a handover: not added, as in round 1 (PR 6 wires state sync).
+
+## Round 3 (last of 3)
+
+Prompt: `m1-pr2d1-codex-r3.md`, at commit 525c87e. Output, verbatim:
+
+**Verdict: approve with fixes.** The remaining findings are documentation mismatches. I found no blocker in the real certification or delivery paths.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [Storage G1](docs/spec/storage.md:158) | G1 puts all block limits before execution. | The wire bounds are checked before execution. Executed changes, receipts, and WAL entry size are checked after execution and before staging. [Execution path](crates/execution/src/store/input.rs:120) · [Stage](crates/execution/src/store/commit.rs:256) | State when each set of limits is checked. |
+| Low | [Storage Limits](docs/spec/storage.md:108), [STATUS](docs/STATUS.md:601) | The 14.9 MB figure lacks its measurement scope. Storage also cites the ordinary-block test for the near-cap figure. | The near-cap benchmark is `rebuild_memory_full_blocks`. It measures held heap after `certify_executed` on fixtures, excluding real decode and branch-switch peaks. [Benchmark](crates/execution/src/store/rebuild_memory_tests.rs:92) | Name the benchmark and label the figure as held heap for executed fixtures in both docs. |
+| Low | [Execution README](crates/execution/README.md:60), [Delivery API](crates/execution/src/store/input.rs:82) | The README implies delivery returns `Reject::Block` for an unreadable header, and the API comment obscures the gap exception. | Delivery wraps header errors in `Error::Corrupt`. A gap with a readable, bounded header returns `Reject::Height` before body decoding. [Delivery gate](crates/execution/src/store/commit.rs:349) | Document the two outcomes explicitly. |
+
+**Verified.** `Chain::of` is the sole constructor. Accepted genesis bytes round-trip exactly, so `Params::of` hashes the original bytes. P5 supplies one payout slot per member, shared key decoding preserves record order, and admission requires strictly ascending keys. The pinned `RoundRobin` selects from that same committee in Scheme order, so `BlockReject::Payout` is unreachable once `Chain::of` succeeds. `chain_of_decodes_genesis_bytes` proves the missing-payout rejection for its fixture.
+
+The round 1 fixes hold. Candidates bind before digest lookup, genesis requires empty context, gaps short-circuit body decoding, and missing ancestors bind individually before execution. Fresh real blocks pass BV1 and the in-scope ledger checks before G1 validates the staged roots. Failed finalized validation becomes corruption. Both supported per-package release graphs exclude `test-utils`.
+
+**Missing tests**
+
+- Assert the chain ID equals the hash of the exact genesis input and check payout pairing over one full leader rotation.
+- Deliver a real tipped child after a real state-sync handover.
+
+**Unverified.** Test execution and Clippy in the read-only workspace, and the reported benchmark value. Nextest stopped before compilation because it could not write the target directory.
+
+## Round 3 responses
+
+No High and no Medium. The round budget is spent: no further round.
+
+| # | Severity | Finding | Verified | Response | Rules added / removed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Low | G1 puts all block limits before execution | **Yes:** the wire bounds come before execution, the executed form's bounds after it, before staging. | Storage G1 and `run`'s doc state both. | None: wording made exact. |
+| 2 | Low | The 14.9 MB figure lacks its scope and benchmark | **Yes.** | Storage Limits and STATUS name `rebuild_memory_full_blocks` and call it the heap held after certification, on executed fixtures, without decoding or a branch switch's peak. | None. |
+| 3 | Low | README and `deliver`'s doc on delivery's outcomes | **Yes.** `deliver`'s doc was fixed in 8db390b (round 2's Low), after this round's commit. | The README states the three outcomes: `Reject::Block` for a certified block or ancestor, corruption for a delivered block whose header cannot be read, `Reject::Height` for a gap before the body is read. | None. |
+
+**Missing tests:**
+- The chain ID as the hash of the exact input, and payout pairing over a full rotation: added to `chain_of_decodes_genesis_bytes`.
+- A real tipped child after a handover: not added (PR 6 wires state sync).

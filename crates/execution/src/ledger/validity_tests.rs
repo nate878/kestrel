@@ -164,12 +164,29 @@ fn leader_of_view_1(b: &Block) -> ValidatorKey {
         .leader
 }
 
-/// `Chain::of` reads the genesis body's bytes (P5), so every member has exactly one payout: a
-/// body with a member's payout missing does not decode, and no chain is built from it.
+/// `Chain::of` reads the genesis body's bytes (P5), so every member has exactly one payout: its
+/// chain ID is those bytes' hash, each leader over a full rotation gets its record's payout, and
+/// a body with a member's payout missing does not decode, so no chain is built from it.
 #[test]
 fn chain_of_decodes_genesis_bytes() {
     let g = crate::genesis_tests::genesis(4, Suite::Composite.id());
-    assert!(Chain::of(&g.encode()).is_ok());
+    let chain = Chain::of(&g.encode()).unwrap();
+    assert_eq!(
+        chain.params().chain_id,
+        kestrel_protocol::genesis::chain_id(&g.encode())
+    );
+    let parent = genesis_header(&g, d(4), d(5));
+    let keys: Vec<ValidatorKey> = g
+        .members()
+        .unwrap()
+        .iter()
+        .map(|m| ValidatorKey::from_bytes(&m.public_key).unwrap())
+        .collect();
+    for view in 1..=keys.len() as u64 {
+        let block = child(&g, &parent, view);
+        let led = keys.iter().position(|k| *k == leader(&g, view)).unwrap();
+        assert_eq!(check(&chain, &block, &parent).unwrap(), g.payouts[led]);
+    }
     let mut short = g.clone();
     short.payouts.pop();
     assert!(matches!(

@@ -117,7 +117,8 @@ where
     /// Executes a bound block on `parent`'s state, or the committed state for `None`, then
     /// stages it and checks its roots (G1 steps 1–2). A real block first passes BV1's header and
     /// context items against its parent's header, and every transaction V, as the ledger
-    /// executes it.
+    /// executes it. Its executed form is then held to the changes, receipts and WAL entry
+    /// bounds before it is staged (Limits).
     pub(super) async fn run(
         &self,
         input: Input<'_>,
