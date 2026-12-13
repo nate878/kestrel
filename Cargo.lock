@@ -2638,6 +2638,8 @@ name = "kestrel-execution"
 version = "0.1.0"
 dependencies = [
  "commonware-codec",
+ "commonware-coding",
+ "commonware-consensus",
  "commonware-cryptography",
  "commonware-parallel",
  "commonware-runtime",

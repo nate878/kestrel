@@ -28,7 +28,7 @@ pub(super) const PARAMS: Params = Params {
     sig_fee: 100_000,
     creation_fee: 30_000_000,
 };
-pub(super) const FUNDS: u64 = 1_000_000_000_000;
+pub(crate) const FUNDS: u64 = 1_000_000_000_000;
 pub(super) const HEIGHT: u64 = 7;
 /// F2's plain transfer: 2,662 bytes × 1,000 + 100,000.
 pub(super) const PLAIN: u64 = 2_762_000;
@@ -39,13 +39,13 @@ pub(super) fn run<F: Future<Output = ()>>(f: impl FnOnce(Ctx) -> F) {
     deterministic::Runner::default().start(f)
 }
 
-pub(super) struct Wallet {
-    pub(super) key: CompositeSigningKey,
-    pub(super) recovery: [u8; 32],
-    pub(super) address: Address,
+pub(crate) struct Wallet {
+    pub(crate) key: CompositeSigningKey,
+    pub(crate) recovery: [u8; 32],
+    pub(crate) address: Address,
 }
 
-pub(super) fn wallet(i: u8) -> Wallet {
+pub(crate) fn wallet(i: u8) -> Wallet {
     let key =
         CompositeSigningKey::from_bytes(&[i + 1; 64], CompositePurpose::AccountSpending).unwrap();
     let recovery = [0x9a; 32];
@@ -61,7 +61,7 @@ pub(super) fn payout() -> Address {
     Address::from_hash([0xfe; 32])
 }
 
-pub(super) fn fresh(i: u8) -> Address {
+pub(crate) fn fresh(i: u8) -> Address {
     Address::from_hash([i; 32])
 }
 
@@ -107,13 +107,13 @@ pub(super) async fn state(ctx: &Ctx, label: &str) -> TestState {
     state_with(ctx, label, &leaves).await
 }
 
-pub(super) fn sign(w: &Wallet, tx: &mut Transaction) {
+pub(crate) fn sign(w: &Wallet, tx: &mut Transaction) {
     let ctx = CompositeContext::new(CompositeRole::Tx, &tx.chain_id);
     tx.signature = w.key.sign(&ctx, &tx.message()).unwrap();
 }
 
 /// A signed transfer from `w`; `keys` supplies its first-send keys.
-pub(super) fn tx(
+pub(crate) fn tx(
     w: &Wallet,
     nonce: u64,
     to: Address,

@@ -61,7 +61,7 @@ fn wal_entries_round_trip_at_codec_limits() {
             let mut store = deliver(store, &blocks[1]).await;
             store.hooks.stop = Some(Point::AfterBoundary);
             assert!(matches!(
-                store.deliver(blocks[2].clone()).await,
+                store.deliver_executed(blocks[2].clone()).await,
                 Err(Error::Stopped(Point::AfterBoundary))
             ));
         });
@@ -100,7 +100,7 @@ fn oversized_blocks_refused() {
             (with(Some(big), None), "bytes"),
         ];
         for (block, what) in cases {
-            let (s, verdict) = store.certify(block, Vec::new()).await.unwrap();
+            let (s, verdict) = store.certify_executed(block, Vec::new()).await.unwrap();
             store = s;
             let ok = matches!(
                 (what, verdict),
@@ -123,7 +123,7 @@ fn wrong_applied_history_root_halts() {
         let reader = store.published();
         store.hooks.wrong_history_root = true;
         assert!(matches!(
-            store.deliver(blocks[1].clone()).await,
+            store.deliver_executed(blocks[1].clone()).await,
             Err(Error::Corrupt(_))
         ));
         assert_eq!(reader.tip().header.height, 0);

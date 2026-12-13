@@ -1,0 +1,123 @@
+//! Block validity (execution spec BV1): the body, header and context checks a block passes
+//! before its transactions execute (V1, V3–V6). Its roots are checked after (storage G1).
+
+use super::execute::{Invalid, Params};
+use crate::genesis::{self, GenesisError};
+use commonware_cryptography::sha256::Digest;
+use kestrel_consensus::{
+    context::{self, ContextReject},
+    key::ValidatorKey,
+    leader::Schedule,
+};
+use kestrel_crypto::address::Address;
+use kestrel_protocol::{
+    block::{Block, context_digest, tx_root},
+    genesis::Genesis,
+    header::HeaderM1,
+};
+use std::collections::BTreeMap;
+
+/// BV1: a block is at least this much later than its parent.
+pub const SPACING_MS: u64 = 50;
+
+/// What a block is checked against, all from the chain's genesis (execution spec F2, BV1).
+pub struct Chain {
+    pub params: Params,
+    epoch_length: u64,
+    schedule: Schedule,
+    /// Each member's payout (protocol P5: one per member, in record order).
+    payouts: BTreeMap<ValidatorKey, Address>,
+}
+
+impl Chain {
+    /// The genesis committee must pass W1, as at creation (`genesis::admit`).
+    pub fn of(genesis: &Genesis) -> Result<Self, GenesisError> {
+        let committee = genesis::admit(genesis)?;
+        let members = genesis.members().map_err(GenesisError::Record)?;
+        let payouts = members
+            .iter()
+            .zip(&genesis.payouts)
+            .filter_map(|(m, payout)| {
+                let key = ValidatorKey::from_bytes(&m.public_key).ok()?;
+                Some((key, *payout))
+            })
+            .collect();
+        Ok(Self {
+            params: Params::of(genesis),
+            epoch_length: genesis.epoch_length,
+            schedule: Schedule::new(committee.committee()),
+            payouts,
+        })
+    }
+}
+
+/// Why a block is invalid (BV1), or which transaction is (V).
+#[derive(Debug)]
+pub enum BlockReject {
+    ChainId,
+    Height,
+    Epoch,
+    Timestamp,
+    Parent,
+    NextCommittee,
+    ContextDigest,
+    Context(ContextReject),
+    /// The leader has no payout: the genesis gives every member one, so this is never met.
+    Payout,
+    TxRoot,
+    Tx(Invalid),
+}
+
+/// BV1's body items: `tx_root` commits to the transactions and, above genesis,
+/// `context_digest` to the context. Genesis's is zero (protocol P5): its context is bound by its
+/// coding commitment instead. A block that passes is the one its header's digest names.
+pub fn bind(block: &Block) -> Result<(), BlockReject> {
+    let header = &block.header;
+    if header.tx_root != tx_root(&block.txs) {
+        return Err(BlockReject::TxRoot);
+    }
+    if header.height > 0 && header.context_digest != context_digest(&block.context) {
+        return Err(BlockReject::ContextDigest);
+    }
+    Ok(())
+}
+
+/// BV1's header and context items, for a bound `block` on `parent`. Returns the payout of the
+/// block's leader, to whom E3 credits the tips.
+pub fn check(chain: &Chain, block: &Block, parent: &HeaderM1) -> Result<Address, BlockReject> {
+    let header = &block.header;
+    if header.chain_id != chain.params.chain_id {
+        return Err(BlockReject::ChainId);
+    }
+    if parent.height.checked_add(1) != Some(header.height) {
+        return Err(BlockReject::Height);
+    }
+    if header.height.checked_div(chain.epoch_length) != Some(header.epoch) {
+        return Err(BlockReject::Epoch);
+    }
+    if parent
+        .timestamp_ms
+        .checked_add(SPACING_MS)
+        .is_none_or(|earliest| header.timestamp_ms < earliest)
+    {
+        return Err(BlockReject::Timestamp);
+    }
+    if header.parent != parent.digest() {
+        return Err(BlockReject::Parent);
+    }
+    if header.next_committee != Digest::from([0; 32]) {
+        return Err(BlockReject::NextCommittee);
+    }
+    let leader = context::check(
+        &block.context,
+        header.epoch,
+        &header.parent,
+        &chain.schedule,
+    )
+    .map_err(BlockReject::Context)?;
+    chain
+        .payouts
+        .get(leader)
+        .copied()
+        .ok_or(BlockReject::Payout)
+}

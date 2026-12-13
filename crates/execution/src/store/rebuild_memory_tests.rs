@@ -95,7 +95,7 @@ fn rebuild_peak(depth: usize, kind: Blocks) -> (isize, isize) {
         let last = blocks[depth + 1].clone();
         let ancestry = blocks[1..=depth].to_vec();
         let (_, base) = heap::take_peak();
-        let (store, verdict) = store.certify(last, ancestry).await.unwrap();
+        let (store, verdict) = store.certify_executed(last, ancestry).await.unwrap();
         let (peak, held) = heap::take_peak();
         verdict.unwrap();
         drop(store);

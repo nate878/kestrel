@@ -22,7 +22,7 @@ pub const FINALIZATION_MAX: usize = PROPOSAL_MAX + max_certificate_size(MAX_ADMI
 /// Stands for the block type in CW's coded commitment, whose decoder needs only its digest
 /// type. No value of it exists.
 #[derive(Clone)]
-enum AnyBlock {}
+pub enum AnyBlock {}
 
 impl Digestible for AnyBlock {
     type Digest = Digest;
@@ -32,9 +32,10 @@ impl Digestible for AnyBlock {
     }
 }
 
-/// A coded commitment as CW decodes it. Its checks depend only on the 32-byte digest types and
-/// the embedded coding config, which every SHA-256 coding scheme shares.
-type Payload = Commitment<AnyBlock, ReedSolomon<Sha256>, Sha256>;
+/// A coded commitment as CW decodes it: a finalization's payload, and the parent a block's
+/// context names (execution BV1). Its checks depend only on the 32-byte digest types and the
+/// embedded coding config, which every SHA-256 coding scheme shares.
+pub type CodedCommitment = Commitment<AnyBlock, ReedSolomon<Sha256>, Sha256>;
 
 /// The block a finalization names: its proposal's coded commitment's block digest (CW
 /// `Commitment::block`). `None` unless `bytes` are exactly one finalization of at most
@@ -45,6 +46,6 @@ pub fn finalized_block(bytes: &[u8]) -> Option<Digest> {
         return None;
     }
     let finalization =
-        Finalization::<Scheme, Payload>::decode_cfg(Copying(bytes), &MAX_ADMITTED).ok()?;
+        Finalization::<Scheme, CodedCommitment>::decode_cfg(Copying(bytes), &MAX_ADMITTED).ok()?;
     Some(finalization.proposal.payload.block())
 }

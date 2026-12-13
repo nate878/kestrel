@@ -52,13 +52,13 @@ fn certified_path_kept_side_branches_capped() {
         assert_eq!(metric(&ctx, "rebuild_depth_max"), 0);
         assert_closed(&store);
 
-        // A cache hit changes nothing, and nor does a refusal at admission.
+        // A cache hit changes nothing, and nor does a refusal.
         let store = certify(store, &blocks[1]).await;
         assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
         let mut bad = blocks[n + 1].clone();
         bad.changes = changes(999);
-        let (store, verdict) = store.certify(bad, Vec::new()).await.unwrap();
-        assert!(matches!(verdict, Err(Reject::TxRoot)));
+        let (store, verdict) = store.certify_executed(bad, Vec::new()).await.unwrap();
+        assert!(matches!(verdict, Err(Reject::StateRoot)));
         assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
 
         // 2b is the newest certified: the old path is evicted from its top, down to the cache.
@@ -74,7 +74,7 @@ fn certified_path_kept_side_branches_capped() {
         let at = wrong.header.windows(32).position(|w| w == root.0).unwrap();
         wrong.header[at] ^= 1;
         let (store, verdict) = store
-            .certify(wrong, blocks[MAX_EXECUTED..=n].to_vec())
+            .certify_executed(wrong, blocks[MAX_EXECUTED..=n].to_vec())
             .await
             .unwrap();
         assert!(matches!(verdict, Err(Reject::StateRoot)), "{verdict:?}");
@@ -82,7 +82,7 @@ fn certified_path_kept_side_branches_capped() {
 
         // n + 1 executes its evicted ancestors again; its whole path is held and 2b evicted.
         let (store, verdict) = store
-            .certify(blocks[n + 1].clone(), blocks[MAX_EXECUTED..=n].to_vec())
+            .certify_executed(blocks[n + 1].clone(), blocks[MAX_EXECUTED..=n].to_vec())
             .await
             .unwrap();
         assert_eq!(verdict.unwrap(), digest(&blocks[n + 1]));
@@ -134,20 +134,20 @@ fn evicted_state_executed_again() {
             .await
             .unwrap();
         let (store, verdict) = store
-            .certify(blocks[3].clone(), vec![blocks[2].clone()])
+            .certify_executed(blocks[3].clone(), vec![blocks[2].clone()])
             .await
             .unwrap();
         assert!(matches!(verdict, Err(Reject::MissingAncestry { from: 1 })));
         let mut bad = blocks[1].clone();
         bad.changes = changes(999);
         let (store, verdict) = store
-            .certify(blocks[3].clone(), vec![bad, blocks[2].clone()])
+            .certify_executed(blocks[3].clone(), vec![bad, blocks[2].clone()])
             .await
             .unwrap();
-        assert!(matches!(verdict, Err(Reject::TxRoot)));
+        assert!(matches!(verdict, Err(Reject::StateRoot)));
         assert!(store.pending_blocks().is_empty());
         let (store, verdict) = store
-            .certify(blocks[3].clone(), blocks[1..3].to_vec())
+            .certify_executed(blocks[3].clone(), blocks[1..3].to_vec())
             .await
             .unwrap();
         assert_eq!(verdict.unwrap(), digest(&blocks[3]));
@@ -186,14 +186,17 @@ fn certify_refuses_foreign_branch() {
         let mut child = blocks[5].clone();
         child.header[57..89].copy_from_slice(&digest(&bad).0);
         let (store, verdict) = store
-            .certify(child, vec![blocks[3].clone(), bad])
+            .certify_executed(child, vec![blocks[3].clone(), bad])
             .await
             .unwrap();
         assert!(matches!(verdict, Err(Reject::ForeignBranch)));
         assert!(store.pending_blocks().is_empty());
         let mut store = deliver(store, &blocks[2]).await;
         for (i, foreign) in [(2, false), (1, false), (0, false), (4, true), (3, true)] {
-            let (s, verdict) = store.certify(blocks[i].clone(), Vec::new()).await.unwrap();
+            let (s, verdict) = store
+                .certify_executed(blocks[i].clone(), Vec::new())
+                .await
+                .unwrap();
             store = s;
             match verdict {
                 Ok(d) => assert!(!foreign && d == digest(&blocks[i]), "{i}"),
@@ -201,41 +204,6 @@ fn certify_refuses_foreign_branch() {
             }
         }
         assert!(store.pending_blocks().is_empty());
-    });
-}
-
-/// A held state, cached or committed, answers only for its own block: the same header with
-/// another body, or with an oversized one, is refused at entry and changes nothing, and the
-/// block itself still certifies and commits (G1).
-#[test]
-fn another_body_under_a_held_header_refused() {
-    run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(2)).await;
-        let store = deliver(created(&ctx, &blocks).await, &blocks[1]).await;
-        let mut store = certify(store, &blocks[2]).await;
-        let held = vec![(2, digest(&blocks[2]))];
-        for (b, label) in [(&blocks[1], "committed"), (&blocks[2], "cached")] {
-            let mut other = b.clone();
-            other.receipts = block_receipts(999);
-            let mut oversized = b.clone();
-            oversized.changes = (0..=MAX_CHANGES as u64)
-                .map(|i| (key(i), Some(vec![1])))
-                .collect();
-            for (block, refusal) in [(other, "body"), (oversized, "size")] {
-                let (s, verdict) = store.certify(block, Vec::new()).await.unwrap();
-                store = s;
-                let ok = matches!(
-                    (refusal, verdict),
-                    ("body", Err(Reject::TxRoot)) | ("size", Err(Reject::TooManyChanges(_)))
-                );
-                assert!(ok, "{label}: {refusal}");
-                assert_eq!(store.pending_blocks(), held, "{label}: {refusal}");
-            }
-        }
-        let (store, verdict) = store.certify(blocks[2].clone(), Vec::new()).await.unwrap();
-        assert_eq!(verdict.unwrap(), digest(&blocks[2]));
-        let store = deliver(store, &blocks[2]).await;
-        assert_eq!(tip_height(&store), 2);
     });
 }
 
@@ -261,7 +229,7 @@ fn rebuild_depth_recorded() {
             let blocks = build(&ctx, "ref", &linear(replayed as u64 + 1)).await;
             let store = created(&ctx, &blocks).await;
             let (_store, verdict) = store
-                .certify(blocks[replayed + 1].clone(), blocks[1..=replayed].to_vec())
+                .certify_executed(blocks[replayed + 1].clone(), blocks[1..=replayed].to_vec())
                 .await
                 .unwrap();
             verdict.unwrap();
@@ -297,7 +265,7 @@ fn rebuild_depth_counts_executed_ancestors() {
         }
         let store = created(&ctx, &blocks).await;
         let (_store, verdict) = store
-            .certify(blocks[4].clone(), blocks[1..4].to_vec())
+            .certify_executed(blocks[4].clone(), blocks[1..4].to_vec())
             .await
             .unwrap();
         assert!(matches!(verdict, Err(Reject::StateRoot)), "{verdict:?}");

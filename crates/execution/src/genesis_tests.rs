@@ -43,7 +43,7 @@ fn addr(label: &str, i: u8) -> Address {
 }
 
 /// `n` validator keys, ascending, weight 100 each, with `suite` for every member.
-fn record(n: u8, suite: u16) -> Vec<u8> {
+pub(crate) fn record(n: u8, suite: u16) -> Vec<u8> {
     let mut keys: Vec<[u8; 1_344]> = (0..n)
         .map(|i| {
             let key =
@@ -66,7 +66,7 @@ fn record(n: u8, suite: u16) -> Vec<u8> {
 
 /// Four members; three plain accounts and one with keys; the first payout is an account's,
 /// the rest are not.
-fn genesis(members: u8, suite: u16) -> Genesis {
+pub(crate) fn genesis(members: u8, suite: u16) -> Genesis {
     let spending =
         CompositeSigningKey::from_bytes(&[7; 64], CompositePurpose::AccountSpending).unwrap();
     let recovery = SlhSigningKey::from_seed(&[9; 48], SlhPurpose::AccountRecovery).public_key();

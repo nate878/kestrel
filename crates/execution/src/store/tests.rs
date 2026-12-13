@@ -23,13 +23,12 @@ fn certify_rejects_and_writes_nothing() {
             TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
                 .await
                 .unwrap();
-        // A body the header does not commit to; and one it does, with a value off its bounds.
+        // A body other than the one the header's roots commit to; and one with a value off its
+        // bounds.
         let mut body = blocks[1].clone();
         body.changes.insert(key(7), Some(b"v".to_vec()));
         let mut bad_value = blocks[1].clone();
         bad_value.changes.insert(key(7), Some(Vec::new()));
-        let tx_root = body_root(&bad_value.changes, &bad_value.receipts);
-        bad_value.header[89..121].copy_from_slice(&tx_root.0);
         // A value past its bound is refused before the codec sizes or hashes the body: CW's
         // `encode_size` panics on a length over `u32::MAX` (Limits).
         let mut long_value = blocks[1].clone();
@@ -56,7 +55,10 @@ fn certify_rejects_and_writes_nothing() {
         let wal = store.wal.newest();
         let mut store = store;
         for (block, what) in cases {
-            let (s, verdict) = store.certify(block.clone(), Vec::new()).await.unwrap();
+            let (s, verdict) = store
+                .certify_executed(block.clone(), Vec::new())
+                .await
+                .unwrap();
             store = s;
             let ok = matches!(
                 (what, verdict),
@@ -68,7 +70,7 @@ fn certify_rejects_and_writes_nothing() {
                         "parent not certified",
                         Err(Reject::MissingAncestry { from: 1 })
                     )
-                    | ("body", Err(Reject::TxRoot))
+                    | ("body", Err(Reject::StateRoot))
                     | ("value", Err(Reject::Changes(_)))
                     | ("long value", Err(Reject::Changes(_)))
                     | ("header", Err(Reject::HeaderLength(_)))
@@ -144,7 +146,7 @@ fn apply_in_parent_order() {
                 .unwrap();
         let mut store = certify_all(store, &blocks[1..]).await;
         for i in [3, 5, 2] {
-            let (s, verdict) = store.deliver(blocks[i].clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(blocks[i].clone()).await.unwrap();
             store = s;
             assert!(matches!(verdict, Err(Reject::Height)), "{i}");
             assert_eq!(tip_height(&store), 0, "after delivering {i}");
@@ -181,7 +183,10 @@ fn never_apply_descendant_batch() {
         assert_eq!(store.history().leaves(), 2);
         // 1a and 2a are stale: dropped, and 2a is now a foreign branch.
         assert_eq!(store.pending_blocks(), vec![(2, digest(&blocks[4]))]);
-        let (store, verdict) = store.certify(blocks[2].clone(), Vec::new()).await.unwrap();
+        let (store, verdict) = store
+            .certify_executed(blocks[2].clone(), Vec::new())
+            .await
+            .unwrap();
         assert!(matches!(verdict, Err(Reject::ForeignBranch)));
         let store = deliver(store, &blocks[4]).await;
         assert_eq!(
@@ -211,7 +216,7 @@ fn readers_stay_on_published_view() {
             let reader = store.published();
             store.hooks.stop = Some(point);
             assert!(matches!(
-                store.deliver(blocks[1].clone()).await,
+                store.deliver_executed(blocks[1].clone()).await,
                 Err(Error::Stopped(p)) if p == point
             ));
             assert_eq!(reader.tip().header, header(&blocks[0]), "{point:?}");
@@ -232,7 +237,7 @@ fn tip_published_after_commit() {
         assert_eq!(reader.tip().header, header(&blocks[0]));
         let mut store = certify(store, &blocks[1]).await;
         store.hooks.stop = Some(Point::AfterPublish);
-        assert!(store.deliver(blocks[1].clone()).await.is_err());
+        assert!(store.deliver_executed(blocks[1].clone()).await.is_err());
         assert_eq!(reader.tip().header, header(&blocks[1]));
 
         let store =
@@ -243,7 +248,7 @@ fn tip_published_after_commit() {
         let reader = store.published();
         // Delivered again in the acknowledgement window, older blocks never move it back.
         for b in [&blocks[1], &blocks[0], &blocks[2]] {
-            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(b.clone()).await.unwrap();
             assert!(verdict.is_ok());
             store = s;
         }
@@ -285,7 +290,7 @@ fn root_mismatch_halts() {
         let reader = store.published();
         store.hooks.wrong_root = true;
         assert!(matches!(
-            store.deliver(blocks[1].clone()).await,
+            store.deliver_executed(blocks[1].clone()).await,
             Err(Error::Corrupt(_))
         ));
         assert_eq!(reader.tip().header.height, 0);
@@ -307,7 +312,7 @@ fn history_checked_before_append() {
         // Block 2 claiming the history of a chain without block 1.
         let mut wrong = blocks[2].clone();
         wrong.header[185..217].copy_from_slice(&header(&blocks[1]).history_root.0);
-        let (store, verdict) = store.certify(wrong, Vec::new()).await.unwrap();
+        let (store, verdict) = store.certify_executed(wrong, Vec::new()).await.unwrap();
         assert!(matches!(verdict, Err(Reject::HistoryRoot)));
         let store = certify(store, &blocks[2]).await;
         let store = deliver(store, &blocks[1]).await;

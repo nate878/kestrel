@@ -131,3 +131,65 @@ fn regenerate_vectors() {
     )
     .unwrap();
 }
+
+/// BV1's context items (execution spec): one refusal each, and the leader for a valid context.
+#[test]
+fn context_check_refuses_each_item() {
+    use crate::context::{ContextReject, check};
+    use crate::finalization::CodedCommitment;
+    use crate::leader::Schedule;
+
+    let schedule = Schedule::new(&super::committee(&[3, 3, 3, 4]));
+    let parent_block = Sha256Digest([0x5a; 32]);
+    let config = CodingConfig {
+        minimum_shards: NZU16!(1),
+        extra_shards: NZU16!(1),
+    };
+    let commitment = |block| {
+        CodedCommitment::from((
+            block,
+            Sha256Digest([0x5b; 32]),
+            Sha256Digest([0x5c; 32]),
+            config,
+        ))
+    };
+    let build = |epoch, view, leader: &ValidatorKey, parent| {
+        Context {
+            round: round(epoch, view),
+            leader: leader.clone(),
+            parent: (View::new(view - 1), commitment(parent)),
+        }
+        .encode()
+        .to_vec()
+    };
+    let leader = schedule.leader(round(0, 5)).unwrap().clone();
+    let other = pool()
+        .iter()
+        .map(|p| p.key.clone())
+        .find(|k| *k != leader)
+        .unwrap();
+    let good = build(0, 5, &leader, parent_block);
+    assert_eq!(check(&good, 0, &parent_block, &schedule).unwrap(), &leader);
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let cases = [
+        ("trailing", trailing),
+        (
+            "epoch",
+            build(1, 5, schedule.leader(round(1, 5)).unwrap(), parent_block),
+        ),
+        ("leader", build(0, 5, &other, parent_block)),
+        ("parent", build(0, 5, &leader, Sha256Digest([0x5d; 32]))),
+    ];
+    for (what, bytes) in cases {
+        let verdict = check(&bytes, 0, &parent_block, &schedule);
+        let ok = matches!(
+            (what, &verdict),
+            ("trailing", Err(ContextReject::Context(_)))
+                | ("epoch", Err(ContextReject::Epoch))
+                | ("leader", Err(ContextReject::Leader))
+                | ("parent", Err(ContextReject::Parent))
+        );
+        assert!(ok, "{what}: {verdict:?}");
+    }
+}

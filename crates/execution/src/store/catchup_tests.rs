@@ -23,44 +23,20 @@ fn deliver_commits_in_height_order_and_is_idempotent() {
         }
         // Duplicates of committed blocks are acknowledged and change nothing.
         for i in [3, 5] {
-            let (s, verdict) = store.deliver(blocks[i].clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(blocks[i].clone()).await.unwrap();
             assert!(verdict.is_ok(), "{i}");
             store = s;
             assert_eq!(store.published().tip().header, header(&blocks[5]));
         }
         // Out of height order is refused.
-        let (store, verdict) = store.deliver(blocks[7].clone()).await.unwrap();
+        let (store, verdict) = store.deliver_executed(blocks[7].clone()).await.unwrap();
         assert!(matches!(verdict, Err(Reject::Height)));
         // An already certified block is committed without being certified again.
         let store = certify(store, &blocks[6]).await;
         let store = deliver(store, &blocks[6]).await;
         // A different block at a committed height contradicts finality.
         assert!(matches!(
-            store.deliver(blocks[8].clone()).await,
-            Err(Error::Corrupt(_))
-        ));
-    });
-}
-
-/// G5 step 2 comes first: a gap is refused whatever its body. Inside the acknowledgement
-/// window, a committed header with another body halts (G1's body check).
-#[test]
-fn delivery_refuses_a_gap_before_its_body() {
-    run(|ctx| async move {
-        let blocks = build(&ctx, "ref", &linear(4)).await;
-        let mut store = created(&ctx, &blocks).await;
-        for b in &blocks[1..3] {
-            store = deliver(store, b).await;
-        }
-        let other = |b: &Block| {
-            let mut b = b.clone();
-            b.receipts.push(core::array::from_fn(|k| u8::from(k == 0)));
-            b
-        };
-        let (store, verdict) = store.deliver(other(&blocks[4])).await.unwrap();
-        assert!(matches!(verdict, Err(Reject::Height)));
-        assert!(matches!(
-            store.deliver(other(&blocks[2])).await,
+            store.deliver_executed(blocks[8].clone()).await,
             Err(Error::Corrupt(_))
         ));
     });
@@ -79,7 +55,7 @@ fn deliver_after_crash_before_ack() {
                     store = deliver(store, b).await;
                 }
                 store.hooks.stop = Some(point);
-                assert!(store.deliver(blocks[3].clone()).await.is_err());
+                assert!(store.deliver_executed(blocks[3].clone()).await.is_err());
             });
         deterministic::Runner::from(checkpoint).start(|ctx| async move {
             let blocks = build(&ctx, "ref2", &linear(4)).await;
@@ -115,7 +91,7 @@ fn deliver_duplicates_in_ack_window() {
         );
         assert_eq!(7 - MAX_PENDING_ACKS, 3);
         for b in &blocks[3..=7] {
-            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(b.clone()).await.unwrap();
             store = s;
             assert!(verdict.is_ok(), "{}", header(b).height);
         }
@@ -133,7 +109,10 @@ fn deliver_duplicates_in_ack_window() {
                 .await
                 .unwrap();
             assert!(
-                matches!(store.deliver(b.clone()).await, Err(Error::Corrupt(_))),
+                matches!(
+                    store.deliver_executed(b.clone()).await,
+                    Err(Error::Corrupt(_))
+                ),
                 "{label}"
             );
         }
@@ -197,7 +176,7 @@ fn deliver_halts_off_the_committed_chain() {
         let store = deliver(store, &blocks[1]).await;
         let store = deliver(store, &blocks[2]).await;
         assert!(matches!(
-            store.deliver(blocks[4].clone()).await,
+            store.deliver_executed(blocks[4].clone()).await,
             Err(Error::Corrupt(_))
         ));
     });
@@ -221,7 +200,7 @@ fn redelivery_after_prune_keeps_the_window() {
         assert_eq!(store.retained_from(), Some(0));
         let mut store = store;
         for b in &blocks[6..=10] {
-            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(b.clone()).await.unwrap();
             store = s;
             assert!(verdict.is_ok(), "{}", header(b).height);
         }
@@ -230,7 +209,7 @@ fn redelivery_after_prune_keeps_the_window() {
             .await
             .unwrap();
         for b in &blocks[6..=10] {
-            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(b.clone()).await.unwrap();
             store = s;
             assert!(verdict.is_ok(), "{}", header(b).height);
         }
@@ -240,21 +219,21 @@ fn redelivery_after_prune_keeps_the_window() {
         assert_eq!(kept.b, 8);
         assert_eq!(store.retained_from(), Some(8));
         for b in &blocks[8..=12] {
-            let (s, verdict) = store.deliver(b.clone()).await.unwrap();
+            let (s, verdict) = store.deliver_executed(b.clone()).await.unwrap();
             store = s;
             assert!(verdict.is_ok(), "{}", header(b).height);
         }
         assert!(matches!(
-            store.deliver(blocks[7].clone()).await,
+            store.deliver_executed(blocks[7].clone()).await,
             Err(Error::Corrupt(_))
         ));
     });
 }
 
-/// A finalized block's changes and receipts must be the ones its roots commit to. Delivered
-/// under the header of a cached state with another payload, it is executed again and halts the
-/// node before the WAL; with no cached state, after a restart, it halts the node too. The
-/// certified block then commits (G2 step 1, G5 step 3).
+/// A finalized executed block's changes and receipts must be the ones its roots commit to:
+/// executed, it halts the node before the WAL, and again after a restart. The block itself then
+/// commits (G2 step 1, G5 step 3). A real block's body under a cached header is refused at
+/// binding (`another_body_under_a_held_header_refused`).
 #[test]
 fn delivered_payload_checked_against_its_roots() {
     for case in ["changes", "receipts"] {
@@ -266,10 +245,13 @@ fn delivered_payload_checked_against_its_roots() {
                 _ => bad.receipts = block_receipts(999),
             }
             assert_eq!(digest(&bad), digest(&blocks[1]));
-            let store = certify(created(&ctx, &blocks).await, &blocks[1]).await;
+            let store = created(&ctx, &blocks).await;
             assert!(
-                matches!(store.deliver(bad.clone()).await, Err(Error::Corrupt(_))),
-                "{case}: cached"
+                matches!(
+                    store.deliver_executed(bad.clone()).await,
+                    Err(Error::Corrupt(_))
+                ),
+                "{case}: executed"
             );
             let store = TestStore::open(ctx.child("open"), &layout("node"))
                 .await
@@ -277,7 +259,10 @@ fn delivered_payload_checked_against_its_roots() {
             assert_eq!(tip_height(&store), 0, "{case}");
             assert_eq!(store.wal.newest(), Some(0), "{case}");
             assert!(
-                matches!(store.deliver(bad.clone()).await, Err(Error::Corrupt(_))),
+                matches!(
+                    store.deliver_executed(bad.clone()).await,
+                    Err(Error::Corrupt(_))
+                ),
                 "{case}: executed again"
             );
             let store = TestStore::open(ctx.child("open2"), &layout("node"))
