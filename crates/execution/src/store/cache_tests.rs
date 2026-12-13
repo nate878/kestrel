@@ -51,8 +51,9 @@ fn certified_path_kept_side_branches_capped() {
         assert_eq!(metric(&ctx, "rebuild_depth_max"), 0);
         assert_closed(&store);
 
-        // A cache hit and a refusal change nothing.
+        // A cache hit changes nothing, and nor does a refusal at admission.
         let store = certify(store, &blocks[1]).await;
+        assert_eq!(store.pending_blocks(), held(&blocks, 1..=n));
         let mut bad = blocks[n + 1].clone();
         bad.changes = changes(999);
         let (store, verdict) = store.certify(bad, Vec::new()).await.unwrap();
@@ -65,6 +66,18 @@ fn certified_path_kept_side_branches_capped() {
         kept.insert(2, (2, digest(&blocks[side])));
         assert_eq!(store.pending_blocks(), kept);
         assert_closed(&store);
+
+        // A refusal after its ancestors were executed again holds none of them.
+        let mut wrong = blocks[n + 1].clone();
+        let root = header(&wrong).state_root;
+        let at = wrong.header.windows(32).position(|w| w == root.0).unwrap();
+        wrong.header[at] ^= 1;
+        let (store, verdict) = store
+            .certify(wrong, blocks[MAX_EXECUTED..=n].to_vec())
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Err(Reject::StateRoot)), "{verdict:?}");
+        assert_eq!(store.pending_blocks(), kept);
 
         // n + 1 executes its evicted ancestors again; its whole path is held and 2b evicted.
         let (store, verdict) = store

@@ -10,7 +10,7 @@ Before this decision, G1's cache held at most 32 executed states and evicted the
 
 ## Decision
 The owner's plan:
-1. **O2 now,** one small PR after 2c2. G1's cache keeps the whole path from the committed block to the newest block a certification executed. Off that path it keeps at most `MAX_EXECUTED` (32) states and evicts leaves, lowest height first, as before. A cache hit, a committed block's recheck and a refusal leave the cache as it is: a hit's path is already held, and moving the path to it would only drop the tip being extended. A block on the path then executes alone, and a rebuild happens only after a restart or when the node certifies a block on another branch.
+1. **O2 now,** one small PR after 2c2. G1's cache keeps the whole path from the committed block to the newest block a certification executed. Off that path it evicts leaves, lowest height first, as before, until at most `MAX_EXECUTED` (32) states are held in all or only the path is. A cache hit, a committed block's recheck and a refusal leave the cache as it is: a hit's path is already held, and moving the path to it would only drop the tip being extended. A block on the path then executes alone, and a rebuild happens only after a restart or when the node certifies a block on another branch.
 2. **For M2, a proposer-only empty-block rule.** An honest leader proposes an empty block when its height less its locally known finalized height exceeds K. This changes no format and no validity rule. K is proposed below and chosen by the owner.
 3. **Before M5, the enforced rule (O1),** specs first: a `finalized_height` with its proof in blocks, and a validity rule that makes blocks past K empty.
 4. **O3 and O4 as upstream issues now** (shared ancestor lists and bitmap layers in CW's storage; bounded per-view state in Simplex). Kestrel patches them only if upstream declines. The drafts are `docs/research/cw-qmdb-ancestor-lists-issue.md` and `docs/research/cw-simplex-unfinalized-view-memory-issue.md`.
@@ -30,7 +30,7 @@ So the store holds about 12.8 MB × K + 65 B × d² for K blocks near the cap in
 
 ## Proposed K (for the owner)
 **K = 256 blocks**, 64 s at 250 ms blocks.
-- **Content:** at most about 3.3 GB held, from honest leaders' blocks near the cap (estimated).
+- **Content:** about 3.3 GB held for 256 near-cap fixture blocks on one path (estimated), the most honest leaders' blocks add.
 - **Empty blocks past K:** 65 B × d², which reaches 4 GB near depth 7,850, about 33 minutes of stall. O3 removes this term.
 - **Normal operation:** finality lags a few blocks, so a lag of 64 s is already a fault, and the rule never fires.
 - **Limit:** the rule binds honest leaders only. Until O1, a Byzantine leader's blocks past K can still be full, so content grows with the share of views they lead.
@@ -40,7 +40,8 @@ So the store holds about 12.8 MB × K + 65 B × d² for K blocks near the cap in
 - **A larger fixed cache:** it only moves the depth at which the rebuild starts. That is the ceiling-raising the owner excluded.
 
 ## Consequences
-- **Steady memory:** the store's steady memory during a stall equals what one rebuild held at its peak before. It stays unbounded until the empty-block rule (M2) and O3.
-- **After a stall, memory drains as blocks commit, not at once.** CW reaches ancestors through weak links, so a new batch never lists a committed, dropped block (`qmdb/chain.rs:224-230`). But each held batch keeps strong references to its ancestors' diffs (`qmdb/any/batch.rs:508-511`) and bitmap layers (`qmdb/current/batch.rs:938-942`). A committed block's diff is freed only once every held block above it has committed or been evicted.
-- **A branch switch holds both paths for a moment.** The new path is executed before the old one is evicted, so the peak is the old path plus the new one.
+- **Steady memory:** the store's steady memory during a stall is about what one rebuild of the same path held at its peak before.
+- **F6 stays open after M2's rule and O3.** Until O1, Byzantine leaders' blocks past K can still be full, and Simplex's per-view state grows until O4.
+- **After a stall, memory is released block by block, as the last reference to it drops.** CW reaches ancestors through weak links and trims committed bitmap overlays, so a new batch never lists a committed, dropped block (`qmdb/chain.rs:224-230`; `qmdb/current/batch.rs:1024`). But each held batch keeps strong references to its ancestors' diffs (`qmdb/any/batch.rs:508-511`) and bitmap layers (`qmdb/current/batch.rs:938-942`). So a committed block's diff is freed when the last held block that lists it commits or is evicted.
+- **A branch switch holds both paths for a moment.** They share their common prefix. The new suffix is executed before the old one is evicted, so the peak is the old path plus the new suffix plus one block's execution memory.
 - **Rebuild-depth metrics** (decision 0034's addendum) now count only rebuilds after a restart or a branch switch.
