@@ -216,12 +216,12 @@ fn status_kib(field: &str) -> u64 {
 }
 
 /// Resident memory now and at its peak since the last reset, in MiB.
-fn resident() -> (u64, u64) {
+pub(crate) fn resident() -> (u64, u64) {
     (status_kib("VmRSS:") / 1_024, status_kib("VmHWM:") / 1_024)
 }
 
 /// Starts a new peak at the current resident memory (Linux `clear_refs` 5).
-fn reset_peak() {
+pub(crate) fn reset_peak() {
     std::fs::write("/proc/self/clear_refs", "5").expect("reset the peak resident memory");
 }
 

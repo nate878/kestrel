@@ -144,7 +144,7 @@ where
 
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
-        let store = Self::assemble(state, history, boundary, wal, archive, header);
+        let store = Self::assemble(&context, state, history, boundary, wal, archive, header);
         let store = store.commit(pending, genesis).await?;
         State::record_id(config, layout).await?;
         Ok(store)
@@ -276,7 +276,7 @@ where
         }
 
         // 4. Both stores are at h: finish G2 step 5's pruning if a stop cut it short.
-        let mut store = Self::assemble(state, history, boundary, wal, archive, header);
+        let mut store = Self::assemble(&context, state, history, boundary, wal, archive, header);
         store.wal = store.wal.prune(h.saturating_sub(1)).await?;
 
         // 5. A block at h + 1 whose commit stopped before its boundary record: it must extend
@@ -299,6 +299,7 @@ where
     }
 
     fn assemble(
+        context: &E,
         state: State<E, T, S>,
         history: History<E, S>,
         boundary: BoundaryStore<E>,
@@ -315,6 +316,7 @@ where
             applied,
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
+            rebuilds: super::rebuild::Rebuilds::register(context),
             #[cfg(test)]
             hooks: Default::default(),
         }

@@ -69,3 +69,28 @@ Residuals, both tested in PR 8 (`m1_state_sync`, owner, 2026-12-12):
 - **PR 2:** it changes S4's `Store::certify` to write nothing durable and moves the WAL write into the commit. `Store::open` stops taking finalizations from consensus (G4 step 6), and G5 accepts duplicates across marshal's acknowledgement window.
 - **The design:** its WAL lines and clock pause are aligned with this decision and decision 0033.
 - **Consensus B3:** unchanged. Its harness checks at certification, against marshal's cache or finalized archive. Patch 6 (consensus D1) makes a skipped write fail certification.
+
+## Addendum, 2026-12-13 (owner): rebuild depth is set by notarizations, not by attacker input
+
+The owner kept §4's residual, with no cap on a rebuild's depth, and asked for it to be verified at the pin. For a fixed committed block, every ancestor a rebuild executes again carries a quorum's notarization:
+- **Verification needs a certified or finalized parent.** Under consensus O-C6 (rotating terms of one view, no optimistic views), `issuance_floor` returns `None` for every view (`simplex/mod.rs:803-811`). So `parent_payload` resolves the parent through `explicit_ancestry_payload` only: a certified or finalized round (`voter/state.rs:1534-1539`, `1504-1511`, `1798-1815`).
+- **A certified round is notarized.** Certification candidates are notarized rounds (`voter/state.rs:1355-1366`), and recording a certification expects the round's notarization (`voter/state.rs:1438-1447`).
+- **A finalized round is notarized too.** A node can learn a finalization without the round's notarization (`voter/round.rs:404-410`, `703-715`), but an honest finalize vote needs the notarization and the round's certification (`voter/round.rs:801-808`). A finalization has an honest voter, so the round was notarized.
+- **The same holds at certification.** A term-start proposal, which is every proposal under O-C6, needs no certified parent of its own at certification (`voter/state.rs:1867-1870`, `1876-1890`). CW's reason is that its notarization includes a vote from an honest validator other than the proposer, who verified it on explicitly certified ancestry. Under consensus W1 that holds for every quorum: faulty stake is at most the top-f weight, below W/3, and the faulty members with the proposer weigh at most twice that, below 2W/3, so a quorum always has an honest member other than the proposer.
+- **Marshal ties the block to that parent.** Before the application verifies a block, the coded marshal fetches the parent by consensus's parent commitment and requires `block.parent() == parent.digest()` (`marshal/coding/validation.rs:88-99`, called at `marshal/coding/marshaled.rs:442-463`). A node that certifies without having verified uses the block's embedded context (`marshaled.rs:597-602`), which must hash to the notarized commitment's context and equal it (`validation.rs:103-108`). So the header's parent digest, which the rebuild walks, is that notarized block.
+
+So a rebuild walks a chain of notarized blocks, one per view at most, since two notarizations in one view need equivocating stake above the faulty bound. Its depth is at most the number of notarized views since the node's committed block. Faulty validators alone cannot add one: each needs votes from more than two-thirds of the stake. The depth grows only while notarization runs ahead of finalization, or of this node's commits. Simplex's liveness ends the first after the network stabilizes.
+
+The store records each rebuild: a gauge of the most ancestors one rebuild executed, and a counter and an error-level log for any that executed more than the 32-state cache holds.
+
+**Measured (2026-12-13).**
+- **Depth bound.** Sim scenario `m1_rebuild_depth`: n = 7, with every finalize vote dropped for 3 minutes after a healthy minute. It counts the views any member certified above a member's last finalization: a bound on a rebuild's depth for a committed block at that finalization, not a measured rebuild (this harness's application has no store; the store's gauge gives the real depth once 2d wires certification). See STATUS, F6, for the figures.
+- **Repeated rebuilds.** The cache can drop only leaves, so on a straight chain with a fixed committed block it keeps the 32 blocks above it and drops each newer block once certified. From depth 34, every certification executes d − 33 ancestors again and holds all d layers, since CW stages a batch only on held ancestors.
+- **Heap.** `kestrel-execution`'s `rebuild_memory` measures the incremental peak heap of one certification at depth d. Each QMDB layer keeps a reference and a commitment for every unapplied ancestor (`qmdb/any/batch.rs:1519-1520`, `2045-2046`), so the heap has a d² term besides the blocks' contents:
+
+| Blocks | Depth | Heap |
+| --- | --- | --- |
+| Ordinary test blocks | 64 / 256 / 1,024 / 2,048 | 0.67 / 5.9 / 74.6 / 289 MB (about 69 B × d²) |
+| About 97% of the WAL entry's cap | 64 / 128 | 823 MB / 1.68 GB (about 13 MB × d) |
+
+**Owner's decision (2026-12-13): no certification cap.** A cap can deadlock for good: blocks past it are never certified, so no new notarization can finalize the backlog. The memory under prolonged non-finalization is open finding F6 (STATUS), to be resolved before M2 if feasible and required before M5, with a validator's target of under 16 GB of RAM however long finalization stalls. M1 is not blocked on it.

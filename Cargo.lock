@@ -2647,6 +2647,7 @@ dependencies = [
  "kestrel-crypto",
  "kestrel-protocol",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

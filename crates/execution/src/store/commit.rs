@@ -107,14 +107,25 @@ where
         // The missing ancestors, oldest first, each on the one before, then the block. Every
         // layer is held until the block's roots are checked.
         let mut executed: Vec<Pending<S>> = Vec::with_capacity(chain.len() + 1);
+        let mut refused = None;
         for (header, block) in chain.iter().chain([(header, block)].iter()) {
             let parent = executed
                 .last()
                 .or(base.and_then(|key| self.pending.get(&key)));
             match self.execute(block, header, parent).await? {
                 Ok(p) => executed.push(p),
-                Err(r) => return Ok((self, Err(r))),
+                Err(r) => {
+                    refused = Some(r);
+                    break;
+                }
             }
+        }
+        // The ancestors executed again, a refused one included.
+        let replayed = executed.len() + usize::from(refused.is_some());
+        self.rebuilds
+            .record(replayed.min(chain.len()), header.height);
+        if let Some(r) = refused {
+            return Ok((self, Err(r)));
         }
         for p in executed {
             self.pending.insert((p.header.height, p.header.digest), p);

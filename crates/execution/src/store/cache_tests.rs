@@ -2,7 +2,7 @@
 //! parent executed again from its ancestry (execution AP5), and foreign branches refused.
 
 use super::{tests::*, *};
-use commonware_runtime::Supervisor as _;
+use commonware_runtime::{Metrics as _, Supervisor as _};
 
 async fn created(ctx: &Ctx, blocks: &[Block]) -> TestStore {
     TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
@@ -192,5 +192,71 @@ fn another_body_under_a_held_header_refused() {
         assert_eq!(verdict.unwrap(), digest(&blocks[2]));
         let store = deliver(store, &blocks[2]).await;
         assert_eq!(tip_height(&store), 2);
+    });
+}
+
+/// The value of the metric whose name ends with `name`, in the runtime's encoding; 0 if absent.
+fn metric(ctx: &Ctx, name: &str) -> u64 {
+    ctx.encode()
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let key = parts.next()?;
+            key.ends_with(name).then(|| parts.next()?.parse().ok())?
+        })
+        .unwrap_or(0)
+}
+
+/// Each rebuild's depth is recorded: a gauge of the deepest, and a counter and an error-level
+/// log for one past the executed-state cache (decision 0034's addendum).
+#[test]
+fn rebuild_depth_recorded() {
+    for replayed in [MAX_EXECUTED, MAX_EXECUTED + 1] {
+        run(|ctx| async move {
+            let blocks = build(&ctx, "ref", &linear(replayed as u64 + 1)).await;
+            let store = created(&ctx, &blocks).await;
+            let (_store, verdict) = store
+                .certify(blocks[replayed + 1].clone(), blocks[1..=replayed].to_vec())
+                .await
+                .unwrap();
+            verdict.unwrap();
+            assert_eq!(metric(&ctx, "rebuild_depth_max"), replayed as u64);
+            let deep = u64::from(replayed > MAX_EXECUTED);
+            assert_eq!(metric(&ctx, "deep_rebuilds_total"), deep, "{replayed}");
+        });
+    }
+}
+
+/// A rebuild that stops at a refused ancestor records the ancestors it executed, the refused
+/// one included, not the whole chain it planned.
+#[test]
+fn rebuild_depth_counts_executed_ancestors() {
+    run(|ctx| async move {
+        let mut blocks = build(&ctx, "ref", &linear(4)).await;
+        // Block 1 claims a wrong state root; 2, 3 and 4 are linked onto it again.
+        let state_root = header(&blocks[1]).state_root;
+        let at = blocks[1]
+            .header
+            .windows(32)
+            .position(|w| w == state_root.0)
+            .unwrap();
+        blocks[1].header[at] ^= 1;
+        for i in 2..=4 {
+            let (old, new) = (header(&blocks[i]).parent, digest(&blocks[i - 1]));
+            let at = blocks[i]
+                .header
+                .windows(32)
+                .position(|w| w == old.0)
+                .unwrap();
+            blocks[i].header[at..at + 32].copy_from_slice(&new.0);
+        }
+        let store = created(&ctx, &blocks).await;
+        let (_store, verdict) = store
+            .certify(blocks[4].clone(), blocks[1..4].to_vec())
+            .await
+            .unwrap();
+        assert!(matches!(verdict, Err(Reject::StateRoot)), "{verdict:?}");
+        assert_eq!(metric(&ctx, "rebuild_depth_max"), 1);
     });
 }
