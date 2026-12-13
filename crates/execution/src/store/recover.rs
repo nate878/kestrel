@@ -177,6 +177,21 @@ where
                 ))
             })?;
         let (kind, header) = (at.kind, at.header);
+        // AP6: the finalization of the synced entry X's handover wrote, while the WAL holds it.
+        // At the boundary's parent it must be that parent's.
+        let synced = match (kind, &replay.parent) {
+            (Kind::Synced, _) => Some(at.finalization),
+            (_, Some(parent)) if parent.kind == Kind::Synced => {
+                if parent.header.digest != header.parent {
+                    return Err(corrupt(format!(
+                        "the synced entry at height {} is not block {h}'s parent",
+                        parent.header.height
+                    )));
+                }
+                Some(parent.finalization.clone())
+            }
+            _ => None,
+        };
         let (_, block) = wal.get(h, at.offset).await?;
         // Step 3 may rewrite the archive's entry from this frame: its receipts must be h's.
         if receipts::root(&block.receipts) != header.receipts_root {
@@ -277,6 +292,7 @@ where
 
         // 4. Both stores are at h: finish G2 step 5's pruning if a stop cut it short.
         let mut store = Self::assemble(&context, state, history, boundary, wal, archive, header);
+        store.synced = synced;
         store.wal = store.wal.prune(h.saturating_sub(1)).await?;
 
         // 5. A block at h + 1 whose commit stopped before its boundary record: it must extend
@@ -317,6 +333,7 @@ where
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
             rebuilds: super::rebuild::Rebuilds::register(context),
+            synced: None,
             #[cfg(test)]
             hooks: Default::default(),
         }

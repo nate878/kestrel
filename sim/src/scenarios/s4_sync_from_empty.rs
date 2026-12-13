@@ -337,14 +337,16 @@ fn t13_sync_from_empty_storage() {
         let pins = pins.expect("pins at b");
         let mut wrong = pins.clone();
         wrong[0] = Digest::from([0xAB; 32]);
-        let handover = match handover.finish(wrong).await.expect("finish") {
+        // X's finalization: this scenario's chain has no consensus, so a stand-in naming X.
+        let x_final = kestrel_execution::store::testing::finalization(&x.digest);
+        let handover = match handover.finish(wrong, x_final.clone()).await.expect("finish") {
             Finished::Refused(handover, reject) => {
                 assert_eq!(reject, SyncReject::Root);
                 handover
             }
             Finished::Open(_) => unreachable!("wrong pins were accepted"),
         };
-        let Finished::Open(synced) = handover.finish(pins).await.expect("finish") else {
+        let Finished::Open(synced) = handover.finish(pins, x_final).await.expect("finish") else {
             unreachable!("honest pins were refused");
         };
 

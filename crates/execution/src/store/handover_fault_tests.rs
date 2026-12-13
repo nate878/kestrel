@@ -104,7 +104,8 @@ fn torn(tear: Tear) -> deterministic::Checkpoint {
                     tear_writes(&ctx);
                 }
                 let pins = chain.peer.history().pins(B).await.unwrap();
-                handover.finish(pins).await?;
+                let x_final = finalization(&digest(&chain.blocks[X as usize]));
+                handover.finish(pins, x_final).await?;
                 Ok::<(), Error>(())
             }
             .await;
@@ -139,7 +140,7 @@ fn handover_replaces_the_whole_wal() {
         state::State::<Ctx, EightCap, Sequential>::set_staging(ctx.child("mark"), "node", id).await;
         let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
         drop(
-            wal.append_raw(X + 3, 7, chain.blocks[X as usize + 3].clone())
+            wal.append_raw(X + 3, 7, chain.blocks[X as usize + 3].clone(), Vec::new())
                 .await
                 .unwrap(),
         );

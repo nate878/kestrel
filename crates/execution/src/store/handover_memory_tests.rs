@@ -193,7 +193,9 @@ fn measure(
             handover.sync_state([peer]).await.unwrap();
             let mut handover = backfill(handover, blocks, b).await;
             handover.stop = Some(Step::History);
-            let stopped = handover.finish(pins.to_vec()).await;
+            let stopped = handover
+                .finish(pins.to_vec(), finalization(&header.digest))
+                .await;
             assert!(matches!(
                 stopped,
                 Err(Error::HandoverStopped(Step::History))
@@ -217,7 +219,11 @@ fn measure(
                 .push((step, peak - base, live - base));
         }));
         let handover = backfill(handover, blocks, b).await;
-        let Finished::Open(store) = handover.finish(pins.to_vec()).await.unwrap() else {
+        let Finished::Open(store) = handover
+            .finish(pins.to_vec(), finalization(&header.digest))
+            .await
+            .unwrap()
+        else {
             unreachable!("an honest peer's pins were refused");
         };
         let (open, held) = heap::take_peak();

@@ -2,7 +2,7 @@
 //! committed (G2 step 1).
 
 use super::{
-    Error, Header, Retained,
+    Error, Header, MAX_ENTRY_BYTES, Retained,
     block::{Block, Entry, Kind, SYNCED, entry_cfg, logged},
     corrupt, decode_header,
 };
@@ -108,12 +108,13 @@ pub(super) struct Wal<E: commonware_storage::Context> {
     journal: Journal<E, Entry>,
 }
 
-/// A WAL entry as `open` reads it: its header, decoded and at its section's height, without
-/// its changes and receipts.
+/// A WAL entry as `open` reads it: its header, decoded and at its section's height, and a
+/// synced entry's finalization (empty for kind 0), without its changes and receipts.
 pub(super) struct Logged {
     pub offset: u64,
     pub kind: Kind,
     pub header: Header,
+    pub finalization: Vec<u8>,
 }
 
 /// What `Wal::init` found around the boundary, without holding any block whole.
@@ -141,7 +142,8 @@ impl<E: commonware_storage::Context> Wal<E> {
     /// Opens the log, which drops a torn tail, and finds the entries at `boundary` − 1,
     /// `boundary` and `boundary` + 1; an older one is left from a prune a stop cut short. A
     /// complete frame that does not decode is corruption, as is an entry of another kind, a
-    /// synced entry with changes or above `boundary`, an entry above `boundary` + 1, two entries
+    /// synced entry with changes, without a finalization of its block or above `boundary`, a
+    /// finalized block's entry with a finalization, an entry above `boundary` + 1, two entries
     /// at one height, or more than [`MAX_REPLAY_BLOCKS`] entries (G4).
     pub(super) async fn init(
         context: E,
@@ -159,8 +161,14 @@ impl<E: commonware_storage::Context> Wal<E> {
         };
         let (mut frames, mut last) = (0, None);
         while let Some(item) = recovery.next().await {
-            let (section, offset, _, entry) =
+            let (section, offset, size, entry) =
                 item.map_err(wal_err("replay the write-ahead log"))?;
+            // The commit's bound (G2 step 1); the WAL is uncompressed, so `size` is the entry's.
+            if size as usize > MAX_ENTRY_BYTES {
+                return Err(Error::Corrupt(format!(
+                    "WAL section {section} holds a {size}-byte entry, over MAX_ENTRY_BYTES"
+                )));
+            }
             frames += 1;
             if frames > MAX_REPLAY_BLOCKS {
                 return Err(Error::Corrupt(format!(
@@ -172,7 +180,7 @@ impl<E: commonware_storage::Context> Wal<E> {
                     "the write-ahead log holds two entries at height {section}"
                 )));
             }
-            let (kind, block) = logged(entry)
+            let (kind, block, finalization) = logged(entry)
                 .map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))?;
             let header = decode_header(&block.header)
                 .map_err(|r| Error::Corrupt(format!("WAL section {section}: {r:?}")))?;
@@ -180,6 +188,12 @@ impl<E: commonware_storage::Context> Wal<E> {
                 return Err(Error::Corrupt(format!(
                     "WAL section {section} holds a block at height {}",
                     header.height
+                )));
+            }
+            if kind == Kind::Synced && frames > 1 {
+                // The handover writes it into an empty WAL (Y5 step 4).
+                return Err(Error::Corrupt(format!(
+                    "the synced boundary entry at height {section} is not the write-ahead log's oldest"
                 )));
             }
             if kind == Kind::Synced && section > boundary {
@@ -191,6 +205,7 @@ impl<E: commonware_storage::Context> Wal<E> {
                 offset,
                 kind,
                 header,
+                finalization,
             };
             if section == boundary {
                 replay.tip = Some(found);
@@ -237,7 +252,9 @@ impl<E: commonware_storage::Context> Wal<E> {
             .get(section, offset)
             .await
             .map_err(wal_err("read the write-ahead log"))?;
-        logged(entry).map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))
+        let (kind, block, _) = logged(entry)
+            .map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))?;
+        Ok((kind, block))
     }
 
     /// Appends `block` at `height` and syncs it (G2 step 1).
@@ -259,9 +276,21 @@ impl<E: commonware_storage::Context> Wal<E> {
     }
 
     /// Appends X's synced boundary entry at `height` and syncs it (Y5 step 4): kind 1, its
-    /// header and receipts, no changes. It is never executed or re-applied (G4).
-    pub(super) async fn append_synced(self, height: u64, block: Retained) -> Result<Self, Error> {
-        let entry = (SYNCED, block.header, Default::default(), block.receipts);
+    /// header and receipts, no changes, and X's finalization. It is never executed or
+    /// re-applied (G4).
+    pub(super) async fn append_synced(
+        self,
+        height: u64,
+        block: Retained,
+        finalization: Vec<u8>,
+    ) -> Result<Self, Error> {
+        let entry = (
+            SYNCED,
+            block.header,
+            Default::default(),
+            block.receipts,
+            finalization,
+        );
         self.append_entry(height, entry).await
     }
 
@@ -272,8 +301,15 @@ impl<E: commonware_storage::Context> Wal<E> {
         height: u64,
         kind: u8,
         block: Block,
+        finalization: Vec<u8>,
     ) -> Result<Self, Error> {
-        let entry = (kind, block.header, block.changes, block.receipts);
+        let entry = (
+            kind,
+            block.header,
+            block.changes,
+            block.receipts,
+            finalization,
+        );
         self.append_entry(height, entry).await
     }
 

@@ -68,6 +68,8 @@ pub struct StorageParams {
     pub header_version: u8,
     pub receipt_bytes: usize,
     pub max_entry_bytes: usize,
+    /// A synced WAL entry's finalization bound (execution spec, WAL entry).
+    pub max_finalization: usize,
     pub max_replay_blocks: usize,
     /// The boundary record's layout (G2).
     pub boundary_record: &'static str,
@@ -97,7 +99,7 @@ pub const PINNED: StorageParams = StorageParams {
     history_bagging: "ForwardFold",
     history_inactive_peaks: 0,
     retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
-    wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
+    wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts, finalization); kind 0 finalized block, 1 synced boundary with its finalization",
     archive_section: crate::store::PRODUCTION_SECTION,
     history_blob: crate::history::PRODUCTION_ITEMS_PER_BLOB,
     state_section: super::PRODUCTION_ITEMS_PER_SECTION,
@@ -112,6 +114,7 @@ pub const PINNED: StorageParams = StorageParams {
     header_version: crate::store::HEADER_VERSION,
     receipt_bytes: crate::receipts::RECEIPT_BYTES,
     max_entry_bytes: crate::store::MAX_ENTRY_BYTES,
+    max_finalization: crate::store::FINALIZATION_MAX,
     max_replay_blocks: crate::store::MAX_REPLAY_BLOCKS,
     boundary_record: "Metadata key 0: height u64, block digest, canonical state root, history leaves u64, history root",
     format_version: 2,
@@ -125,7 +128,7 @@ impl StorageParams {
     /// big-endian.
     pub fn id(&self) -> [u8; 32] {
         let numbers = |n: usize| (n as u64).to_be_bytes();
-        let fields: [&[u8]; 35] = [
+        let fields: [&[u8]; 36] = [
             self.qmdb.as_bytes(),
             self.merkle_family.as_bytes(),
             self.hasher.as_bytes(),
@@ -157,6 +160,7 @@ impl StorageParams {
             &[self.header_version],
             &numbers(self.receipt_bytes),
             &numbers(self.max_entry_bytes),
+            &numbers(self.max_finalization),
             &numbers(self.max_replay_blocks),
             self.boundary_record.as_bytes(),
             &self.format_version.to_be_bytes(),

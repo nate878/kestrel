@@ -26,8 +26,8 @@ pub const COMMITTEE_MAX: usize = 127;
 /// A committee record of [`COMMITTEE_MAX`] members (wallet-trust, Committee record).
 pub const COMMITTEE_RECORD_MAX: usize = 19 + 1_354 * COMMITTEE_MAX;
 /// `Finalization::max_encode_size` for [`COMMITTEE_MAX`] members: a 130-byte proposal and
-/// Patch 2's `max_certificate_size(n)` = 8 + ⌈n/8⌉ + 5 + 2,484 × n (`kestrel-consensus`).
-pub const FINALIZATION_MAX: usize = 130 + 8 + COMMITTEE_MAX.div_ceil(8) + 5 + 2_484 * COMMITTEE_MAX;
+/// Patch 2's `max_certificate_size(n)`, defined once in `kestrel-consensus`.
+pub use kestrel_execution::store::FINALIZATION_MAX;
 /// The largest proof a reply carries: a state proof (72 + 16,384 bytes); a receipt proof is
 /// at most 8,192.
 pub const PROOF_MAX: usize = crate::proof::HEAD_BYTES + crate::proof::BODY_MAX;

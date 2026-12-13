@@ -127,7 +127,8 @@ pub(super) async fn hand_over(
         handover = accepted;
     }
     let pins = chain.peer.history().pins(b).await.unwrap();
-    let Finished::Open(store) = handover.finish(pins).await? else {
+    let x_final = finalization(&digest(&chain.blocks[x as usize]));
+    let Finished::Open(store) = handover.finish(pins, x_final).await? else {
         unreachable!("an honest peer's pins were refused");
     };
     Ok((store, responses))
@@ -147,6 +148,9 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
         );
     };
     at(&store, x);
+    // AP6: while the WAL holds X's synced entry, the store gives its finalization.
+    let x_final = finalization(&digest(&chain.blocks[x as usize]));
+    assert_eq!(store.synced_finalization(), Some(x_final.as_slice()));
     assert_eq!(store.retained_from(), Some(b));
     for height in b..=x {
         assert_eq!(
@@ -165,6 +169,7 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
     };
     let mut store = reopen(store, 0).await;
     at(&store, x);
+    assert_eq!(store.synced_finalization(), Some(x_final.as_slice()));
     // G5: each block of the acknowledgement window at X delivered again is a committed block,
     // answered from the archive without executing anything.
     for height in x.saturating_sub(MAX_PENDING_ACKS)..=x {
@@ -180,9 +185,53 @@ pub(super) async fn assert_handed_over(ctx: &Ctx, store: TestStore, chain: &Chai
         store = extend(store, &chain.blocks[height as usize..=height as usize]).await;
         store = reopen(store, n + 1).await;
         at(&store, height);
+        if height == x + 1 {
+            // X's synced entry is the boundary's parent now.
+            assert_eq!(store.synced_finalization(), Some(x_final.as_slice()));
+        }
     }
     // G2 step 5 pruned X's synced entry once X + 2 committed.
     assert_eq!(store.wal.oldest(), Some(x + 1));
+    assert_eq!(store.synced_finalization(), None);
+}
+
+/// Y5 step 4: `finish` refuses a finalization that does not name X, or one over
+/// `FINALIZATION_MAX`, before it writes anything.
+#[test]
+fn finish_refuses_a_finalization_of_another_block() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "final", false).await;
+        let l = layout("node");
+        let x = header(&chain.blocks[X as usize]);
+        let pins = chain.peer.history().pins(B).await.unwrap();
+        let mut oversized = finalization(&x.digest);
+        oversized.resize(FINALIZATION_MAX + 1, 0);
+        for (attempt, wrong) in [
+            (
+                "other",
+                finalization(&digest(&chain.blocks[X as usize - 1])),
+            ),
+            ("oversized", oversized),
+            ("empty", Vec::new()),
+        ] {
+            let handover = Handover::begin(ctx.child(attempt), &l, x, B).await.unwrap();
+            let mut handover = backfill_all(&chain, handover).await;
+            sync_state(&ctx, &chain, X, &mut handover, attempt).await;
+            let finished = handover.finish(pins.clone(), wrong).await;
+            assert!(
+                matches!(
+                    finished,
+                    Err(Error::Handover("the finalization does not name X"))
+                ),
+                "{attempt}"
+            );
+        }
+        let opened = TestStore::open(ctx.child("open"), &l).await;
+        assert!(matches!(
+            opened,
+            Err(Error::State(state::Error::ConfigIdMissing))
+        ));
+    });
 }
 
 #[test]
@@ -368,7 +417,7 @@ fn handover_refuses_steps_out_of_order() {
         let pins = chain.peer.history().pins(B).await.unwrap();
         let mut early = Handover::begin(ctx.child("early"), &l, x, B).await.unwrap();
         sync_state(&ctx, &chain, X, &mut early, "a").await;
-        let finished = early.finish(pins.clone()).await;
+        let finished = early.finish(pins.clone(), finalization(&x.digest)).await;
         assert!(matches!(
             finished,
             Err(Error::Handover("the backfill is not complete"))
@@ -383,7 +432,7 @@ fn handover_refuses_steps_out_of_order() {
             matches!(&synced, Err(state::SyncError::Failed(r)) if r == &[state::Reject::RootNotInHeader]),
             "{synced:?}"
         );
-        let finished = handover.finish(pins).await;
+        let finished = handover.finish(pins, finalization(&x.digest)).await;
         assert!(matches!(
             finished,
             Err(Error::Handover("the state is not synced"))
@@ -465,14 +514,15 @@ fn handover_drops_bad_peers_and_goes_on() {
         let honest = chain.peer.history().pins(B).await.unwrap();
         let mut wrong = honest.clone();
         wrong[0] = digest(&chain.blocks[0]);
-        let handover = match handover.finish(wrong).await.unwrap() {
+        let x_final = finalization(&x.digest);
+        let handover = match handover.finish(wrong, x_final.clone()).await.unwrap() {
             Finished::Refused(handover, reject) => {
                 assert_eq!(reject, crate::history::SyncReject::Root);
                 handover
             }
             Finished::Open(_) => unreachable!("wrong pins were accepted"),
         };
-        let Finished::Open(store) = handover.finish(honest).await.unwrap() else {
+        let Finished::Open(store) = handover.finish(honest, x_final).await.unwrap() else {
             unreachable!("an honest peer's pins were refused");
         };
         assert_handed_over(&ctx, store, &chain, X, B).await;

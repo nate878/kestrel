@@ -1,9 +1,13 @@
 //! The coded stack runs: CW's coding marshal under Simplex finalizes dummy-payload blocks at
-//! the loaded pace, and every scenario check passes (PR 5c).
+//! the loaded pace, and every scenario check passes (PR 5c). Each real finalization's bytes
+//! name the block its coded commitment names, as the store reads them (execution spec, WAL
+//! entry).
 
 use std::time::Duration;
 
+use commonware_codec::Encode as _;
 use commonware_runtime::{Clock as _, Runner as _};
+use kestrel_consensus::finalization::finalized_block;
 
 use crate::coded::app::Load;
 use crate::coded::run::Coded;
@@ -33,6 +37,16 @@ fn coded_stack_finalizes_loaded_blocks() {
         let report = sim.report(from, to);
         println!("{report}");
         assert!(report.final_blocks > 0, "no block finalized");
+        let finalizations = sim.reporters[0][0].finalizations.lock().clone();
+        assert!(!finalizations.is_empty());
+        for (view, (finalization, _)) in finalizations {
+            let named = finalized_block(&finalization.encode());
+            assert_eq!(
+                named,
+                Some(finalization.proposal.payload.block()),
+                "view {view}"
+            );
+        }
         sim.check();
     });
 }
