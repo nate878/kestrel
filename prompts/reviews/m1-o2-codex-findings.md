@@ -71,3 +71,37 @@ No High.
 **Missing tests:**
 - The hit is asserted on its own, and a new step refuses a block after its evicted ancestors were executed again (`StateRoot`): the cache is unchanged.
 - Heap across a partial commit, a competing commit and a branch switch: as in round 1, stated in decision 0037 from the cited code; 2d's stall-and-recover run measures the process.
+
+## Round 3 (last of 3)
+
+Prompt: `m1-o2-codex-r3.md`. Output, verbatim:
+
+**Verdict: approve with fixes.**
+
+Both diffs preserve the parent closure required by Commonware `2a4fd93`. The stopping rule matches `evict`, `MAX_EXECUTED`, `pending`, storage’s Limits row, and the README. Decision 0037 correctly keeps F6 open after M2 and O3. Its reference-lifetime description matches the pin.
+
+The test checks the cache immediately after the hit. The refusal reaches `StateRoot` after replaying heights 32–40, then checks that the cache is unchanged. Test execution and benchmark figures are **unverified**. The read-only filesystem blocked the test build.
+
+| Severity | File:line or rule | Issue | Evidence | Smallest fix |
+| --- | --- | --- | --- | --- |
+| Medium | `0037:33`, `STATUS.md:610` | The 3.3 GB fixture estimate still reads as a maximum for honest blocks. | M2 uses the proposer’s locally known finalized height. G1 measures from the store’s committed height, which can lag under AP5. | End the sentence at the single-path fixture estimate and use the same scope in STATUS. |
+| Medium | `0037:46` | The branch-switch peak omits live allocations. | `certify` holds the old cache, including any off-path entries, alongside replay inputs and staged states. Eviction then allocates its working sets. At the pin, shared prefix overlays still get fresh wrappers per child (`qmdb/current/batch.rs:1024–1043`). | Describe the overlap and name the extra allocations. Leave the peak unquantified. |
+| Medium | `commit.rs:189–208` | Every straight-chain extension above 32 walks and indexes the entire cache even when there are no eviction candidates. | At depth d, eviction adds O(d log d) work and O(d) scratch space to each such certification. Timing impact is **unverified**. | Return early when the pending count equals the protected path length, using the parent-closure invariant. |
+| Low | `rebuild.rs:3`, `cache_tests.rs:1–2` | Comments still say “newest certified,” and the test header gives the looser off-path bound. | Cache hits leave the selected path alone. | Use the wording from `evict`. |
+
+**Missing tests**
+
+- Measure peak and retained heap across a branch switch, partial commit, and competing commit.
+- Measure successive certifications on a long straight chain.
+## Round 3 responses
+
+No High. The round budget is spent: no further round.
+
+| # | Severity | Finding | Verified | Response | Rules added / removed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Medium | The 3.3 GB estimate still reads as a maximum for honest blocks | **Yes.** M2's rule counts from the proposer's locally known finalized height, while G1's path starts at the store's committed block, which can lag it (AP5). | Decision 0037's Content line ends at the single-path fixture estimate; STATUS uses the same scope. | None. |
+| 2 | Medium | The branch-switch peak omits live allocations | **Yes:** the old path and anything off it stay held while the new suffix executes, eviction then builds its working sets, and at the pin each child gets fresh wrappers over shared bitmap overlays. | Decision 0037 names these allocations and leaves the peak unmeasured. | None. |
+| 3 | Medium | A straight-chain extension past 32 builds eviction's working sets for nothing | **Yes:** with every cached block on the path, `evict` built the path set, the child counts and an empty leaf set each time. | `evict` first counts the path by walking it, with no allocation. If the count equals the cache's size, then by the parent closure every cached block is on the path, and it returns. Behaviour is unchanged; the existing cache tests pass. | None. |
+| 4 | Low | "Newest certified" left in two comments | **Yes.** | `rebuild.rs` and `cache_tests.rs` now use `evict`'s wording. | None. |
+
+**Missing tests:** the heap across a branch switch, a partial commit and a competing commit, and successive certifications on a long straight chain, belong to 2d's stall-and-recover sim run, which measures the process.

@@ -1,6 +1,7 @@
-//! G1's executed-state cache: the path to the newest certified block whole and at most
-//! `MAX_EXECUTED` states off it, an evicted or lost parent executed again from its ancestry
-//! (execution AP5), and foreign branches refused.
+//! G1's executed-state cache: the path to the block the newest certification executed whole,
+//! leaves off it evicted lowest first until at most `MAX_EXECUTED` states are held in all or only
+//! the path is, an evicted or lost parent executed again from its ancestry (execution AP5), and
+//! foreign branches refused.
 
 use super::{tests::*, *};
 use commonware_runtime::{Metrics as _, Supervisor as _};

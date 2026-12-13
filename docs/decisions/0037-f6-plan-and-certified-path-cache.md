@@ -30,7 +30,7 @@ So the store holds about 12.8 MB × K + 65 B × d² for K blocks near the cap in
 
 ## Proposed K (for the owner)
 **K = 256 blocks**, 64 s at 250 ms blocks.
-- **Content:** about 3.3 GB held for 256 near-cap fixture blocks on one path (estimated), the most honest leaders' blocks add.
+- **Content:** about 3.3 GB held for 256 near-cap fixture blocks on one path (estimated).
 - **Empty blocks past K:** 65 B × d², which reaches 4 GB near depth 7,850, about 33 minutes of stall. O3 removes this term.
 - **Normal operation:** finality lags a few blocks, so a lag of 64 s is already a fault, and the rule never fires.
 - **Limit:** the rule binds honest leaders only. Until O1, a Byzantine leader's blocks past K can still be full, so content grows with the share of views they lead.
@@ -43,5 +43,5 @@ So the store holds about 12.8 MB × K + 65 B × d² for K blocks near the cap in
 - **Steady memory:** the store's steady memory during a stall is about what one rebuild of the same path held at its peak before.
 - **F6 stays open after M2's rule and O3.** Until O1, Byzantine leaders' blocks past K can still be full, and Simplex's per-view state grows until O4.
 - **After a stall, memory is released block by block, as the last reference to it drops.** CW reaches ancestors through weak links and trims committed bitmap overlays, so a new batch never lists a committed, dropped block (`qmdb/chain.rs:224-230`; `qmdb/current/batch.rs:1024`). But each held batch keeps strong references to its ancestors' diffs (`qmdb/any/batch.rs:508-511`) and bitmap layers (`qmdb/current/batch.rs:938-942`). So a committed block's diff is freed when the last held block that lists it commits or is evicted.
-- **A branch switch holds both paths for a moment.** They share their common prefix. The new suffix is executed before the old one is evicted, so the peak is the old path plus the new suffix plus one block's execution memory.
+- **A branch switch holds both paths for a moment.** They share their common prefix. The new suffix is executed while the old path, and any blocks off it, are still held. Eviction then allocates its working sets, and at the pin each child gets fresh wrappers over the shared prefix's bitmap overlays (`qmdb/current/batch.rs:1024-1043`). The peak is not measured.
 - **Rebuild-depth metrics** (decision 0034's addendum) now count only rebuilds after a restart or a branch switch.

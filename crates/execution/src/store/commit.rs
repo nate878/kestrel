@@ -190,12 +190,12 @@ where
         if self.pending.len() <= MAX_EXECUTED {
             return;
         }
-        let mut path = BTreeSet::new();
-        let mut at = newest;
-        while let Some(p) = self.pending.get(&at) {
-            path.insert(at);
-            at = (at.0.saturating_sub(1), p.header.parent);
+        // Every cached block's parent is cached or committed, so a path as long as the cache
+        // is all of it: nothing to evict, and no working sets to build.
+        if self.path(newest).count() == self.pending.len() {
+            return;
         }
+        let path: BTreeSet<(u64, Digest)> = self.path(newest).collect();
         let mut children: BTreeMap<Digest, usize> = BTreeMap::new();
         for p in self.pending.values() {
             *children.entry(p.header.parent).or_default() += 1;
@@ -221,6 +221,15 @@ where
                 }
             }
         }
+    }
+
+    /// The cached blocks from `newest` down through their cached parents.
+    fn path(&self, newest: (u64, Digest)) -> impl Iterator<Item = (u64, Digest)> + '_ {
+        std::iter::successors(Some(newest), |at| {
+            let p = self.pending.get(at)?;
+            Some((at.0.saturating_sub(1), p.header.parent))
+        })
+        .take_while(|at| self.pending.contains_key(at))
     }
 
     /// Whether the committed chain holds `digest` at `height`, at or below the committed
