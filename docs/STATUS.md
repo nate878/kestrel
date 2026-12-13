@@ -590,7 +590,7 @@
   - High: a synthetic genesis (`Store::create_executed`) is never checked against its `tx_root`, so a different body certifies under its digest.
   - Medium: a protocol genesis that marshal delivers again halts as corrupt, because `Store::create`'s header carries the protocol's empty `tx_root`, not the stand-in body hash.
   - 2d must delete the stand-in body hash (`store::body_root`) and add two tests: a redelivered protocol genesis is accepted, and a different body under the genesis digest is refused.
-  - D-3's CI guard, which keeps the `test-utils` feature out of release builds, must land in or before 2d.
+  - D-3's CI guard (`release_has_no_test_utils`) is already on main. 2d must put `Store::create_executed` behind `test-utils`, so that the guard covers it.
 - **F1 (journal damage inside one section).** A checksum failure in synced signer-journal data is detected but repaired as a torn write. This is a time-boxed exception to "corruption stops the node": close it with an upstream Commonware fix or our own before M5 (decision 0004, upstream issue draft 1 in `docs/spec/consensus.md`).
 - **O1 (cloned or rolled-back signing state can double-sign)** stays open: F1 and accepted gaps AR1–AR5 in `docs/spec/signer.md`.
 - **F2 (no evidence for forks across views).** The signer spec's D4 covers conflicts within one view. The wallet's trust window needs any two finalizations of different blocks at one height to be slashable. The M3 staking spec owns it, together with evidence inclusion and historical stake liability. Checkpoints stay disabled until it is approved (wallet-trust spec C0, decision 0016). It must close before M5.
