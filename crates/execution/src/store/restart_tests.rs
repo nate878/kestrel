@@ -107,7 +107,11 @@ fn restart_halts_on_wal_entry_past_h_plus_one() {
             drop(committed(&ctx, &blocks, 2).await);
             let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
             let height = header(&blocks[at]).height;
-            drop(wal.append_raw(height, 0, blocks[at].clone()).await.unwrap());
+            drop(
+                wal.append_raw(height, 0, blocks[at].clone(), Vec::new())
+                    .await
+                    .unwrap(),
+            );
             assert!(
                 matches!(open(&ctx, "open").await, Err(Error::Corrupt(_))),
                 "{label}"
@@ -269,7 +273,13 @@ fn malformed_wal_frame_is_corrupt() {
             item.unwrap();
         }
         let journal = recovery.finish().unwrap();
-        let entry = (0u8, vec![1u8; 10], Default::default(), Vec::new());
+        let entry = (
+            0u8,
+            vec![1u8; 10],
+            Default::default(),
+            Vec::new(),
+            Vec::new(),
+        );
         let (journal, _, _) = journal.append(3, &entry).await.unwrap();
         drop(journal.sync(3).await.unwrap());
         assert!(matches!(open(&ctx, "open").await, Err(Error::Corrupt(_))));
@@ -413,7 +423,7 @@ fn restart_halts_on_malformed_wal_parent() {
             };
             Wal::remove(&ctx, "node").await.unwrap();
             let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
-            let wal = wal.append_raw(1, 0, parent).await.unwrap();
+            let wal = wal.append_raw(1, 0, parent, Vec::new()).await.unwrap();
             drop(wal.append(2, blocks[2].clone()).await.unwrap());
             assert!(
                 matches!(open(&ctx, "open").await, Err(Error::Corrupt(_))),

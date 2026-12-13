@@ -21,7 +21,7 @@ pub struct Certificate {
 }
 
 /// `max_certificate_size(n)` = 8 + ⌈n/8⌉ + 5 + 2,484 × n.
-pub fn max_certificate_size(n: u32) -> usize {
+pub const fn max_certificate_size(n: u32) -> usize {
     let n = n as usize;
     8 + n.div_ceil(8) + 5 + SIGNATURE_LEN * n
 }

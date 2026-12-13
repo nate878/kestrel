@@ -75,10 +75,11 @@ use archive::BlockArchive;
 pub(crate) use archive::PRODUCTION_SECTION;
 pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
-pub use block::{
-    BLOCK_BYTES, Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, SMALLEST_TX_BYTES, body_root,
-};
+pub use block::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS, body_root};
 pub(crate) use block::{admit, admit_body, decode_header};
+/// A synced entry's finalization bound, from the consensus crate that owns it (for the wallet,
+/// which depends on this crate and not on consensus).
+pub use kestrel_consensus::finalization::FINALIZATION_MAX;
 // The protocol crate owns the HeaderV1 reader (protocol P6); the store uses it under this path.
 pub use disk::Boundary;
 use disk::{BoundaryStore, Wal};
@@ -363,6 +364,8 @@ where
     /// a memory cache, never written (G1).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
     rebuilds: rebuild::Rebuilds,
+    /// The finalization in the synced entry the WAL held at open, if any (execution AP6).
+    synced: Option<Vec<u8>>,
     #[cfg(test)]
     pub(crate) hooks: Hooks,
 }
@@ -373,6 +376,12 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
+    /// X's finalization, while the WAL held X's synced boundary entry at open (storage Y5):
+    /// Simplex and marshal start from it or a newer one (execution AP6).
+    pub fn synced_finalization(&self) -> Option<&[u8]> {
+        self.synced.as_deref()
+    }
+
     /// A handle on the published tip.
     pub fn published(&self) -> Published {
         self.published.clone()

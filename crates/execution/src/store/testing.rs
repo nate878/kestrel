@@ -28,6 +28,36 @@ pub fn h(label: &str, i: u64) -> [u8; 32] {
     Sha256::hash(&[label.as_bytes(), &i.to_be_bytes()]).0
 }
 
+/// A finalization naming `block`, as a node passes the handover X's verified one (storage Y5):
+/// CW's round and parent view, a coded commitment of CW's `COMMITMENT_SIZE` (100 bytes) whose
+/// first digest is `block`, and a one-signer certificate. Its signature is zeros: nothing in the
+/// store verifies it.
+pub fn finalization(block: &Digest) -> Vec<u8> {
+    finalization_by(block, 1)
+}
+
+/// As [`finalization`], signed by all `n` members, at the largest round: 4 bytes under
+/// `FINALIZATION_MAX` for 127 members, which allows k's varint 5 bytes.
+pub fn finalization_by(block: &Digest, n: u32) -> Vec<u8> {
+    use commonware_codec::{Encode as _, varint::UInt};
+    use commonware_cryptography::certificate::Signers;
+    use commonware_utils::Participant;
+    use kestrel_consensus::{certificate::Certificate, key::VoteSignature};
+    let mut bytes = [UInt(u64::MAX), UInt(u64::MAX), UInt(u64::MAX)]
+        .iter()
+        .flat_map(|v| v.encode())
+        .collect::<Vec<u8>>();
+    let mut payload = [0u8; 100];
+    payload[..32].copy_from_slice(&block.0);
+    bytes.extend_from_slice(&payload);
+    let certificate = Certificate {
+        signers: Signers::new(n, (0..n).map(Participant::new)).unwrap(),
+        signatures: vec![VoteSignature([0; kestrel_crypto::composite::SIGNATURE_LEN]); n as usize],
+    };
+    bytes.extend_from_slice(&certificate.encode());
+    bytes
+}
+
 /// Account `i`'s hash: what a wallet asks a state proof for.
 pub fn account(i: u64) -> Key {
     Key::new(h("account", i))

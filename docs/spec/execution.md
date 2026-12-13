@@ -52,6 +52,18 @@ The wallet-trust spec's provisional receipt, adopted unchanged: one per transact
 
 `tx_id = H("KESTREL-TIPS", height u64)`, `status = 0`, `tx_type = 0x0000`, a zero sender (none), nonce and fee zero, `recipient` = the block's payout, `amount` = the sum of the block's tips, `reference = 0`.
 
+### WAL entry
+
+The storage spec's write-ahead log holds one entry per height, in CW's codec: `(kind u8, header bytes, changes, receipts, finalization bytes)`. It is read with the storage Limits row's block bounds, which come from the protocol crate, and a finalization of at most `FINALIZATION_MAX` = 315,627 bytes: CW's encoding of a 130-byte proposal and Patch 2's certificate for 127 members (`kestrel-consensus`; decision 0036).
+- **Kind 0, a finalized block,** written at commit (storage G2 step 1): its header, changes and receipts, with no finalization.
+- **Kind 1, X's synced boundary entry** (storage Y5 step 4): X's header and receipts, with no changes, and X's verified finalization. The finalization's coded commitment must name X's header digest. It is never executed or re-applied (storage G4).
+
+Any other kind, kind 1 with changes or with a finalization that does not name its header, and kind 0 with a finalization, are malformed frames, so corruption.
+- Proved by:
+  - unit tests `wal_entry_kinds_decode_strictly`, `synced_entry_at_the_finalization_bound`, `finish_refuses_a_finalization_of_another_block`, and `handover_opens_at_x` (AP6's finalization until G2 step 5 prunes the entry);
+  - consensus `finalization_names_its_block` and `malformed_finalization_names_no_block`;
+  - sim `coded_stack_finalizes_loaded_blocks`: every real finalization names its block.
+
 ## Rules
 
 ### Accounts (A)
@@ -192,8 +204,7 @@ Each rule names its proving tests.
 
 ## Notes for other specs
 
-- **Storage:** decision 0034 moves unfinalized blocks to marshal's cache. G1 writes nothing durable, and a kind-0 WAL entry, written at commit (G2 step 1), becomes `(kind, block bytes, changes, receipts)`, replacing O-S4's header-only form.
-- **Storage:** a kind-1 entry (Y5's synced boundary) holds X's header, receipts and verified finalization, and no changes (storage Y5 step 4). The balance leaf and key record replace S4's provisional records. Both changes alter the configuration ID.
+- **Storage:** the WAL entry above replaces O-S4's provisional form (decision 0036). The balance leaf and key record replace S4's provisional records. Both changes alter the configuration ID.
 - **Wallet-trust:** a balance proof proves the balance leaf. The tip receipt has `tx_type` `0x0000` and no sender, so H5 credits only its recipient. Its zero sender cannot match an address hash without a SHA-256 preimage.
 
 ## Open questions
@@ -209,3 +220,4 @@ Each rule names its proving tests.
 - 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).
 - 2026-12-12 (owner's process rules): the acknowledgement hold and the startup waits of Codex rounds 7–10 removed; B3 is checked at certification; AP6 starts Simplex from marshal's newest finalization; Commonware line citations moved to decisions 0033 and 0034.
 - 2026-12-12: A2, tagged state keys; the balance leaf moves off the raw account hash (Codex, M1 PR 2a; decision 0035).
+- 2026-12-13 (M1 PR 2c2; owner): the WAL entry format. Kind 0 keeps the header, not the block bytes; kind 1 carries X's finalization, which must name X (decision 0036).

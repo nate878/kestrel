@@ -97,7 +97,7 @@ pub const PINNED: StorageParams = StorageParams {
     history_bagging: "ForwardFold",
     history_inactive_peaks: 0,
     retained_blocks: "archive::prunable by height and block digest: header and receipts; Metadata floor",
-    wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts); kind 0 certified, 1 synced boundary",
+    wal_entry: "journal::segmented::variable by height: (kind u8, header, changes, receipts, finalization); kind 0 finalized block, 1 synced boundary with its finalization",
     archive_section: crate::store::PRODUCTION_SECTION,
     history_blob: crate::history::PRODUCTION_ITEMS_PER_BLOB,
     state_section: super::PRODUCTION_ITEMS_PER_SECTION,

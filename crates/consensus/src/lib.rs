@@ -6,6 +6,7 @@
 pub mod certificate;
 pub mod committee;
 pub mod context;
+pub mod finalization;
 pub mod key;
 pub mod scheme;
 

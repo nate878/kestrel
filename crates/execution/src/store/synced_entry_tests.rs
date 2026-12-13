@@ -49,7 +49,11 @@ fn synced_entry_never_reapplied() {
             .await
             .unwrap()
             .0;
-        drop(wal.append_synced(X, retained(x)).await.unwrap());
+        drop(
+            wal.append_synced(X, retained(x), finalization(&digest(x)))
+                .await
+                .unwrap(),
+        );
         let r_x = peer_state(&ctx, &chain, X, "r").await.root();
         let boundary = BoundaryStore::init(ctx.child("boundary"), "node")
             .await
@@ -80,8 +84,9 @@ fn synced_entry_above_boundary_is_corrupt() {
             .await
             .unwrap()
             .0;
+        let x = &chain.blocks[X as usize];
         drop(
-            wal.append_synced(X, retained(&chain.blocks[X as usize]))
+            wal.append_synced(X, retained(x), finalization(&digest(x)))
                 .await
                 .unwrap(),
         );
@@ -89,24 +94,36 @@ fn synced_entry_above_boundary_is_corrupt() {
     });
 }
 
-/// A WAL entry of an unknown kind, or a synced entry with changes, is a malformed frame.
+/// A WAL entry of an unknown kind, a synced entry with changes or without a finalization of
+/// its own block, or a finalized block's entry with a finalization, is a malformed frame.
 #[test]
 fn wal_entry_kinds_decode_strictly() {
     run(|ctx| async move {
         let chain = chain(&ctx, "kinds", false).await;
         let x = &chain.blocks[X as usize];
-        for (prefix, kind, block) in [
-            ("unknown", 2, x.clone()),
-            ("changes", 1, x.clone()),
-            ("executed", 0, x.clone()),
+        let synced = Block {
+            changes: Default::default(),
+            ..x.clone()
+        };
+        let (own, other) = (
+            finalization(&digest(x)),
+            finalization(&digest(&chain.blocks[1])),
+        );
+        for (prefix, kind, block, fin) in [
+            ("unknown", 2, x.clone(), Vec::new()),
+            ("changes", 1, x.clone(), own.clone()),
+            ("unfinalized", 1, synced.clone(), Vec::new()),
+            ("other", 1, synced.clone(), other),
+            ("finalized", 0, x.clone(), own.clone()),
+            ("executed", 0, x.clone(), Vec::new()),
         ] {
             store_below_x(&ctx, &chain, prefix).await;
             let wal = Wal::init(ctx.child("wal"), prefix, u64::MAX)
                 .await
                 .unwrap()
                 .0;
-            drop(wal.append_raw(X, kind, block).await.unwrap());
-            if kind == 0 {
+            drop(wal.append_raw(X, kind, block, fin).await.unwrap());
+            if prefix == "executed" {
                 // The control: a finalized block above the boundary, removed for redelivery.
                 let store = TestStore::open(ctx.child("open"), &layout(prefix))
                     .await
@@ -117,5 +134,27 @@ fn wal_entry_kinds_decode_strictly() {
                 opens_corrupt(&ctx, prefix, "kind").await;
             }
         }
+    });
+}
+
+/// A synced entry with a finalization of 127 signers, the largest, is written and read back.
+#[test]
+fn synced_entry_at_the_finalization_bound() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "bound", false).await;
+        let x = &chain.blocks[X as usize];
+        let largest = finalization_by(&digest(x), 127);
+        assert_eq!(largest.len() + 4, FINALIZATION_MAX);
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
+            .await
+            .unwrap()
+            .0;
+        drop(
+            wal.append_synced(X, retained(x), largest.clone())
+                .await
+                .unwrap(),
+        );
+        let (_, replay) = Wal::init(ctx.child("reopen"), "node", X).await.unwrap();
+        assert_eq!(replay.tip.map(|at| at.finalization), Some(largest));
     });
 }

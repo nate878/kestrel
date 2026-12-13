@@ -19,6 +19,7 @@ use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::{qmdb::sync::Source, translator::OrderedTranslator};
+use kestrel_consensus::finalization::finalized_block;
 
 /// The most blocks a handover keeps, X.height − b + 1 (storage spec Y5 step 8, Limits): CW's
 /// archive index is the one part of its heap that grows with the span.
@@ -227,10 +228,17 @@ where
     }
 
     /// Y5 steps 3–7, once the state is synced and the backfill complete: the history from
-    /// `pins` and the archive, X's synced entry, the boundary record and the configuration ID
-    /// last; then G4.
-    pub async fn finish(mut self, pins: Vec<Digest>) -> Result<Finished<E, T, S>, Error> {
+    /// `pins` and the archive, X's synced entry with `finalization`, X's verified finalization,
+    /// the boundary record and the configuration ID last; then G4.
+    pub async fn finish(
+        mut self,
+        pins: Vec<Digest>,
+        finalization: Vec<u8>,
+    ) -> Result<Finished<E, T, S>, Error> {
         // The node's own mistakes, refused before anything is written.
+        if finalized_block(&finalization) != Some(self.x.digest) {
+            return Err(Error::Handover("the finalization does not name X"));
+        }
         let Some(state_root) = self.state.as_ref().map(State::root) else {
             return Err(Error::Handover("the state is not synced"));
         };
@@ -278,7 +286,9 @@ where
         let prefix = &self.layout.prefix;
         Wal::remove(&self.context, prefix).await?;
         let (wal, _) = Wal::init(self.context.child("wal"), prefix, u64::MAX).await?;
-        let wal = wal.append_synced(self.x.height, x_block).await?;
+        let wal = wal
+            .append_synced(self.x.height, x_block, finalization)
+            .await?;
         self.stop_at(Step::Wal)?;
 
         // 5. The boundary record for X. CW's state sync leaves its database durable.

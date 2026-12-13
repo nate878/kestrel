@@ -34,8 +34,9 @@ futures = "0.3.34"
 # kestrel-crypto refuses it in release builds.
 kestrel-consensus = { path = "../crates/consensus", features = ["test-hedged-vote"] }
 kestrel-crypto = { path = "../crates/crypto" }
-# Storage spec G5: members execute finalized blocks through the store (`coded/exec.rs`).
-kestrel-execution = { path = "../crates/execution" }
+# Storage spec G5: members execute finalized blocks through the store (`coded/exec.rs`). Its
+# test fixtures (`test-utils`, decision D-3) give the handover a stand-in finalization of X.
+kestrel-execution = { path = "../crates/execution", features = ["test-utils"] }
 kestrel-protocol = { path = "../crates/protocol" }
 # Storage spec T13: the synced store serves proofs through the node's service, and the wallet
 # verifies them (`scenarios/s4_sync_from_empty.rs`).

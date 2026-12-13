@@ -1,0 +1,83 @@
+//! The finalization bytes kept outside consensus: their bound and the block they name.
+
+use commonware_codec::Encode;
+use commonware_consensus::types::coding::{COMMITMENT_DIGEST_SIZE, COMMITMENT_SIZE};
+
+use super::*;
+use crate::committee::MAX_ADMITTED;
+use crate::finalization::{FINALIZATION_MAX, PROPOSAL_MAX, finalized_block};
+
+/// A finalization's bytes: CW's round, parent view and a coded commitment naming `block`, then
+/// `certificate`.
+fn finalization(
+    round: (u64, u64),
+    parent: u64,
+    block: [u8; 32],
+    certificate: &Certificate,
+) -> Vec<u8> {
+    let round = Round::new(Epoch::new(round.0), View::new(round.1));
+    let mut payload = [0x5a; COMMITMENT_SIZE];
+    payload[..COMMITMENT_DIGEST_SIZE].copy_from_slice(&block);
+    let mut bytes = round.encode().to_vec();
+    bytes.extend_from_slice(&View::new(parent).encode());
+    bytes.extend_from_slice(&payload);
+    bytes.extend_from_slice(&certificate.encode());
+    bytes
+}
+
+/// A certificate by members 1–3 of 4, signed on a stand-in proposal.
+fn signed() -> Certificate {
+    let proposal = Proposal::new(
+        Round::new(Epoch::new(0), View::new(1)),
+        View::zero(),
+        Sha256Digest::from([0; 32]),
+    );
+    certificate(
+        4,
+        &[1, 2, 3],
+        &Subject::Finalize {
+            proposal: &proposal,
+        },
+    )
+}
+
+/// A finalization names the block in its commitment's first digest; at the largest round and
+/// committee it fits `FINALIZATION_MAX`.
+#[test]
+fn finalization_names_its_block() {
+    let small = finalization((0, 5), 4, [7; 32], &signed());
+    assert_eq!(finalized_block(&small), Some(Sha256Digest::from([7; 32])));
+
+    // Every admitted member signs; the decoder reads signatures as bytes, unchecked.
+    let n = MAX_ADMITTED as u32;
+    let all = Certificate {
+        signers: Signers::new(n, (0..n).map(Participant::new)).unwrap(),
+        signatures: vec![VoteSignature([0; 2_484]); MAX_ADMITTED],
+    };
+    let largest = finalization((u64::MAX, u64::MAX), u64::MAX, [9; 32], &all);
+    // k's varint takes 1 of the 5 bytes `max_certificate_size` allows it.
+    assert_eq!(largest.len() + 4, FINALIZATION_MAX);
+    assert_eq!(FINALIZATION_MAX, 315_627);
+    assert_eq!(PROPOSAL_MAX, 130);
+    assert_eq!(finalized_block(&largest), Some(Sha256Digest::from([9; 32])));
+}
+
+/// Bytes that are not exactly one finalization name no block.
+#[test]
+fn malformed_finalization_names_no_block() {
+    let good = finalization((1, 9), 8, [3; 32], &signed());
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let mut padded = good.clone();
+    padded.resize(FINALIZATION_MAX + 1, 0);
+    let cases: [(&str, &[u8]); 5] = [
+        ("empty", &[]),
+        ("inside the proposal", &good[..90]),
+        ("truncated", &good[..good.len() - 1]),
+        ("trailing byte", &trailing),
+        ("over the bound", &padded),
+    ];
+    for (what, bytes) in cases {
+        assert_eq!(finalized_block(bytes), None, "{what}");
+    }
+}
