@@ -127,7 +127,7 @@ P5. A genesis is canonical only with:
 - one payout per member;
 - L = 2⁶³ in M1 and M2;
 - a genesis block with no transactions.
-- Proved by: vectors `vectors/protocol-genesis.json` (the body: a valid genesis with 512 accounts and its `chain_id`; one rejection per body item) and `crates/execution/vectors/protocol-genesis-full.json` (the same size of genesis, its `chain_id`, the genesis header the store creates, its coding commitment and a valid first child with one transfer; one rejection per P5 item, a committee W1 refuses and a genesis block with a transaction included), tested by `genesis_vector_matches`.
+- Proved by: vectors `vectors/protocol-genesis.json` (the body: a valid genesis with 512 accounts and its `chain_id`; one rejection per body item) and `crates/execution/vectors/protocol-genesis-full.json` (the same size of genesis, its `chain_id`, the genesis header the store creates, its coding commitment and a valid first child with one transfer; one rejection per P5 item, a committee W1 refuses and a genesis block with a transaction, under genesis's header and with its `tx_root` recomputed, included; the child's context names genesis's whole coding commitment), tested by `genesis_vector_matches`.
 
 P6. `kestrel-protocol` holds the only copy of these encodings, of the HeaderV1 reader, of the receipt leaf and of state scheme 1. No other crate re-implements them. The crate depends on no `commonware-runtime`, and on no `std` feature of `commonware-storage`, whose BMT it uses.
 - Proved by: review; CI check `protocol_has_no_storage` (`cargo tree -p kestrel-protocol`).
