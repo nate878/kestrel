@@ -42,7 +42,25 @@ Execution uses integer arithmetic and ordered changes. `execution_is_determinist
 
 ## Round 2
 
-Prompt: `m1-pr2d1-codex-r2.md`. Verdict: approve with fixes. The verbatim output was not saved before the session hit its usage limit; the owner relayed its Medium, below. Round 3 rechecks the whole diff.
+Prompt: `m1-pr2d1-codex-r2.md`. Output, verbatim:
+
+**Verdict: approve with fixes.** `Chain` is immutable, but its constructor still permits two rule sets with the same chain ID. I found no path for that case to alter fees or credit a different payout.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [validity.rs:36](crates/execution/src/ledger/validity.rs:36), [genesis.rs:192](crates/protocol/src/genesis.rs:192) | The chain ID can identify an incomplete payout map. | `Chain::of` checks committee admission and silently truncates the payout pairing with `zip`. The encoder writes payouts without their own count. I verified that 43 payouts with zero accounts can encode identically to two payouts with 32 accounts. A held block can therefore succeed under a same-ID `Chain` that would return `Payout` on fresh execution. | Require exactly one payout per member before constructing `Chain`. |
+| Low | [commit.rs:175](crates/execution/src/store/commit.rs:175) | Replay refusal precedence changed. | A malformed ancestor with a readable, matching header and a missing predecessor now yields `MissingAncestry`. Round 1 returned the body error first. | Document and test that the header walk takes precedence. |
+| Low | [input.rs:82](crates/execution/src/store/input.rs:82), [storage Limits](docs/spec/storage.md:108), [STATUS](docs/STATUS.md:601) | Delivery and memory documentation remain imprecise. | The delivery rustdoc obscures G5’s gap exception. The 14.9 MB figure measures held heap using executed fixtures and excludes real decoding and branch-switch peaks. STATUS also calls the genesis findings open in its opening summary and closed below. | State the gap exception, qualify the figure in both places, and reconcile STATUS. |
+
+The genesis, gap, and replay fixes hold on inspection. Genesis requires empty context and its empty transaction root. Both header readers share the same parser. Replay follows parent references, binds each ancestor before using its body, and retains no borrowed bytes in the cache. Re-decoding the same immutable bytes preserves the verdict. The new tests cover these cases and direct wrong-chain refusal, but miss the same-ID constructor case.
+
+At `2a4fd93`, Simplex builds from `Scheme::participants()` and Scheduled passes `()`. `Schedule` matches both. The node and CLI release dependency graphs exclude `test-utils`. Test execution and the reported heap measurement are **unverified**. The read-only filesystem blocked compilation.
+
+**Missing tests**
+
+- Reject an incomplete payout map whose encoding matches canonical genesis.
+- Replay multiple ancestors with a malformed body and a missing predecessor. Assert refusal precedence and no cache or WAL changes.
+- Deliver a real, tipped child after handover.
 
 ## Round 2 responses
 
@@ -51,3 +69,10 @@ No High.
 | # | Severity | Finding | Verified | Response | Rules added / removed |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Medium | `Chain::of` must decode the genesis bytes so each member has exactly one payout | **Yes.** `Chain::of` took a `Genesis` value, whose fields are public and need not have passed P5. It zipped the members with `payouts`, so a short list left a member with no payout (its blocks refused as `Payout`, which the code says is never met), and it dropped a key that did not decode instead of refusing it. | `Chain::of(genesis_bytes)` decodes the body (P5 reads exactly one payout per member) and takes the members' keys from `genesis::members`, the same decoding `admit` uses, which refuses an undecodable key. Test `chain_of_decodes_genesis_bytes` (a body missing one payout is refused). | **Removed:** `Chain::of`'s own key decoding and its silent drop. **Moved:** `admit`'s member decoding into `genesis::members`, shared with `Chain::of`. |
+| 2 | Low | Replay's refusal order changed | **Yes:** the walk reads every ancestor's header before any executes, so a tampered ancestor above a missing one is refused as missing. | Kept: the walk by headers is what keeps bodies unread until they execute (round 1, #4). `ancestors`'s doc states the order, and `tampered_ancestry_refused` now pins it: a tampered height-2 ancestor with height 1 missing is `MissingAncestry { from: 1 }`, with nothing held or written. | None. |
+| 3 | Low | Delivery and memory docs imprecise | **Yes.** | `deliver`'s doc states G5's gap refusal, from the header alone. STATUS qualifies 14.9 MB (held heap on executed fixtures, without decoding or a branch switch's peak) and its opening now says the 2c1 genesis findings are closed in 2d1. | None. |
+
+**Missing tests:**
+- An incomplete payout map whose encoding matches the canonical genesis: a `Chain` can no longer be built from a `Genesis` value, only from bytes; `chain_of_decodes_genesis_bytes` refuses a body short of one payout.
+- Several ancestors with a malformed body and a missing predecessor: added to `tampered_ancestry_refused`.
+- A real tipped child after a handover: not added, as in round 1 (PR 6 wires state sync).

@@ -80,8 +80,9 @@ where
     }
 
     /// Delivery (G5) of a finalized real block's bytes, under `chain`'s rules. Bytes whose
-    /// header cannot be read, and a block that is not one past a gap, are corruption (execution
-    /// BV3). See [`Store::deliver_input`].
+    /// header cannot be read are corruption (execution BV3). A block past the next height is
+    /// refused as a gap from its header alone, before its body is read; any other block that
+    /// fails is corruption. See [`Store::deliver_input`].
     pub async fn deliver(
         self,
         chain: &Chain,

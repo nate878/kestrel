@@ -144,7 +144,9 @@ where
     /// for the committed block), and the blocks above it, oldest first, taken from `ancestry`
     /// by parent digest. Only their headers are read: each is bound as it executes, and nothing
     /// is looked up by its digest before. A chain that passes the committed height without
-    /// meeting the committed block is a foreign branch (G1).
+    /// meeting the committed block is a foreign branch (G1). The whole walk runs before any
+    /// ancestor executes, so a missing or foreign ancestor is refused before a tampered body
+    /// above it is found.
     fn ancestors<'a, B>(
         &self,
         header: &Header,

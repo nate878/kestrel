@@ -113,7 +113,8 @@ fn malformed_body_behind_a_gap_refused() {
 }
 
 /// Ancestry is bound as it executes: an ancestor with another body or another context under
-/// its header is refused, and nothing is held or written.
+/// its header is refused, and nothing is held or written. The walk by headers comes first, so
+/// a tampered ancestor above a missing one is refused as missing (Codex 2d1 round 2).
 #[test]
 fn tampered_ancestry_refused() {
     deterministic::Runner::default().start(|ctx| async move {
@@ -133,6 +134,9 @@ fn tampered_ancestry_refused() {
         let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
         assert!(verdict.is_ok());
         let b2 = child(&store, &chain, &g, &b1.header, 2, vec![transfer(&chain, 1)]).await;
+        let (store, verdict) = store.certify(&chain, &bytes(&b2), &[]).await.unwrap();
+        assert!(verdict.is_ok());
+        let b3 = child(&store, &chain, &g, &b2.header, 3, vec![transfer(&chain, 2)]).await;
         drop(store);
         let mut store = TestStore::open(ctx.child("open"), &layout("node"))
             .await
@@ -156,6 +160,19 @@ fn tampered_ancestry_refused() {
             assert!(store.pending.is_empty(), "{refusal}");
             assert_eq!(store.wal.newest(), wal, "{refusal}");
         }
+        let mut tampered_b2 = b2.clone();
+        tampered_b2.txs = vec![transfer(&chain, 0)];
+        let (s, verdict) = store
+            .certify(&chain, &bytes(&b3), &[bytes(&tampered_b2)])
+            .await
+            .unwrap();
+        store = s;
+        assert!(
+            matches!(verdict, Err(Reject::MissingAncestry { from: 1 })),
+            "{verdict:?}"
+        );
+        assert!(store.pending.is_empty());
+        assert_eq!(store.wal.newest(), wal);
         let (_, verdict) = store
             .certify(&chain, &bytes(&b2), &[bytes(&b1)])
             .await
