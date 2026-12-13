@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 2, the ledger (plan `docs/superpowers/plans/2026-12-13-m1-pr2-ledger.md`; approved by the owner on 2026-12-13 with decisions D-3, D-4 and D-5, and D-3's CI guard). Tagged state keys (#59), 2a (#58) and 2b (#60) are merged. 2c is split in two. 2c1 (this branch) makes certification write nothing: executed states are a 32-entry memory cache rebuilt from ancestry, blocks commit only through G5's delivery with the WAL entry written at G2 step 1, and restart takes nothing from consensus. Codex rejected round 1 with three Highs (`prompts/reviews/m1-pr2c1-codex-findings.md`), all fixed: the cache evicts only leaves, delivery uses a cached state only for the same payload, and R3 keeps G5's window. Round 2 found a High in the same place: certification answered on a cached header digest without checking the payload. Under process rule 3 the owner chose design (A): a block's body is checked against its header's `tx_root` once, at entry, and the digest is then its only identity. That and round 2's other fixes are applied. Round 3, the last, rejected on a High in the same area: a synthetic genesis (`create_executed`, test path) bypasses the body check. The owner chose option (a). Round 3's three local findings are fixed test-first, with no fourth round. The genesis High and Medium are OPEN and assigned to 2d (Open findings). 2c1 waits for the owner's merge. Decision 2's rebuild-depth work, verified and measured, is on `m1/pr2c-rebuild-depth`, stacked on 2c1 (Open questions: its numbers need the owner's decision). 2c2 keeps the kind-0 WAL entry as (kind, header bytes, changes, receipts) and adds X's verified finalization to the kind-1 entry (owner, 2026-12-13). Then 2d (block validity and real certification) and 2e (the genesis coding commitment and P5's full vector), each stacked on the one before. PR 3's recent-block index must land before PR 6 (D-5). S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 2, the ledger (plan `docs/superpowers/plans/2026-12-13-m1-pr2-ledger.md`; approved by the owner on 2026-12-13 with decisions D-3, D-4 and D-5, and D-3's CI guard). Tagged state keys (#59), 2a (#58) and 2b (#60) are merged. 2c is split in two. 2c1 (#61, merged 2026-12-13) makes certification write nothing: executed states are a 32-entry memory cache rebuilt from ancestry, blocks commit only through G5's delivery with the WAL entry written at G2 step 1, and restart takes nothing from consensus. It took three Codex rounds; the genesis High and Medium of round 3 are OPEN and assigned to 2d (Open findings). 2c1b (#62, this branch) verifies decision 2's rebuild-depth bound at the pin and measures it. Codex rejected its one round with two Highs; the owner had the fixes applied with no further round and kept no certification cap. The memory is open finding F6. 2c2 keeps the kind-0 WAL entry as (kind, header bytes, changes, receipts) and adds X's verified finalization to the kind-1 entry (owner, 2026-12-13). Then 2d (block validity and real certification) and 2e (the genesis coding commitment and P5's full vector), each stacked on the one before. PR 3's recent-block index must land before PR 6 (D-5). S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
 
 ## Done
 
@@ -600,6 +600,11 @@
   - **History and state log (owner, 2026-12-12; PR 4c3):** 65,536 items per file, up from 4,096. The history holds about two nodes per retained block, so it needs about 140 files under the cap (about 82 at 7 days at 250 ms), down from about 2,200. The state log's sections grow with its retained operations: 40 (80 files) at 10⁶ accounts (2 × 10⁶ records) once pruned, as M-4 observed. Unpruned they grow without bound (F5).
   - **Backup (owner, for M1):** the node raises its soft `RLIMIT_NOFILE` to the hard limit at startup, and refuses to start if that is below what the retention window needs.
 - **F5 (the state log was never pruned; found by PR 5): fixed by #48 (merged 2026-12-12).** Each period's prune now prunes the state log to QMDB's sync boundary (Q8). Between prunes it grows by about 911 bytes per balance update, about 47 GB a day at the simulation's loaded rate. A shorter period or a byte threshold would need the owner (decision 0031).
+- **F6 (memory under prolonged non-finalization; owner, 2026-12-13).** There is no certification cap: a cap can deadlock for good, since blocks past it are never certified, so no new notarization can finalize the backlog. Nothing then bounds a validator's memory while notarization runs ahead of finalization. **Target:** a validator stays under 16 GB of RAM however long finalization stalls; the fix must bound memory, not raise the ceiling. Resolve before M2 if feasible; required before M5. M1 is not blocked.
+  - **Depth.** Sim `m1_rebuild_depth` (n = 7, finalize votes dropped for 3 minutes): at most 1,378 blocks above a member's last finalization.
+  - **Store.** A certification at depth d holds all d layers: about 13 MB a block near the WAL entry's cap (823 MB at 64, 1.68 GB at 128) and about 69 B × d² for small blocks (75 MB at 1,024, 289 MB at 2,048). Past depth 33, every certification executes d − 33 blocks again.
+  - **Consensus.** Simplex keeps every view above the last finalization, less `view_retention`, in memory, with its votes and certificates. The sim's process (seven members and their in-memory storage) went from 325 MiB to 1,893 MiB over the stall.
+  - Research and options for the owner: `docs/research/f6-memory-under-non-finalization.md`.
 
 ## Reminders
 
@@ -627,16 +632,7 @@
 
 ## Open questions for the owner
 
-- **Rebuild depth, measured (decision 0034's addendum, 2026-12-13).**
-  - **Depth.** Every rebuilt ancestor is notarized, verified at the pin. Without finalization the depth still grows at the view rate: 1,381 blocks after 3 minutes in sim `m1_rebuild_depth`.
-  - **Memory.** A certification at depth d holds d layers: 12.4 MiB each for capped blocks, 9.5 KB each for the test blocks.
-  - **Repeated rebuilds.** The cache keeps the oldest 32, because CW stages only on held ancestors. Past depth 32, every certification executes d − 33 blocks again.
-  - **Scale.** About a minute without finalization at 250 ms puts a certification of capped blocks near 3 GB, and 3 minutes near 9 GB.
-  - **Codex on #62 (1 round, rejected, budget spent):**
-    - the sim's figure is notarized views above the last finalization, an upper bound and not a measured rebuild;
-    - the heap has a d² term (≈ 69 B × d²), now measured to depth 2,048 (`prompts/reviews/m1-pr2c1b-codex-findings.md`);
-    - the fixes are proposed there and wait for the owner.
-  - **Decision needed:** keep no cap, or cap certification at the committed height + N. Under the cap, a node past it answers "not certified", so views time out into nullifications until finalization catches up.
+- **F6's fix (Open findings):** the options, with cost and risk, are in `docs/research/f6-memory-under-non-finalization.md`.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.

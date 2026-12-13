@@ -1,15 +1,18 @@
-//! Decision 0034's addendum: the heap a rebuild holds while it executes blocks again from
-//! their ancestry (execution AP5), for this crate's ordinary test blocks and for blocks at the
-//! WAL entry's cap. Each kind is measured at two depths, so a cost that grows faster than the
-//! depth (a layer copying its parent's) shows. These are requested heap bytes (`heap`), not
-//! resident memory, above what the store, the chain and its ancestry already held.
+//! Decision 0034's addendum and open finding F6: the incremental peak heap a rebuild holds
+//! while it executes blocks again from their ancestry (execution AP5), above what the store, the
+//! chain and its ancestry already held. These are requested heap bytes (`heap`), not resident
+//! memory. Every QMDB layer keeps a reference and a commitment for each unapplied ancestor, so
+//! the heap grows with the square of the depth as well as with the blocks' contents: ordinary
+//! test blocks show the first, blocks at about 97% of the WAL entry's cap the second.
 
 use super::{block::MAX_CHANGES, testing::*, *};
 use crate::{heap, state::VALUE_MAX};
 use commonware_codec::EncodeSize as _;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
-const DEPTHS: [usize; 2] = [16, 32];
+/// Depths measured for this crate's ordinary test blocks, and for blocks near the cap.
+const ORDINARY: [usize; 4] = [64, 256, 1_024, 2_048];
+const FULL: [usize; 2] = [64, 128];
 
 /// A block at the WAL entry's cap: `MAX_CHANGES` new keys, with values as long as keep the
 /// entry within `MAX_ENTRY_BYTES`.
@@ -43,7 +46,15 @@ fn rebuild_peak(depth: usize, full_blocks: bool) -> isize {
             })
             .collect();
         let blocks = build_custom(&ctx, "ref", specs).await;
-        assert!(blocks.iter().all(|b| b.entry_bytes() <= MAX_ENTRY_BYTES));
+        if full_blocks {
+            // Between 95% of the WAL entry's cap and the cap.
+            let sizes = blocks[1..].iter().map(Block::entry_bytes);
+            assert!(
+                sizes
+                    .into_iter()
+                    .all(|b| b * 20 >= MAX_ENTRY_BYTES * 19 && b <= MAX_ENTRY_BYTES)
+            );
+        }
         let store =
             TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
                 .await
@@ -59,8 +70,9 @@ fn rebuild_peak(depth: usize, full_blocks: bool) -> isize {
     })
 }
 
-#[test]
-fn rebuild_memory_grows_with_depth() {
+/// Prints each depth's peak, and the fitted term: per block for full blocks, per depth squared
+/// for ordinary ones.
+fn measure(kind: &str, depths: &[usize], full_blocks: bool) {
     if !heap::alone() {
         // The heap counts are the whole process's: other tests running beside this one would
         // be counted too. CI runs nextest, which gives every test its own process.
@@ -68,14 +80,25 @@ fn rebuild_memory_grows_with_depth() {
         return;
     }
     heap::enable();
-    for (kind, full_blocks) in [("ordinary", false), ("full", true)] {
-        let [small, large] = DEPTHS.map(|depth| rebuild_peak(depth, full_blocks));
-        let per_block = (large - small) / (DEPTHS[1] - DEPTHS[0]) as isize;
+    for &depth in depths {
+        let peak = rebuild_peak(depth, full_blocks);
+        let d = depth as isize;
         eprintln!(
-            "rebuild, {kind} blocks: {small} B at depth {}, {large} B at depth {}, {per_block} B per block",
-            DEPTHS[0], DEPTHS[1]
+            "rebuild, {kind} blocks, depth {depth}: {peak} B; {} B per block, {} B per depth squared",
+            peak / d,
+            peak / (d * d)
         );
-        // Linear in the depth: twice the blocks take less than 2.5 times the heap.
-        assert!(large * 2 < small * 5, "{kind}: {small} B, then {large} B");
     }
+}
+
+#[test]
+fn rebuild_memory() {
+    measure("ordinary", &ORDINARY, false);
+}
+
+/// About 1 GB per 64 blocks of requested heap.
+#[test]
+#[ignore = "measurement: several GB of heap"]
+fn rebuild_memory_full_blocks() {
+    measure("full", &FULL, true);
 }

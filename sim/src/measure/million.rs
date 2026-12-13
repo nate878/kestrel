@@ -221,7 +221,7 @@ pub(crate) fn resident() -> (u64, u64) {
 }
 
 /// Starts a new peak at the current resident memory (Linux `clear_refs` 5).
-fn reset_peak() {
+pub(crate) fn reset_peak() {
     std::fs::write("/proc/self/clear_refs", "5").expect("reset the peak resident memory");
 }
 
