@@ -4,6 +4,7 @@ use super::{
     Block, Error, Header, Pending, Published, Reject, Retained, Store, Tip,
     archive::BlockArchive,
     block::Kind,
+    block_digest,
     commit::{check_roots, check_size, reject_changes},
     decode_header,
     disk::{BoundaryStore, Wal},
@@ -43,7 +44,7 @@ where
         let history =
             History::init(context.child("history"), prefix, layout.strategy.clone()).await?;
         let boundary = BoundaryStore::init(context.child("boundary"), prefix).await?;
-        let (wal, _) = Wal::init(context.child("wal"), prefix, 0, 0).await?;
+        let (wal, _) = Wal::init(context.child("wal"), prefix, u64::MAX).await?;
         let archive = BlockArchive::init(context.child("archive"), prefix).await?;
         if history.leaves() != 0
             || boundary.get().is_some()
@@ -149,6 +150,7 @@ where
         let history_batch = history.stage(None, &header.digest);
         let pending = Pending {
             header,
+            block: genesis,
             state: state_batch,
             history_next: history::batch_root(&history_batch)?,
             history: history_batch,
@@ -157,7 +159,7 @@ where
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
         let store = Self::assemble(state, history, boundary, wal, archive, header);
-        let store = store.commit(pending, genesis).await?;
+        let store = store.commit(pending).await?;
         State::record_id(config, layout).await?;
         Ok(store)
     }
@@ -179,18 +181,17 @@ where
         let leaves = h
             .checked_add(1)
             .ok_or_else(|| corrupt("boundary height overflows"))?;
-        let (wal, replay) = Wal::init(context.child("wal"), prefix, h.saturating_sub(1), h).await?;
-        let mut near = BTreeMap::new();
-        for (section, offset, _, bytes) in replay.near {
-            let header = decode_at(section, &bytes)?;
-            near.insert((header.height, header.digest), offset);
-        }
-        let offset = near.get(&(h, record.digest)).copied().ok_or_else(|| {
-            corrupt(format!(
-                "block {h} of the boundary record is not in the WAL"
-            ))
-        })?;
-        let (kind, block) = wal.get(h, offset).await?;
+        let (wal, replay) = Wal::init(context.child("wal"), prefix, h).await?;
+        let at = replay
+            .tip
+            .filter(|at| block_digest(&at.header) == record.digest)
+            .ok_or_else(|| {
+                corrupt(format!(
+                    "block {h} of the boundary record is not in the WAL"
+                ))
+            })?;
+        let kind = at.kind;
+        let (_, block) = wal.get(h, at.offset).await?;
         let header = decode_at(h, &block.header)?;
 
         // 1. The history MMR, opened whole: a complete leaf past h + 1, which no G2 step writes,
@@ -222,15 +223,12 @@ where
                     "block {h}'s synced boundary entry is never re-applied, and the state is not at its root"
                 )));
             }
-            let at_parent = match h.checked_sub(1) {
-                Some(p) => match near.get(&(p, header.parent)) {
-                    Some(&o) => {
-                        let (_, parent) = wal.get(p, o).await?;
-                        scheme1(&state.root()) == decode_at(p, &parent.header)?.state_root
-                    }
-                    None => false,
-                },
-                None => false,
+            let at_parent = match (h.checked_sub(1), &replay.parent) {
+                (Some(p), Some(parent)) => {
+                    let parent = decode_at(p, &parent.header)?;
+                    parent.digest == header.parent && scheme1(&state.root()) == parent.state_root
+                }
+                _ => false,
             };
             if !at_parent {
                 return Err(corrupt(format!(

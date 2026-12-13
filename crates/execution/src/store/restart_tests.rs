@@ -105,9 +105,7 @@ fn restart_halts_on_wal_entry_past_h_plus_one() {
         run(|ctx| async move {
             let blocks = build(&ctx, "ref", &specs).await;
             drop(committed(&ctx, &blocks, 2).await);
-            let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
-                .await
-                .unwrap();
+            let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
             let height = header(&blocks[at]).height;
             drop(wal.append_raw(height, 0, blocks[at].clone()).await.unwrap());
             assert!(
@@ -302,30 +300,97 @@ fn boundary_record_with_both_copies_damaged_halts() {
     });
 }
 
-/// G4's replay bound: `open` reads exactly `MAX_REPLAY_BLOCKS` WAL blocks from the boundary's
-/// parent up (3: h − 1, h and an uncommitted h + 1), and one more is corruption.
+/// G4's replay bound: `open` reads at most `MAX_REPLAY_BLOCKS` WAL entries, counted over the
+/// whole log: h − 1, h and an uncommitted h + 1 open; a fourth is corruption, whether it is a
+/// second h + 1 or an h + 1 beside an older entry a stop kept from being pruned.
 #[test]
 fn restart_reads_up_to_the_replay_bound() {
-    let bound = super::disk::MAX_REPLAY_BLOCKS;
-    assert_eq!(bound, 3);
-    for extra in [0, 1] {
-        run(|ctx| async move {
-            let blocks = build(&ctx, "ref", &linear(3)).await;
-            // Committed at 2: the WAL keeps heights 1 and 2, then holds block 3 (and again).
+    assert_eq!(super::disk::MAX_REPLAY_BLOCKS, 3);
+    for case in ["next", "two next", "old and next"] {
+        run(move |ctx| async move {
+            let blocks = build(&ctx, "ref", &linear(4)).await;
+            // Committed at 2: the WAL keeps heights 1 and 2.
             let mut store = committed(&ctx, &blocks, 2).await;
-            for _ in 0..=extra {
-                store.wal = store.wal.append(3, blocks[3].clone()).await.unwrap();
+            let h = if case == "old and next" {
+                // Block 3 committed with its WAL prune not run: the WAL holds 1, 2 and 3.
+                store.hooks.stop = Some(Point::AfterPublish);
+                let stopped = store.deliver(blocks[3].clone()).await;
+                assert!(matches!(stopped, Err(Error::Stopped(Point::AfterPublish))));
+                3
+            } else {
+                drop(store);
+                2
+            };
+            let (mut wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
+            let copies = if case == "two next" { 2 } else { 1 };
+            for _ in 0..copies {
+                wal = wal
+                    .append(h + 1, blocks[h as usize + 1].clone())
+                    .await
+                    .unwrap();
             }
-            drop(store);
+            drop(wal);
             match open(&ctx, "open").await {
-                Ok(store) if extra == 0 => {
+                Ok(store) if case == "next" => {
                     assert_eq!(tip_height(&store), 2);
                     assert_eq!(store.wal.newest(), Some(2));
                 }
-                Err(Error::Corrupt(_)) if extra == 1 => {}
-                Ok(_) => unreachable!("{} blocks opened", bound + extra),
-                Err(e) => unreachable!("{} blocks: {e}", bound + extra),
+                Err(Error::Corrupt(_)) if case != "next" => {}
+                Ok(_) => unreachable!("{case} opened"),
+                Err(e) => unreachable!("{case}: {e}"),
             }
         });
     }
+}
+
+/// Two WAL entries at one height are corruption, within the replay bound: at the boundary h,
+/// and at h + 1 (G4).
+#[test]
+fn restart_halts_on_two_entries_at_one_height() {
+    for (h, at) in [(2, 2), (0, 1)] {
+        run(move |ctx| async move {
+            let blocks = build(&ctx, "ref", &linear(3)).await;
+            let mut store = committed(&ctx, &blocks, h).await;
+            let copies = if at == h { 1 } else { 2 };
+            for _ in 0..copies {
+                store.wal = store
+                    .wal
+                    .append(at as u64, blocks[at].clone())
+                    .await
+                    .unwrap();
+            }
+            drop(store);
+            assert!(
+                matches!(open(&ctx, "open").await, Err(Error::Corrupt(_))),
+                "{at}"
+            );
+        });
+    }
+}
+
+/// G4 step 5 interrupted: the removal of the uncommitted entry at h + 1 fails. The next open
+/// removes it, the block is delivered again, and its height holds one entry. (The removal's directory sync is the runtime's;
+/// the deterministic runtime injects no fault there.)
+#[test]
+fn interrupted_removal_reopens() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(3)).await;
+        let mut store = committed(&ctx, &blocks, 2).await;
+        store.wal = store.wal.append(3, blocks[3].clone()).await.unwrap();
+        drop(store);
+        let (wal, _) = Wal::init(ctx.child("wal"), "node", 2).await.unwrap();
+        ctx.storage_fault_config().write().remove_rate = Some(probability!(1.0));
+        assert!(
+            wal.remove_above(ctx.child("rewind"), "node", 2)
+                .await
+                .is_err()
+        );
+        *ctx.storage_fault_config().write() = FaultConfig::default();
+        let store = open(&ctx, "open").await.unwrap();
+        assert_eq!(store.wal.newest(), Some(2));
+        let store = deliver(store, &blocks[3]).await;
+        assert_eq!(tip_height(&store), 3);
+        drop(store);
+        assert_eq!(entries_at(&ctx, "count", 3).await, 1);
+    });
 }

@@ -1,0 +1,69 @@
+# Codex findings: M1 PR 2c1, decision 0034 built: the WAL written at commit (#61)
+
+Each round verbatim, then the responses.
+
+## Round 1 (commit 8178945), verbatim
+
+**Verdict — reject.** The cache can turn eviction into a storage error on a valid branch, and cached delivery can write a WAL entry that cannot recover the state it is supposed to commit.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | [commit.rs:137](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:137), G1/AP5 | A cache hit can have an evicted ancestor. | Certify 1–33 with genesis committed, then certify 34 with full ancestry. The walk stops at cached 33 even though 1 was evicted. Pinned CW `qmdb/current/batch.rs:1195–1202` requires every unapplied ancestor and returns `StaleBatch`. `propose` has the same issue. | Use a cached base only if its unapplied chain is intact. Otherwise request or rebuild ancestry. |
+| High | [commit.rs:304](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:304), G2 | Cached delivery can persist different changes or receipts from those certified. | The digest hashes the header. Delivery uses the cached batch but writes the incoming payload. Change the delivered changes under the same header and crash after the boundary sync. G4 cannot recover the certified root from that WAL. Changed receipts can also reach the archive. | Bind the cached result to the executed payload and verify it before the WAL write. |
+| High | [mod.rs:399](/home/nate/kestrel-wt/review/crates/execution/src/store/mod.rs:399), G5/R3 | Pruning can make an honest redelivery halt as corrupt. | At tip `P + 1`, pruning with `b = P` removes `P − 1`, still inside the acknowledgement window. G5 treats the resulting archive miss as a finality conflict. | Keep the archive floor at or below `h.saturating_sub(4)`. |
+| Medium | [disk.rs:151](/home/nate/kestrel-wt/review/crates/execution/src/store/disk.rs:151), G4 Limits | The counter limits accepted entries, not reads or frame allocation. | CW opens and decodes older sections before the filter. Recovery rereads `h` and sometimes `h − 1`. `init_at_most` replays its retained prefix. CW `variable.rs:831–868` buffers the disk-declared frame length before applying the codec bounds. | Use bounded CW frame recovery, skip obsolete sections before decoding, and arrange one read per retained entry. |
+| Medium | [recover.rs:183](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:183), G4 | A section can contain two entries and still open. | CW append permits multiple frames. Two copies at `h` plus one at `h − 1` pass the count limit, and `near.insert` replaces the first offset. | Reject repeated sections during replay and require an empty section before append. A repaired zero-length section is safe to reuse. |
+| Medium | [commit.rs:107](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:107), `CLAUDE.md` | An active rebuild allocates one layer per supplied height. | Decision 0034 records unbounded speculative depth. AP5’s 64-height pause measures finalized lag, so it cannot bound this allocation. Current production network reachability is **unverified**. | Establish a bounded rebuild design before wiring network ancestry. |
+| Medium | [commit.rs:306](/home/nate/kestrel-wt/review/crates/execution/src/store/commit.rs:306), G5.3 | An uncached finalized block that fails existing root checks returns `Reject`. | The sim stops on that result, but the store API returns a usable handle. The plan schedules full BV1 validation for 2d. | Map existing finalized-block validation failures to `Error::Corrupt`. Keep gaps as `Reject::Height`. |
+
+Pinned CW `variable.rs:435–470` and `manager.rs:54–82` remove the suffix newest-first. Tokio and io_uring sync the containing directory before returning. An interrupted removal is repeatable from a fresh scan. For consistent payloads, the commit ordering supports recovery to the old tip before the boundary and completion of the new tip after it. Test execution is **unverified** in this read-only review.
+
+**Missing tests**
+
+- Certify a child of a cached parent whose grandparent was evicted. The current eviction test commits the evicted block first.
+- Review Focus 4 uses a never-cached fork. Evict its parent, advance the competing branch, then prove refusal before execution.
+- Review Focus 5 covers both window edges. Add redelivery after a prune at a period boundary.
+- Interrupt G4 step 5 during removal, restart, redeliver, and count one frame. The current test restarts after removal completes.
+- Inject a duplicate at `h` within the count limit, and deliver altered changes or receipts under a cached header across a crash.
+
+**Anything to simplify**
+
+- Replace `Replay.near`’s kind-bearing vector and digest-keyed map with one slot per expected height.
+- Keep the configuration fingerprint’s WAL layout string stable. `MAX_REPLAY_BLOCKS` already changes the ID.
+
+## Round 1 responses
+
+Rejected, with three Highs. All three are fixed, each with a test that fails without its fix. Of the four Mediums, three are fixed and one is answered from decision 0034. This was round 1 of the 3 that safety code allows. Round 2 reviews these fixes.
+
+| # | Severity | Finding | Response |
+| --- | --- | --- | --- |
+| 1 | High | A cache hit can have an evicted ancestor | **Fixed by keeping the cache closed under parents.** Past `MAX_EXECUTED`, `evict` removes only a block that no cached block builds on, lowest height first. So every cached block's parent is cached or committed, as CW's `MerkleizedBatch::new_batch` requires (`qmdb/current/batch.rs:1195–1202`, verified at the pin). The cached-base check in `ancestors()` and `propose` needs no change. In one long chain the newest block is the one evicted, so the blocks G5 commits next stay cached. `assert_closed` checks the invariant after every certification in `executed_states_capped` and `evicted_state_executed_again`; the latter certifies 36 blocks, past the cap. With the old `pop_first`, both tests fail. |
+| 2 | High | Cached delivery can write a payload other than the one certified | **Fixed.** `Pending` keeps the block it was executed from, and `commit` writes that block to the WAL and the archive. `deliver` uses a cached state only if the delivered block equals the cached one, payload included. Otherwise it executes the delivered block again, and a finalized block that fails G1's checks is `Error::Corrupt` (see #7). New test `delivered_payload_checked_against_its_roots`: altered changes, then altered receipts, under block 1's header, both cached and after a restart, halt before the WAL; the certified block then commits. It fails if the cache is used without the equality check. |
+| 3 | High | Pruning can remove a block inside the acknowledgement window | **Fixed, per the owner's decision (2026-12-13, "R3 keeps window").** `capped_at` lowers b to at most `tip.saturating_sub(MAX_PENDING_ACKS)` instead of the tip's parent. The window holds the parent, so Y2's range is still never empty. The spec's R3 line says so. `retention_capped_at_span_max` covers tip − 5, tip − 4, the tip and past it, and a tip below the window. New test `redelivery_after_prune_keeps_the_window`: at tip 10 with P = 8, a prune past the tip keeps 6 … 10, each block there is answered again before and after a restart, and 5 halts. With the tip's parent as the bound, the test fails, because the prune drops 6 and 7. Archive, serve and prune tests that pruned at tip 9 now prune at tip 12, so they still cross a period. |
+| 4 | Medium | The counter bounds accepted entries, not reads | **Fixed.** `Wal::init` counts every frame CW replays across the whole log, not just those from h − 1 up. So at most 3 entries are decoded, and a 4th halts right after its decode. `init_at_most` then replays at most the 2 retained entries, and `open` reads h's entry once more by offset, so the number of reads is a constant. A frame's length comes from disk, and CW's paged reader fills only up to the blob's end (`ensure`, `runtime/utils/buffer/paged/read.rs:525–536`), so a corrupt length allocates at most the blob's size on disk. The disk is not network input. `restart_reads_up_to_the_replay_bound` adds the "old and next" case: entries 1, 2, 3 (a stop before the WAL prune) plus 4. The old count, which skipped sections below h − 1, opened that log. |
+| 5 | Medium | A section can hold two entries | **Fixed at replay.** Two entries at one height are corruption: replay runs in section order, so a duplicate is the next frame. New test `restart_halts_on_two_entries_at_one_height` covers a second entry at h, within the count, and a second at h + 1 on a store at genesis, also within the count. It fails without the check. No append-time check was added. G2 appends only at h + 1, after G4 step 5 has removed and synced any entry there, so the replay check is the one place a duplicate can show up (rule 2: no second rule for the same fact). |
+| 6 | Medium | A rebuild allocates one layer per supplied height | **Not changed in this PR. It needs the owner before 2d wires ancestry from marshal.** Decision 0034 §4 already records this as accepted: "no Kestrel bound refuses or delays certification for space" (so O-E3's halt cannot occur), and "Active rebuilds have no established bound." A cap on the walk would be a new refusal that could block certification during a long run of unfinalized views, which is the halt that decision rules out. 2c1 wires no network ancestry; the store's `ancestry` comes from its caller. So this goes to STATUS as an open question for 2d: AP5's rebuild depth against the hard rule that network input never causes unbounded allocations. |
+| 7 | Medium | An uncached finalized block that fails root checks returns `Reject` | **Fixed.** `deliver` maps a G1 failure of the next finalized block to `Error::Corrupt` (BV3). A gap is still `Reject::Height`. Covered by the "executed again" half of `delivered_payload_checked_against_its_roots`, which fails if the failure is returned as `Reject`. |
+| — | Missing test | A child of a cached parent whose grandparent was evicted | **Ruled out by #1, and checked.** With the cache closed under parents, that state cannot arise. `assert_closed` runs after each certification past the cap. |
+| — | Missing test | A foreign fork whose parent was evicted after the competing branch advanced | **Applied** in `certify_refuses_foreign_branch`. 1b and 2b are certified, then dropped when block 1 commits. 3b's ancestry leads to 1b with 2b's changes altered, and the result is `ForeignBranch`, not `StateRoot`, so the refusal comes before anything executes. |
+| — | Missing test | Redelivery after a prune at a period boundary | **Applied:** `redelivery_after_prune_keeps_the_window` (#3). |
+| — | Missing test | Interrupting G4 step 5's removal | **Applied:** `interrupted_removal_reopens`. The blob removal fails, the next open removes the entry, the block is delivered again, and its height holds exactly one frame. The deterministic runtime injects no fault into the removal's directory sync; that sync belongs to the runtime. |
+| — | Missing test | A duplicate at h within the count; an altered payload under a cached header across a crash | **Applied:** #5 and #2. |
+| — | Simplify | One slot per expected height in `Replay` | **Applied.** `Replay` has `parent`, `tip` and `next`. `open` checks h's digest against the record, and h − 1's header comes from the replay, so it is not read again. |
+| — | Simplify | Keep the WAL layout string stable | **Applied.** `state/config.rs` is unchanged from main; the ID changes only through `MAX_REPLAY_BLOCKS`. |
+
+Commonware checks (process rule 1):
+- The cache follows CW's batch-chain rule rather than adding its own.
+- Rewinding uses CW's `init_at_most`, which removes the suffix newest-first and can be repeated (Codex, at the pin).
+- Frame buffering is CW's own and is bounded by the blob's size.
+
+Rules added:
+- Only a leaf is evicted from the cache (it replaces "lowest height first").
+- `deliver` uses a cached state only if the block is equal, payload included.
+- Two WAL entries at one height are corruption.
+- R3 keeps G5's window (it replaces "keeps the tip's parent").
+
+Rules removed:
+- The WAL layout string's change.
+- `Replay.near` and its map.
+- The frame filter below h − 1.

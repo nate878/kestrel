@@ -275,7 +275,7 @@ where
         let x_block = self.held(self.x.height).await?;
         let prefix = &self.layout.prefix;
         Wal::remove(&self.context, prefix).await?;
-        let (wal, _) = Wal::init(self.context.child("wal"), prefix, u64::MAX, u64::MAX).await?;
+        let (wal, _) = Wal::init(self.context.child("wal"), prefix, u64::MAX).await?;
         let wal = wal.append_synced(self.x.height, x_block).await?;
         self.stop_at(Step::Wal)?;
 

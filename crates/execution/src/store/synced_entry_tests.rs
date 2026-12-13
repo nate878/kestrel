@@ -45,7 +45,7 @@ fn synced_entry_never_reapplied() {
         let chain = chain(&ctx, "reapply", false).await;
         store_below_x(&ctx, &chain, "node").await;
         let x = &chain.blocks[X as usize];
-        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
             .await
             .unwrap()
             .0;
@@ -76,7 +76,7 @@ fn synced_entry_above_boundary_is_corrupt() {
     run(|ctx| async move {
         let chain = chain(&ctx, "above", false).await;
         store_below_x(&ctx, &chain, "node").await;
-        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
             .await
             .unwrap()
             .0;
@@ -101,7 +101,7 @@ fn wal_entry_kinds_decode_strictly() {
             ("executed", 0, x.clone()),
         ] {
             store_below_x(&ctx, &chain, prefix).await;
-            let wal = Wal::init(ctx.child("wal"), prefix, u64::MAX, u64::MAX)
+            let wal = Wal::init(ctx.child("wal"), prefix, u64::MAX)
                 .await
                 .unwrap()
                 .0;

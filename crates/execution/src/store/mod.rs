@@ -92,9 +92,10 @@ pub use serve::{Expired, ReceiptInputs, StateEvidence, StateInputs};
 /// of the archive's section.
 pub(crate) const PRODUCTION_PRUNE_PERIOD: u64 = 1 << 18;
 
-/// Executed states held in memory (storage Limits; decision 0034). Past it, the lowest height
-/// is evicted first: G5 executes the next block to commit again from the committed state, with
-/// no ancestry, while a higher one would need its chain executed again (G1).
+/// Executed states held in memory (storage Limits; decision 0034). Past it, a leaf is evicted,
+/// lowest height first: CW stages a child only while every unapplied ancestor's batch is held
+/// (`qmdb/current/batch.rs`, `new_batch`), so each cached block's parent stays cached or
+/// committed.
 pub const MAX_EXECUTED: usize = 32;
 
 /// Committed heights below the tip that marshal can deliver again: blocks it dispatched whose
@@ -109,7 +110,8 @@ const _: () = assert!(PRUNE_PERIOD.is_multiple_of(archive::SECTION));
 const _: () = assert!(PRODUCTION_PRUNE_PERIOD.is_multiple_of(PRODUCTION_SECTION));
 
 /// What R3 keeps at a published tip: the lowest height `b`, the retention rule's raised so that
-/// b … tip is at most [`SPAN_MAX`] heights, and whether it was raised. A raised b means the
+/// b … tip is at most [`SPAN_MAX`] heights and lowered to keep G5's acknowledgement window, and
+/// whether it was raised. A raised b means the
 /// rule's window holds more than `SPAN_MAX` heights, and the node raises an alarm (R3,
 /// wallet-trust RT1).
 #[must_use]
@@ -128,10 +130,12 @@ pub fn retention(b: u64, tip: u64) -> Retention {
 fn capped_at(b: u64, tip: u64, cap: u64) -> Retention {
     // tip + 1 − cap, without overflowing at the largest tip.
     let lowest = tip.saturating_sub(cap.saturating_sub(1));
-    // The tip's parent is always kept, so a syncing node's range b … X − 1 is never empty (Y2).
-    let parent = tip.saturating_sub(1);
+    // G5's acknowledgement window is always kept: a redelivered block there is checked against
+    // the archive. It holds the tip's parent, so a syncing node's range b … X − 1 is never
+    // empty (Y2).
+    let window = tip.saturating_sub(MAX_PENDING_ACKS);
     Retention {
-        b: b.max(lowest).min(parent),
+        b: b.max(lowest).min(window),
         capped: b < lowest,
     }
 }
@@ -293,10 +297,12 @@ pub struct Roots {
     pub history_root: Digest,
 }
 
-/// An executed block above the committed one, held only in memory (G1): its staged batches and
+/// An executed block above the committed one, held only in memory (G1): the block it was
+/// executed from, which its commit writes to the WAL and the archive, its staged batches and
 /// the history the next block must see.
 struct Pending<S: Strategy> {
     header: Header,
+    block: Block,
     state: state::Batch<S>,
     history: history::Batch<S>,
     /// m_{h+1}: the staged MMR's leaf count and root after this block's leaf (M2).

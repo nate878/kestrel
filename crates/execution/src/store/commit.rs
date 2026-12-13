@@ -115,8 +115,9 @@ where
             }
         }
         for p in executed {
-            self.cache(p);
+            self.pending.insert((p.header.height, p.header.digest), p);
         }
+        self.evict();
         Ok((self, Ok(header.digest)))
     }
 
@@ -165,12 +166,22 @@ where
         Ok((base, chain))
     }
 
-    /// Holds an executed state, evicting the lowest height past [`MAX_EXECUTED`] (G1).
-    fn cache(&mut self, pending: Pending<S>) {
-        let key = (pending.header.height, pending.header.digest);
-        self.pending.insert(key, pending);
+    /// Evicts leaves, lowest height first, until at most [`MAX_EXECUTED`] states are held (G1).
+    /// A leaf is a block no cached block builds on, so every cached block's parent stays cached
+    /// or committed, as CW requires to stage on it.
+    fn evict(&mut self) {
         while self.pending.len() > MAX_EXECUTED {
-            self.pending.pop_first();
+            let parents: BTreeSet<Digest> =
+                self.pending.values().map(|p| p.header.parent).collect();
+            let Some(leaf) = self
+                .pending
+                .keys()
+                .find(|(_, digest)| !parents.contains(digest))
+                .copied()
+            else {
+                return;
+            };
+            self.pending.remove(&leaf);
         }
     }
 
@@ -220,6 +231,7 @@ where
         let history_next = history::batch_root(&history)?;
         Ok(Ok(Pending {
             header: *header,
+            block: block.clone(),
             state,
             history,
             history_next,
@@ -268,14 +280,13 @@ where
     /// committed block in the acknowledgement window, `MAX_PENDING_ACKS` heights below the
     /// committed one, is answered again with nothing changed; a different block there, or any
     /// block below it, contradicts finality and is corruption. A block past the next height is
-    /// refused (a gap). The next block must extend the committed one; it is executed again unless
-    /// its state is cached. The outer error is a storage fault, after which the caller must not
-    /// acknowledge the block.
+    /// refused (a gap). The next block must extend the committed one. Its cached state is used
+    /// only if it was executed from this very block; otherwise it is executed again, and a
+    /// finalized block that fails G1's checks is corruption. The outer error is a storage fault
+    /// or corruption, after which the caller must not acknowledge the block.
     pub async fn deliver(mut self, block: Block) -> Result<(Self, Result<(), Reject>), Error> {
-        let header = match decode_header(&block.header) {
-            Ok(h) => h,
-            Err(r) => return Ok((self, Err(r))),
-        };
+        let header = decode_header(&block.header)
+            .map_err(|r| Error::Corrupt(format!("a finalized block's header is refused: {r:?}")))?;
         let h = self.applied.height;
         if header.height <= h {
             if header.height < h.saturating_sub(MAX_PENDING_ACKS) {
@@ -302,20 +313,26 @@ where
             )));
         }
         let pending = match self.pending.remove(&(header.height, header.digest)) {
-            Some(p) => p,
-            None => match self.execute(&block, &header, None).await? {
+            Some(p) if p.block == block => p,
+            _ => match self.execute(&block, &header, None).await? {
                 Ok(p) => p,
-                Err(r) => return Ok((self, Err(r))),
+                Err(r) => {
+                    return Err(Error::Corrupt(format!(
+                        "finalized block {} at height {} fails certification: {r:?}",
+                        header.digest, header.height
+                    )));
+                }
             },
         };
-        Ok((self.commit(pending, block).await?, Ok(())))
+        Ok((self.commit(pending).await?, Ok(())))
     }
 
     /// G2 steps 1–5 for one finalized block whose parent is committed. Each block's own batches
     /// are applied, never a descendant's.
-    pub(super) async fn commit(mut self, pending: Pending<S>, block: Block) -> Result<Self, Error> {
+    pub(super) async fn commit(mut self, pending: Pending<S>) -> Result<Self, Error> {
         let Pending {
             header,
+            block,
             state,
             history,
             history_next,

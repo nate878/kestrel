@@ -102,9 +102,9 @@ fn interrupted_prune_reopens() {
         "history first",
     ] {
         run(move |ctx| async move {
-            let blocks = busy(&ctx, 11).await;
-            let store = committed(&ctx, &blocks, 9).await;
-            let mut store = certify(store, &blocks[10]).await;
+            let blocks = busy(&ctx, 14).await;
+            let store = committed(&ctx, &blocks, 12).await;
+            let mut store = certify(store, &blocks[13]).await;
             if case != "history first" {
                 store.state = store.state.prune().await.unwrap();
                 let start = store.state.retained().start;
@@ -120,22 +120,22 @@ fn interrupted_prune_reopens() {
             drop(store);
             let store = reopen(&ctx, "open").await;
             assert!(store.pending_blocks().is_empty(), "{case}");
-            for h in 0..=9 {
+            for h in 0..=12 {
                 match store.receipt_inputs(h).await.unwrap() {
                     Ok(inputs) => assert!(receipts_verify(&inputs, h), "{case}: block {h}"),
                     Err(Expired) => assert!(h < 8, "{case}: block {h} expired"),
                 }
             }
-            let store = store.prune_retained(9).await.unwrap().0;
-            let store = deliver(store, &blocks[10]).await;
-            let store = extend(store, &blocks[11..12]).await;
+            let store = store.prune_retained(12).await.unwrap().0;
+            let store = deliver(store, &blocks[13]).await;
+            let store = extend(store, &blocks[14..15]).await;
             let root = store.state().root();
             drop(store);
             let store = reopen(&ctx, "open2").await;
             assert_eq!(store.state().root(), root, "{case}");
             assert_eq!(store.retained_from(), Some(8), "{case}");
             assert_eq!(store.history.oldest(), 8, "{case}");
-            for h in 8..=11 {
+            for h in 8..=14 {
                 assert!(
                     receipts_verify(&receipt(&store, h).await, h),
                     "{case}: block {h}"
@@ -159,11 +159,15 @@ fn retention_capped_at_span_max() {
     assert_eq!(retention(lowest - 1, tip), kept(lowest, true));
     assert_eq!(retention(lowest, tip), kept(lowest, false));
     assert_eq!(retention(lowest + 1, tip), kept(lowest + 1, false));
-    assert_eq!(retention(tip + 5, tip), kept(tip - 1, false));
-    assert_eq!(retention(tip, tip), kept(tip - 1, false));
-    assert_eq!(retention(tip - 1, tip), kept(tip - 1, false));
+    // G5's acknowledgement window, the tip and the 4 heights below it, is always kept.
+    assert_eq!(retention(tip + 5, tip), kept(tip - 4, false));
+    assert_eq!(retention(tip, tip), kept(tip - 4, false));
+    assert_eq!(retention(tip - 1, tip), kept(tip - 4, false));
+    assert_eq!(retention(tip - 4, tip), kept(tip - 4, false));
+    assert_eq!(retention(tip - 5, tip), kept(tip - 5, false));
     assert_eq!(retention(5, 0), kept(0, false));
     assert_eq!(retention(5, 1), kept(0, false));
+    assert_eq!(retention(9, 6), kept(2, false));
     for tip in [0, 7, SPAN_MAX - 1] {
         assert_eq!(retention(0, tip), kept(0, false), "tip {tip}");
     }

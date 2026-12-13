@@ -98,9 +98,9 @@ pub(crate) const PAGE_SIZE: u16 = 4_096;
 pub(super) const PAGE_CACHE_PAGES: usize = 256;
 pub(super) const IO_BUFFER: usize = 1 << 16;
 
-/// The most WAL blocks `open` reads from the boundary's parent up: the boundary's parent, the
-/// boundary, and one finalized block above it whose commit had not reached its boundary record
-/// (storage Limits, G4).
+/// The most entries the WAL holds at restart: the boundary's parent, the boundary, and either
+/// one finalized block above it whose commit had not reached its boundary record or one below
+/// the parent that a stop kept from being pruned (storage Limits, G4).
 pub(crate) const MAX_REPLAY_BLOCKS: usize = 3;
 
 /// The write-ahead log: one CW segmented journal section per block height.
@@ -108,10 +108,18 @@ pub(super) struct Wal<E: commonware_storage::Context> {
     journal: Journal<E, Entry>,
 }
 
-/// What `Wal::init` found from the boundary's parent up, without holding any block whole.
+/// A WAL entry as `open` reads it, without its changes and receipts.
+pub(super) struct Logged {
+    pub offset: u64,
+    pub kind: Kind,
+    pub header: Vec<u8>,
+}
+
+/// What `Wal::init` found around the boundary, without holding any block whole.
 pub(super) struct Replay {
-    /// Section, offset, kind and header bytes of each block at or below the boundary.
-    pub near: Vec<(u64, u64, Kind, Vec<u8>)>,
+    /// The entries at the boundary's parent and at the boundary.
+    pub parent: Option<Logged>,
+    pub tip: Option<Logged>,
     /// The header bytes of a block one above the boundary, whose commit stopped before its
     /// boundary record (G4 step 5).
     pub next: Option<Vec<u8>>,
@@ -129,14 +137,14 @@ fn journal_cfg(prefix: &str) -> JournalConfig<super::block::EntryCfg> {
 }
 
 impl<E: commonware_storage::Context> Wal<E> {
-    /// Opens the log, which drops a torn tail, and lists the blocks from height `from` up,
-    /// split at `boundary`. A complete frame that does not decode is corruption, as is an
-    /// entry of another kind, a synced entry with changes or above `boundary`, any entry above
-    /// `boundary` + 1, or more than [`MAX_REPLAY_BLOCKS`] from `from` up (G4).
+    /// Opens the log, which drops a torn tail, and finds the entries at `boundary` − 1,
+    /// `boundary` and `boundary` + 1; an older one is left from a prune a stop cut short. A
+    /// complete frame that does not decode is corruption, as is an entry of another kind, a
+    /// synced entry with changes or above `boundary`, an entry above `boundary` + 1, two entries
+    /// at one height, or more than [`MAX_REPLAY_BLOCKS`] entries (G4).
     pub(super) async fn init(
         context: E,
         prefix: &str,
-        from: u64,
         boundary: u64,
     ) -> Result<(Self, Replay), Error> {
         let mut recovery =
@@ -144,13 +152,25 @@ impl<E: commonware_storage::Context> Wal<E> {
                 .await
                 .map_err(wal_err("open the write-ahead log"))?;
         let mut replay = Replay {
-            near: Vec::new(),
+            parent: None,
+            tip: None,
             next: None,
         };
-        let mut read = 0;
+        let (mut frames, mut last) = (0, None);
         while let Some(item) = recovery.next().await {
             let (section, offset, _, entry) =
                 item.map_err(wal_err("replay the write-ahead log"))?;
+            frames += 1;
+            if frames > MAX_REPLAY_BLOCKS {
+                return Err(Error::Corrupt(format!(
+                    "the write-ahead log holds more than {MAX_REPLAY_BLOCKS} entries"
+                )));
+            }
+            if last.replace(section) == Some(section) {
+                return Err(Error::Corrupt(format!(
+                    "the write-ahead log holds two entries at height {section}"
+                )));
+            }
             let (kind, block) = logged(entry)
                 .map_err(|what| Error::Corrupt(format!("WAL section {section}: {what}")))?;
             if kind == Kind::Synced && section > boundary {
@@ -158,20 +178,18 @@ impl<E: commonware_storage::Context> Wal<E> {
                     "a synced boundary entry at height {section} is above the boundary {boundary}; it is never executed"
                 )));
             }
-            if section < from {
-                continue;
-            }
-            read += 1;
-            if read > MAX_REPLAY_BLOCKS {
-                return Err(Error::Corrupt(format!(
-                    "the write-ahead log holds more than {MAX_REPLAY_BLOCKS} blocks from height {from}"
-                )));
-            }
-            if section <= boundary {
-                replay.near.push((section, offset, kind, block.header));
-            } else if section == boundary.saturating_add(1) && replay.next.is_none() {
-                replay.next = Some(block.header);
-            } else {
+            let found = Logged {
+                offset,
+                kind,
+                header: block.header,
+            };
+            if section == boundary {
+                replay.tip = Some(found);
+            } else if Some(section) == boundary.checked_sub(1) {
+                replay.parent = Some(found);
+            } else if Some(section) == boundary.checked_add(1) {
+                replay.next = Some(found.header);
+            } else if section > boundary {
                 return Err(Error::Corrupt(format!(
                     "the write-ahead log holds a block at height {section}; no commit writes one past {}",
                     boundary.saturating_add(1)

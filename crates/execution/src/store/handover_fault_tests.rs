@@ -137,9 +137,7 @@ fn handover_replaces_the_whole_wal() {
         // An earlier attempt of this format: its marker is this binary's (Y5 step 0).
         let id = Some(state::PINNED.id());
         state::State::<Ctx, EightCap, Sequential>::set_staging(ctx.child("mark"), "node", id).await;
-        let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX, u64::MAX)
-            .await
-            .unwrap();
+        let (wal, _) = Wal::init(ctx.child("wal"), "node", u64::MAX).await.unwrap();
         drop(
             wal.append_raw(X + 3, 7, chain.blocks[X as usize + 3].clone())
                 .await
