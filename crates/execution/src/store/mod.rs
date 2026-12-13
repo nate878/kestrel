@@ -432,7 +432,8 @@ where
     /// call, CW's persisted MMR pins grow by one entry per period (R3, M3, F3), and the state log
     /// a restart replays stays bounded (F5). The node supplies `b` from its retention rule; it is first
     /// raised to keep at most [`SPAN_MAX`] heights, and the returned [`Retention`] says whether
-    /// it was, for the node's alarm.
+    /// it was, for the node's alarm. `b` must keep V2's window, the 12,000 heights below the
+    /// tip (`store::recent`), or a block naming a pruned ancestor stops the node.
     pub async fn prune_retained(mut self, b: u64) -> Result<(Self, Retention), Error> {
         let retention = capped_at(b, self.applied.height, self.retain_max());
         let start = retention.b / PRUNE_PERIOD * PRUNE_PERIOD;

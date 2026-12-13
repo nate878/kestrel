@@ -1,5 +1,5 @@
 //! Transfer validity, effects, fees and receipts (execution spec V1, V3–V6, E1–E5, F1). V2's
-//! `recent` window needs the block's ancestry and is checked with block validity (M1 PR 2d).
+//! `recent` window needs the block's ancestry and is checked by the store (`store::recent`).
 //!
 //! A block's transactions run in order on an overlay of its parent's state, so each check sees
 //! the state the transactions before it left. The overlay is the block's changes: the final
