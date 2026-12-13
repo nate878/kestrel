@@ -134,6 +134,15 @@ fn wal_entry_kinds_decode_strictly() {
                 opens_corrupt(&ctx, prefix, "kind").await;
             }
         }
+        // A finalization one byte over its bound fails the codec's length check at replay.
+        store_below_x(&ctx, &chain, "oversized").await;
+        let wal = Wal::init(ctx.child("wal"), "oversized", u64::MAX)
+            .await
+            .unwrap()
+            .0;
+        let oversized = vec![0; crate::store::FINALIZATION_MAX + 1];
+        drop(wal.append_raw(X, 1, synced, oversized).await.unwrap());
+        opens_corrupt(&ctx, "oversized", "").await;
     });
 }
 
@@ -187,5 +196,32 @@ fn synced_parent_of_another_block_is_corrupt() {
                 .unwrap(),
         );
         opens_corrupt(&ctx, "node", "synced").await;
+    });
+}
+
+/// The handover writes its synced entry into an empty WAL (Y5 step 4), so a synced entry is
+/// the WAL's oldest: one at X above another at X − 1 is corrupt.
+#[test]
+fn synced_entry_after_another_entry_is_corrupt() {
+    run(|ctx| async move {
+        let chain = chain(&ctx, "two", false).await;
+        let (store, _) = hand_over(&ctx, &chain, X, B, None, "two").await.unwrap();
+        drop(store);
+        let (below, x) = (&chain.blocks[X as usize - 1], &chain.blocks[X as usize]);
+        Wal::remove(&ctx, "node").await.unwrap();
+        let wal = Wal::init(ctx.child("wal"), "node", u64::MAX)
+            .await
+            .unwrap()
+            .0;
+        let wal = wal
+            .append_synced(X - 1, retained(below), finalization(&digest(below)))
+            .await
+            .unwrap();
+        drop(
+            wal.append_synced(X, retained(x), finalization(&digest(x)))
+                .await
+                .unwrap(),
+        );
+        opens_corrupt(&ctx, "node", "oldest").await;
     });
 }

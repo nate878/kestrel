@@ -72,10 +72,12 @@ fn malformed_finalization_names_no_block() {
     padded.resize(FINALIZATION_MAX + 1, 0);
     // CW's coded commitment ends with its coding config, two non-zero shard counts.
     let config_at = 3 + COMMITMENT_SIZE - 4;
-    let mut no_shards = good.clone();
-    no_shards[config_at..config_at + 4].fill(0);
-    let cases: [(&str, &[u8]); 6] = [
-        ("zero shard counts", &no_shards),
+    let (mut no_minimum, mut no_extra) = (good.clone(), good.clone());
+    no_minimum[config_at..config_at + 2].fill(0);
+    no_extra[config_at + 2..config_at + 4].fill(0);
+    let cases: [(&str, &[u8]); 7] = [
+        ("zero minimum shards", &no_minimum),
+        ("zero extra shards", &no_extra),
         ("empty", &[]),
         ("inside the proposal", &good[..90]),
         ("truncated", &good[..good.len() - 1]),

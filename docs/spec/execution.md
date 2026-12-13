@@ -58,9 +58,9 @@ The storage spec's write-ahead log holds one entry per height, in CW's codec: `(
 - **Kind 0, a finalized block,** written at commit (storage G2 step 1): its header, changes and receipts, with no finalization.
 - **Kind 1, X's synced boundary entry** (storage Y5 step 4): X's header and receipts, with no changes, and X's verified finalization. The finalization's coded commitment must name X's header digest. It is never executed or re-applied (storage G4).
 
-Any other kind, kind 1 with changes or with a finalization that does not name its header, and kind 0 with a finalization, are malformed frames, so corruption.
+Any other kind, kind 1 with changes or with a finalization that does not name its header, and kind 0 with a finalization, are malformed frames, so corruption. So is a kind-1 entry that is not the WAL's oldest: the handover writes it into an empty WAL.
 - Proved by:
-  - unit tests `wal_entry_kinds_decode_strictly`, `synced_entry_at_the_finalization_bound`, `finish_refuses_a_finalization_of_another_block`, and `handover_opens_at_x` (AP6's finalization until G2 step 5 prunes the entry);
+  - unit tests `wal_entry_kinds_decode_strictly`, `synced_entry_after_another_entry_is_corrupt`, `synced_entry_at_the_finalization_bound`, `finish_refuses_a_finalization_of_another_block`, and `handover_opens_at_x` (AP6's finalization until G2 step 5 prunes the entry);
   - consensus `finalization_names_its_block` and `malformed_finalization_names_no_block`;
   - sim `coded_stack_finalizes_loaded_blocks`: every real finalization names its block.
 

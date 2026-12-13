@@ -184,6 +184,12 @@ impl<E: commonware_storage::Context> Wal<E> {
                     header.height
                 )));
             }
+            if kind == Kind::Synced && frames > 1 {
+                // The handover writes it into an empty WAL (Y5 step 4).
+                return Err(Error::Corrupt(format!(
+                    "the synced boundary entry at height {section} is not the write-ahead log's oldest"
+                )));
+            }
             if kind == Kind::Synced && section > boundary {
                 return Err(Error::Corrupt(format!(
                     "a synced boundary entry at height {section} is above the boundary {boundary}; it is never executed"

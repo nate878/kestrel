@@ -35,3 +35,35 @@ Each finding was checked against the code and the pinned source before it was fi
 **Missing tests:**
 - `Wal::get` shares `logged` with `Wal::init`, which decodes every entry at open (`disk.rs:163-178`). So a frame `get` would refuse has already been refused at init: `wal_entry_kinds_decode_strictly` covers both.
 - An oversized finalization is refused by the codec's range bound at init, like every other WAL field.
+
+## Round 2 (commit ffcf8fb), verbatim
+
+**Verdict: approve with fixes.** The three round‑1 fixes work as intended. Recovery still accepts a WAL with two synced boundary entries, a state the writer cannot produce.
+
+| Severity | File:line or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [recover.rs:182](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:182) | Two kind‑1 entries can survive recovery, and the tip’s certificate silently wins. | Replay permits synced entries at both `h` and `h−1`. The tip arm ignores the parent, even if it names a sibling. Y5 replaces the WAL before writing its single kind‑1 entry, and G2 writes kind 0. [Replay](/home/nate/kestrel-wt/review/crates/execution/src/store/disk.rs:177) · [Handover](/home/nate/kestrel-wt/review/crates/execution/src/store/handover.rs:283) | Have `Wal::init` report corruption on a second kind‑1 entry. |
+
+- **High 1 closed.** With the same certificate configuration, both commitment types accept the same bytes. Commonware reads the block, Reed–Solomon root, and context as the same 32-byte SHA‑256 digest type, checks field padding, and decodes both shard counts as `NonZeroU16`. The decoder and `block()` use `AnyBlock::Digest` directly, so `AnyBlock::digest` is unreachable. `finalized_block` checks the byte cap before decoding or allocating. The helper uses the 127-member ceiling, while live consensus can use a smaller committee-specific cap. [Commonware reader](/home/nate/kestrel-wt/review/vendor/commonware-consensus/src/types.rs:1120) · [Coded block](/home/nate/kestrel-wt/review/sim/src/coded/block.rs:36) · [Helper](/home/nate/kestrel-wt/review/crates/consensus/src/finalization.rs:43)
+- **Medium 2 closed.** Both selected certificates must name their own entry’s header. The tip must match the boundary record digest, and the selected parent must match the tip’s parent digest. [Entry validation](/home/nate/kestrel-wt/review/crates/execution/src/store/block.rs:89) · [Recovery](/home/nate/kestrel-wt/review/crates/execution/src/store/recover.rs:170)
+- **Medium 3 closed.** The ID hashes every configured WAL field bound, including both value-length endpoints and `FINALIZATION_MAX`. I independently reproduced the checked-in vector. [Codec bounds](/home/nate/kestrel-wt/review/crates/execution/src/store/block.rs:51) · [Configuration ID](/home/nate/kestrel-wt/review/crates/execution/src/state/config.rs:129)
+
+**Missing tests**
+
+- Reopen a WAL with well-formed kind‑1 entries at both `h` and `h−1` and require corruption.
+- Feed WAL replay a finalization of `FINALIZATION_MAX + 1` bytes and require a codec length error.
+- Compare the helper and the concrete coded decoder at the same certificate cap, zeroing each shard count separately.
+
+Test execution and end-to-end AP6 startup are **unverified**.
+## Round 2 responses
+
+Round 1's High and both Mediums are closed. No High in round 2, so process rule 3 does not apply.
+
+| # | Severity | Finding | Verified | Fix | Rules added / removed |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Medium | Two kind-1 entries survive recovery | **Yes.** Replay accepted synced entries at h and h − 1, and the tip's won. The handover writes its synced entry into an empty WAL (Y5 step 4), and G2 writes only kind 0, so the writer cannot produce this. | `Wal::init` refuses a synced entry that is not the WAL's first frame, which also rules out two. Test first: `synced_entry_after_another_entry_is_corrupt` opened before the fix. Execution spec (WAL entry) and the execution README name it. | One check added. "Above the boundary" stays: a synced entry can be the oldest and still sit above a boundary. |
+
+**Missing tests:**
+- Two kind-1 entries: `synced_entry_after_another_entry_is_corrupt`.
+- A finalization of `FINALIZATION_MAX` + 1 bytes at replay: the "oversized" case in `wal_entry_kinds_decode_strictly` is corrupt at open. It passed without a code change.
+- Each shard count zeroed separately: `malformed_finalization_names_no_block` now has both cases. A test comparing the helper with the sim's concrete commitment type is not added: the consensus crate has no block type, and Codex verified that both types accept the same bytes, since CW's checks depend only on the 32-byte SHA-256 digest types and the config. The sim's `coded_stack_finalizes_loaded_blocks` checks real finalizations of the concrete type with the helper.
