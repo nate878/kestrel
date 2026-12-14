@@ -8,7 +8,8 @@ use commonware_storage::Context;
 
 impl<E: Context + Supervisor> Record<E> {
     /// K3: writes BINDING = (c, 1, `epoch`) when BINDING has `voted = 0` or an older epoch;
-    /// otherwise writes nothing. Only a voting key (after `start` gave `Vote`) records votes.
+    /// otherwise writes nothing. Only the key `start` authorized (it gave `Vote`, and no
+    /// retirement or new key followed) records votes.
     pub async fn record_vote(&mut self, epoch: u64) -> Result<(), Error> {
         if self.stage_vote(epoch)? {
             self.commit("record the first vote of an epoch").await?;
@@ -18,12 +19,12 @@ impl<E: Context + Supervisor> Record<E> {
 
     /// `record_vote`'s change, before its write. Whether it changed anything.
     pub(crate) fn stage_vote(&mut self, epoch: u64) -> Result<bool, Error> {
-        let binding = match (self.has_key(), self.binding) {
+        let binding = match (self.voting && self.has_key(), self.binding) {
             (true, Some(b)) => b,
             _ => {
                 return Err(Error::Corrupt {
                     what: "record_vote",
-                    detail: "the record holds no voting key".into(),
+                    detail: "K1 has not authorized the key the record holds".into(),
                 });
             }
         };

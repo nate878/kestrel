@@ -86,7 +86,11 @@ impl<E: Context + Supervisor> Record<E> {
             (true, None) => Reason::Inconsistent,
             (true, Some(b)) => match self.check(b, chain_id, epoch).await? {
                 Some(reason) => reason,
-                None => return self.key().map(|key| Startup::Vote(Box::new(key))),
+                None => {
+                    let key = self.key()?;
+                    self.voting = true;
+                    return Ok(Startup::Vote(Box::new(key)));
+                }
             },
         };
         self.retire(chain_id).await?;

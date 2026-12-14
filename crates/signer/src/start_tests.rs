@@ -166,3 +166,15 @@ fn startup_exits_after_retirement() {
          key rotation arrives in M3, or until a testnet reset."
     );
 }
+
+#[test]
+fn other_chain_comes_before_missing_journal() {
+    let entries = vec![(1, key_value(&OLD)), (2, binding_value([1; 32], 1, 2))];
+    assert_retired(decide(entries, None, 2), Reason::OtherChain);
+}
+
+#[test]
+fn unvoted_key_starts_at_a_later_epoch_without_journal() {
+    let entries = vec![(1, key_value(&OLD)), (2, binding_value(CHAIN, 0, 0))];
+    assert_votes(decide(entries, None, 5));
+}

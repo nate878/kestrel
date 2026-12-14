@@ -128,3 +128,73 @@ fn record_vote_needs_a_voting_key() {
         ));
     });
 }
+
+#[test]
+fn record_vote_needs_start_to_authorize() {
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(
+            &ctx,
+            &[(1, key_value(&SECRET)), (2, binding_value(CHAIN, 0, 0))],
+        )
+        .await;
+        // Opened but not started: K1 has not authorized this key.
+        let mut record = Record::open(ctx.child("record")).await.unwrap();
+        assert!(matches!(
+            record.record_vote(0).await,
+            Err(Error::Corrupt { .. })
+        ));
+        // Started, then retired: no longer a voting key.
+        assert!(matches!(
+            record.start(CHAIN, 0).await.unwrap(),
+            Startup::Vote(_)
+        ));
+        record.retire(CHAIN).await.unwrap();
+        assert!(matches!(
+            record.record_vote(0).await,
+            Err(Error::Corrupt { .. })
+        ));
+    });
+}
+
+#[test]
+fn older_epoch_vote_leaves_both_copies_unchanged() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let record = voting(&ctx, 1, 2, 2).await;
+        drop(record);
+        let before = raw_blobs(&ctx).await;
+        let mut record = Record::open(ctx.child("reopen")).await.unwrap();
+        assert!(matches!(
+            record.start(CHAIN, 2).await.unwrap(),
+            Startup::Vote(_)
+        ));
+        record.record_vote(1).await.unwrap();
+        record.record_vote(2).await.unwrap();
+        drop(record);
+        assert_eq!(raw_blobs(&ctx).await, before);
+    });
+}
+
+#[test]
+fn binding_at_epoch_transition_survives_each_stop() {
+    // BINDING (c, 1, 1), first vote of epoch 2 with its journal synced: a stop before the write,
+    // between its syncs and after both. Each restart starts, with BINDING exactly 1 or 2.
+    for syncs in 0..3 {
+        let (_, checkpoint) =
+            deterministic::Runner::default().start_and_recover(move |ctx| async move {
+                let mut record = voting(&ctx, 1, 1, 2).await;
+                record.stage_vote(2).unwrap();
+                for _ in 0..syncs {
+                    record.sync("test").await.unwrap();
+                }
+            });
+        deterministic::Runner::from(checkpoint).start(move |ctx| async move {
+            let mut record = Record::open(ctx.child("reopen")).await.unwrap();
+            let expected = if syncs == 0 { voted_in(1) } else { voted_in(2) };
+            assert_eq!(record.binding(), expected, "after {syncs} syncs");
+            assert!(matches!(
+                record.start(CHAIN, 2).await.unwrap(),
+                Startup::Vote(_)
+            ));
+        });
+    }
+}

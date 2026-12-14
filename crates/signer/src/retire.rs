@@ -20,6 +20,7 @@ impl<E: Context + Supervisor> Record<E> {
 
     /// `retire`'s change to the record, before its write.
     fn stage_retire(&mut self, chain_id: [u8; 32]) -> Result<(), Error> {
+        self.voting = false;
         let meta = self.meta_mut()?;
         drop(meta.remove(&KEY).map(Zeroizing::new));
         if self.binding.is_none() {
@@ -58,6 +59,7 @@ impl<E: Context + Supervisor> Record<E> {
         E: TryCryptoRng,
     {
         self.meta_mut()?;
+        self.voting = false;
         if self.has_key() || self.binding.is_some() {
             self.retire(chain_id).await?;
         }
