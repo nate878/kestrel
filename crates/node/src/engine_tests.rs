@@ -194,3 +194,39 @@ fn engine_refuses_a_key_outside_the_committee() {
         );
     });
 }
+
+/// The engine runs only the chain `start` checked: another genesis with the same validator keys
+/// and other weights is refused before anything opens (Codex 6d round 2).
+#[test]
+fn engine_refuses_another_genesis() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (running, oracle) = node(&ctx).await;
+        let me = keys()[0].clone();
+        // The same keys, but the last member weighs 110, not 100: a valid committee of another
+        // chain.
+        let mut g = genesis(4, 1);
+        let at = g.committee_record.len() - 8;
+        g.committee_record[at..].copy_from_slice(&110u64.to_be_bytes());
+        assert!(kestrel_execution::genesis::admit(&g).is_ok());
+        let mut other = config(&ctx);
+        other.genesis = g.encode().to_vec();
+        let refused = engine(
+            ctx.child("other"),
+            &running,
+            member_key(1),
+            other,
+            network(&oracle, &me).await,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(Stop::OtherChain { .. })),
+            "{:?}",
+            refused.err()
+        );
+        assert!(
+            ctx.scan(&format!("{MARSHAL}-finalized-blocks-ordinal"))
+                .await
+                .is_err()
+        );
+    });
+}

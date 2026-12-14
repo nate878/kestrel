@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88) and 6c (#89) are merged. 6d (the engine) is in Codex review; 6e (the sim drives the real node) is next, stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88) and 6c (#89) are merged. 6d (#90, the engine) has had Codex rounds 1–2 (both reject, Highs fixed or recorded) and is **stopped for the owner** on a repeated High (rule 3; below); 6e (the sim drives the real node) is next, stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
 - **6d (`m1/pr6d-engine`, worktree `~/kestrel-wt/pr6d`):** plan Task 6, decision 0047 (for the owner's review).
   - `engine`: CW's coded marshal, resolver, shard engine, `Marshaled` around `App`, and Simplex under one task, with `OwnVotes` and `OwnReported` on `Running`'s cell, the voter's partition from the signer, and AP6's floor and marshal start. Genesis comes from marshal's height-0 block, else the store's retained header.
@@ -10,6 +10,7 @@
   - Marshal's archive sections sized for F4 (65,536 heights, 1 GiB values, 256-view cache).
   - `engine_config_is_pinned` moved from the sim; the sim takes the node's elector and timeouts.
 - **Owner items from 6d (decision 0047):**
+  - **the stop (Codex rounds 1 and 2):** pinned CW's marshal (genesis anchor put/sync) and Simplex's voter (journal open/replay) `expect` on disk errors. The process stops either way (`catch_panics` false). Does the root `CLAUDE.md` rule "no `unwrap`, `expect` or `panic!` on any path reachable from network or disk input" cover pinned CW code? If it does: a CW patch, or upstream issues (`prompts/reviews/m1-pr6d-codex-findings.md`);
   - marshal's finalized archives are never pruned (about 345 GB a day at full load; B4 needs RT3's hour): prunable archives pruned with the store's retention, or keep immutable archives for now;
   - after a state sync, a restart once X + 2 commits needs genesis, which neither marshal nor the store then holds: the node stops (Codex 6d round 1 High; PR 8, before state sync is wired). The fix is the owner's: keep genesis out of retention's reach, or start marshal from a finalization at or below its processed height;
   - burst 1 (C2) can drop a second own vote to a peer within 3.9 ms (CW's sender rate limit); 6e counts refusals and stops if a healthy run has any.

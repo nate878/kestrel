@@ -159,6 +159,14 @@ where
     P: Peers<PublicKey = ValidatorKey>,
     B: Blocker<PublicKey = ValidatorKey>,
 {
+    // The committee must be the chain's `start` checked the stores against (D2).
+    let expected = kestrel_protocol::genesis::chain_id(&config.genesis);
+    if expected != running.chain_id {
+        return Err(Stop::OtherChain {
+            stored: running.chain_id,
+            expected,
+        });
+    }
     let genesis = Genesis::decode(&config.genesis).map_err(|e| Stop::Genesis(format!("{e:?}")))?;
     let committee =
         kestrel_execution::genesis::admit(&genesis).map_err(|e| Stop::Genesis(format!("{e:?}")))?;

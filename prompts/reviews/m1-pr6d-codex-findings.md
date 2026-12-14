@@ -15,3 +15,14 @@ Missing tests named by Codex:
 - Abort during delivery and independent exits: the abort is covered (finding 2); exits of CW's actors are 6e's.
 - Injected archive corruption and startup I/O failures: unverified at the unit level; 6g's fault points.
 - Real boundary frames: the largest vote, notarization and finalization are encoded in `message_limits_cover_every_kind`.
+
+## Round 2 (reject; output `m1-pr6d-codex-r2-output.md`)
+
+Finding 2 of round 1 confirmed resolved. Finding 3's fail-stop claim confirmed.
+
+| # | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | High | `engine` admitted `Config::genesis`'s committee under `running.chain_id` without checking it is that chain, so another valid genesis with the same keys and different weights would set the frozen stake. | Fixed: the engine refuses a genesis whose chain ID is not `running.chain_id` (`Stop::OtherChain`) before opening anything. Test `engine_refuses_another_genesis` (same keys, one weight 110): it failed before the fix. |
+| 2 | High | Pinned CW's marshal anchor put/sync and the voter journal's open/replay use `expect`; the root `CLAUDE.md` code rule has no vendor exception. | **Stopped for the owner** (process rule 3: a High in the same area in rounds 1 and 2). The process stops either way (`catch_panics` false), so the hard rule "corruption stops the node" holds. The open question is whether the code rule's "no `unwrap`, `expect` or `panic!`" covers pinned Commonware code. If it does, the fix is a CW patch: marshal's `init` and the voter's journal start would return errors (consensus spec, owner approval), or an upstream issue. |
+
+Missing tests named by Codex: independent exits of each component (6e), store consistency after an abort during delivery (AP3's `store_work_outlives_its_request` covers the writer; 6f's `m1_catch_up` kills between `deliver` and the acknowledgement), and injected anchor and journal failures (with finding 2's decision).
