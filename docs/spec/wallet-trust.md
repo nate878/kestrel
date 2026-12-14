@@ -403,7 +403,7 @@ C3. **Window.** An anchor with certified time T is usable only while `now < T + 
 - U: unbonding (7 days);
 - E: evidence inclusion (C0);
 - K: the wallet's clock error;
-- J: validator timestamp error. Voters accept a proposal at most 1 s ahead of or 10 s behind their own clocks, which are within 500 ms of true time, and J adds a generous margin around that.
+- J: validator timestamp error. Voters accept a proposal at most 1 s ahead of their own clocks, which are within 500 ms of true time, and J adds a generous margin around that. A certified time may lag true time (execution BV2 has no lower bound); a lag only shortens the window.
 
 The window is valid only under C0. The constants are testnet defaults (decision 0016, which supersedes 0013).
 - Proved by: `kestrel-wallet` tests `anchor_usable_until_window`, `anchor_refused_after_window`.
@@ -582,7 +582,7 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 - B is never compromised, and R's pre-signed revocation survives;
 - while a committee's stake is bonded, more than two-thirds of its weight is honest;
 - from M3, the accountability invariant C0;
-- the wallet's clock is within K, and certified times within J, of true time;
+- the wallet's clock is within K of true time, and certified times are at most J ahead of it;
 - the Patch 2 verifier, SHA-256, and Commonware's BMT, MMR and QMDB proof verifiers are sound as pinned.
 
 **Argument:**
@@ -694,3 +694,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - P2's drops and `invalid` answers are stated exactly;
   - a terminal anchor's bundle carries its committee record.
 - 2026-12-12: scheme 1's key is the account's tagged balance-leaf key, not the account hash (execution spec A2, decision 0035). The state-proof vectors are regenerated.
+- 2026-12-14 (execution BV2, decision 0050): J bounds how far a certified time can run ahead of true time; a lag only shortens C3's window.

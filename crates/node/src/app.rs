@@ -45,8 +45,6 @@ use std::time::UNIX_EPOCH;
 pub const CATCH_UP_GAP: u64 = 64;
 /// BV2: how far ahead of the clock a block's time may be, in ms.
 pub const AHEAD_MS: u64 = 1_000;
-/// BV2: how far behind the clock a block's time may be, in ms.
-pub const BEHIND_MS: u64 = 10_000;
 /// How often a waiting `verify` looks again at the pause and the gap.
 const RECHECK: Duration = Duration::from_millis(50);
 
@@ -140,19 +138,12 @@ where
         }
     }
 
-    /// BV2: waits until `timestamp_ms` is at most 1 s ahead of the clock. A block more than 10 s
-    /// behind never resolves: Commonware's timeout ends the verification.
+    /// BV2: waits until `timestamp_ms` is at most 1 s ahead of the clock. There is no lower
+    /// bound (decision 0050), and the clock only moves forward, so one check on arrival suffices.
     async fn in_window(&self, timestamp_ms: u64) {
-        loop {
-            let now = now_ms(self.clock.as_ref());
-            if timestamp_ms > now.saturating_add(AHEAD_MS) {
-                let at = UNIX_EPOCH + Duration::from_millis(timestamp_ms - AHEAD_MS);
-                self.clock.sleep_until(at).await;
-            } else if timestamp_ms.saturating_add(BEHIND_MS) < now {
-                futures::future::pending::<()>().await;
-            } else {
-                return;
-            }
+        while timestamp_ms > now_ms(self.clock.as_ref()).saturating_add(AHEAD_MS) {
+            let at = UNIX_EPOCH + Duration::from_millis(timestamp_ms - AHEAD_MS);
+            self.clock.sleep_until(at).await;
         }
     }
 
@@ -232,18 +223,6 @@ where
             Either::Right(_) => None,
         }
     }
-
-    /// AP4, AP5 and BV2 again before an answer: the waits may have outlasted them. A block now
-    /// too far behind the clock stays pending.
-    async fn before_answering(&self, timestamp_ms: u64) {
-        loop {
-            self.until_unblocked().await;
-            self.in_window(timestamp_ms).await;
-            if !self.blocked() {
-                return;
-            }
-        }
-    }
 }
 
 impl<R, E, T, S, C, P> Application<R> for App<E, T, S, C, P>
@@ -312,13 +291,13 @@ where
         // call (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
         // digests), and its parent link and height (`validate_block`).
         let block = block.inner().clone();
-        let timestamp_ms = block.header().timestamp_ms;
-        self.in_window(timestamp_ms).await;
+        self.in_window(block.header().timestamp_ms).await;
         self.until_unblocked().await;
         let mut read = Vec::new();
         match self.certify(&block, &mut ancestry, &mut read).await {
             Some(verdict) => {
-                self.before_answering(timestamp_ms).await;
+                // AP4 and AP5 again before an answer: the store's wait may have outlasted them.
+                self.until_unblocked().await;
                 verdict
             }
             None => futures::future::pending().await,

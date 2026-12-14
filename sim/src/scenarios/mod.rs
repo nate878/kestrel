@@ -8,6 +8,7 @@ mod healthy;
 mod m1_rebuild_depth;
 mod m1_staggered_start;
 mod m1_stall_recover;
+mod m1_stall_restart;
 mod s4_catch_up;
 mod s4_sync_from_empty;
 mod s5_power_loss;

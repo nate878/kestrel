@@ -242,13 +242,12 @@ async fn pending_after<F: Future>(ctx: &Ctx, fut: F, wait: Duration) -> bool {
 }
 
 /// AP2 through the store: certified, refused (a wrong state root, a context naming the wrong
-/// leader, a round its leader does not lead), and certified after reading the ancestry; and
-/// BV2: pending, never false, for a block 10 s behind the clock.
+/// leader, a round its leader does not lead), and certified after reading the ancestry.
 #[test]
 fn verify_verdicts() {
     runner().start(|ctx| async move {
         let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
-        let [b1, b2, b3] = [&f.blocks[0], &f.blocks[1], &f.blocks[2]];
+        let [b1, b2] = [&f.blocks[0], &f.blocks[1]];
         let mut n = node(&ctx, &f, "verdicts").await;
         let mut raw = Raw::decode(b1.bytes()).unwrap();
         raw.header.state_root = [9; 32].into();
@@ -272,10 +271,6 @@ fn verify_verdicts() {
         let mut fresh = node(&ctx, &f, "fresh").await;
         assert!(verify(&mut fresh.app, &ctx, b2, Feed::new(&[b2, b1, &f.genesis])).await);
         assert!(verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis])).await);
-        // Ten seconds and more behind the clock: pending.
-        ctx.sleep(Duration::from_secs(11)).await;
-        let late = verify(&mut n.app, &ctx, b3, Feed::new(&[b3, b2, b1]));
-        assert!(pending_after(&ctx, late, Duration::from_secs(5)).await);
     });
 }
 
@@ -654,8 +649,29 @@ fn proposal_time_window() {
     });
 }
 
-/// AP4 and BV2 are checked again before `verify` answers: a pause that starts, or a window that
-/// lapses, while the store is busy holds the answer back.
+/// BV2 has no lower bound: a block 20 s behind the clock (one that arrived late, or is
+/// certified after a restart) verifies at once, and a wrong state root is still refused.
+#[test]
+fn old_block_verifies() {
+    let start = UNIX_EPOCH + Duration::from_millis(GENESIS_MS + 20_000);
+    deterministic::Runner::new(config(start)).start(|ctx| async move {
+        let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+        let b1 = &f.blocks[0];
+        let mut n = node(&ctx, &f, "old").await;
+        let at = ctx.current();
+        assert!(verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis])).await);
+        let took = ctx.current().duration_since(at).unwrap();
+        assert!(took < Duration::from_millis(100), "waited {took:?}");
+        let mut raw = Raw::decode(b1.bytes()).unwrap();
+        raw.header.state_root = [9; 32].into();
+        let bad = Block::new(raw.encode().unwrap().into(), &first_member(&f.g)).unwrap();
+        assert!(!verify(&mut n.app, &ctx, &bad, Feed::new(&[&bad, &f.genesis])).await);
+    });
+}
+
+/// AP4 is checked again before `verify` answers: a pause that starts while the store is busy
+/// holds the answer back. A block that ages past 10 s meanwhile still answers (BV2 has no lower
+/// bound).
 #[test]
 fn verify_rechecks_before_answering() {
     runner().start(|ctx| async move {
@@ -707,7 +723,7 @@ fn verify_rechecks_before_answering() {
         );
         refusing.pause.set(false);
         assert!(!refused.await.unwrap());
-        // Ten seconds behind by the time the store is free: pending.
+        // Ten seconds behind by the time the store is free: it still answers.
         let mut late = node(&ctx, &f, "late").await;
         let shared = late.store.shared();
         let held = shared.write().await;
@@ -717,17 +733,13 @@ fn verify_rechecks_before_answering() {
             b1.clone(),
             f.genesis.clone(),
         );
-        let (done, mut result) = futures::channel::oneshot::channel();
+        let (done, result) = futures::channel::oneshot::channel();
         ctx.child("verifier").spawn(move |_| async move {
             let _ = done.send(verify(&mut app, &v, &b, Feed::new(&[&b, &g])).await);
         });
         ctx.sleep(Duration::from_secs(11)).await;
         drop(held);
-        ctx.sleep(Duration::from_secs(2)).await;
-        assert!(
-            (&mut result).now_or_never().is_none(),
-            "BV2 lapsed during the wait"
-        );
+        assert!(result.await.unwrap(), "verified after the wait");
         let _ = &mut late;
     });
 }
