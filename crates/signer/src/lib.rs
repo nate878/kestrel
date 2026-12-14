@@ -5,6 +5,7 @@
 
 mod error;
 mod record;
+mod retire;
 
 pub use error::Error;
 pub use record::{Binding, PARTITION, Record};

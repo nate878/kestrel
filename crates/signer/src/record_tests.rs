@@ -95,6 +95,9 @@ fn record_round_trips() {
     });
 }
 
+/// Raw record entries: (Metadata key, value).
+type Entries = Vec<(u64, Vec<u8>)>;
+
 #[test]
 fn malformed_record_is_corrupt() {
     let mut short_secret = key_value(&[7; 64]);
@@ -105,7 +108,7 @@ fn malformed_record_is_corrupt() {
     other_suite[1] = 0x02;
     let mut long_binding = binding_value(CHAIN, 1, 1);
     long_binding.push(0);
-    let rows: [(&str, Vec<(u64, Vec<u8>)>); 8] = [
+    let rows: [(&str, Entries); 8] = [
         ("KEY one byte short", vec![(1, short_secret)]),
         ("KEY with a 63-byte secret", vec![(1, short_len)]),
         ("KEY with suite 0x0002", vec![(1, other_suite)]),
