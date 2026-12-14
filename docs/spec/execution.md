@@ -136,7 +136,7 @@ BV1. A block is valid only if:
 - Proved by: unit tests `block_validity` (one refusal per item); sim scenario `m1_transfers_finalize`.
 
 BV2. When Commonware asks the application to verify a block, it also requires `timestamp_ms` to be at most 1 s ahead of the runtime's clock (`Clock::current`, simulated under the deterministic runtime), on arrival and again before answering, as the wall clock can step back. A block further ahead stays pending until its time is within 1 s of the clock, never false, since Commonware reserves false for permanently invalid blocks. There is no lower bound: a block of any age, such as one certified after a restart, waits only on AP4 and AP5, and is judged on BV1 and AP2 (decision 0050). `Store::certify`, restart replay (G4) and finalized delivery (G5) never read a clock.
-- Proved by: unit tests `proposal_time_window` (pending while ahead, then true once in range) and `old_block_verifies` (a block 20 s behind verifies at once); sim scenarios `m1_catch_up` (a node catches up through day-old finalized blocks) and `m1_stall_restart_leaves_its_view` (a member restarted 20 s into a finality stall certifies its replayed view, whose block is over 10 s old; with the old bound it fails at seed `0xb2`).
+- Proved by: unit tests `proposal_time_window` (pending while ahead, then true once in range) and `old_block_verifies` (a block 20 s behind verifies at once); sim scenarios `m1_catch_up` (a node catches up through day-old finalized blocks) and `m1_stall_restart_leaves_its_view` (a member restarted 20 s into a finality stall reports, after its store executed blocks, the certification of a block built over 10 s before, then votes in a later view; with the old bound it fails at seed `0xb2`).
 
 BV3. A finalized block that fails execution stops the node.
 - Proved by: unit test `finalized_invalid_block_stops`.
@@ -185,7 +185,7 @@ D1. Execution uses no floating point, no clock and no hash-map iteration order. 
 | Event | Behaviour |
 | --- | --- |
 | Proposal fails BV1, V or a root | `verify` answers false; the voter times out the view |
-| A block more than 1 s ahead of the clock | `verify` stays pending until the clock reaches it (BV2) |
+| A block more than 1 s ahead of the clock | `verify` stays pending until its time is within 1 s of the clock (BV2) |
 | Ancestry still being fetched | `verify` stays pending (AP5) |
 | A storage error | Stops the node (storage spec, Failure handling) |
 | Clock jump | The node abstains for 60 s (AP4) |
@@ -228,5 +228,5 @@ Each rule names its proving tests.
 - 2026-12-13 (M1 PR 2c2; owner): the WAL entry format. Kind 0 keeps the header, not the block bytes; kind 1 carries X's finalization, which must name X (decision 0036).
 - 2026-12-13 (M1 PR 3a; owner): V2's lookup reads an in-memory index of the last 12,000 committed headers, replacing D-5's archive walk (decision 0038).
 - 2026-12-13 (M1 PR 3c; owner): BP3, F6's empty-block rule with K = 256 (decision 0038).
-- 2026-12-14 (owner, decision 0050): BV2 keeps only its 1 s-ahead bound, checked once on arrival; the 10 s-behind bound, which left certification of an old notarized block pending forever, is dropped.
+- 2026-12-14 (owner, decision 0050): BV2 keeps only its 1 s-ahead bound, checked on arrival and before answering; the 10 s-behind bound, which left certification of an old notarized block pending forever, is dropped.
 - 2026-12-14 (M1 PR 6d; owner's lean for decision 0047, for approval): AP6's marshal start is CW's floor start whenever marshal or the synced entry holds a finalization, so a restart never needs a pruned genesis.

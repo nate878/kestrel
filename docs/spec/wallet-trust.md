@@ -403,7 +403,7 @@ C3. **Window.** An anchor with certified time T is usable only while `now < T + 
 - U: unbonding (7 days);
 - E: evidence inclusion (C0);
 - K: the wallet's clock error;
-- J: validator timestamp error. Voters accept a proposal at most 1 s ahead of their own clocks, which are within 500 ms of true time, and J adds a generous margin around that. A certified time may lag true time (execution BV2 has no lower bound); a lag only shortens the window.
+- J: validator timestamp error. A validator's application verification, which gates its certification and finalize vote, accepts a block at most 1 s ahead of its own clock, which are within 500 ms of true time, and J adds a generous margin around that. A certified time may lag true time (execution BV2 has no lower bound); a lag only shortens the window.
 
 The window is valid only under C0. The constants are testnet defaults (decision 0016, which supersedes 0013).
 - Proved by: `kestrel-wallet` tests `anchor_usable_until_window`, `anchor_refused_after_window`.
