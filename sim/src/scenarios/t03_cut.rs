@@ -1,7 +1,8 @@
 //! T3 (L3, L4, W2): one-third cut off. The f heaviest members are partitioned for 60 s and
 //! reconnected: the rest keep finalizing. Then f + 1 members are partitioned for 60 s: after an
 //! in-flight grace period of `GRACE` (votes and certificates already sent may still land), no
-//! node reports a new finalization for the rest of the cut, and progress resumes after
+//! node reports a finalization above the highest held then for the rest of the cut (a cut
+//! member may still learn an older one from another, through L3), and progress resumes after
 //! reconnecting.
 //!
 //! L3 recovery checks: one member is cut off from view `HOLD` on (every vote to it at that
@@ -12,7 +13,6 @@
 
 use std::time::Duration;
 
-use commonware_consensus::simplex::types::Certificate;
 use commonware_consensus::types::{View, ViewDelta};
 use commonware_runtime::{Clock as _, Runner as _};
 
@@ -57,29 +57,23 @@ fn t3_cut_f_then_f_plus_one() {
         // The cut members are sufficiently behind; only L3 brings them back.
         sim.finalized(&all, during.next()).await;
 
-        // f + 1 cut off: after the grace period, no node reports a new finalization.
+        // f + 1 cut off: after the grace period, no finalization forms. A cut member may still
+        // learn, through L3 from another cut member, a finalization formed before the cut.
         let cut = &order[..=f];
         sim.profile.cut(&sim.oracle, &keys, cut).await;
         sim.context.sleep(GRACE).await;
-        let reports: Vec<usize> = all.iter().map(|&i| finalizations(&sim, i)).collect();
         let frozen = highest_finalized(&sim, &all);
         sim.context.sleep(CUT - GRACE).await;
-        let after: Vec<usize> = all.iter().map(|&i| finalizations(&sim, i)).collect();
-        assert_eq!(after, reports, "f + 1 cut: finalization reports per node");
+        let after = highest_finalized(&sim, &all);
+        assert_eq!(
+            after, frozen,
+            "f + 1 cut: a finalization formed during the cut"
+        );
         sim.profile.heal(&sim.oracle, &keys, cut).await;
         sim.finalized(&all, frozen.saturating_add(ViewDelta::new(5)))
             .await;
         sim.check(&[]);
     });
-}
-
-/// How many finalizations member `i` has reported.
-fn finalizations(sim: &Sim, i: usize) -> usize {
-    sim.ledger
-        .certificates_of(i)
-        .iter()
-        .filter(|(c, _)| matches!(c, Certificate::Finalization(_)))
-        .count()
 }
 
 /// The highest view any of `members` has finalized.

@@ -117,5 +117,8 @@ fn m1_staggered_start() {
     );
     // L3 asks from the first timeout (consensus L3): the late member is voting within 3 s.
     let (voted, _) = late[5].voted.expect("checked by report");
-    assert!(voted <= 3_000, "the 400 ms late member first voted at {voted} ms");
+    assert!(
+        voted <= 3_000,
+        "the 400 ms late member first voted at {voted} ms"
+    );
 }
