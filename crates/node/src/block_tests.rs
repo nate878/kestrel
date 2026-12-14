@@ -100,3 +100,75 @@ fn genesis_block_has_consensus_genesis_context() {
         assert_eq!(again.digest(), block.digest());
     });
 }
+
+#[test]
+fn body_bound_to_its_header() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (_, chain, _, bytes) = chain_of_two(&ctx).await;
+        let first = first_member();
+        // Another transaction list under the same header: its `tx_root` no longer binds it.
+        let mut raw = Raw::decode(&bytes).unwrap();
+        let g = genesis(4, 1);
+        raw.txs.push(unsigned_tx(&chain));
+        let swapped = raw.encode().unwrap();
+        assert!(matches!(
+            Block::new(swapped.into(), &first),
+            Err(BlockError::Bind(_))
+        ));
+        // Another canonical context under the same header: `context_digest` no longer binds it.
+        let mut raw = Raw::decode(&bytes).unwrap();
+        let parent = raw.header.parent;
+        raw.context = context(2, &leader(&g, 2), &parent);
+        let swapped = raw.encode().unwrap();
+        assert!(matches!(
+            Block::new(swapped.into(), &first),
+            Err(BlockError::Bind(_))
+        ));
+    });
+}
+
+#[test]
+fn length_bound_before_the_body() {
+    let mut long = Vec::new();
+    UInt(BLOCK_MAX as u32 + 1).write(&mut long);
+    // No body follows: the length alone is refused, not the missing bytes.
+    let refused = Block::decode_cfg(Copying(long.as_slice()), &first_member());
+    assert!(
+        matches!(refused, Err(commonware_codec::Error::InvalidLength(_))),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn genesis_commitment_is_consensus_genesis() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (_, _, genesis, _) = chain_of_two(&ctx).await;
+        let first = first_member();
+        let block = Block::genesis(&genesis.encode().unwrap(), &first).unwrap();
+        let expected =
+            kestrel_consensus::genesis::genesis_commitment::<Block>(block.digest(), &first);
+        assert_eq!(Block::genesis_commitment(&block, &first), expected);
+    });
+}
+
+/// A transfer that decodes (its signature is never checked here), for a body other than the
+/// header's.
+fn unsigned_tx(chain: &Chain) -> kestrel_protocol::tx::Transaction {
+    use kestrel_crypto::address::Address;
+    use kestrel_protocol::tx::{Transaction, Transfer};
+    Transaction {
+        chain_id: chain.params().chain_id,
+        sender: Address::from_hash([1; 32]),
+        nonce: 0,
+        recent: [0; 32].into(),
+        max_fee_per_byte: 0,
+        tip: 0,
+        keys: None,
+        transfer: Transfer {
+            recipient: Address::from_hash([2; 32]),
+            amount: 1,
+            reference: 0,
+        },
+        signature: [0; kestrel_crypto::composite::SIGNATURE_LEN],
+    }
+}

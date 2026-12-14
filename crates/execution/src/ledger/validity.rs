@@ -93,10 +93,16 @@ pub enum BlockReject {
 /// has a zero `context_digest` and carries no context bytes (protocol, Block). A block that
 /// passes is the one its header's digest names, under these rules.
 pub fn bind(chain: &Chain, block: &Block) -> Result<(), BlockReject> {
-    let header = &block.header;
-    if header.chain_id != chain.params.chain_id {
+    if block.header.chain_id != chain.params.chain_id {
         return Err(BlockReject::ChainId);
     }
+    bind_body(block)
+}
+
+/// [`bind`]'s body items alone: `tx_root` and the context. The node's consensus block checks
+/// them too, so marshal never carries a body its header's digest does not name (decision 0041).
+pub fn bind_body(block: &Block) -> Result<(), BlockReject> {
+    let header = &block.header;
     if header.tx_root != tx_root(&block.txs) {
         return Err(BlockReject::TxRoot);
     }

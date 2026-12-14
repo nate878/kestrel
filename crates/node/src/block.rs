@@ -4,8 +4,9 @@
 //! store name a block by the same 32 bytes. On the wire it is CW's length-prefixed bytes.
 //!
 //! The codec checks only what a block must be to be carried: it decodes (P1, P2) within
-//! `BLOCK_MAX`, and its context is CW's canonical encoding (or genesis's derived one). Whether
-//! it is valid is the store's (execution BV1, V; storage G1).
+//! `BLOCK_MAX`, its body is the one its header binds (BV1's `tx_root` and `context_digest`), and
+//! its context is CW's canonical encoding (or genesis's derived one). Whether it is valid is the
+//! store's (execution BV1, V; storage G1).
 
 use bytes::{BufMut, Bytes};
 use commonware_codec::{Buf, EncodeSize, Error as CodecError, RangeCfg, Read, Write, varint::UInt};
@@ -17,6 +18,7 @@ use commonware_cryptography::sha256::Digest;
 use kestrel_consensus::context::{ContextError, canonical_context};
 use kestrel_consensus::genesis::{Coded, genesis_context};
 use kestrel_consensus::key::ValidatorKey;
+use kestrel_execution::ledger::validity::{BlockReject, bind_body};
 use kestrel_protocol::block::{BLOCK_MAX, Block as Raw, BlockError as RawError};
 use kestrel_protocol::header::HeaderM1;
 
@@ -40,6 +42,9 @@ pub enum BlockError {
     Raw(RawError),
     /// A block above genesis whose context is not CW's canonical encoding.
     Context(ContextError),
+    /// The body is not the one the header commits to: `tx_root` or `context_digest` (BV1's
+    /// binding items, which the store checks again).
+    Bind(BlockReject),
     /// Genesis carries context bytes, or a block other than genesis was given as genesis.
     Genesis,
 }
@@ -49,6 +54,9 @@ impl Block {
     /// its context is derived from the committee's first member (`kestrel_consensus::genesis`).
     pub fn new(bytes: Bytes, first_member: &ValidatorKey) -> Result<Self, BlockError> {
         let raw = Raw::decode(&bytes).map_err(BlockError::Raw)?;
+        // The digest names the header alone; the body must be the one the header binds, or
+        // marshal could carry other bytes under the same digest.
+        bind_body(&raw).map_err(BlockError::Bind)?;
         let context = if raw.header.height == 0 {
             if !raw.context.is_empty() {
                 return Err(BlockError::Genesis);
@@ -72,6 +80,11 @@ impl Block {
             return Err(BlockError::Genesis);
         }
         Ok(block)
+    }
+
+    /// Genesis's coding commitment, Simplex's floor and marshal's start.
+    pub fn genesis_commitment(&self, first_member: &ValidatorKey) -> Commit {
+        kestrel_consensus::genesis::genesis_commitment::<Self>(self.digest, first_member)
     }
 
     /// The exact Kestrel bytes the store certifies and delivers.
