@@ -138,8 +138,8 @@ where
         }
     }
 
-    /// BV2: waits until `timestamp_ms` is at most 1 s ahead of the clock. There is no lower
-    /// bound (decision 0050), and the clock only moves forward, so one check on arrival suffices.
+    /// BV2: waits until `timestamp_ms` is at most 1 s ahead of the clock. There is no lower bound
+    /// (decision 0050).
     async fn in_window(&self, timestamp_ms: u64) {
         while timestamp_ms > now_ms(self.clock.as_ref()).saturating_add(AHEAD_MS) {
             let at = UNIX_EPOCH + Duration::from_millis(timestamp_ms - AHEAD_MS);
@@ -223,6 +223,18 @@ where
             Either::Right(_) => None,
         }
     }
+
+    /// AP4, AP5 and BV2's upper bound again before an answer: the store's wait may have
+    /// outlasted the pause or the gap, and the wall clock can step back (AP4).
+    async fn before_answering(&self, timestamp_ms: u64) {
+        loop {
+            self.until_unblocked().await;
+            self.in_window(timestamp_ms).await;
+            if !self.blocked() {
+                return;
+            }
+        }
+    }
 }
 
 impl<R, E, T, S, C, P> Application<R> for App<E, T, S, C, P>
@@ -291,13 +303,13 @@ where
         // call (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
         // digests), and its parent link and height (`validate_block`).
         let block = block.inner().clone();
-        self.in_window(block.header().timestamp_ms).await;
+        let timestamp_ms = block.header().timestamp_ms;
+        self.in_window(timestamp_ms).await;
         self.until_unblocked().await;
         let mut read = Vec::new();
         match self.certify(&block, &mut ancestry, &mut read).await {
             Some(verdict) => {
-                // AP4 and AP5 again before an answer: the store's wait may have outlasted them.
-                self.until_unblocked().await;
+                self.before_answering(timestamp_ms).await;
                 verdict
             }
             None => futures::future::pending().await,

@@ -9,8 +9,9 @@ Status: accepted (owner, 2026-12-14: drop the 10 s-behind bound, keep BV1 and th
 - **The first fix**, #94's Patch 8 (`Application::verify_notarized`), skipped BV2 only where certification has no gate to reuse. A certification that claims a gate held by a fresh `verify` still waited on BV2 (Codex #94).
 
 ## Decision
-- **BV2 keeps only its upper bound:** a block more than 1 s ahead of the clock stays pending until the clock reaches it, checked once on arrival. The clock only moves forward, so the recheck before answering is deleted. AP4's pause and AP5's gap are still checked again before answering.
+- **BV2 keeps only its upper bound:** a block more than 1 s ahead of the clock stays pending until its time is within 1 s of the clock. It is checked on arrival and again before answering, with AP4's pause and AP5's gap, since the wall clock can step back (Codex #95 round 1).
 - **No lower bound:** a block of any age is judged on BV1 (its time is at least 50 ms after its parent's) and AP2. Honest leaders stamp their own clock (BP1), so chain time returns to true time at the next honest block.
+- **The guarantee:** certification of a block, through marshal's gate or its embedded-context path (both call `App::verify`), never waits on the block's age. It waits only on AP4, on AP5, and, for a block more than 1 s ahead, until the clock reaches it. That wait is bounded, and it is the upper bound the owner kept.
 - **Patch 8 is not needed.** Without it, the stall-restart scenario certifies view 91 at the same point: 5.2 s after the restart, with its block 15.3 s old. It then votes in view 92 at 6.2 s. #94 is closed unmerged; its scenario and the probe's certification record move here. Upstream draft 7 is not needed.
 
 ## Alternatives considered
@@ -21,5 +22,5 @@ Status: accepted (owner, 2026-12-14: drop the 10 s-behind bound, keep BV1 and th
 ## Consequences
 - **Rules:** one bound deleted (BV2), the recheck deleted, no patch added. Execution BV2 and the failure table change, as do wallet-trust J (certified times are bounded ahead of true time, not behind) and the design's transaction paragraph.
 - **Wallet trust:** C3 needs certified times not to run ahead of true time. A lagging time only shortens an anchor's window.
-- **Transaction expiry (V2), for the owner:** a faulty leader can now date its block anywhere from 50 ms after its parent up to 1 s ahead. It can therefore include a payment whose 10-minute window has passed in true time by up to the time since its parent's timestamp. That is under a view in normal running, and longer after a run of nullified views. The 10 s bound limited this to 10 s. A nonce still stops a replay.
+- **Transaction expiry (V2), for the owner:** V2's 10 minutes are chain time, measured against the including block's timestamp. A faulty leader can now date its block anywhere from 50 ms after its parent up to 1 s ahead of its verifiers' clocks. Its block can therefore include a payment whose 10 minutes have passed in true time, by up to the lag of its parent's timestamp. That is under a view in normal running. The lag grows after a run of nullified views, and across consecutive backdated blocks, until an honest leader's block. The old bound limited each verifier's acceptance to blocks within 10 s of its own clock, though it held back only certification (consensus B1). A nonce still stops a replay.
 - **Not changed:** the slow catch-up during a stall (accepted for M1; 6f adds the scenario where it matters).
