@@ -1,0 +1,19 @@
+**Verdict: approve with fixes.** Keep the cap at 16. I found a case where eviction changes a marshal rejection into success, but no path from that case to a valid Simplex notarization or a Kestrel finalize vote.
+
+| Severity | File and line | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | `marshal/coding/marshaled.rs:578`, `marshal/standard/deferred.rs:403` | Eviction can erase a re-proposal rejection. | The existing coded fixture at `coding/mod.rs:2187` re-proposes a valid non-boundary block and gets `Ready(false)`. After eviction, fallback can validate and store it at its original embedded round and return true. For that later round to notarize, honest verifiers would have to accept the invalid re-proposal or accept an original proposal whose context fails the round binding. | After the valid boundary re-proposal branch, require the embedded round to equal the certification round in both deferred fallbacks. |
+| Low | `docs/spec/consensus.md:343`, `docs/decisions/0044-marshal-gate-cap.md:18` | The cancellation guarantee is broader than the cap. | Coded cancellation selects at `marshaled.rs:399,426,489,937`. Standard deferred selects at `deferred.rs:670`, forwards through `gates.rs:297`, and cancels parent/app waits at `standard/validation.rs:144,245`. Started stores and resolver requests can continue. `stage` still waits for its ack and inline verification watches the voter’s receiver. | Specify a registry bound and cancellation of deferred verification waits. Mirror that wording in the patch and upstream offer. |
+| Low | `docs/decisions/0044-marshal-gate-cap.md:29`, `docs/research/cw-dropped-verification-issue.md:29` | Claim-time samples understate what the cap can evict. | The log reaches nine gates at a claim. A delayed notarization or parent certification can let 16 higher keys coexist before the old round claims. Some higher gates can leave before that claim, hiding the earlier pressure. | Keep 16 as the chosen budget. Qualify the measurement and use a shadow cap at admission to measure actual would-be misses. |
+
+Both registration paths call `admit` under the same lock. `claim` removes the receiver before `drive` and persists a staged proposal even on a gate miss. `drive` forwards `Ready` verbatim and recovers on `Recover` or sender closure. `relay::broadcast` uses the separate staged entry, so the leader’s block and ack survive. Ordinary coded and standard deferred recovery require application success and durability. Same-epoch boundary re-proposals reuse prior validation and await durability. Inline recovery relies on notarizers’ prior verification and awaits persistence. An evicted round uses the restart path and can wait longer for block or ancestry availability. An already-claimed certification is immune to eviction.
+
+Both tests would fail with eviction disabled. They establish lowest-round eviction through both registration paths, coded cancellation, and fallback startup. Successful durable completion is untested under eviction.
+
+The numbered patches reproduce all 16 changed vendor files from `2a4fd93`. The offered PR applies to `945f8921c` and matches the implementation with upstream adaptations. Full `scripts/vendor-check.sh`, fresh test runs, and the offered PR’s reported suite run are **unverified**. The sandbox blocked temporary writes and crates.io access.
+
+**Missing tests**
+
+- Evict a coded gate, then assert rejection for invalid re-proposals and durable success for valid ones.
+- Evict the leader’s staged gate and verify both broadcast-first and claim-first persistence.
+- Keep a certification pending after claim, overflow the registry, and verify that certification still completes.

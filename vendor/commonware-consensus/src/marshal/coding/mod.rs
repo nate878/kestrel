@@ -1683,6 +1683,156 @@ mod tests {
         });
     }
 
+    /// Kestrel Patch 7: verifies a height-1 block at view 1 with `application`, then registers
+    /// `MAX_GATES` gates of later views, which drops view 1's.
+    async fn verify_then_overflow_gates<A>(
+        context: &mut deterministic::Context,
+        application: A,
+    ) -> (
+        Marshaled<
+            deterministic::Context,
+            A,
+            CodingB,
+            ReedSolomon<Sha256>,
+            Sha256,
+            harness::P,
+            Sequential,
+            FixedEpocher,
+        >,
+        Round,
+        TestCommitment,
+        D,
+    )
+    where
+        A: crate::Application<
+                deterministic::Context,
+                Block = CodingB,
+                SigningScheme = S,
+                Context = CodingCtx,
+                Input = (),
+            >,
+    {
+        let Fixture {
+            participants,
+            schemes,
+            ..
+        } = bls12381_threshold_vrf::fixture::<V, _>(context, NAMESPACE, NUM_VALIDATORS);
+        let mut oracle = setup_network_with_participants(
+            context.child("network"),
+            NZUsize!(1),
+            participants.clone(),
+            1024 * 1024,
+        )
+        .await;
+        let me = participants[0].clone();
+        let coding_config = coding_config_for_participants(NUM_VALIDATORS as u16);
+        let setup = CodingHarness::setup_validator(
+            context.child("validator").with_attribute("index", 0),
+            &mut oracle,
+            me.clone(),
+            ConstantProvider::new(schemes[0].clone()),
+        )
+        .await;
+        let shards = setup.extra;
+
+        let genesis_ctx = CodingCtx {
+            round: Round::zero(),
+            leader: default_leader(),
+            parent: (View::zero(), genesis_commitment()),
+        };
+        let genesis = make_coding_block(genesis_ctx, Sha256::hash(&[b""]), Height::zero(), 0);
+        let round = Round::new(Epoch::zero(), View::new(1));
+        let block_ctx = CodingCtx {
+            round,
+            leader: me,
+            parent: (View::zero(), genesis_coding_commitment(&genesis)),
+        };
+        let block = make_coding_block(block_ctx.clone(), genesis.digest(), Height::new(1), 100);
+        let digest = block.digest();
+        let coded_block = encode_block(block, coding_config);
+        let commitment = coded_block.commitment();
+        shards.disperse(round, coded_block);
+        context.sleep(Duration::from_millis(10)).await;
+
+        let cfg = MarshaledConfig {
+            application,
+            marshal: setup.mailbox,
+            shards,
+            scheme_provider: ConstantProvider::new(schemes[0].clone()),
+            epocher: FixedEpocher::new(BLOCKS_PER_EPOCH),
+            strategy: Sequential,
+        };
+        let mut marshaled = Marshaled::new(context.child("marshaled"), cfg);
+        let _validity = marshaled.verify(block_ctx, commitment).await;
+        context.sleep(Duration::from_millis(50)).await;
+
+        // Gates of later rounds, as views past a nullified one leave them.
+        let max = crate::marshal::application::gates::MAX_GATES as u64;
+        for view in 2..=max + 1 {
+            let (_, gate) = oneshot::channel();
+            let later = Round::new(Epoch::zero(), View::new(view));
+            marshaled.gates().insert(later, commitment, gate);
+        }
+        context.sleep(Duration::from_millis(50)).await;
+        (marshaled, round, commitment, digest)
+    }
+
+    /// Kestrel Patch 7: past `MAX_GATES` newer gates, a verified round's gate is dropped, which
+    /// cancels its deferred verification. Certifying the round later verifies again from the
+    /// block's embedded context, as after a restart.
+    #[test_traced("WARN")]
+    fn test_coding_gate_cap_cancels_verification() {
+        let runner = deterministic::Runner::timed(Duration::from_secs(60));
+        runner.start(|mut context| async move {
+            // Verification never resolves, and the application records its start and its
+            // cancellation.
+            let application: RecordingVerifyingApp<CodingB, S> = RecordingVerifyingApp::new();
+            let (mut marshaled, round, commitment, digest) =
+                verify_then_overflow_gates(&mut context, application.clone()).await;
+            assert_eq!(
+                application.observed(),
+                vec![
+                    Verification::Started(digest),
+                    Verification::Cancelled(digest)
+                ],
+                "dropping the gate cancels the verification"
+            );
+
+            // No gate is left for the round, so certification verifies from the embedded
+            // context.
+            let certify = marshaled.certify(round, commitment).await;
+            context.sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                application.observed(),
+                vec![
+                    Verification::Started(digest),
+                    Verification::Cancelled(digest),
+                    Verification::Started(digest)
+                ]
+            );
+            drop(certify);
+        });
+    }
+
+    /// Kestrel Patch 7: a round whose gate the cap dropped still certifies, through the
+    /// embedded context's verification and the block's durable store.
+    #[test_traced("WARN")]
+    fn test_coding_gate_cap_round_still_certifies() {
+        let runner = deterministic::Runner::timed(Duration::from_secs(60));
+        runner.start(|mut context| async move {
+            let application = MockVerifyingApp::<CodingB, S>::new();
+            let (mut marshaled, round, commitment, _) =
+                verify_then_overflow_gates(&mut context, application).await;
+            assert!(marshaled.gates().take(round, commitment).is_none());
+            let certified = marshaled
+                .certify(round, commitment)
+                .await
+                .await
+                .expect("certify result missing");
+            assert!(certified, "the round certifies from the embedded context");
+        });
+    }
+
     /// Gap repair archives a finalized block's ancestor that only the shard engine holds.
     ///
     /// The parent (height 1) and descendant (height 2) are cached only in the shard engine, and

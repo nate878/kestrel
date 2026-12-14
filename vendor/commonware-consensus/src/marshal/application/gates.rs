@@ -48,6 +48,23 @@ struct Inner<D: Digest, B> {
     decided: Option<Round>,
 }
 
+/// The most certification gates kept (Kestrel Patch 7). Past it, the lowest round's gate is
+/// dropped, and a deferred verification behind it stops at its next wait, which selects on its
+/// sender's `closed`; work it already started, such as a candidate store, completes.
+/// Certification of a round without a gate verifies from the block's embedded context, as after
+/// a restart.
+pub(crate) const MAX_GATES: usize = 16;
+
+impl<D: Digest, B> Inner<D, B> {
+    /// Registers a certification gate, then drops the lowest-round gates past [`MAX_GATES`].
+    fn admit(&mut self, round: Round, digest: D, task: oneshot::Receiver<GateOutcome>) {
+        self.certifications.insert((round, digest), task);
+        while self.certifications.len() > MAX_GATES {
+            self.certifications.pop_first();
+        }
+    }
+}
+
 /// A shared, thread-safe registry of in-flight certification gate tasks and
 /// staged proposals.
 ///
@@ -69,7 +86,7 @@ struct Inner<D: Digest, B> {
 ///
 /// [`claim`](Self::claim) drops a gate when certification claims its round for another
 /// block, and [`retain_after`](Self::retain_after) drops it once consensus finalizes its
-/// round or a later one.
+/// round or a later one. Past [`MAX_GATES`] gates, the lowest round's is dropped.
 #[derive(Clone)]
 pub(crate) struct Gates<D: Digest, B> {
     inner: Arc<Mutex<Inner<D, B>>>,
@@ -96,10 +113,7 @@ impl<D: Digest, B: Clone> Gates<D, B> {
 
     /// Registers a certification gate task for the block identified by `(round, digest)`.
     pub(crate) fn insert(&self, round: Round, digest: D, task: oneshot::Receiver<GateOutcome>) {
-        self.inner
-            .lock()
-            .certifications
-            .insert((round, digest), task);
+        self.inner.lock().admit(round, digest, task);
     }
 
     /// Removes and returns the certification gate task for `(round, digest)`, if present.
@@ -233,7 +247,7 @@ impl<D: Digest, B: Clone> Gates<D, B> {
         let (ack, persist) = oneshot::channel();
         {
             let mut inner = self.inner.lock();
-            inner.certifications.insert((round, digest), durable_rx);
+            inner.admit(round, digest, durable_rx);
 
             // Pruning discarded the sent marks at or below the decided cutoff, so a block
             // staged there is marked sent and cannot go out a second time.
@@ -410,6 +424,84 @@ mod tests {
 
     fn no_fallback() -> oneshot::Receiver<bool> {
         unreachable!("certification must not fall back")
+    }
+
+    /// Kestrel Patch 7: past `MAX_GATES`, the lowest round's gate is dropped, whichever path
+    /// registered it, and its task's sender sees the receiver gone.
+    #[test]
+    fn test_gates_past_cap_drop_the_lowest_round() {
+        deterministic::Runner::default().start(|context| async move {
+            let gates = TestGates::new();
+            let digest = Sha256::hash(&[b"block"]);
+            let max = MAX_GATES as u64;
+
+            // Inserted highest first: the cap keeps the highest rounds, not the latest inserts.
+            let mut senders = Vec::new();
+            for view in (1..=max + 1).rev() {
+                let (tx, rx) = oneshot::channel();
+                gates.insert(round(view), digest, rx);
+                senders.push((view, tx));
+            }
+            for (view, tx) in &senders {
+                assert_eq!(tx.is_closed(), *view == 1, "view {view}");
+            }
+
+            // A staged proposal's gate counts too, and drops the next lowest.
+            let (published_tx, published) = oneshot::channel();
+            let staging = gates.clone();
+            context.child("stage").spawn(move |_| async move {
+                staging
+                    .stage(
+                        round(max + 2),
+                        digest,
+                        0,
+                        |digest| {
+                            published_tx.send_lossy(digest);
+                        },
+                        "test",
+                    )
+                    .await;
+            });
+            published.await.expect("digest published");
+            for (view, tx) in &senders {
+                assert_eq!(tx.is_closed(), *view <= 2, "view {view}");
+            }
+            assert!(gates.take(round(2), digest).is_none());
+            assert!(gates.take(round(max + 2), digest).is_some());
+        });
+    }
+
+    /// Kestrel Patch 7: the cap drops a staged proposal's gate but not its staged block, so a
+    /// later claim still persists the block, and certification takes its recovery path.
+    #[test]
+    fn test_gate_cap_keeps_staged_block() {
+        deterministic::Runner::default().start(|context| async move {
+            let gates = TestGates::new();
+            let digest = Sha256::hash(&[b"block"]);
+            let (published_tx, published) = oneshot::channel();
+            let staging = gates.clone();
+            context.child("stage").spawn(move |_| async move {
+                staging
+                    .stage(
+                        round(1),
+                        digest,
+                        7,
+                        |digest| {
+                            published_tx.send_lossy(digest);
+                        },
+                        "test",
+                    )
+                    .await;
+            });
+            published.await.expect("digest published");
+            for view in 2..=MAX_GATES as u64 + 1 {
+                gates.insert(round(view), digest, pending_task());
+            }
+            let mut persisted = None;
+            let gate = gates.claim(round(1), digest, |block, _| persisted = Some(block));
+            assert!(gate.is_none(), "the staged proposal's gate was dropped");
+            assert_eq!(persisted, Some(7), "the staged block is still persisted");
+        });
     }
 
     #[test]
