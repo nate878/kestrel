@@ -23,12 +23,18 @@ commonware-parallel = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
+futures = "0.3.34"
 kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
 kestrel-protocol = { path = "../protocol" }
 kestrel-wallet = { path = "../wallet" }
 tracing = "0.1"
+
+[features]
+# The sim's execution-time charge on the store task (decision 0041, D-2), and the store's
+# fixtures. CI's `release_has_no_test_utils` keeps it out of release builds.
+test-utils = ["kestrel-execution/test-utils"]
 
 [dev-dependencies]
 kestrel-execution = { path = "../execution", features = ["test-utils"] }

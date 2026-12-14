@@ -2,10 +2,21 @@
 
 Owns the validator and public-node runtime, sync and the setup wizard.
 
-**Spec:** `docs/spec/network.md` (T2–T5); `docs/spec/execution.md` BP1.
+**Spec:** `docs/spec/network.md` (T2–T5); `docs/spec/execution.md` AP3, BP1; decision 0041.
 
 ## Public interface
 
+- `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
+  - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.
+  - Its digest is the block digest (protocol P4), the one the store and the certificates use.
+  - `Block::new(bytes, first_member)` refuses bytes that do not decode (P1, P2) or whose context is not CW's canonical encoding. Genesis carries no context bytes, and its context is derived from the committee's first member. `Block::genesis` is marshal's start.
+- `store::StoreTask` (execution AP3; PR 6 requirement 2): the one long-lived task that owns every store write.
+  - `spawn(context, store, chain, first_member, charge)` returns the handle and the task's `Handle`, which resolves only with the `Fatal` that stops the node.
+  - `certify(block, ancestry)` gives `Verdict::Certified`, `Refused(reject)` or `Missing { from }` (AP5).
+  - `build(parent, context, timestamp_ms, pool)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused` or `Missing`.
+  - `deliver(block)` (G5) and `prune(b)` (R3, with `Kept::V2`).
+  - `shared()` is the store behind its lock, for readers; `published()` and `committed()` give the published tip.
+  - Under `test-utils` only, `Charge` is the sim's execution-time charge (D-2).
 - `pool` (network T2–T5; decision 0039):
   - `Admission::new(context, params)` holds the T4 caches, the T3 queue, the T5 pool and a `RateLimiter` of `CHECKS_PER_SECOND` (2,000) with a burst of `CHECK_BURST` (2): a verifier woken by the runtime's 1 ms timer keeps the rate, and no second holds more than 2,002.
     - `receive(peer, bytes, store)` runs T2's items in the spec's order against the published tip, returning a `Dropped` naming the item: decode, chain ID, the envelope cache, the verified-ID cache or the pool, `recent` (a committed block in the index that a block on the tip can still name), the sender's leaf and keys, the nonce range (64 ahead), and the sender's 64 in the pool and queue. Then T3's caps apply: 4,096 queued, 256 per peer. The envelope enters its cache only once queued. No signature is checked.
@@ -28,6 +39,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Invariants
 
+- Store writes run on one task, in arrival order, and never read a clock. A caller that is dropped never cancels store work, and nothing a caller can cancel holds the store across an await. A store error stops the task and the node; every later request is `Fatal`.
 - Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. The disabled flag is re-checked immediately before each reply is sent. A store error while reading inputs stops both builders before `run` returns it (the ingress then answers `busy`), and stops the node. A job's 2 s deadline is checked when a builder takes it; a clock that went backwards counts as late. A builder panic stops the process.
 - Validator links are always encrypted and authenticated with the hybrid X25519 + ML-KEM-768 handshake, binding chain ID and version.
 - Network input never causes unbounded queues, retries or allocations.

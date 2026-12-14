@@ -2665,6 +2665,7 @@ dependencies = [
  "commonware-runtime",
  "commonware-storage",
  "commonware-utils",
+ "futures",
  "kestrel-consensus",
  "kestrel-crypto",
  "kestrel-execution",
