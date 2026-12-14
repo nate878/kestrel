@@ -273,15 +273,34 @@ fn b2(seed: u64, holders: Holders) {
                 if leader_finalized { "one" } else { "none" }
             )
         } else {
-            for i in 0..n {
-                // A member down when the view finalized never reports it; marshal stores it.
-                assert!(
-                    finalized(&sim, i) || killed.contains(&i),
-                    "member {i} never finalized view {view}"
-                );
+            for i in (0..n).filter(|i| !killed.contains(i)) {
+                assert!(finalized(&sim, i), "member {i} never finalized view {view}");
                 assert!(
                     sim.meter.delivered_at(i, &block).is_some(),
                     "member {i} never stored it"
+                );
+            }
+            // A killed member was down when the view finalized, so its Simplex never reports
+            // that finalization. After its restart it finalizes the block all the same, within
+            // 30 s: its marshal delivers the block (stored, and committed by its store), and the
+            // member reports finalizing a later block, which M3 (`check`) ties to the block's
+            // descendants. Finalizing a block finalizes its ancestors.
+            for &i in &killed {
+                let delivered = sim.meter.delivered_at(i, &block);
+                assert!(
+                    delivered.is_some_and(|at| at >= resumed && at <= resumed + 30_000),
+                    "member {i} did not store view {view}'s block within 30 s of its restart: \
+                     {delivered:?}, restarted at {resumed}"
+                );
+                let later = sim
+                    .meter
+                    .built_between(resumed, u64::MAX)
+                    .iter()
+                    .filter_map(|(b, _)| sim.meter.finalized_at(i, b))
+                    .min();
+                assert!(
+                    later.is_some_and(|at| at <= resumed + 30_000),
+                    "member {i} finalized nothing after its restart within 30 s: {later:?}"
                 );
             }
             "rebuilt, finalized and stored everywhere".to_string()

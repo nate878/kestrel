@@ -260,13 +260,15 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
     }
 }
 
-/// Pull-request length: a 20 s window per run.
+/// A 20 s window per run. Nightly since 6e: the real node takes about 15 minutes per size.
 #[test]
+#[ignore = "long simulation: nightly (about 15 minutes; owner, #91)"]
 fn t10_t11_n7() {
     run_all(7, Duration::from_secs(20), &[CORE, EXTRA]);
 }
 
 #[test]
+#[ignore = "long simulation: nightly (about 15 minutes; owner, #91)"]
 fn t10_t11_n13() {
     run_all(13, Duration::from_secs(20), &[CORE]);
 }

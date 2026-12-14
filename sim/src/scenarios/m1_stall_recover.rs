@@ -330,7 +330,9 @@ fn stall_recover(seed: u64, minutes: u64) {
     });
 }
 
+/// Nightly since 6e: about 14 minutes of wall-clock with the real node.
 #[test]
+#[ignore = "long simulation: nightly (about 15 minutes; owner, #91)"]
 fn m1_stall_recover() {
     stall_recover(0x2d3, 2);
 }
