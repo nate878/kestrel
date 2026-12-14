@@ -445,6 +445,7 @@ where
             .archive
             .put(header.height, header.digest, retained)
             .await?;
+        self.recent.push(&header)?;
         self.stop_at(Point::AfterArchive)?;
         // 5. Publication (G3).
         self.applied = header;
