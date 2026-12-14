@@ -15,6 +15,18 @@
   - **L3's rationale is corrected** in #93.
   - **The 72 s draft:** do not file (marked). Its 3.4 s per view was one L3 cycle per view on the stand-in application.
   - **Restart during a stall, explained (decision 0050):** BV2's 10 s-behind bound kept the restarted member's certification of its replayed view pending forever (confirmed by run); the bound is dropped. The member then moves one view per L3 cycle (about 1.3 s), slower than the others (about 2.2 views a second), so it catches up only when the stall ends: accepted for M1 (owner), with a 6f scenario for the case that matters.
+- **6f handoff (next session; plan Task 8, stacked on main once #95 merges):**
+  - **The plan's seven scenarios** (`docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, Task 8): `m1_transfers_finalize`, `m1_catch_up`, `m1_finalize_after_execution`, `m1_committee_clock_jump`, `m1_restart_with_empty_cache`, `m1_restart_after_repaired_commit`, `m1_kill_and_committee_restart`. Each must fail with its rule disabled, and that failure is recorded in the PR.
+  - **Added by the owner (2026-12-14):**
+    - Setup: f members withhold finalize votes, and one honest member is restarted more than 10 s into the stall.
+    - Bar: finality resumes after it returns, within a stated bound, without it first reaching the current view. Its finalize votes on old notarized views complete the quorums.
+    - The slow catch-up itself is accepted for M1.
+    - **If this fails, stop and report:** option 2 (an ask right after a view entered through an L3 reply) is then the owner's next step.
+  - **Tooling:**
+    - `sim/src/scenarios/m1_stall_restart.rs` (kill and restart in a stall; `Probe::certified`, `Probe::executed`).
+    - `Votes::drop_finalizes` drops every member's finalize votes. Withholding by only f members needs a per-member filter.
+  - **Disk:** /home filled up on 2026-12-14. Merged PRs' target dirs under `~/kestrel/target` were deleted (80 GB free after). Delete a worktree's target dir once its PR merges.
+  - **Owner, to file:** upstream draft 7 is not needed (Patch 8 dropped). The rest of the BV2 work is in #95.
 - **6e (2026-12-14; decision 0048, for the owner's review):** the sim's coded runs drive the real node.
   - **Wiring:** each member runs `start` on its own provisioned store, in its own storage namespace (`sim/src/coded/ns.rs`, partition names prefixed `m<i>-`), then `engine` on the five channels registered with `channels::quota`. Members run without a signer record (key straight to the engine; the signer is 6g's), and `start_all` releases every member at one instant.
   - **Load:** real signed transfers (`sim/src/load.rs`, D-5): 64 accounts, 300 a second, one at a time until an account's keys commit.
