@@ -2,10 +2,10 @@
 //! from its own start to its first notarize or finalize vote and its first finalization, with
 //! every scenario check. A member that starts after its first view's leader has sent its
 //! notarize cannot verify that view's votes (CW's batcher waits for the leader's proposal), and
-//! with no routine certificate broadcast (consensus L1) it leaves only through L3, about 3 s
-//! after its start; it can then land in a view whose leader's vote it dropped while behind, and
-//! wait one more leader timeout or L3 cycle. The figures are printed; the bar is only that
-//! every member votes and finalizes.
+//! with no routine certificate broadcast (consensus L1) it leaves through L3, which asks from
+//! its first leader timeout. It can then land in a view whose leader's vote it dropped while
+//! behind, and wait one more cycle. The figures are printed; every member must vote and
+//! finalize, and the member that starts 400 ms late must vote within 3 s.
 
 use std::time::Duration;
 
@@ -109,9 +109,13 @@ fn m1_staggered_start() {
     let one_late = [0, 0, 0, 0, 0, 20, 0];
     report("one 20 ms late", one_late, &run(0x5a02, one_late));
     let after_first_view = [0, 0, 0, 0, 0, 400, 0];
+    let late = run(0x5a03, after_first_view);
     report(
         "one 400 ms late (after view 1's leader voted)",
         after_first_view,
-        &run(0x5a03, after_first_view),
+        &late,
     );
+    // L3 asks from the first timeout (consensus L3): the late member is voting within 3 s.
+    let (voted, _) = late[5].voted.expect("checked by report");
+    assert!(voted <= 3_000, "the 400 ms late member first voted at {voted} ms");
 }

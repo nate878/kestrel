@@ -5,7 +5,7 @@ L1. The voter's broadcast phase no longer sends notarizations, nullifications or
     on the certificate channel. It still journals them, reports them and gives them to the
     resolver. The debug traces now say "reporting" instead of "broadcasting".
 L2. A nullify retry still broadcasts its entry certificate (unchanged code, now tested).
-L3. On a nullify retry in its current view v, the voter sends the resolver Stalled { view: v }.
+L3. On every timeout in its current view v, the first included, the voter sends the resolver Stalled { view: v }.
     The resolver keeps at most one stalled ask, Ask { kind: Nullification, until: Until::Stalled }:
     it retires stalled asks below v, then fetches key v untargeted unless v is settled. A report
     at or below the last stalled view is a repeat and changes nothing. A stalled ask retires on a
@@ -895,7 +895,7 @@ index d6faaa5..c328ab1 100644
 +    }
  }
 diff --git a/src/simplex/actors/voter/actor.rs b/src/simplex/actors/voter/actor.rs
-index 51e9dd4..b36cfa6 100644
+index 51e9dd4..4fd47d9 100644
 --- a/src/simplex/actors/voter/actor.rs
 +++ b/src/simplex/actors/voter/actor.rs
 @@ -53,8 +53,9 @@ use std::{
@@ -915,25 +915,25 @@ index 51e9dd4..b36cfa6 100644
      /// certificate for the current view (on retry) to help others enter it
      /// (see [State::get_best_certificate]).
 +    ///
-+    /// Kestrel Patch 3 (consensus spec L3): a retry also reports the view as
-+    /// stalled to the resolver, which asks peers for it.
++    /// Kestrel Patch 3 (consensus spec L3): every timeout, the first included,
++    /// reports the view as stalled to the resolver, which asks peers for it.
      async fn timeout(
          mut self,
 +        resolver: &mut resolver::Mailbox<S, D>,
          reason: TimeoutReason,
      ) -> (Self, Option<(Nullify<S>, Option<Certificate<S, D>>)>) {
          // Construct a nullify vote for the current view
-@@ -608,6 +613,10 @@ impl<
-             return (self, Some((nullify, None)));
-         }
+@@ -600,6 +605,10 @@ impl<
+             return (self, None);
+         };
  
 +        // Kestrel Patch 3 (L3): without routine certificate broadcast, ask peers
-+        // for the view this node is stuck in.
++        // for the view this node is stuck in, from its first timeout on.
 +        resolver.stalled(view);
 +
-         // Include entry to help others enter the view (if on retry).
-         //
-         // We don't worry about recording this certificate because it must've already existed (and thus
+         // Persist the nullify if it is a first attempt
+         if !retry {
+             self = self
 @@ -693,7 +702,7 @@ impl<
          (self, Some(notarize))
      }
@@ -1031,7 +1031,7 @@ index 51e9dd4..b36cfa6 100644
  
                  // Update the batcher if we have moved to a new view
 diff --git a/src/simplex/actors/voter/mod.rs b/src/simplex/actors/voter/mod.rs
-index e837b4e..c182954 100644
+index e837b4e..56b0585 100644
 --- a/src/simplex/actors/voter/mod.rs
 +++ b/src/simplex/actors/voter/mod.rs
 @@ -1048,27 +1048,9 @@ mod tests {
@@ -1184,7 +1184,7 @@ index e837b4e..c182954 100644
                          | MailboxMessage::Replayed { .. } => {}
                      },
                      msg = batcher_receiver.recv() => {
-@@ -14688,4 +14680,322 @@ mod tests {
+@@ -14688,4 +14680,331 @@ mod tests {
              .await;
          });
      }
@@ -1441,9 +1441,9 @@ index e837b4e..c182954 100644
 +        });
 +    }
 +
-+    /// L2 and L3: a nullify retry in the current view still broadcasts its entry
-+    /// certificate, and asks the resolver for the current view; the first
-+    /// nullify does not.
++    /// L2 and L3: the first nullify in the current view asks the resolver for
++    /// that view, and so does each retry, which still broadcasts its entry
++    /// certificate.
 +    #[test_traced]
 +    fn stalled_view_requests_current_view() {
 +        let n = 5;
@@ -1476,10 +1476,20 @@ index e837b4e..c182954 100644
 +                    break;
 +                }
 +            }
-+            let first_retry = context.current() + Duration::from_millis(100);
 +
-+            // Every stalled message names view 2, and none comes before the
-+            // first retry.
++            // The first nullify already asked for view 2, before any retry.
++            let first_retry = context.current() + Duration::from_millis(100);
++            loop {
++                if let resolver::MailboxMessage::Stalled { view, .. } =
++                    resolver.recv().await.unwrap()
++                {
++                    assert_eq!(view, View::new(2));
++                    assert!(context.current() < first_retry, "no stalled before a retry");
++                    break;
++                }
++            }
++
++            // Every later stalled message names view 2.
 +            let mut stalled = 0;
 +            let deadline = context.current() + Duration::from_millis(450);
 +            loop {
@@ -1487,7 +1497,6 @@ index e837b4e..c182954 100644
 +                    message = resolver.recv() => {
 +                        if let resolver::MailboxMessage::Stalled { view, .. } = message.unwrap() {
 +                            assert_eq!(view, View::new(2));
-+                            assert!(context.current() >= first_retry, "stalled before a retry");
 +                            stalled += 1;
 +                        }
 +                    },

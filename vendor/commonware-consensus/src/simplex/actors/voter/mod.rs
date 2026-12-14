@@ -14933,9 +14933,9 @@ mod tests {
         });
     }
 
-    /// L2 and L3: a nullify retry in the current view still broadcasts its entry
-    /// certificate, and asks the resolver for the current view; the first
-    /// nullify does not.
+    /// L2 and L3: the first nullify in the current view asks the resolver for
+    /// that view, and so does each retry, which still broadcasts its entry
+    /// certificate.
     #[test_traced]
     fn stalled_view_requests_current_view() {
         let n = 5;
@@ -14968,10 +14968,20 @@ mod tests {
                     break;
                 }
             }
-            let first_retry = context.current() + Duration::from_millis(100);
 
-            // Every stalled message names view 2, and none comes before the
-            // first retry.
+            // The first nullify already asked for view 2, before any retry.
+            let first_retry = context.current() + Duration::from_millis(100);
+            loop {
+                if let resolver::MailboxMessage::Stalled { view, .. } =
+                    resolver.recv().await.unwrap()
+                {
+                    assert_eq!(view, View::new(2));
+                    assert!(context.current() < first_retry, "no stalled before a retry");
+                    break;
+                }
+            }
+
+            // Every later stalled message names view 2.
             let mut stalled = 0;
             let deadline = context.current() + Duration::from_millis(450);
             loop {
@@ -14979,7 +14989,6 @@ mod tests {
                     message = resolver.recv() => {
                         if let resolver::MailboxMessage::Stalled { view, .. } = message.unwrap() {
                             assert_eq!(view, View::new(2));
-                            assert!(context.current() >= first_retry, "stalled before a retry");
                             stalled += 1;
                         }
                     },

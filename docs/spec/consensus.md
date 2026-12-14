@@ -239,7 +239,7 @@ L1. **No routine certificate broadcast.** The voter's broadcast phase no longer 
 L2. **Nullify retry keeps its entry certificate.** On a nullify retry the voter still sends the best certificate for entering its current view (CW `actor.rs:999-1007`, `594-615`; `state.rs:576`), unchanged.
 - Evidence (test): CW test suite (F2); T4.
 
-L3. **Stalled-view fetch, at most one per node.** When the voter's `timeout` takes its retry branch for its current view v (CW `actors/voter/actor.rs:593-617`), the voter sends its resolver a new mailbox message, `Stalled { view: v }`. The resolver keeps **at most one** stalled-view ask open per node, over all views. The ask is `Ask { kind: Nullification, until: Until::Stalled }`, using a new `Until` variant (CW `actors/mod.rs:16-79`). On `Stalled { view: v }` the resolver:
+L3. **Stalled-view fetch, at most one per node.** On every `timeout` in its current view v, the first included (decision 0049), the voter sends its resolver a new mailbox message, `Stalled { view: v }`. The resolver keeps **at most one** stalled-view ask open per node, over all views. The ask is `Ask { kind: Nullification, until: Until::Stalled }`, using a new `Until` variant (CW `actors/mod.rs:16-79`). On `Stalled { view: v }` the resolver:
 1. retires every stalled ask with a key below v;
 2. then fetches key v with a stalled ask, unless v is already settled (`resolver/state.rs:285-303`) or a stalled ask for v is open.
 
@@ -261,7 +261,7 @@ These are the patch's only resolver changes: the message, the `Until` variant, t
 - **Cost.** If the node leaves v on a notarization, the stalled ask stays open. It is retried at CW's `fetch_retry_delay`, at one certificate from one peer per retry, until the next finalization or a later stall replaces it. With the bound, that is at most one such request per node at any time, even across a long period without finalization.
 - **What the shipped resolver lacks.** CW's resolver serves the right certificate for any view, but nothing in CW asks it for the current view of a node that is sufficiently behind:
   1. The background scan requests only views below the highest view the resolver has seen in a certificate (`resolver/state.rs:382`, `anchor < self.current_view`). That view rises only with certificates the node already holds.
-  2. Ancestry requests are made only for a proposal or certification candidate the node holds (`voter/actor.rs:470-481`, `1246-1250`), and always for a view below it. A node only a little behind still receives live votes: with the pinned rotating terms (O-C6) it buffers votes up to v + 3 (CW `types.rs:424-435`, `simplex/mod.rs:753-766`) and can assemble those views' certificates itself. A node *sufficiently behind*, meaning its peers are past v + 3, drops their votes and proposals (`voter/actor.rs:887-897`) and holds nothing above v. Forwarding (`ForwardPolicy`) sends blocks, never certificates.
+  2. Ancestry requests are made only for a proposal or certification candidate the node holds (`voter/actor.rs:470-481`, `1246-1250`), and always for a view below it. A node only a little behind still receives live votes: with the pinned rotating terms (O-C6) it buffers votes up to v + 3. But it verifies a view's notarize and finalize votes only once it knows that view's leader's proposal, and only in the view it is in. So a node that missed its current view's leader vote cannot assemble that view's notarization or finalization (decision 0049). A node *sufficiently behind*, meaning its peers are past v + 3, drops their votes and proposals and holds nothing above v. Forwarding (`ForwardPolicy`) sends blocks, never certificates.
   3. In stock CW, the way out is the certificate broadcast (`voter/actor.rs:1013-1039`), which L1 removes. The entry certificate on the nullify retry (L2) helps only when the nodes holding the certificate are stalled and retrying too. It does not help when the nodes ahead hold a quorum and keep finalizing, because they never time out.
 
   Case 3 is the ordinary one: a validator restarting after a crash, reconnecting after a partition, or joining late finds the others well ahead and finalizing without it.
@@ -275,7 +275,7 @@ These are the patch's only resolver changes: the message, the `Until` variant, t
   - proof (recovery, above);
   - test:
     - unit tests:
-      - `stalled_view_requests_current_view`: a nullify retry in v sends one `Stalled`, and the resolver fetches key v once;
+      - `stalled_view_requests_current_view`: the first nullify in v sends `Stalled`, and so does each retry; the resolver fetches key v once;
       - `stalled_ask_replaced_by_higher_view`;
       - `stalled_ask_settles_on_nullification`;
       - `stalled_ask_retires_on_finalization`;
@@ -285,7 +285,7 @@ These are the patch's only resolver changes: the message, the `Until` variant, t
       - `stalled_recovery_counted_once_per_ask`: the counter counts the first certificate delivered for each stalled ask, by kind, and nothing delivered for other asks;
       - `stalled_recovery_counts_only_unsettled_asks`: a reply after the stalled ask settled is not counted, nor one on a mixed key whose stalled ask is settled; one on a mixed key whose stalled ask is open is; a finalization is labelled `finalization`;
       - `stalled_retirements_coalesce_under_backpressure`: 1,000 rising stalls into the real resolver engine's mailbox while the engine is stopped queue at most one stalled-ask retirement; once it drains, the engine tracks one fetch;
-    - simulations: T3–T6's L3 recovery checks, and T17 (the bound over a long period without finalization).
+    - simulations: T3–T6's L3 recovery checks, T17 (the bound over a long period without finalization), and `m1_staggered_start` (a member that starts after its first view's leader voted is voting within 3 s).
 
 L4. **Missing certificates are fetched.** Every certificate a node needs and lacks (a proposal's parent, a nullification gap, its current view under L3) is fetched through CW's resolver; no other path exists.
 - Evidence (test): T3–T6, T17.
@@ -644,3 +644,4 @@ The issue and the offered PR are `docs/research/cw-dropped-verification-issue.md
 - 2026-12-10: V8 and O-C4 point to the handshake spec's I1, which defines what `ValidatorKey`'s verifier checks once S3's code lands.
 - 2026-12-14: Patch 7, at most 16 certification gates (E1; decision 0044), and upstream issue draft 6.
 - 2026-12-14 (M1 PR 6d; owner, decision 0047): B4 prunes marshal's finalized archives on the store's schedule.
+- 2026-12-14: L3 asks from the first timeout in a view, not only from the nullify retry (owner, option 1 of `docs/research/slow-rejoin-findings.md`; decision 0049). L3's rationale corrected: a node a little behind cannot assemble a view's certificates without that view's leader vote.
