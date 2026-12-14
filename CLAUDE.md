@@ -70,7 +70,7 @@ The full suite, fuzzing and long simulations run in CI. Do not rerun the full su
 - Files stay under about 500 lines.
 - No trait or abstraction until there are two real implementations.
 - Errors carry context.
-- No `unwrap`, `expect` or `panic!` on any path reachable from network or disk input.
+- No `unwrap`, `expect` or `panic!` on any path reachable from network or disk input, in Kestrel's own code. A pinned Commonware panic stops the whole process, since no runtime catches task panics (owner, 2026-12-14; decision 0047).
 - Spawn every task through Commonware's runtime (`Spawner`), never `tokio::spawn` directly, so that a task panic stops the process (storage spec Q7).
 - No configuration option without a user who needs it.
 - Each crate's README lists what it owns, its public interface and its invariants, and changes together with the code.

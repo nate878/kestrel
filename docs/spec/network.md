@@ -28,7 +28,7 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 
 ### Channels
 
-| Channel | Frame limit | Per-peer rate, burst 1 |
+| Channel | Frame limit | Per-peer rate (burst 1; votes 3) |
 | --- | --- | --- |
 | votes | Commonware's largest vote | 256/s |
 | certificates | Commonware's largest certificate at n = 127 | 64/s |
@@ -51,8 +51,8 @@ C1. Each Commonware component runs on its own channel, with the frame limit and 
 - A frame over its channel's limit is dropped undecoded.
 - Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
-C2. Every channel's burst is 1, so Commonware's authenticated transport queues at most `max_peers` frames for it, each at most `MAX_MESSAGE`. Queued input is therefore at most 8 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
-- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); CI job `devnet_smoke` (a flooding peer on real transport leaves the channel queues within the bound; process memory is measured separately in characterization).
+C2. Every channel's burst is 1, except votes', which is 3: a member's own votes in one view (notarize, nullify, finalize), so CW's sender never drops one for its rate. Commonware's authenticated transport queues at most a burst of frames per peer for a channel, each at most `MAX_MESSAGE`. Queued input is therefore at most 10 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
+- Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); sim (M1 PR 6e): a healthy run drops no own vote at the sender's rate limit; CI job `devnet_smoke` (a flooding peer on real transport leaves the channel queues within the bound; process memory is measured separately in characterization).
 - **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound. There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
 
 C3. A sync server answers one request per peer at a time. A reply not sent within 5 s is dropped, and the requester asks another peer.
@@ -158,3 +158,4 @@ Each rule names its proving tests.
 - 2026-12-14 (M1 PR 4a): T5's tests line.
 - 2026-12-14 (M1 PR 4b; owner): T2 names the verified-ID check, the index as what a `recent` may name, and the no-keys drop (decision 0039).
 - 2026-12-14 (owner, 6c Codex round 1): D2's start provisions nothing, and G4's recovery is its only repair (replaces "never creates or removes anything").
+- 2026-12-14 (M1 PR 6d; owner): the votes channel's burst is 3 (C2), so queued input is at most 10 × `max_peers` × `MAX_MESSAGE` (313,771,520 bytes at 23).

@@ -2,7 +2,7 @@
 
 Owns the validator and public-node runtime, sync and the setup wizard.
 
-**Spec:** `docs/spec/network.md` (D2, T2–T5); `docs/spec/execution.md` AP3–AP6, BP1; `docs/spec/signer.md` K1, K3; `docs/spec/storage.md` G4, R3; decisions 0041, 0043 and 0045.
+**Spec:** `docs/spec/network.md` (C1, C2, PS1, D2, T2–T5); `docs/spec/execution.md` AP3–AP6, BP1; `docs/spec/signer.md` K1, K3; `docs/spec/storage.md` G4, G5, R3; `docs/spec/consensus.md` O-C6; decisions 0041, 0043, 0045 and 0047.
 
 ## Public interface
 
@@ -24,6 +24,14 @@ Owns the validator and public-node runtime, sync and the setup wizard.
   - The record's task writes BINDING for each epoch `cell` rises to (K3).
   - The retention task prunes every 60 s to b = tip − `RT0_HEIGHTS` (72,000: RT0's hour at 50 ms spacing), with `Kept::V2`; a capped b is R3's alarm (error log, `retention_capped` counter).
   - `floor(marshal, synced)` is AP6's pick, the newer finalization by round, or `None` for genesis; the engine calls it.
+- `engine` (plan Task 6; decision 0047): `engine(context, &running, key, Config { genesis, admission, timeouts }, Network { votes, certificates, resolver, backfill, shards, peers, blocker })` starts CW's coded marshal with its p2p resolver, the shard engine, `Marshaled` around `App`, and Simplex, under one task whose handle resolves with the `Stop` that ends it (a store error in delivery, or consensus ending).
+  - K3: `OwnVotes` wraps the vote sender and `OwnReported` the reporter, both raising `running.cell`. The voter's partition is `journal_partition(chain_id, 0)`.
+  - AP6 (`archives::starts`): Simplex's floor is the newer of marshal's newest archived finalization and `running.synced`. Marshal starts from CW's floor start at the newer of `running.synced` and its newest finalization at or below the store's committed height. Only a fresh node, with neither, starts both from genesis: marshal's own height-0 block, or the store's retained genesis header. Neither present then is `Stop::Corrupt`.
+  - The genesis body must be the chain `start` checked (`Stop::OtherChain`).
+  - O-C6: `pinned_elector()` (round robin, rotating terms), epoch 0 under `FixedEpocher` with L = 2⁶³, `ForwardPolicy::Disabled`, marshal's `max_pending_acks` = 4. `Timeouts::HOME` are the local timeouts.
+  - Marshal's partitions start with `marshal`. Its finalized archives are CW's prunable archives in 4,096-height sections, pruned every 60 s below the store's b = committed − `RT0_HEIGHTS` (consensus B4; `archives::prune_marshal`). Its cache uses 256-view sections (F4).
+  - A key outside the genesis committee is `Stop::Genesis`.
+- `channels` (network C1, C2, PS1): the eight channel ids, `quota(channel)` (the table's per-peer rate at `burst(channel)`: 3 for votes, 1 otherwise; `Limits::queued()` is C2's bound), `Limits::compute(first_member)` (each frame limit from CW's size helpers at n = 127; `max_message()` is `MAX_MESSAGE`), and `Framed`, a receiver that drops frames over its channel's limit before decoding. The engine takes the five `CONSENSUS` channels.
 - `own_votes` (signer K3; decisions 0041 D-1, 0043): `OwnVotes<S, D>` wraps the vote channel's sender as a `LimitedSender` whose `check` always succeeds; its checked sender raises the `EpochCell` from each own vote's epoch, then forwards the same bytes and priority to the inner checked sender, or answers not accepted when the inner check refused every peer. `OwnReported<R>` raises the cell for this member's replayed votes. `EpochCell` keeps only the highest epoch; raising it never blocks.
 - `limits::raise_nofile()` (network D2; decision 0041, D-4): raises the soft `RLIMIT_NOFILE` to the hard limit (on macOS at most `OPEN_MAX`), refusing a hard limit below `NOFILE_MIN` (4,096). The binary calls it first (PR 9).
 - `clock::Pause` (AP4): `Pause::watch(context)` sleeps 1 s at a time and pauses the node for 60 s when the clock went backward or more than 1 s past the sleep (`jumped`). `paused()` is read by the application.
@@ -67,5 +75,6 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 - K3's write is off the voting path: raising the cell never blocks, and a failed record write stops the node.
 - Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. The disabled flag is re-checked immediately before each reply is sent. A store error while reading inputs stops both builders before `run` returns it (the ingress then answers `busy`), and stops the node. A job's 2 s deadline is checked when a builder takes it; a clock that went backwards counts as late. A builder panic stops the process.
 - Validator links are always encrypted and authenticated with the hybrid X25519 + ML-KEM-768 handshake, binding chain ID and version.
-- Network input never causes unbounded queues, retries or allocations.
+- Network input never causes unbounded queues, retries or allocations. A consensus frame over its channel's limit is dropped before decoding (C1), and every channel's burst is 1 (votes 3), so CW's transport queues at most 10 × `max_peers` × `MAX_MESSAGE` (C2).
+- A panic in any task, Kestrel's or Commonware's, stops the whole process: CW's runtimes do not catch task panics (decision 0047).
 - Public nodes never carry votes; they only submit payments and serve blocks, certificates and proofs.

@@ -205,7 +205,7 @@ fn record_follows_the_cell() {
 
 /// A finalization at `view` of epoch 0, as CW encodes it, with a zero signature (nothing here
 /// verifies it).
-fn finalization(view: u64) -> Finalized {
+pub(crate) fn finalization(view: u64) -> Finalized {
     let mut bytes: Vec<u8> = [UInt(0u64), UInt(view), UInt(view - 1)]
         .iter()
         .flat_map(|v| v.encode())

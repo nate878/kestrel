@@ -27,6 +27,8 @@ commonware-storage = { version = "=2026.11.0", default-features = false, feature
 commonware-utils = "=2026.11.0"
 futures = "0.3.34"
 libc = "0.2.191"
+# The runtime's `CryptoRng` bound for Simplex (the signer's and consensus's version).
+rand_core = { version = "0.10.1", default-features = false }
 kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }

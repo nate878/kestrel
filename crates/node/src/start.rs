@@ -343,4 +343,4 @@ pub fn decode_synced(bytes: &[u8]) -> Result<Finalized, Stop> {
 
 #[cfg(test)]
 #[path = "start_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -160,8 +160,8 @@ AP4. A watcher sleeps 1 s at a time on the runtime's timer and reads `Clock::cur
 AP5. When a parent's executed state is missing (evicted, lost in a restart, or certified from Simplex's journal), `propose` and `verify` fetch the ancestry from marshal back to the committed block, outside the `Store` task, and G1 executes it in order; a candidate already committed reuses its result, still under AP2's checks. While the committed block is more than 64 heights below marshal's latest finalized block, `propose` returns nothing and `verify` stays pending, a walk under way included, and the node catches up through G5.
 - Proved by: sim scenario `m1_restart_with_empty_cache` (a journal-certified parent with an empty cache, an evicted grandparent, and a node 1,000 heights behind); unit tests `evicted_state_executed_again`, `tip_moves_during_ancestry_fetch` (the committed block advances on the same branch, on a sibling and to the candidate, during the clock pause included).
 
-AP6. At every start, after G4, Simplex starts from the newer of marshal's newest finalization and the kind-1 WAL entry's (storage Y5), or from genesis with neither. While the WAL holds that entry, its finalization is also marshal's start.
-- Proved by: sim scenarios `m1_state_sync` (restarts before and after marshal installs X) and `m1_restart_after_repaired_commit` (a torn marshal sync keeps a committed block without its finalization).
+AP6. At every start, after G4, Simplex starts from the newer of marshal's newest finalization and the kind-1 WAL entry's (storage Y5), or from genesis with neither. Marshal starts from CW's floor start at the newer of that entry's finalization and its own newest at or below the committed height less `max_pending_acks` (else at or below the committed height), and from genesis only with neither (decision 0047).
+- Proved by: unit test `marshal_starts_from_its_floor_once_it_holds_a_finalization`; sim scenarios `m1_state_sync` (restarts before and after marshal installs X) and `m1_restart_after_repaired_commit` (a torn marshal sync keeps a committed block without its finalization).
 
 
 ### Block production (BP)
@@ -227,3 +227,4 @@ Each rule names its proving tests.
 - 2026-12-13 (M1 PR 2c2; owner): the WAL entry format. Kind 0 keeps the header, not the block bytes; kind 1 carries X's finalization, which must name X (decision 0036).
 - 2026-12-13 (M1 PR 3a; owner): V2's lookup reads an in-memory index of the last 12,000 committed headers, replacing D-5's archive walk (decision 0038).
 - 2026-12-13 (M1 PR 3c; owner): BP3, F6's empty-block rule with K = 256 (decision 0038).
+- 2026-12-14 (M1 PR 6d; owner's lean for decision 0047, for approval): AP6's marshal start is CW's floor start whenever marshal or the synced entry holds a finalization, so a restart never needs a pruned genesis.
