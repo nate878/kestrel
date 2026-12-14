@@ -340,6 +340,28 @@ fn invalid_copy_cannot_displace_valid() {
     });
 }
 
+/// At dequeue too, a copy of a transaction the pool still holds is dropped as verified after
+/// the ID's cache entry has expired, with no signature check (Codex 4b round 2).
+#[test]
+fn pooled_copy_dropped_at_dequeue() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let w0 = wallet(0);
+        let (blocks, store) = chain(&ctx, accounts(&[wallet(0)], 1), Vec::new()).await;
+        let g = digest(&blocks[0]);
+        let mut a = admission(&ctx);
+        let valid = tx(&w0, 0, g, false, true, 1);
+        let mut copy = valid.clone();
+        copy.signature[9] ^= 1;
+        assert_eq!(a.receive(0, &valid.encode(), &store).await.unwrap(), Ok(()));
+        assert_eq!(a.receive(0, &copy.encode(), &store).await.unwrap(), Ok(()));
+        let (_, _, pooled) = check(&mut a, &store, &ctx).await.unwrap();
+        assert!(matches!(pooled, Checked::Pooled(Inserted::Added { .. })));
+        ctx.sleep(Duration::from_secs(601)).await;
+        let (_, _, stale) = check(&mut a, &store, &ctx).await.unwrap();
+        assert_eq!(stale, Checked::Stale(Dropped::Verified));
+    });
+}
+
 /// A sender's records that disagree are corruption, which stops the node: never a drop.
 #[test]
 fn corrupt_records_stop_the_node() {

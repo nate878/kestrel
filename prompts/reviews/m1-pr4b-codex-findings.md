@@ -37,3 +37,28 @@ Missing tests:
 - **63 queued plus one pooled from one sender, and a retry of an envelope dropped at a full queue:** added.
 - **Corrupt stored records:** `corrupt_records_stop_the_node` (a leaf claiming keys that are not stored is `Error::Corrupt`). The ledger's own tests cover V4's supplied-key cases through the same `authorize` (`first_send_keys_must_hash_to_sender`, `keys_only_once`).
 - **A certified child before and after delivery:** added to `committed_recent_by_digest`.
+
+## Round 2
+
+Prompt: `m1-pr4b-codex-r2.md`, at commit e963c16 (its prompt committed on top). Output, verbatim:
+
+**Verdict — approve with fixes.** Burst 2 is appropriate for a sustained rate of 2,000 checks per second when the verifier wakes every 1 ms. Governor replenishes one permit every 500 µs and can grant two together. Its bound is 2,001 grants in a half-open second of limiter time, or 2,002 counting both endpoints. The production clock prevents that from being a hard bound on elapsed time.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [admission.rs:79](/home/nate/kestrel-wt/pr4b/crates/node/src/pool/admission.rs:79) · T3 | The 2,002 elapsed-second bound can fail. | Commonware `2a4fd93`, `runtime/src/tokio/runtime.rs:706–712,740–745`, drives Governor with `SystemTime::now()`. A forward clock step can refill the burst before the corresponding elapsed time passes. Governor 0.10.4 `gcra.rs:112–125` accounts for clock time. | Use Governor with a monotonic production clock and simulated time in tests. State the sustained rate and burst explicitly in T3. |
+| Low | [admission_tests.rs:303](/home/nate/kestrel-wt/pr4b/crates/node/src/pool/admission_tests.rs:303) | The pool fallback at dequeue lacks regression coverage. | The forged copy is processed first. The post-expiry assertion exercises `receive` only. | Queue a copy behind the valid transaction, expire its verified-cache entry, and assert `Stale(Verified)` at dequeue. |
+| Low | [admission_tests.rs:429](/home/nate/kestrel-wt/pr4b/crates/node/src/pool/admission_tests.rs:429) | Round 1’s builder check remains open. | The test calls `Order::new` directly. | Assert inclusion and nonce order through `Store::build` in the planned PR 6 scenario. |
+
+The pool check closes the re-check at both entry points while the transaction remains pooled. T2’s order, the 4,096/256 queue caps, round robin across M1’s fixed peers, `authorize`’s error order, and the digest map’s commit, trim, and rebuild paths checked out. The README corrections are in place.
+
+**Unverified:** Test and Clippy results. The read-only filesystem blocked Cargo’s build. No new input-reachable panic was established. Disk-input reachability of Commonware QMDB’s `any/db.rs:386` assertion remains unverified.
+### Responses
+
+| # | Severity | Finding | Verified? | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Medium | A forward clock step can refill the budget early | True: the pinned runtime drives Governor with `SystemTime::now()`. This is 4a round 2's finding 1 again: Commonware's only clock is wall time, every Kestrel timer uses it, and AP4 pauses the node on a clock jump. A step forward grants at most one extra burst (2 checks) per step. | **No change, for the owner**, together with 4a round 2's finding 1 (a monotonic source would be a new mechanism). |
+| 2 | Low | No dequeue regression for the pool fallback | Yes. | `pooled_copy_dropped_at_dequeue` added: a copy queued behind the valid transaction is `Stale(Verified)` after the ID's cache entry expires. It fails without the pool lookup. |
+| 3 | Low | The builder check through `Store::build` is still open | As in round 1: it needs a real genesis. | Carried to PR 6: `m1_transfers_finalize` sends one sender's nonces out of order and checks their order in the built blocks. |
+
+Round 2 changes no behaviour and finds no High, so there is no round 3 (the owner's process rules).
