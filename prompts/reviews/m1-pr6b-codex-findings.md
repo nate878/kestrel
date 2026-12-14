@@ -34,3 +34,25 @@ The redesign is approved, along with both Medium fixes and the Low. It lands in 
   - waiters keeping their entry;
   - the walk ignoring held ancestors;
   - `verify` answering without the recheck.
+
+## Round 2 (reject; `m1-pr6b-codex-r2.md`, output `m1-pr6b-codex-r2-output.md`)
+
+**Stopped, as the owner directed:** another High in request routing. Nothing is patched. The question for the owner is whether the scheduling is needed at all (analysis below).
+
+| # | Severity | Finding | Verified | Disposition |
+| --- | --- | --- | --- | --- |
+| 1 | High | An older request can hold the slot while it waits for the lock behind a delivery, so the current view waits behind both. `holds` also queues behind earlier writers on tokio's lock. | Yes (the slot is taken before the lock; deliveries take the lock without it). | For the owner. |
+| 2 | High | Kestrel's waiting memory has no fixed bound: one waiter, and possibly an ancestry suffix, for each live CW deferral during a stall. | Yes; it is O5's backlog, which a FIFO lock would hold too. | For the owner (O5). |
+| 3 | Medium | Finalization can advance between the recheck and the worker's first poll. | Yes. | Removed if the scheduling is deleted; otherwise recheck in the worker. |
+| 4 | Medium | A moving tip can leave the walk fetching toward an obsolete ancestor. | Yes. | Replan on tip movement; applies either way. |
+| 5 | Medium | A refusal returns `false` without the answer-time rechecks. | Yes. | Recheck both verdicts; applies either way. |
+| 6 | Low | AP3, 0042, O5 and STATUS overstate the FIFO wording and the latency guarantee. | Yes. | Wording, with the decision. |
+
+### Is the scheduling needed? (analysis for the owner)
+- **What queues on the store lock.** A deferred verification waits on the store only until it certifies. After that, CW keeps the finished task (O5's memory), but it no longer competes for the store. So verifications queue on the lock only while the store executes more slowly than proposals arrive.
+- **The rates.** Each proposal needs at most one block executed: the rest of its path is held, since O2 removed repeated rebuilds. That costs at most 33 ms near the cap (decision 0037, release). Proposals arrive at most one a view, and a block's time is at least 50 ms after its parent's (BV1, BP1). Nullified views take a leader timeout (1 s or more). So the store's load is at most about 0.66 in steady state, and in arrival order the current view waits behind a short queue.
+- **Where a queue forms.** Only transiently, behind a long store call. The case is F6's restart rebuild: about 6 s for 181 blocks, measured. For example, 120 verifications at one per 50 ms queue behind that rebuild, then drain at a net 17 a second. That takes about 12 s, during which only the restarted node misses views; the other members carry the chain. It does not sustain itself, because the node does not slow the others, unless more than f members restart while the chain is running. A whole-network restart has no proposals during the rebuild.
+- **What the scheduling does not fix.** The memory of CW's live deferrals: the tasks, their blocks, and with FIFO the lock's waiters. That is O5, upstream.
+- **Options:**
+  - **(a) Delete the scheduling (recommended):** AP7, `gate.rs`, `Stale` and the views on `certify` and `build`, back to 6a's reviewed FIFO writer. Instead, state the throughput premise (execution of one block ≤ the 50 ms block spacing), and have 6e's `m1_stall_recover` measure certification latency during and after the stall, restarted member included. If it ever exceeds the timeout, revisit with that evidence. Findings 4 and 5 are fixed either way. This deletes a rule, and finding 3 with it.
+  - **(b) Keep it, but select at writer availability:** one dispatcher picks the newest eligible request when the store is free, deliveries included. That brings back the worker loop 6a deleted (its Highs were the queue's bound and shutdown).
