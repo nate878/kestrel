@@ -1,0 +1,205 @@
+Kestrel Patch 8: certification verifies the notarized block.
+Spec: docs/spec/consensus.md, rule N1; docs/spec/execution.md, BV2 and AP2; decision 0050;
+upstream issue draft 7 (docs/research/cw-verify-notarized-issue.md).
+
+N1. Coded marshal already tells its two verifications apart: deferred_verify runs with
+    Stage::Verified for a fresh proposal Simplex asks it to verify, and with Stage::Certified
+    when it certifies a notarized block without a gate to reuse (certify_from_embedded_context:
+    after a restart, a gate the cap dropped, or a gate that asked for recovery). As pinned, both
+    call Application::verify, so an application cannot skip a check that only decides whether
+    to vote for a fresh proposal, such as its timestamp against the local clock. A block
+    notarized before a restart then never certifies once it is older than such a window. The
+    Application trait gains verify_notarized, whose default calls verify, so no existing
+    application changes; the Stage::Certified path calls it. A wrapper around another
+    application must forward it, as with prepare. Standard marshal's certification path is not
+    changed (Kestrel runs coded marshal only); the upstream draft proposes both.
+
+New tests: marshal::coding::tests::test_coding_certify_without_gate_verifies_notarized; the
+mocks' RecordingVerifyingApp records verify_notarized as Verification::Notarized and answers
+true.
+
+Adapted upstream tests (none is excepted under F2):
+- marshal::coding::tests::test_certify_releases_conflicting_verification: certifying B now
+  records Notarized(B) instead of Started(B).
+- marshal::coding::tests::test_coding_gate_cap_cancels_verification (Patch 7): the round's
+  certification after its gate was dropped records Notarized instead of Started.
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 310b300..1a966fd 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -540,6 +540,23 @@ stability_scope!(BETA, cfg(not(target_arch = "wasm32")) {
+             context: (E, Self::Context),
+             ancestry: impl Ancestry<Self::Block>,
+         ) -> impl Future<Output = bool> + Send;
++
++        /// Verify a notarized block for certification, relative to its ancestry.
++        ///
++        /// The marshal calls this in place of [`Self::verify`] when it certifies a notarized
++        /// block without a local verification to reuse, such as after a restart. A quorum has
++        /// already voted for the block, so checks that only decide whether to vote for a fresh
++        /// proposal, such as its timestamp against the local clock, can be skipped here. The
++        /// verdict rules of [`Self::verify`] apply. The default calls [`Self::verify`].
++        ///
++        /// A wrapper around another application must forward this method.
++        fn verify_notarized(
++            &mut self,
++            context: (E, Self::Context),
++            ancestry: impl Ancestry<Self::Block>,
++        ) -> impl Future<Output = bool> + Send {
++            self.verify(context, ancestry)
++        }
+     }
+ });
+ stability_scope!(ALPHA {
+diff --git a/src/marshal/coding/marshaled.rs b/src/marshal/coding/marshaled.rs
+index 452ba2c..08c5008 100644
+--- a/src/marshal/coding/marshaled.rs
++++ b/src/marshal/coding/marshaled.rs
+@@ -467,15 +467,20 @@ where
+                         [block.inner_digested(), parent.inner_digested()],
+                         ancestor_fetch_duration,
+                     );
+-                    let validity_request = application
+-                        .verify(
+-                            (
+-                                runtime_context.child("app_verify"),
+-                                consensus_context.clone(),
+-                            ),
+-                            ancestry_stream,
+-                        )
+-                        .instrument(info_span!(
++                    // Kestrel Patch 8: certification verifies the notarized block.
++                    let app_context = (
++                        runtime_context.child("app_verify"),
++                        consensus_context.clone(),
++                    );
++                    let validity_request = match stage {
++                        Stage::Verified => {
++                            Either::Left(application.verify(app_context, ancestry_stream))
++                        }
++                        Stage::Certified => Either::Right(
++                            application.verify_notarized(app_context, ancestry_stream),
++                        ),
++                    }
++                    .instrument(info_span!(
+                             "marshal.coding.application.verify",
+                             round = %consensus_context.round,
+                             commitment = %commitment,
+diff --git a/src/marshal/coding/mod.rs b/src/marshal/coding/mod.rs
+index 4554d07..ca55a59 100644
+--- a/src/marshal/coding/mod.rs
++++ b/src/marshal/coding/mod.rs
+@@ -1798,8 +1798,8 @@ mod tests {
+                 "dropping the gate cancels the verification"
+             );
+ 
+-            // No gate is left for the round, so certification verifies from the embedded
+-            // context.
++            // No gate is left for the round, so certification verifies the notarized block
++            // from the embedded context (Kestrel Patch 8: through `verify_notarized`).
+             let certify = marshaled.certify(round, commitment).await;
+             context.sleep(Duration::from_millis(50)).await;
+             assert_eq!(
+@@ -1807,13 +1807,40 @@ mod tests {
+                 vec![
+                     Verification::Started(digest),
+                     Verification::Cancelled(digest),
+-                    Verification::Started(digest)
++                    Verification::Notarized(digest)
+                 ]
+             );
+             drop(certify);
+         });
+     }
+ 
++    /// Kestrel Patch 8: certifying a notarized block this node has no verification for calls
++    /// the application's `verify_notarized`, never `verify`: here `verify` never resolves and
++    /// `verify_notarized` answers true, so the round certifies.
++    #[test_traced("WARN")]
++    fn test_coding_certify_without_gate_verifies_notarized() {
++        let runner = deterministic::Runner::timed(Duration::from_secs(60));
++        runner.start(|mut context| async move {
++            let application: RecordingVerifyingApp<CodingB, S> = RecordingVerifyingApp::new();
++            let (mut marshaled, round, commitment, digest) =
++                verify_then_overflow_gates(&mut context, application.clone()).await;
++            let certified = marshaled
++                .certify(round, commitment)
++                .await
++                .await
++                .expect("certify result missing");
++            assert!(certified, "the notarized block certifies");
++            assert_eq!(
++                application.observed(),
++                vec![
++                    Verification::Started(digest),
++                    Verification::Cancelled(digest),
++                    Verification::Notarized(digest)
++                ]
++            );
++        });
++    }
++
+     /// Kestrel Patch 7: a round whose gate the cap dropped still certifies, through the
+     /// embedded context's verification and the block's durable store.
+     #[test_traced("WARN")]
+@@ -6858,9 +6885,10 @@ mod tests {
+             assert!(marshal.verified(round, coded_b).await);
+             let certify_b = marshaled.certify(round, b_commitment).await;
+             context.sleep(Duration::from_millis(50)).await;
++            // Kestrel Patch 8: certification verifies the notarized block.
+             assert_eq!(
+                 application.observed(),
+-                vec![Verification::Started(b_digest)]
++                vec![Verification::Notarized(b_digest)]
+             );
+ 
+             // A is reconstructed.
+@@ -6868,7 +6896,7 @@ mod tests {
+             context.sleep(Duration::from_millis(100)).await;
+             assert_eq!(
+                 application.observed(),
+-                vec![Verification::Started(b_digest)],
++                vec![Verification::Notarized(b_digest)],
+                 "the application must not verify a block that conflicts with the certified one"
+             );
+ 
+diff --git a/src/marshal/mocks/verifying.rs b/src/marshal/mocks/verifying.rs
+index af69143..dad3b90 100644
+--- a/src/marshal/mocks/verifying.rs
++++ b/src/marshal/mocks/verifying.rs
+@@ -231,10 +231,13 @@ pub enum Verification<D> {
+     Started(D),
+     /// Verification of the block was cancelled before it resolved.
+     Cancelled(D),
++    /// The notarized block was verified for certification (Kestrel Patch 8).
++    Notarized(D),
+ }
+ 
+ /// A verifying mock application whose `verify()` never resolves. It records, by block digest,
+-/// when each verification starts and when it is cancelled.
++/// when each verification starts and when it is cancelled. Its `verify_notarized()` records
++/// the block and answers true (Kestrel Patch 8).
+ #[derive(Clone)]
+ pub struct RecordingVerifyingApp<B: Digestible, S> {
+     observed: Arc<Mutex<Vec<Verification<B::Digest>>>>,
+@@ -316,6 +319,19 @@ where
+         };
+         pending().await
+     }
++
++    async fn verify_notarized(
++        &mut self,
++        _context: (deterministic::Context, Self::Context),
++        ancestry: impl Ancestry<Self::Block>,
++    ) -> bool {
++        let digest = ancestry
++            .peek()
++            .expect("ancestry must start at the block under verification")
++            .digest();
++        self.observed.lock().push(Verification::Notarized(digest));
++        true
++    }
+ }
+ 
+ /// A mock application that reads the ancestry it is given block by block. It accepts a block

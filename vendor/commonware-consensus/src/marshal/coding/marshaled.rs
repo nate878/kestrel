@@ -467,15 +467,20 @@ where
                         [block.inner_digested(), parent.inner_digested()],
                         ancestor_fetch_duration,
                     );
-                    let validity_request = application
-                        .verify(
-                            (
-                                runtime_context.child("app_verify"),
-                                consensus_context.clone(),
-                            ),
-                            ancestry_stream,
-                        )
-                        .instrument(info_span!(
+                    // Kestrel Patch 8: certification verifies the notarized block.
+                    let app_context = (
+                        runtime_context.child("app_verify"),
+                        consensus_context.clone(),
+                    );
+                    let validity_request = match stage {
+                        Stage::Verified => {
+                            Either::Left(application.verify(app_context, ancestry_stream))
+                        }
+                        Stage::Certified => Either::Right(
+                            application.verify_notarized(app_context, ancestry_stream),
+                        ),
+                    }
+                    .instrument(info_span!(
                             "marshal.coding.application.verify",
                             round = %consensus_context.round,
                             commitment = %commitment,

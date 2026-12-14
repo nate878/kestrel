@@ -135,8 +135,8 @@ BV1. A block is valid only if:
 - `tx_root`, `receipts_root`, `state_root` and `history_root` equal what executing it gives.
 - Proved by: unit tests `block_validity` (one refusal per item); sim scenario `m1_transfers_finalize`.
 
-BV2. When Commonware asks the application to verify a block, it also requires `timestamp_ms` to be at most 1 s ahead of and at most 10 s behind the runtime's clock (`Clock::current`, simulated under the deterministic runtime). Outside the window, `verify` stays pending and never answers false, since Commonware reserves false for permanently invalid blocks. A block ahead is judged once the clock reaches it. A block behind stays pending until consensus drops the request. `Store::certify`, restart replay (G4) and finalized delivery (G5) never read a clock.
-- Proved by: unit test `proposal_time_window` (pending outside the window, then true once a block ahead comes in range); sim scenario `m1_catch_up` (a node catches up through day-old finalized blocks).
+BV2. When Commonware asks the application to verify a fresh proposal (`verify`), it also requires `timestamp_ms` to be at most 1 s ahead of and at most 10 s behind the runtime's clock (`Clock::current`, simulated under the deterministic runtime). Outside the window, `verify` stays pending and never answers false, since Commonware reserves false for permanently invalid blocks. A block ahead is judged once the clock reaches it. A block behind stays pending until consensus drops the request. Certifying a notarized block (`verify_notarized`, consensus N1), `Store::certify`, restart replay (G4) and finalized delivery (G5) never read a clock.
+- Proved by: unit tests `proposal_time_window` (pending outside the window, then true once a block ahead comes in range) and `certifying_skips_the_window`; sim scenarios `m1_catch_up` (a node catches up through day-old finalized blocks) and `m1_stall_restart_leaves_its_view` (a member restarted 20 s into a finality stall certifies the view it replays to, whose block is over 10 s old).
 
 BV3. A finalized block that fails execution stops the node.
 - Proved by: unit test `finalized_invalid_block_stops`.
@@ -148,7 +148,7 @@ The application is what Commonware's coded marshal calls. Marshal owns blocks an
 AP1. `propose(context)` builds on the parent the context names (BP), embeds the context, and returns the block only after the store has certified it (storage G1): every certification check, with the build's own execution as the ledger's run (decision 0042). It writes nothing durable.
 - Proved by: unit tests `propose_is_cancellation_safe`, `build_executes_once`; sim scenario `m1_finalize_after_execution`.
 
-AP2. `verify(context, block)` answers true once BV1 and BV2 hold, the embedded context equals the one Commonware passes, and `Store::certify` has executed the block and checked its roots. It answers false only for a permanently invalid block (BV1 or V fails, a root differs, or the branch conflicts with the committed block), and otherwise stays pending.
+AP2. `verify(context, block)` answers true once BV1 and BV2 hold (`verify_notarized`: BV1 only), the embedded context equals the one Commonware passes, and `Store::certify` has executed the block and checked its roots. It answers false only for a permanently invalid block (BV1 or V fails, a root differs, or the branch conflicts with the committed block), and otherwise stays pending.
 - Proved by: unit test `verify_verdicts` (one case per verdict, including a wrong embedded round and parent view); sim scenario `m1_finalize_after_execution`, whose harness checks B3 at each certification (the block is executed and in marshal's cache or finalized archive) on the proposer's and the embedded-context paths, with marshal's store blocked or failing, a state evicted, a `verify` cancelled and a crash before commit.
 
 AP3. Every finalized block marshal delivers goes to `Store::deliver` (storage G5), and the node acknowledges it once the call succeeds. `Store` writes run one at a time, in the order they take the store's write lock, each as a task of the node's context, so a caller dropped or aborted never cancels one; none reads a clock.
@@ -185,7 +185,7 @@ D1. Execution uses no floating point, no clock and no hash-map iteration order. 
 | Event | Behaviour |
 | --- | --- |
 | Proposal fails BV1, V or a root | `verify` answers false; the voter times out the view |
-| Outside BV2's window, ancestry still being fetched | `verify` stays pending (AP2) |
+| A fresh proposal outside BV2's window, ancestry still being fetched | `verify` stays pending (AP2); certifying a notarized block skips BV2 |
 | A storage error | Stops the node (storage spec, Failure handling) |
 | Clock jump | The node abstains for 60 s (AP4) |
 | Finalized block fails execution | Corruption: the node stops (BV3) |

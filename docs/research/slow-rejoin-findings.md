@@ -88,6 +88,7 @@ The probe, not committed:
   - **The first suspect is BV2** (Codex round 1). Coded marshal's restart path fetches the candidate and its parent, then calls `App::verify`. There, BV2 waits indefinitely on a block more than 10 s old (`crates/node/src/app.rs`), before AP5 runs. View 163's block predates the kill, and the member was down 10 s.
   - The second suspect is AP5's ancestry walk.
   - **Next step:** trace the voter's acceptance, the candidate's age at BV2 and the certification verdict.
+  - **Confirmed (2026-12-14, decision 0050):** BV2. In `m1_stall_restart_leaves_its_view` without the fix, the restarted member's certification called `verify` on its replayed view's block 11.3 s after that block's time, and BV2 kept it pending. Patch 8 fixes it.
 - **The draft's figure is from before the real node.** Its "one view every 3.4 s" was measured on the stand-in application (2d3). It matches one L3 cycle per view: the 1 s leader timeout, the 2 s retry, then the fetch and an instant certification.
 - **So the draft doesn't describe a CW problem,** and should not be filed. The current stall-restart behaviour, stuck until the stall ends, is Kestrel's and still unexplained (above). `m1_stall_recover` passes, because its bar asks the restarted member to catch up only after the lift.
 

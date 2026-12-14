@@ -1798,8 +1798,8 @@ mod tests {
                 "dropping the gate cancels the verification"
             );
 
-            // No gate is left for the round, so certification verifies from the embedded
-            // context.
+            // No gate is left for the round, so certification verifies the notarized block
+            // from the embedded context (Kestrel Patch 8: through `verify_notarized`).
             let certify = marshaled.certify(round, commitment).await;
             context.sleep(Duration::from_millis(50)).await;
             assert_eq!(
@@ -1807,10 +1807,37 @@ mod tests {
                 vec![
                     Verification::Started(digest),
                     Verification::Cancelled(digest),
-                    Verification::Started(digest)
+                    Verification::Notarized(digest)
                 ]
             );
             drop(certify);
+        });
+    }
+
+    /// Kestrel Patch 8: certifying a notarized block this node has no verification for calls
+    /// the application's `verify_notarized`, never `verify`: here `verify` never resolves and
+    /// `verify_notarized` answers true, so the round certifies.
+    #[test_traced("WARN")]
+    fn test_coding_certify_without_gate_verifies_notarized() {
+        let runner = deterministic::Runner::timed(Duration::from_secs(60));
+        runner.start(|mut context| async move {
+            let application: RecordingVerifyingApp<CodingB, S> = RecordingVerifyingApp::new();
+            let (mut marshaled, round, commitment, digest) =
+                verify_then_overflow_gates(&mut context, application.clone()).await;
+            let certified = marshaled
+                .certify(round, commitment)
+                .await
+                .await
+                .expect("certify result missing");
+            assert!(certified, "the notarized block certifies");
+            assert_eq!(
+                application.observed(),
+                vec![
+                    Verification::Started(digest),
+                    Verification::Cancelled(digest),
+                    Verification::Notarized(digest)
+                ]
+            );
         });
     }
 
@@ -6858,9 +6885,10 @@ mod tests {
             assert!(marshal.verified(round, coded_b).await);
             let certify_b = marshaled.certify(round, b_commitment).await;
             context.sleep(Duration::from_millis(50)).await;
+            // Kestrel Patch 8: certification verifies the notarized block.
             assert_eq!(
                 application.observed(),
-                vec![Verification::Started(b_digest)]
+                vec![Verification::Notarized(b_digest)]
             );
 
             // A is reconstructed.
@@ -6868,7 +6896,7 @@ mod tests {
             context.sleep(Duration::from_millis(100)).await;
             assert_eq!(
                 application.observed(),
-                vec![Verification::Started(b_digest)],
+                vec![Verification::Notarized(b_digest)],
                 "the application must not verify a block that conflicts with the certified one"
             );
 

@@ -233,12 +233,39 @@ where
         }
     }
 
-    /// AP4, AP5 and BV2 again before an answer: the waits may have outlasted them. A block now
-    /// too far behind the clock stays pending.
-    async fn before_answering(&self, timestamp_ms: u64) {
+    /// AP2's verdict on the block at the head of `ancestry`, with BV2's window only for a fresh
+    /// proposal (`window`).
+    async fn judge(&self, mut ancestry: impl Ancestry<Block>, window: bool) -> bool {
+        let Some(block) = ancestry.next().await else {
+            return futures::future::pending().await;
+        };
+        // CW's coded marshal checked the block's context against the one it passes before this
+        // call (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
+        // digests), and its parent link and height (`validate_block`).
+        let block = block.inner().clone();
+        let timestamp_ms = window.then_some(block.header().timestamp_ms);
+        if let Some(timestamp_ms) = timestamp_ms {
+            self.in_window(timestamp_ms).await;
+        }
+        self.until_unblocked().await;
+        let mut read = Vec::new();
+        match self.certify(&block, &mut ancestry, &mut read).await {
+            Some(verdict) => {
+                self.before_answering(timestamp_ms).await;
+                verdict
+            }
+            None => futures::future::pending().await,
+        }
+    }
+
+    /// AP4, AP5 and, for a fresh proposal, BV2 again before an answer: the waits may have
+    /// outlasted them. A fresh block now too far behind the clock stays pending.
+    async fn before_answering(&self, timestamp_ms: Option<u64>) {
         loop {
             self.until_unblocked().await;
-            self.in_window(timestamp_ms).await;
+            if let Some(timestamp_ms) = timestamp_ms {
+                self.in_window(timestamp_ms).await;
+            }
             if !self.blocked() {
                 return;
             }
@@ -304,25 +331,13 @@ where
         }
     }
 
-    async fn verify(&mut self, _: (R, Ctx), mut ancestry: impl Ancestry<Block>) -> bool {
-        let Some(block) = ancestry.next().await else {
-            return futures::future::pending().await;
-        };
-        // CW's coded marshal checked the block's context against the one it passes before this
-        // call (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
-        // digests), and its parent link and height (`validate_block`).
-        let block = block.inner().clone();
-        let timestamp_ms = block.header().timestamp_ms;
-        self.in_window(timestamp_ms).await;
-        self.until_unblocked().await;
-        let mut read = Vec::new();
-        match self.certify(&block, &mut ancestry, &mut read).await {
-            Some(verdict) => {
-                self.before_answering(timestamp_ms).await;
-                verdict
-            }
-            None => futures::future::pending().await,
-        }
+    async fn verify(&mut self, _: (R, Ctx), ancestry: impl Ancestry<Block>) -> bool {
+        self.judge(ancestry, true).await
+    }
+
+    /// Certifying a notarized block (Patch 8): BV2 judges only a fresh proposal.
+    async fn verify_notarized(&mut self, _: (R, Ctx), ancestry: impl Ancestry<Block>) -> bool {
+        self.judge(ancestry, false).await
     }
 }
 

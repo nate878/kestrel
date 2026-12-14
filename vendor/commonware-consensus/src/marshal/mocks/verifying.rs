@@ -231,10 +231,13 @@ pub enum Verification<D> {
     Started(D),
     /// Verification of the block was cancelled before it resolved.
     Cancelled(D),
+    /// The notarized block was verified for certification (Kestrel Patch 8).
+    Notarized(D),
 }
 
 /// A verifying mock application whose `verify()` never resolves. It records, by block digest,
-/// when each verification starts and when it is cancelled.
+/// when each verification starts and when it is cancelled. Its `verify_notarized()` records
+/// the block and answers true (Kestrel Patch 8).
 #[derive(Clone)]
 pub struct RecordingVerifyingApp<B: Digestible, S> {
     observed: Arc<Mutex<Vec<Verification<B::Digest>>>>,
@@ -315,6 +318,19 @@ where
             observed: self.observed.clone(),
         };
         pending().await
+    }
+
+    async fn verify_notarized(
+        &mut self,
+        _context: (deterministic::Context, Self::Context),
+        ancestry: impl Ancestry<Self::Block>,
+    ) -> bool {
+        let digest = ancestry
+            .peek()
+            .expect("ancestry must start at the block under verification")
+            .digest();
+        self.observed.lock().push(Verification::Notarized(digest));
+        true
     }
 }
 

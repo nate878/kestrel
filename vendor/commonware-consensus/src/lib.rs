@@ -540,6 +540,23 @@ stability_scope!(BETA, cfg(not(target_arch = "wasm32")) {
             context: (E, Self::Context),
             ancestry: impl Ancestry<Self::Block>,
         ) -> impl Future<Output = bool> + Send;
+
+        /// Verify a notarized block for certification, relative to its ancestry.
+        ///
+        /// The marshal calls this in place of [`Self::verify`] when it certifies a notarized
+        /// block without a local verification to reuse, such as after a restart. A quorum has
+        /// already voted for the block, so checks that only decide whether to vote for a fresh
+        /// proposal, such as its timestamp against the local clock, can be skipped here. The
+        /// verdict rules of [`Self::verify`] apply. The default calls [`Self::verify`].
+        ///
+        /// A wrapper around another application must forward this method.
+        fn verify_notarized(
+            &mut self,
+            context: (E, Self::Context),
+            ancestry: impl Ancestry<Self::Block>,
+        ) -> impl Future<Output = bool> + Send {
+            self.verify(context, ancestry)
+        }
     }
 });
 stability_scope!(ALPHA {

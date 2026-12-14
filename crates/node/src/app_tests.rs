@@ -654,6 +654,32 @@ fn proposal_time_window() {
     });
 }
 
+/// BV2 judges only a fresh proposal: certifying a notarized block (`verify_notarized`, Patch 8)
+/// answers at once for a block 20 s behind the clock, which `verify` keeps pending, and for one
+/// 2.25 s ahead.
+#[test]
+fn certifying_skips_the_window() {
+    for (start, name) in [
+        (GENESIS_MS + 20_000, "behind"),
+        (GENESIS_MS - 2_000, "ahead"),
+    ] {
+        let start = UNIX_EPOCH + Duration::from_millis(start);
+        deterministic::Runner::new(config(start)).start(|ctx| async move {
+            let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+            let b1 = &f.blocks[0];
+            let mut n = node(&ctx, &f, name).await;
+            let fresh = verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis]));
+            assert!(pending_after(&ctx, fresh, Duration::from_millis(500)).await);
+            let at = ctx.current();
+            let feed = Feed::new(&[b1, &f.genesis]);
+            let context = (ctx.child("certify"), b1.context());
+            assert!(Application::<Ctx>::verify_notarized(&mut n.app, context, feed).await);
+            let took = ctx.current().duration_since(at).unwrap();
+            assert!(took < Duration::from_millis(100), "{name}: waited {took:?}");
+        });
+    }
+}
+
 /// AP4 and BV2 are checked again before `verify` answers: a pause that starts, or a window that
 /// lapses, while the store is busy holds the answer back.
 #[test]

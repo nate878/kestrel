@@ -18,6 +18,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 - the simulation's test-only hooks (Patch 5, H1–H5);
 - a skipped block write in marshal reports failure (Patch 6, D1);
 - marshal keeps at most 16 certification gates (Patch 7, E1);
+- certification verifies the notarized block through its own application call (Patch 8, N1);
 - how a block travels from proposal to finalization under weights (B1–B4);
 - the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T17);
 - requirements carried from the signer spec, and upstream issue drafts.
@@ -63,6 +64,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/voter/actor.rs`, `simplex/actors/voter/ingress.rs`, `simplex/actors/voter/state.rs`; new `simplex/kestrel_test.rs` |
 | `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs`; comments and a log line in `marshal/core/durability.rs` and `marshal/application/gates.rs`; its test in `marshal/standard/mod.rs` |
 | `0007-gate-cap.patch` | Patch 7 | `marshal/application/gates.rs`; its tests there and in `marshal/coding/mod.rs`, with the coding tests' `gates()` accessor in `marshal/coding/marshaled.rs` |
+| `0008-verify-notarized.patch` | Patch 8 | `lib.rs` (`Application::verify_notarized`), `marshal/coding/marshaled.rs`; its test in `marshal/coding/mod.rs`, with `RecordingVerifyingApp` in `marshal/mocks/verifying.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 
@@ -344,6 +346,12 @@ E1. Marshal's registry of unclaimed certification gates holds at most 16; regist
 - Evidence (test): `test_gates_past_cap_drop_the_lowest_round`, `test_gate_cap_keeps_staged_block`, `test_coding_gate_cap_cancels_verification`, `test_coding_gate_cap_round_still_certifies`; CW's marshal suite; `kestrel-sim`'s coded scenarios.
 - **Upstream:** issue draft 6 below. Kestrel drops the patch when upstream merges an equivalent change.
 
+### Patch 8: certification verifies the notarized block (N)
+
+N1. When coded marshal certifies a notarized block without a local verification to reuse (after a restart, a dropped gate or a gate asking for recovery), it calls the application's `verify_notarized`, whose default is `verify`; a fresh proposal still goes to `verify` (decision 0050).
+- Evidence (test): `test_coding_certify_without_gate_verifies_notarized`; CW's marshal suite; `kestrel-sim`'s `m1_stall_restart_leaves_its_view`.
+- **Upstream:** issue draft 7 below. Kestrel drops the patch when upstream merges an equivalent change.
+
 ### Block path under weights (B)
 
 B1. **Notarize.** A member votes notarize only after CW's coded checks: the commitment's context matches, and its own assigned shard is valid, after which it relays that shard to all (CW `marshal/coding/marshaled.rs:18-30`). Kestrel keeps this as shipped.
@@ -597,6 +605,10 @@ Would you accept a change in which both writes report not durable when the round
 
 The issue and the offered PR are `docs/research/cw-dropped-verification-issue.md`, with the diff against CW main beside it (E1).
 
+### 7. Certification cannot skip checks meant for fresh proposals
+
+The issue is `docs/research/cw-verify-notarized-issue.md` (N1).
+
 ## Open questions
 
 - **O-C1 (decided 2026-12-09):** approved by the owner. Committees are n = 3f + 1, with the f heaviest holding less than one-third of the stake, and CW's batcher stays unpatched (W1, W3 with its proof, decision 0022).
@@ -644,4 +656,5 @@ The issue and the offered PR are `docs/research/cw-dropped-verification-issue.md
 - 2026-12-10: V8 and O-C4 point to the handshake spec's I1, which defines what `ValidatorKey`'s verifier checks once S3's code lands.
 - 2026-12-14: Patch 7, at most 16 certification gates (E1; decision 0044), and upstream issue draft 6.
 - 2026-12-14 (M1 PR 6d; owner, decision 0047): B4 prunes marshal's finalized archives on the store's schedule.
+- 2026-12-14: Patch 8, certification verifies the notarized block (N1; decision 0050), and upstream issue draft 7.
 - 2026-12-14: L3 asks from the first timeout that constructs a nullify in a view, not only from the nullify retry (owner, option 1 of `docs/research/slow-rejoin-findings.md`; decision 0049).
