@@ -39,3 +39,5 @@ pub const QUEUE_MAX: usize = 4_096;
 pub const QUEUE_PER_PEER: usize = 256;
 /// T3: signature checks a second, across peers.
 pub const CHECKS_PER_SECOND: u32 = 2_000;
+/// T3: checks that may run at once, so a verifier woken by a 1 ms timer keeps the rate.
+pub const CHECK_BURST: u32 = 2;

@@ -2,8 +2,8 @@
 //! recheck when a transaction leaves the queue.
 
 use super::{
-    Admission, CHECKS_PER_SECOND, Checked, Dropped, Inserted, NONCE_AHEAD, PER_SENDER, QUEUE_MAX,
-    QUEUE_PER_PEER,
+    Admission, CHECK_BURST, CHECKS_PER_SECOND, Checked, Dropped, Inserted, NONCE_AHEAD, PER_SENDER,
+    QUEUE_MAX, QUEUE_PER_PEER,
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::{Clock as _, Runner as _, Supervisor as _, deterministic};
@@ -131,6 +131,22 @@ fn admission(ctx: &Ctx) -> Admission<Ctx, u16> {
     Admission::new(ctx.child("admission"), PARAMS)
 }
 
+/// The next check, waiting on the runtime's timer while the budget is spent; `None` once the
+/// queue is empty.
+async fn check(
+    a: &mut Admission<Ctx, u16>,
+    store: &TestStore,
+    ctx: &Ctx,
+) -> Option<(u16, [u8; 32], Checked)> {
+    while a.queued() > 0 {
+        if let Some(found) = a.verify_next(store).await.unwrap() {
+            return Some(found);
+        }
+        ctx.sleep(Duration::from_micros(500)).await;
+    }
+    None
+}
+
 /// Each T2 item drops its transaction before any signature check, in the spec's order, and
 /// leaves the queue as it was.
 #[test]
@@ -182,7 +198,7 @@ fn admission_before_verification() {
         assert_eq!(a.queued(), 64);
 
         // The valid one is pooled; then a copy with other signature bytes is dropped at T2.
-        let (_, id, checked) = a.verify_next(&store).await.unwrap().unwrap();
+        let (_, id, checked) = check(&mut a, &store, &ctx).await.unwrap();
         assert_eq!(
             (id, checked),
             (
@@ -195,6 +211,12 @@ fn admission_before_verification() {
         assert_eq!(
             a.receive(0, &copy.encode(), &store).await.unwrap(),
             Err(Dropped::Verified)
+        );
+        // One pooled and 63 queued are w0's 64.
+        let more = tx(&w0, 7, g, false, false, 3).encode();
+        assert_eq!(
+            a.receive(0, &more, &store).await.unwrap(),
+            Err(Dropped::SenderFull)
         );
     });
 }
@@ -241,19 +263,33 @@ fn verification_budget() {
             Err(Dropped::QueueFull)
         );
 
+        let started = ctx.current();
         let first = a.verify_next(&store).await.unwrap().unwrap();
         let second = a.verify_next(&store).await.unwrap().unwrap();
         assert_eq!((first.0, second.0), (0, 1), "peers are served in turn");
         assert_eq!(second.1, b_first.id());
+        // The burst is 2: a third check now waits for the budget (Codex 4b round 1).
+        assert!(a.verify_next(&store).await.unwrap().is_none());
+        // A verifier that sleeps whenever the budget is spent gets 2,000 checks a second, plus
+        // at most the burst.
         let mut checks = 2;
-        while let Some((_, _, checked)) = a.verify_next(&store).await.unwrap() {
-            assert_eq!(checked, Checked::Refused(Reason::Signature));
-            checks += 1;
+        while ctx.current() < started + Duration::from_secs(1) {
+            match a.verify_next(&store).await.unwrap() {
+                Some((_, _, checked)) => {
+                    assert_eq!(checked, Checked::Refused(Reason::Signature));
+                    checks += 1;
+                }
+                None => ctx.sleep(Duration::from_micros(100)).await,
+            }
         }
-        assert_eq!(checks, CHECKS_PER_SECOND);
-        ctx.sleep(Duration::from_secs(1)).await;
-        assert!(a.verify_next(&store).await.unwrap().is_some());
+        let rate = CHECKS_PER_SECOND as usize;
+        assert!(
+            (rate - 2..=rate + CHECK_BURST as usize).contains(&checks),
+            "{checks}"
+        );
         assert!(a.candidates().is_empty());
+        // A drop at capacity cached no envelope: the same bytes enter once there is room.
+        assert_eq!(a.receive(99, &late, &store).await.unwrap(), Ok(()));
         // No ID was cached: a copy with other signature bytes is not dropped as verified.
         let mut copy = all[0].clone();
         copy.signature[0] ^= 1;
@@ -278,9 +314,9 @@ fn invalid_copy_cannot_displace_valid() {
             Ok(())
         );
         assert_eq!(a.receive(1, &valid.encode(), &store).await.unwrap(), Ok(()));
-        let refused = a.verify_next(&store).await.unwrap().unwrap();
+        let refused = check(&mut a, &store, &ctx).await.unwrap();
         assert_eq!(refused.2, Checked::Refused(Reason::Signature));
-        let pooled = a.verify_next(&store).await.unwrap().unwrap();
+        let pooled = check(&mut a, &store, &ctx).await.unwrap();
         assert!(matches!(pooled.2, Checked::Pooled(Inserted::Added { .. })));
         let mut again = valid.clone();
         again.signature[5] ^= 1;
@@ -291,6 +327,40 @@ fn invalid_copy_cannot_displace_valid() {
         let held = a.candidates();
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].signature, valid.signature);
+
+        // Ten minutes on, the verified ID has left its cache, but the pool still holds the
+        // transaction: a copy is still dropped before any check (Codex 4b round 1).
+        ctx.sleep(Duration::from_secs(601)).await;
+        let mut late = valid.clone();
+        late.signature[7] ^= 1;
+        assert_eq!(
+            a.receive(0, &late.encode(), &store).await.unwrap(),
+            Err(Dropped::Verified)
+        );
+    });
+}
+
+/// A sender's records that disagree are corruption, which stops the node: never a drop.
+#[test]
+fn corrupt_records_stop_the_node() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let w0 = wallet(0);
+        let mut changes = Changes::new();
+        // The leaf says the keys are stored, and they are not (A1).
+        let leaf = BalanceLeaf {
+            balance: FUNDS,
+            nonce: 0,
+            has_keys: true,
+        };
+        changes.insert(leaf_key(&w0.address), Some(leaf.encode()));
+        let (blocks, store) = chain(&ctx, changes, Vec::new()).await;
+        let g = digest(&blocks[0]);
+        let mut a = admission(&ctx);
+        let t = tx(&w0, 0, g, false, true, 1);
+        assert!(matches!(
+            a.receive(0, &t.encode(), &store).await,
+            Err(kestrel_execution::store::Error::Corrupt(_))
+        ));
     });
 }
 
@@ -320,7 +390,7 @@ fn recheck_on_leaving_the_queue() {
         assert_eq!(a.receive(0, &first.encode(), &store).await.unwrap(), Ok(()));
         let store = extend(store, &blocks[1..=1]).await;
         a.committed([&w0.address], &store).await.unwrap();
-        let (_, _, checked) = a.verify_next(&store).await.unwrap().unwrap();
+        let (_, _, checked) = check(&mut a, &store, &ctx).await.unwrap();
         assert_eq!(checked, Checked::Stale(Dropped::Nonce));
 
         // At height 599 (599,000 ms) a block on the tip is at 599,050 ms: genesis is in its
@@ -329,7 +399,7 @@ fn recheck_on_leaving_the_queue() {
         let next = tx(&w0, 1, g, false, false, 1);
         assert_eq!(a.receive(0, &next.encode(), &store).await.unwrap(), Ok(()));
         let store = extend(store, &blocks[600..=600]).await;
-        let (_, _, checked) = a.verify_next(&store).await.unwrap().unwrap();
+        let (_, _, checked) = check(&mut a, &store, &ctx).await.unwrap();
         assert_eq!(checked, Checked::Stale(Dropped::Recent));
         let late = tx(&w0, 1, g, false, false, 2);
         assert_eq!(
@@ -352,7 +422,7 @@ fn out_of_order_nonces_admitted() {
             let t = tx(&w0, nonce, g, false, true, 1);
             assert_eq!(a.receive(0, &t.encode(), &store).await.unwrap(), Ok(()));
         }
-        while let Some((_, _, checked)) = a.verify_next(&store).await.unwrap() {
+        while let Some((_, _, checked)) = check(&mut a, &store, &ctx).await {
             assert!(matches!(checked, Checked::Pooled(Inserted::Added { .. })));
         }
         let held = a.candidates();

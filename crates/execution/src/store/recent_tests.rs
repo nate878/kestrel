@@ -450,6 +450,10 @@ fn committed_recent_by_digest() {
         let store = created(&ctx, "node", &g).await;
         let genesis = genesis_block(&store).await;
         let b1 = child(&store, &chain, &g, &genesis.header, 1, Vec::new()).await;
+        // Certified is not committed: the index holds b1 only once it is delivered.
+        let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
+        assert!(verdict.is_ok());
+        assert_eq!(store.committed_recent(&b1.digest()), None);
         let (store, verdict) = store.deliver(&chain, &bytes(&b1)).await.unwrap();
         assert!(verdict.is_ok());
         let at = |s: &TestStore| {

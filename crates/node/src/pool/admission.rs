@@ -4,8 +4,8 @@
 //! check block execution also uses); a valid one enters the verified-ID cache and the pool.
 
 use super::{
-    CACHE_ENTRIES, CACHE_TTL, CHECKS_PER_SECOND, Expiring, Inserted, NONCE_AHEAD, PER_SENDER, Pool,
-    queue::Queue,
+    CACHE_ENTRIES, CACHE_TTL, CHECK_BURST, CHECKS_PER_SECOND, Expiring, Inserted, NONCE_AHEAD,
+    PER_SENDER, Pool, queue::Queue,
 };
 use commonware_cryptography::{Hasher as _, Sha256};
 use commonware_parallel::Strategy;
@@ -31,7 +31,7 @@ pub enum Dropped {
     ChainId,
     /// Its exact bytes are in the envelope cache.
     Envelope,
-    /// Its ID is in the verified-ID cache (decision 0039, D-3).
+    /// Its ID is in the verified-ID cache, or the pool holds it (decision 0039, D-3).
     Verified,
     /// Its `recent` is not a committed block in the index, or no block on the tip can name it
     /// (decision 0039, D-2).
@@ -74,7 +74,9 @@ pub struct Admission<E: Clock + Supervisor, P: Ord + Clone> {
 impl<E: Clock + Supervisor, P: Ord + Clone> Admission<E, P> {
     /// Admission for the chain with these `params`, timed by `context`'s clock.
     pub fn new(context: E, params: Params) -> Self {
-        let quota = Quota::per_second(NZU32!(CHECKS_PER_SECOND));
+        // A burst of 2: the runtime's timer wakes a waiting verifier once a millisecond, when two
+        // checks are due, and no second holds more than 2,000 plus the burst (Codex 4b round 1).
+        let quota = Quota::per_second(NZU32!(CHECKS_PER_SECOND)).allow_burst(NZU32!(CHECK_BURST));
         Self {
             limiter: RateLimiter::direct_with_clock(quota, context.child("budget")),
             context,
@@ -111,7 +113,7 @@ impl<E: Clock + Supervisor, P: Ord + Clone> Admission<E, P> {
         if self.envelopes.contains(&envelope, now) {
             return Ok(Err(Dropped::Envelope));
         }
-        if self.verified.contains(&tx.id(), now) {
+        if self.verified(&tx.id(), now) {
             return Ok(Err(Dropped::Verified));
         }
         if let Err(dropped) = state_checks(&tx, store).await? {
@@ -149,7 +151,7 @@ impl<E: Clock + Supervisor, P: Ord + Clone> Admission<E, P> {
         };
         let id = tx.id();
         let now = self.context.current();
-        if self.verified.contains(&id, now) {
+        if self.verified(&id, now) {
             return Ok(Some((peer, id, Checked::Stale(Dropped::Verified))));
         }
         let (recent_ms, account) = match state_checks(&tx, store).await? {
@@ -191,6 +193,12 @@ impl<E: Clock + Supervisor, P: Ord + Clone> Admission<E, P> {
         }
         let tip_ms = store.published().tip().header.timestamp_ms;
         Ok(self.pool.committed(&nonces, tip_ms))
+    }
+
+    /// Whether `id` was verified: in the verified-ID cache, or still pooled after its cache
+    /// entry expired (D-3).
+    fn verified(&mut self, id: &Id, now: std::time::SystemTime) -> bool {
+        self.verified.contains(id, now) || self.pool.contains(id)
     }
 
     /// The pool in arrival order, for `Store::build`.
