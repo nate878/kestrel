@@ -32,7 +32,7 @@ use rand::{SeedableRng as _, rngs::StdRng};
 
 use super::state::{proof, sample};
 use super::{Fields, Shape, TempDir, absent, account, build, header};
-use crate::coded::block::Commit;
+use crate::coded::Commit;
 use crate::committee::CHAIN;
 use kestrel_consensus::genesis::GENESIS_CODING;
 

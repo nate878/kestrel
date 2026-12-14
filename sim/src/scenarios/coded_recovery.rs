@@ -8,11 +8,11 @@ use commonware_consensus::simplex::types::Certificate;
 use commonware_consensus::types::View;
 use commonware_runtime::{Clock as _, Runner as _};
 
-use crate::coded::app::Load;
 use crate::coded::run::Coded;
 use crate::coded::votes::Kind;
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
 use crate::meter::ms;
 use crate::network::Home;
 
@@ -159,7 +159,7 @@ fn b2(seed: u64, holders: Holders) {
             sim.context.sleep(Duration::from_millis(1)).await;
             waited += 1;
         }
-        let (block, built) = sim.meter.built_between(armed, u64::MAX)[0];
+        let (block, built) = sim.meter.built_between(armed, u64::MAX).remove(0);
         let view = View::new(built.view);
         let leader = built.by;
         let mut killed = vec![leader];

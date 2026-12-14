@@ -64,11 +64,20 @@ fn stopped() -> Fatal {
     Fatal("the store has stopped".into())
 }
 
-/// Simulated time charged for the blocks one request executed (decision 0041, D-2). The sim's
-/// only addition to the node; absent from release builds.
+/// Simulated time charged for one request's store work (decision 0041, D-2; decision 0048).
+/// Absent from release builds.
 #[cfg(any(test, feature = "test-utils"))]
 pub type Charge =
-    Arc<dyn Fn(u64) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+    Arc<dyn Fn(Work) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// One request's store work, as the store counts it: the blocks its ledger executed, and the
+/// height it committed, if it committed a new block (cached or executed).
+#[cfg(any(test, feature = "test-utils"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub executed: u64,
+    pub committed: Option<u64>,
+}
 
 /// The sim's charge, or nothing in a release build.
 #[cfg(any(test, feature = "test-utils"))]
@@ -299,7 +308,7 @@ impl Worker {
                     Err(r) => Verdict::Refused(r),
                 };
                 #[cfg(any(test, feature = "test-utils"))]
-                self.charge(&store, before).await;
+                self.charge(&store, before, None).await;
                 let _ = reply.send(verdict);
                 store
             }
@@ -323,14 +332,20 @@ impl Worker {
                     Err(r) => Built::Refused(r),
                 };
                 #[cfg(any(test, feature = "test-utils"))]
-                self.charge(&store, before).await;
+                self.charge(&store, before, None).await;
                 let _ = reply.send(built);
                 store
             }
             Request::Deliver { block, reply } => {
+                #[cfg(any(test, feature = "test-utils"))]
+                let tip = store.published().tip().header.height;
                 let (store, delivered) = store.deliver(&self.chain, block.bytes()).await?;
                 #[cfg(any(test, feature = "test-utils"))]
-                self.charge(&store, before).await;
+                {
+                    let now = store.published().tip().header.height;
+                    self.charge(&store, before, (now > tip).then_some(now))
+                        .await;
+                }
                 let _ = reply.send(delivered);
                 store
             }
@@ -343,9 +358,10 @@ impl Worker {
         Ok(store)
     }
 
-    /// Charges the blocks the store executed for this request (its own count, D-2).
+    /// Charges this request's work: the blocks the store executed (its own count, D-2) and a
+    /// new commit. Nothing is charged for a request that did neither.
     #[cfg(any(test, feature = "test-utils"))]
-    async fn charge<E, T, S>(&self, store: &Store<E, T, S>, before: u64)
+    async fn charge<E, T, S>(&self, store: &Store<E, T, S>, before: u64, committed: Option<u64>)
     where
         E: commonware_storage::Context + Spawner,
         T: OrderedTranslator,
@@ -353,9 +369,13 @@ impl Worker {
     {
         let executed = store.executions().saturating_sub(before);
         if let Some(charge) = &self.charge
-            && executed > 0
+            && (executed > 0 || committed.is_some())
         {
-            charge(executed).await;
+            charge(Work {
+                executed,
+                committed,
+            })
+            .await;
         }
     }
 }

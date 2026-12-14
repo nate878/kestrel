@@ -2719,6 +2719,7 @@ dependencies = [
  "commonware-storage",
  "commonware-utils",
  "futures",
+ "governor",
  "kestrel-consensus",
  "kestrel-crypto",
  "kestrel-execution",

@@ -1,36 +1,27 @@
-//! The coded runs (PR 5c): Commonware's real coding marshal under Simplex. Blocks are built by
-//! a dummy-payload application at the design's size and pace, erasure-coded and spread as
-//! shards by CW's shard engine, stored and repaired by CW's marshal, and certified through
-//! CW's `Marshaled` (consensus spec B1–B4). The mock-application runs (`node.rs`) stay for the
-//! safety tests.
+//! The coded runs (PR 5c; the real node since M1 PR 6e): each member is `kestrel_node`'s
+//! validator, started from its own store (`start`) with Kestrel's engine (`engine`): CW's coding
+//! marshal and shard engine, `Marshaled` around the node's application, and Simplex (consensus
+//! spec B1–B4). The load is real signed transfers (`load.rs`). The mock-application runs
+//! (`node.rs`) stay for the safety tests.
 
-pub mod app;
-pub mod block;
-pub mod certify;
+pub mod chain;
 pub mod durable;
-pub mod exec;
 pub mod gate;
 pub mod node;
+pub mod ns;
+pub mod probe;
 pub mod retransmit;
 pub mod run;
 pub mod votes;
 
-pub mod store;
+pub use kestrel_node::block::{Block, Commit};
+pub use kestrel_node::engine::EPOCH;
 
-use commonware_consensus::marshal::coding::types::{self, StoredCodedBlock};
-use commonware_consensus::types::Epoch;
-use commonware_cryptography::Sha256;
-use commonware_cryptography::certificate::ConstantProvider;
-use kestrel_consensus::key::ValidatorKey;
-use kestrel_consensus::scheme::Scheme;
+use crate::ledger::D;
 
-use block::{PayBlock, Rs};
-
-/// Coded runs use one epoch: epoch 0, which CW's `FixedEpocher` assigns every height to.
-pub const EPOCH: Epoch = Epoch::zero();
-
-pub type CodedBlock = types::CodedBlock<PayBlock, Rs, Sha256>;
-pub type StoredBlock = StoredCodedBlock<PayBlock, Rs, Sha256>;
-pub type Variant =
-    commonware_consensus::marshal::coding::Coding<PayBlock, Rs, Sha256, ValidatorKey>;
-pub type Provider = ConstantProvider<Scheme, Epoch>;
+/// A coded payload names its block by the block digest (protocol P4).
+impl crate::ledger::Payload for Commit {
+    fn block(&self) -> D {
+        Commit::block(self)
+    }
+}

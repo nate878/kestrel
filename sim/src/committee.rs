@@ -69,6 +69,16 @@ impl Validators {
         Scheme::new(&CHAIN, &self.committee, signing_key(&self.seeds[i])).expect("vote key")
     }
 
+    /// Member `i`'s vote key.
+    pub fn signing_key(&self, i: usize) -> CompositeSigningKey {
+        signing_key(&self.seeds[i])
+    }
+
+    /// Member `i`'s scheme on chain `chain` (the coded runs' real genesis).
+    pub fn scheme_on(&self, i: usize, chain: &ChainId) -> Scheme {
+        Scheme::new(chain, &self.committee, signing_key(&self.seeds[i])).expect("vote key")
+    }
+
     /// The weighted verifier wallets and validators share (V1).
     pub fn verifier(&self) -> CommitteeVerifier {
         CommitteeVerifier::new(&CHAIN, self.committee())

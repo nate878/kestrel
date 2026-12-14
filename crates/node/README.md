@@ -2,7 +2,7 @@
 
 Owns the validator and public-node runtime, sync and the setup wizard.
 
-**Spec:** `docs/spec/network.md` (C1, C2, PS1, D2, T2–T5); `docs/spec/execution.md` AP3–AP6, BP1; `docs/spec/signer.md` K1, K3; `docs/spec/storage.md` G4, G5, R3; `docs/spec/consensus.md` O-C6; decisions 0041, 0043, 0045 and 0047.
+**Spec:** `docs/spec/network.md` (C1, C2, PS1, D2, T2–T5); `docs/spec/execution.md` AP3–AP6, BP1; `docs/spec/signer.md` K1, K3; `docs/spec/storage.md` G4, G5, R3; `docs/spec/consensus.md` O-C6; decisions 0041, 0043, 0045, 0047 and 0048.
 
 ## Public interface
 
@@ -24,13 +24,14 @@ Owns the validator and public-node runtime, sync and the setup wizard.
   - The record's task writes BINDING for each epoch `cell` rises to (K3).
   - The retention task prunes every 60 s to b = tip − `RT0_HEIGHTS` (72,000: RT0's hour at 50 ms spacing), with `Kept::V2`; a capped b is R3's alarm (error log, `retention_capped` counter).
   - `floor(marshal, synced)` is AP6's pick, the newer finalization by round, or `None` for genesis; the engine calls it.
-- `engine` (plan Task 6; decision 0047): `engine(context, &running, key, Config { genesis, admission, timeouts }, Network { votes, certificates, resolver, backfill, shards, peers, blocker })` starts CW's coded marshal with its p2p resolver, the shard engine, `Marshaled` around `App`, and Simplex, under one task whose handle resolves with the `Stop` that ends it (a store error in delivery, or consensus ending).
+- `engine` (plan Task 6; decision 0047): `engine(context, &running, key, Config { genesis, admission, timeouts, tap }, Network { votes, certificates, resolver, backfill, shards, peers, blocker })` starts CW's coded marshal with its p2p resolver, the shard engine, `Marshaled` around `App`, and Simplex, under one task whose handle resolves with the `Stop` that ends it (a store error in delivery, or consensus ending).
   - K3: `OwnVotes` wraps the vote sender and `OwnReported` the reporter, both raising `running.cell`. The voter's partition is `journal_partition(chain_id, 0)`.
   - AP6 (`archives::starts`): Simplex's floor is the newer of marshal's newest archived finalization and `running.synced`. Marshal starts from CW's floor start at the newer of `running.synced` and its newest finalization at or below the store's committed height. Only a fresh node, with neither, starts both from genesis: marshal's own height-0 block, or the store's retained genesis header. Neither present then is `Stop::Corrupt`.
   - The genesis body must be the chain `start` checked (`Stop::OtherChain`).
   - O-C6: `pinned_elector()` (round robin, rotating terms), epoch 0 under `FixedEpocher` with L = 2⁶³, `ForwardPolicy::Disabled`, marshal's `max_pending_acks` = 4. `Timeouts::HOME` are the local timeouts.
   - Marshal's partitions start with `marshal`. Its finalized archives are CW's prunable archives in 4,096-height sections, pruned every 60 s below the store's b = committed − `RT0_HEIGHTS` (consensus B4; `archives::prune_marshal`). Its cache uses 256-view sections (F4).
   - A key outside the genesis committee is `Stop::Genesis`.
+- `tap` (decision 0048; tests and `test-utils` only): `engine::Config::tap` takes a `Tap { activity, delivered }`, the sim's view of the engine. `Reported` wraps Simplex's reporter and `Delivered` marshal's; each calls its tap, then forwards the same activity and returns the inner reporter's answer. A release build's field is `Option<()>`.
 - `channels` (network C1, C2, PS1): the eight channel ids, `quota(channel)` (the table's per-peer rate at `burst(channel)`: 3 for votes, 1 otherwise; `Limits::queued()` is C2's bound), `Limits::compute(first_member)` (each frame limit from CW's size helpers at n = 127; `max_message()` is `MAX_MESSAGE`), and `Framed`, a receiver that drops frames over its channel's limit before decoding. The engine takes the five `CONSENSUS` channels.
 - `own_votes` (signer K3; decisions 0041 D-1, 0043): `OwnVotes<S, D>` wraps the vote channel's sender as a `LimitedSender` whose `check` always succeeds; its checked sender raises the `EpochCell` from each own vote's epoch, then forwards the same bytes and priority to the inner checked sender, or answers not accepted when the inner check refused every peer. `OwnReported<R>` raises the cell for this member's replayed votes. `EpochCell` keeps only the highest epoch; raising it never blocks.
 - `limits::raise_nofile()` (network D2; decision 0041, D-4): raises the soft `RLIMIT_NOFILE` to the hard limit (on macOS at most `OPEN_MAX`), refusing a hard limit below `NOFILE_MIN` (4,096). The binary calls it first (PR 9).
@@ -47,7 +48,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
   - `build(parent, context, timestamp_ms, pool)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused` or `Missing`.
   - `deliver(block)` (G5) and `prune(b)` (R3, with `Kept::V2`).
   - `shared()` is the store behind its lock, for readers; `published()` and `committed()` give the published tip.
-  - In tests and under `test-utils` only, `Charge` is the sim's execution-time charge (D-2), given the store's own count of the blocks a request executed (`Store::executions`); it is called only for a positive count, and not for a request that fails the store.
+  - In tests and under `test-utils` only, `Charge` is the sim's charge for store work (D-2; decision 0048). It is given a `Work`: the store's own count of the blocks a request executed (`Store::executions`), and the height a delivery newly committed, cached or executed. It is called only when either is present, and not for a request that fails the store.
 - `pool` (network T2–T5; decision 0039):
   - `Admission::new(context, params)` holds the T4 caches, the T3 queue, the T5 pool and a `RateLimiter` of `CHECKS_PER_SECOND` (2,000) with a burst of `CHECK_BURST` (2): a verifier woken by the runtime's 1 ms timer keeps the rate, and no second holds more than 2,002.
     - `receive(peer, bytes, store)` runs T2's items in the spec's order against the published tip, returning a `Dropped` naming the item: decode, chain ID, the envelope cache, the verified-ID cache or the pool, `recent` (a committed block in the index that a block on the tip can still name), the sender's leaf and keys, the nonce range (64 ahead), and the sender's 64 in the pool and queue. Then T3's caps apply: 4,096 queued, 256 per peer. The envelope enters its cache only once queued. No signature is checked.

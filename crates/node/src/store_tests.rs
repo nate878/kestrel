@@ -61,13 +61,24 @@ async fn task(
     StoreTask::new(ctx.child("store"), store, chain, first_member(g), charge)
 }
 
-/// A charge of one simulated second a block, logging each count.
+/// A charge of one simulated second a block executed, logging each executed count.
 fn slow(log: &Arc<Mutex<Vec<u64>>>, ctx: &deterministic::Context) -> Charge {
     let (log, ctx) = (log.clone(), ctx.child("charge"));
-    Arc::new(move |n| {
-        log.lock().push(n);
+    Arc::new(move |work: Work| {
+        if work.executed > 0 {
+            log.lock().push(work.executed);
+        }
         let ctx = ctx.child("sleep");
-        Box::pin(async move { ctx.sleep(Duration::from_secs(n)).await })
+        Box::pin(async move { ctx.sleep(Duration::from_secs(work.executed)).await })
+    })
+}
+
+/// A charge that logs every call.
+fn logged(log: &Arc<Mutex<Vec<Work>>>) -> Charge {
+    let log = log.clone();
+    Arc::new(move |work: Work| {
+        log.lock().push(work);
+        Box::pin(async {})
     })
 }
 
@@ -211,5 +222,33 @@ fn charge_counts_executed_blocks() {
         task.deliver(&blocks[0]).await.unwrap().unwrap();
         task.certify(&blocks[0], &blocks[..1]).await.unwrap();
         assert_eq!(*log.lock(), vec![2, 1]);
+    });
+}
+
+/// Decision 0042's premise, charged in the sim: every new commit is reported with its height,
+/// cached or executed, apart from the blocks a request executed. A redelivery, a refused gap, a
+/// certification and a prune commit nothing.
+#[test]
+fn charge_reports_each_new_commit() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        let blocks = reference(&ctx, &g).await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (task, _) = task(&ctx, &g, Some(logged(&log))).await;
+        let work = |executed, committed| Work {
+            executed,
+            committed,
+        };
+        // Block 1 certified (executed once), then delivered from the cache: a commit alone.
+        task.certify(&blocks[0], &[]).await.unwrap();
+        task.deliver(&blocks[0]).await.unwrap().unwrap();
+        assert_eq!(*log.lock(), vec![work(1, None), work(0, Some(1))]);
+        // Delivered again: nothing new.
+        task.deliver(&blocks[0]).await.unwrap().unwrap();
+        let _ = task.prune(0).await.unwrap();
+        assert_eq!(log.lock().len(), 2);
+        // Block 2 never certified: executed and committed by one request.
+        task.deliver(&blocks[1]).await.unwrap().unwrap();
+        assert_eq!(log.lock()[2], work(1, Some(2)));
     });
 }

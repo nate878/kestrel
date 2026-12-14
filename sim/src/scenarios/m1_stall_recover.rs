@@ -1,28 +1,50 @@
-//! F6's stall-and-recover run (M1 PR 2d3; decision 0037). n = 7 on the coded stack, every
-//! member certifying through its own store (G1) and paying `EXEC_COST` of simulated time per
-//! block its store executes (`coded/certify.rs`). After a healthy minute, every finalize vote is
-//! dropped for a few minutes (2 in the suite, 5 nightly), so views advance on certified notarizations and nothing finalizes.
-//! One minute into the stall, member 6 is killed and restarted 10 s later: its cache is lost, so
-//! its first certification executes the whole path above its committed block again. When the
-//! filter lifts, finalization resumes and every member executes to the reference's headers.
+//! F6's stall-and-recover run (M1 PR 2d3, decision 0037; the real node since PR 6e). n = 7, each
+//! member `kestrel_node`'s validator, loaded with real transfers and paying decision 0042's
+//! measured costs: 112 ms of simulated time per block its store executes and 35 ms per new
+//! commit, cached or executed (`coded/probe.rs`). After a healthy minute every finalize vote is
+//! dropped for a few minutes (2 in the suite, 5 nightly), so views advance on certified
+//! notarizations and nothing finalizes. One minute into the stall member 6 is killed and
+//! restarted 10 s later: its cache is lost, so its first certification executes the whole path
+//! above its committed block again. When the filter lifts, finalization resumes and every member
+//! executes to the same headers.
+//!
+//! Checked against the real proposer (PR 6 requirement 6; storage F6):
+//! - no block more than `EMPTY_PAST` (K = 256) above its proposer's committed height carries a
+//!   transfer, and at least one block during the stall is beyond K;
+//! - a block built after the catch-up carries transfers;
+//! - decision 0042's premise: no certification misses its view's deadline, for the members that
+//!   stay up, during the stall or after it lifts. A miss is a view whose notarization a member
+//!   reported without its finalize vote following: CW's voter votes finalize only once
+//!   certification succeeded, and nullifies instead at the certification timeout (1.5 s from view
+//!   entry) or on a refusal; a cancelled certification sends neither. The restarted member may
+//!   miss only from its restart until 10 s after its first certification (its first finalize
+//!   vote); the run reports the window it used.
+//!
 //! It reports the stall's depth, each store's deepest rebuild, the time from the lift to the
-//! first new finalization, and the process's resident memory through the run.
+//! first new commit, and the process's resident memory through the run.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use commonware_runtime::{Clock as _, Metrics as _, Runner as _};
-use kestrel_execution::store::Reject;
+use kestrel_execution::store::EMPTY_PAST;
 
-use crate::coded::app::Load;
-use crate::coded::certify::EXEC_COST;
+use crate::coded::probe::Costs;
 use crate::coded::run::Coded;
+use crate::coded::votes::Kind;
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
+use crate::meter::{Built, ms};
 use crate::network::Home;
 
 const N: usize = 7;
 const RESTARTED: usize = 6;
 const STEP: Duration = Duration::from_millis(100);
+/// The restarted member's allowance after its first certification (decision 0042).
+const REBUILD_GRACE: u64 = 10_000;
+/// Notarizations this recent at the end are still within their deadline, so not judged.
+const SETTLING: u64 = 2_000;
 
 /// Resident memory now and at its peak since the last reset, in MiB; zero off Linux.
 fn resident() -> (u64, u64) {
@@ -33,19 +55,6 @@ fn resident() -> (u64, u64) {
     }
 }
 
-/// Every member's tip, checked against the reference's header at its height.
-async fn tips(sim: &Coded) -> Vec<u64> {
-    let execution = sim.execution.as_ref().expect("execution enabled");
-    let mut out = Vec::new();
-    for (i, member) in execution.members.iter().enumerate() {
-        let tip = member.tip().expect("store open");
-        let reference = execution.oracle.header_at(tip.height).await;
-        assert_eq!(reference, Some(tip), "member {i} at height {}", tip.height);
-        out.push(tip.height);
-    }
-    out
-}
-
 /// Every store's `rebuild_depth_max` sample, labels included: the most ancestors one
 /// certification executed again (the certified block not counted).
 fn rebuild_depths(sim: &Coded) -> Vec<String> {
@@ -54,6 +63,37 @@ fn rebuild_depths(sim: &Coded) -> Vec<String> {
         .lines()
         .filter(|l| !l.starts_with('#') && l.contains("rebuild_depth_max"))
         .map(str::to_owned)
+        .collect()
+}
+
+/// The highest committed height among the running members, their headers checked to agree.
+async fn highest(sim: &Coded) -> u64 {
+    sim.agreed_tips()
+        .await
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(0)
+}
+
+/// Member `i`'s certification misses: (view, when it reported the notarization) of each view it
+/// reported notarized from `from` on, up to `until`, with no finalize vote of its own.
+fn misses(sim: &Coded, i: usize, from: u64, until: u64) -> Vec<(u64, u64)> {
+    sim.probe
+        .notarized(i)
+        .into_iter()
+        .filter(|&(_, at)| at >= from && at + SETTLING <= until)
+        .filter(|&(view, _)| sim.votes.sent(i, view, Kind::Finalize).is_none())
+        .collect()
+}
+
+/// The finalized blocks, by digest, with their build records.
+fn blocks(sim: &Coded) -> Vec<Built> {
+    sim.meter
+        .built_between(0, u64::MAX)
+        .into_iter()
+        .map(|(_, b)| b)
+        .filter(|b| b.height > 0)
         .collect()
 }
 
@@ -68,97 +108,183 @@ fn stall_recover(seed: u64, minutes: u64) {
             Load::LOADED,
         )
         .await;
-        sim.execute_certifying(EXEC_COST).await;
+        sim.charge(Costs::MEASURED);
         sim.start_all().await;
         let (started, _) = resident();
         sim.context.sleep(Duration::from_secs(60)).await;
         let (healthy, _) = resident();
-        let execution = sim.execution.as_ref().unwrap();
-        let oracle = execution.oracle.clone();
-        let members = execution.members.clone();
-        assert!(oracle.height().await > 0, "nothing finalized while healthy");
+        assert!(highest(&sim).await > 0, "nothing finalized while healthy");
 
         sim.votes.drop_finalizes(true);
+        let stalled_at = ms(sim.context.current());
         if cfg!(target_os = "linux") {
             crate::measure::million::reset_peak();
         }
         sim.context.sleep(Duration::from_secs(2)).await;
-        let frozen = oracle.height().await;
+        let frozen = highest(&sim).await;
         sim.context.sleep(Duration::from_secs(58)).await;
         sim.kill(RESTARTED).await;
         sim.context.sleep(Duration::from_secs(10)).await;
+        let restarted = ms(sim.context.current());
         sim.start(RESTARTED).await;
         sim.context
             .sleep(Duration::from_secs(minutes * 60 - 70))
             .await;
         let (stalled, peak) = resident();
-        assert_eq!(oracle.height().await, frozen, "finalized during the stall");
-        let stall_tip = oracle.highest_built().await;
-        let depth = stall_tip - frozen;
-        assert!(depth > 0, "no block certified during the stall");
+        assert_eq!(highest(&sim).await, frozen, "finalized during the stall");
 
         sim.votes.drop_finalizes(false);
         let lifted = sim.context.current();
-        while oracle.height().await == frozen {
+        let lifted_ms = ms(lifted);
+        let since = |sim: &Coded| sim.context.current().duration_since(lifted).unwrap();
+        while highest(&sim).await == frozen {
             assert!(
-                sim.context.current().duration_since(lifted).unwrap() < Duration::from_secs(60),
+                since(&sim) < Duration::from_secs(60),
                 "no finalization within 60 s of the lift"
             );
             sim.context.sleep(STEP).await;
         }
         // Sampled every 100 ms: the first block a member committed after the lift.
-        let resumed = sim.context.current().duration_since(lifted).unwrap();
-        // The members that stayed up commit the stall's last block within 60 s of the lift. The
-        // restarted one catches up through CW's consensus and marshal, as it would with no store
-        // certification (measured): within 5 minutes. Each tip's header equals the reference's,
-        // and headers chain by parent digest, so so does each chain.
+        let resumed = since(&sim);
+        // The stall's chain ends below the first block built after the lift. The members that
+        // stayed up commit it within 60 s of the lift; the restarted one, catching up through
+        // CW's consensus and marshal, within 5 minutes. Each tip's header equals the most
+        // advanced member's, and headers chain by parent digest, so so does each chain.
+        let target = loop {
+            let after = blocks(&sim)
+                .into_iter()
+                .filter(|b| b.at > lifted_ms)
+                .map(|b| b.height)
+                .min();
+            if let Some(height) = after {
+                break height;
+            }
+            assert!(
+                since(&sim) < Duration::from_secs(60),
+                "nothing built after the lift"
+            );
+            sim.context.sleep(STEP).await;
+        };
         let mut stayed_up = None;
         loop {
-            let at = tips(&sim).await;
-            let since = sim.context.current().duration_since(lifted).unwrap();
+            let at: Vec<u64> = sim
+                .agreed_tips()
+                .await
+                .into_iter()
+                .map(|h| h.unwrap_or(0))
+                .collect();
             let up = at
                 .iter()
                 .enumerate()
-                .all(|(i, &h)| i == RESTARTED || h >= stall_tip);
+                .all(|(i, &h)| i == RESTARTED || h >= target);
             if up && stayed_up.is_none() {
-                stayed_up = Some(since);
+                stayed_up = Some(since(&sim));
             }
-            if up && at[RESTARTED] >= stall_tip {
+            if up && at[RESTARTED] >= target {
                 break;
             }
             assert!(
-                up || since < Duration::from_secs(60),
-                "members short of {stall_tip} 60 s after the lift: tips {at:?}"
+                up || since(&sim) < Duration::from_secs(60),
+                "members short of {target} 60 s after the lift: tips {at:?}"
             );
             assert!(
-                since < Duration::from_secs(300),
-                "the restarted member short of {stall_tip} 5 minutes after the lift: tips {at:?}"
+                since(&sim) < Duration::from_secs(300),
+                "the restarted member short of {target} 5 minutes after the lift: tips {at:?}"
             );
             sim.context.sleep(STEP).await;
         }
         let stayed_up = stayed_up.expect("set before the loop ends");
-        let caught_up = sim.context.current().duration_since(lifted).unwrap();
-        for (i, member) in members.iter().enumerate() {
-            let refusals = member.refusals.lock();
+        let caught_up = ms(sim.context.current());
+        // A block built after the catch-up, carrying transfers.
+        while !blocks(&sim)
+            .iter()
+            .any(|b| b.at > caught_up && b.payments > 0)
+        {
             assert!(
-                refusals.iter().all(|r| matches!(r, Reject::ForeignBranch)),
-                "member {i} refused a block: {refusals:?}"
+                ms(sim.context.current()) - caught_up < 30_000,
+                "no transfer carried after the catch-up"
             );
+            sim.context.sleep(STEP).await;
         }
+        let end = ms(sim.context.current());
+
+        // F6 against the real proposer: K bounds what a block far above its proposer's
+        // committed height carries.
+        let built = blocks(&sim);
+        let above = |b: &Built| b.height.saturating_sub(sim.probe.committed_at(b.by, b.at));
+        let carrying: Vec<&Built> = built
+            .iter()
+            .filter(|b| above(b) > EMPTY_PAST && b.payments > 0)
+            .collect();
+        assert!(
+            carrying.is_empty(),
+            "transfers more than K above the proposer: {carrying:?}"
+        );
+        let beyond = built
+            .iter()
+            .filter(|b| b.at >= stalled_at && b.at < lifted_ms && above(b) > EMPTY_PAST)
+            .count();
+        assert!(beyond > 0, "no proposal beyond K during the stall");
+        let depth = built
+            .iter()
+            .filter(|b| b.at < lifted_ms)
+            .map(|b| b.height)
+            .max()
+            .unwrap_or(frozen)
+            - frozen;
+
+        // Decision 0042's premise: no deadline misses for the members that stayed up.
+        let stayed: BTreeMap<usize, Vec<(u64, u64)>> = (0..N)
+            .filter(|&i| i != RESTARTED)
+            .map(|i| (i, misses(&sim, i, stalled_at, end)))
+            .filter(|(_, m)| !m.is_empty())
+            .collect();
+        assert!(
+            stayed.is_empty(),
+            "certifications missed their deadline, (member, [(view, at)]): {stayed:?}"
+        );
+        // The restarted member: only from its restart until 10 s after its first certification.
+        let first_certification = sim
+            .votes
+            .sent_by(RESTARTED)
+            .into_iter()
+            .filter(|((_, kind), (_, at))| *kind == Kind::Finalize && *at >= restarted)
+            .map(|(_, (_, at))| at)
+            .min()
+            .expect("the restarted member certified");
+        let window_end = first_certification + REBUILD_GRACE;
+        let restarted_misses = misses(&sim, RESTARTED, stalled_at, end);
+        let outside: Vec<_> = restarted_misses
+            .iter()
+            .filter(|&&(_, at)| at < restarted || at > window_end)
+            .collect();
+        assert!(
+            outside.is_empty(),
+            "the restarted member missed outside its window: {outside:?}"
+        );
+        let used = restarted_misses.iter().map(|&(_, at)| at).max();
+
         let (ended, _) = resident();
         println!(
             "m1_stall_recover: {depth} blocks certified above height {frozen} in the \
-             {minutes}-minute stall; ancestors executed again, deepest per store {:?}, at {} ms \
-             a block; a member's first commit {} ms after the lift; the members that stayed up \
-             at height {stall_tip} with the reference's headers {} ms after it, and the \
-             restarted one {} ms after it; the process's resident \
-             memory (VmRSS, VmHWM) {started} MiB at start, {healthy} MiB after the healthy \
-             minute, {stalled} MiB at the stall's end (peak {peak}), {ended} MiB after recovery",
+             {minutes}-minute stall, {beyond} of them beyond K; ancestors executed again, \
+             deepest per store {:?}, at {} ms a block and {} ms a commit; a member's first \
+             commit {} ms after the lift; the members that stayed up at height {target} {} ms \
+             after it, and the restarted one {} ms after it; no deadline miss for the members \
+             that stayed up; the restarted member missed {} views, the last {} ms after its \
+             restart (its window: until {} ms after it, 10 s after its first certification); \
+             the process's resident memory (VmRSS, VmHWM) {started} MiB at start, {healthy} MiB \
+             after the healthy minute, {stalled} MiB at the stall's end (peak {peak}), {ended} \
+             MiB after recovery",
             rebuild_depths(&sim),
-            EXEC_COST.as_millis(),
+            Costs::MEASURED.executed.as_millis(),
+            Costs::MEASURED.commit.as_millis(),
             resumed.as_millis(),
             stayed_up.as_millis(),
-            caught_up.as_millis(),
+            caught_up - lifted_ms,
+            restarted_misses.len(),
+            used.map_or(0, |at| at - restarted),
+            window_end - restarted,
         );
         sim.check();
     });

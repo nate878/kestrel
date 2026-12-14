@@ -1,16 +1,16 @@
 //! S4 catch-up (storage spec G5): every member executes each finalized block marshal delivers
 //! before acknowledging it. A member that starts late catches up through marshal's backfill to
-//! the same headers and roots as the reference executor. A member killed after committing a
-//! block but before acknowledging it is redelivered that block on restart, and goes on.
+//! the same headers and roots as the others. A member killed after committing a block but
+//! before acknowledging it is redelivered that block on restart, and goes on.
 
 use std::time::Duration;
 
 use commonware_runtime::{Clock as _, Runner as _};
 
-use crate::coded::app::Load;
 use crate::coded::run::Coded;
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
 use crate::network::Home;
 
 const STEP: Duration = Duration::from_millis(100);
@@ -24,18 +24,9 @@ async fn wait(sim: &Coded, limit: Duration, what: &str, done: impl AsyncFn(&Code
     }
 }
 
-/// Member `i`'s tip height, if it matches the reference executor's header there.
+/// Member `i`'s tip height, checked against the most advanced member's header there.
 async fn agreed(sim: &Coded, i: usize) -> Option<u64> {
-    let execution = sim.execution.as_ref().expect("execution enabled");
-    let tip = execution.members[i].tip()?;
-    let reference = execution.oracle.header_at(tip.height).await;
-    assert_eq!(
-        reference,
-        Some(tip),
-        "member {i} disagrees at height {}",
-        tip.height
-    );
-    Some(tip.height)
+    sim.agreed_tips().await[i]
 }
 
 #[test]
@@ -49,28 +40,32 @@ fn s4_offline_member_catches_up() {
             Load::LOADED,
         )
         .await;
-        sim.execute().await;
         let (late, held, at) = (3, 1, 10);
-        *sim.execution.as_ref().unwrap().members[held].hold.lock() = Some(at);
+        // Crash before acknowledgement: `held` commits block `at` and never acknowledges it.
+        sim.probe.hold(Some((held, at)));
         for i in (0..n).filter(|&i| i != late) {
             sim.start(i).await;
         }
-
-        // Crash before acknowledgement: `held` commits block `at` and never acknowledges it.
         wait(
             &sim,
             Duration::from_secs(60),
             "held acknowledgement",
-            async |sim| *sim.execution.as_ref().unwrap().members[held].held.lock(),
+            async |sim| sim.probe.held(),
         )
         .await;
         assert_eq!(agreed(&sim, held).await, Some(at));
         sim.kill(held).await;
-        *sim.execution.as_ref().unwrap().members[held].hold.lock() = None;
+        sim.probe.hold(None);
         sim.start(held).await;
 
         sim.context.sleep(Duration::from_secs(30)).await;
-        let target = sim.execution.as_ref().unwrap().oracle.height().await;
+        let target = sim
+            .agreed_tips()
+            .await
+            .into_iter()
+            .flatten()
+            .min()
+            .expect("running members");
         assert!(target > 2 * at, "too little history to catch up: {target}");
         sim.start(late).await;
 
@@ -83,11 +78,8 @@ fn s4_offline_member_catches_up() {
             true
         })
         .await;
-        let redelivered = *sim.execution.as_ref().unwrap().members[held]
-            .redelivered
-            .lock();
         assert!(
-            redelivered >= 1,
+            sim.probe.redelivered(held) >= 1,
             "the unacknowledged block was not delivered again"
         );
         for i in 0..n {

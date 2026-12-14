@@ -1,29 +1,29 @@
 //! T8 (finality on faulty links), T10 (bandwidth) and T11 (finality) on the coded stack
-//! (consensus spec "Test plan"; PR 5c). Every figure is a simulation result: CW's real
-//! engine, marshal and shard engine on CW's deterministic runtime and simulated network, with
-//! the home link profile (20–60 ms one way, 50 Mbps up). The simulation charges no CPU time
-//! (signing, verifying, coding and disk), so these figures are lower bounds for part 2.
+//! (consensus spec "Test plan"; PR 5c). Every figure is a simulation result: the real node
+//! (CW's engine, marshal and shard engine) on CW's deterministic runtime and simulated
+//! network, with the home link profile (20–60 ms one way, 50 Mbps up). The simulation charges
+//! no CPU time (signing, verifying, coding and disk), so these figures are lower bounds for
+//! part 2.
 //!
 //! What is measured, from outside the engine (`meter.rs`):
-//! - block finality: from the leader building a block to each validator's report of its
-//!   finalization;
-//! - payment-in-wallet proxy: from a payment's arrival at the leader (300 payments/s, evenly
-//!   spaced) to marshal delivering its stored, finalized block at each validator. It leaves out
-//!   the wallet's hops to and from a public node (one way 20–60 ms each on the home profile);
+//! - block finality: from the leader proposing a block (its notarize vote) to each validator's
+//!   report of its finalization;
+//! - payment-in-wallet proxy: from a transfer's submission to every member's admission (300
+//!   real transfers a second, `load.rs`) to marshal delivering its finalized block at each
+//!   validator. It leaves out the wallet's hops to and from a public node (one way 20–60 ms each
+//!   on the home profile);
 //! - upload: bytes each validator handed to the network on all five channels, per second.
 
 use std::time::Duration;
 
 use commonware_runtime::{Clock as _, Runner as _};
 
-use crate::coded::app::Load;
-use crate::coded::block::PAYMENT_BYTES;
 use crate::coded::run::{CHANNELS, Coded, Report, mbps};
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
 use crate::meter::ms;
 use crate::network::Home;
-use crate::node::Timeouts;
 
 /// The design's S1 pass bars.
 const FINALITY_P50_MS: u64 = 350;
@@ -73,7 +73,7 @@ const CORE: &[Run] = &[
 const EXTRA: &[Run] = &[
     (
         "loaded healthy, keys every tx",
-        Load::LOADED_WITH_KEYS,
+        Load::with_keys(0),
         Fault::None,
     ),
     (
@@ -106,6 +106,11 @@ struct Measured {
 
 fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> Measured {
     let limit = WARM_UP + window + TAIL + Duration::from_secs(120);
+    // Fresh accounts for every transfer of the run.
+    let load = match load.fresh {
+        Some(_) => Load::with_keys((WARM_UP + window + TAIL).as_secs()),
+        None => load,
+    };
     runner(seed, limit).start(|context| async move {
         let profile = match fault {
             Fault::Lossy => Home::lossy(seed),
@@ -117,12 +122,6 @@ fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> M
         let mut sim = Coded::new(context, Validators::equal(n), profile, load).await;
         if let Fault::Off { skip: false } = fault {
             sim.timeouts.skip = None;
-        }
-        if load.interval > Timeouts::HOME.leader {
-            // The idle leader waits out `interval` before it proposes, so its view's leader
-            // timeout must outlast it (O-C6: local timeouts are tuned from T8–T11).
-            sim.timeouts.leader = load.interval + Timeouts::HOME.leader;
-            sim.timeouts.certification = sim.timeouts.leader + Duration::from_millis(500);
         }
         sim.start_all().await;
         sim.context.sleep(WARM_UP).await;
@@ -176,6 +175,11 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
         report.missing_delivery,
         report.expected
     );
+    let refused = &report.refused_votes;
+    assert!(
+        refused.is_empty(),
+        "{name}: own votes refused at the rate limit: {refused:?}"
+    );
     let certificate = CHANNELS.iter().position(|(_, c)| *c == "certificate");
     assert!(
         report
@@ -213,10 +217,12 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             let measured = measure(seed, n, load, fault, window);
             let report = &measured.report;
             let name = format!("n={n} {name}");
-            println!(
-                "{name} ({} bytes per payment)\n{report}",
-                load.payment_bytes
-            );
+            let keys = if load.fresh.is_some() {
+                ", keys every transfer"
+            } else {
+                ""
+            };
+            println!("{name} ({} transfers/s{keys})\n{report}", load.rate);
             if !measured.catch_up.is_empty() {
                 println!(
                     "  cut members' catch-up after reconnection (ms): {:?}",
@@ -226,7 +232,7 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             // T8: progress continues on every link profile.
             assert!(report.final_blocks > 0, "{name}: nothing finalized");
             // The bars are the design's, for its 2.6 KB transfers on healthy links.
-            if matches!(fault, Fault::None) && load.payment_bytes == PAYMENT_BYTES {
+            if matches!(fault, Fault::None) && load.fresh.is_none() {
                 assert_bars(&name, report, load);
             }
             if let Fault::Cut = fault {

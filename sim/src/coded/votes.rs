@@ -18,8 +18,9 @@ use commonware_utils::sync::Mutex;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_consensus::scheme::Scheme;
 
-use crate::coded::block::Commit;
-use crate::meter::ms;
+use crate::coded::Commit;
+use crate::ledger::D;
+use crate::meter::{Built, Meter, ms};
 use crate::network::Receiver;
 
 /// A vote's kind.
@@ -40,6 +41,9 @@ struct Inner {
     ended: BTreeMap<(usize, u64), u64>,
     /// While set, every finalize vote any node sends is dropped (`drop_finalizes`).
     no_finalizes: bool,
+    /// (node, peer) → own votes the vote sender's rate limit refused for the peer (decision
+    /// 0047's burst).
+    refused: BTreeMap<(usize, usize), u64>,
 }
 
 /// Shared across every node of one run.
@@ -47,24 +51,32 @@ struct Inner {
 pub struct Votes {
     context: Arc<deterministic::Context>,
     keys: Arc<Vec<ValidatorKey>>,
+    /// Each block's first notarize vote is its leader's, sent as it proposes (`Built`).
+    meter: Meter,
     inner: Arc<Mutex<Inner>>,
 }
 
 fn decode(message: IoBuf) -> Option<(u64, Kind)> {
+    decode_vote(message).map(|(view, kind, _)| (view, kind))
+}
+
+/// A vote's view and kind, and the block a notarize names.
+fn decode_vote(message: IoBuf) -> Option<(u64, Kind, Option<D>)> {
     let vote = Vote::<Scheme, Commit>::decode(message).ok()?;
-    let kind = match vote {
-        Vote::Notarize(_) => Kind::Notarize,
-        Vote::Nullify(_) => Kind::Nullify,
-        Vote::Finalize(_) => Kind::Finalize,
+    let (kind, block) = match &vote {
+        Vote::Notarize(n) => (Kind::Notarize, Some(n.proposal.payload.block())),
+        Vote::Nullify(_) => (Kind::Nullify, None),
+        Vote::Finalize(_) => (Kind::Finalize, None),
     };
-    Some((vote.view().get(), kind))
+    Some((vote.view().get(), kind, block))
 }
 
 impl Votes {
-    pub fn new(context: deterministic::Context, keys: Vec<ValidatorKey>) -> Self {
+    pub fn new(context: deterministic::Context, keys: Vec<ValidatorKey>, meter: Meter) -> Self {
         Self {
             context: Arc::new(context),
             keys: Arc::new(keys),
+            meter,
             inner: Arc::default(),
         }
     }
@@ -118,17 +130,30 @@ impl Votes {
         inner.received.get(&(receiver, sender, view, kind)).copied()
     }
 
-    /// Taps member `node`'s vote channel.
-    pub fn tap<S>(&self, node: usize, (sender, receiver): (S, Receiver)) -> (Sent<S>, Received) {
+    /// Own votes the vote sender's rate limit refused, by (node, peer).
+    pub fn refused(&self) -> BTreeMap<(usize, usize), u64> {
+        self.inner.lock().refused.clone()
+    }
+
+    /// Taps member `node`'s channel; only the vote channel (`vote`) is read, and any other
+    /// passes through untouched.
+    pub fn tap<S>(
+        &self,
+        node: usize,
+        (sender, receiver): (S, Receiver),
+        vote: bool,
+    ) -> (Sent<S>, Received) {
         let sent = Sent {
             inner: sender,
             votes: self.clone(),
             node,
+            vote,
         };
         let received = Received {
             inner: receiver,
             votes: self.clone(),
             node,
+            vote,
         };
         (sent, received)
     }
@@ -139,15 +164,17 @@ pub struct Sent<S> {
     inner: S,
     votes: Votes,
     node: usize,
+    vote: bool,
 }
 
 pub struct SentChecked<'a, S: LimitedSender + 'a> {
     inner: S::Checked<'a>,
     votes: Votes,
     node: usize,
+    vote: bool,
 }
 
-impl<S: LimitedSender> LimitedSender for Sent<S> {
+impl<S: LimitedSender<PublicKey = ValidatorKey>> LimitedSender for Sent<S> {
     type PublicKey = S::PublicKey;
     type Checked<'a>
         = SentChecked<'a, S>
@@ -158,10 +185,45 @@ impl<S: LimitedSender> LimitedSender for Sent<S> {
         &mut self,
         recipients: Recipients<Self::PublicKey>,
     ) -> Result<Self::Checked<'_>, SystemTime> {
+        if !self.vote {
+            return Ok(SentChecked {
+                inner: self.inner.check(recipients)?,
+                votes: self.votes.clone(),
+                node: self.node,
+                vote: false,
+            });
+        }
+        let asked: Vec<usize> = {
+            let keys = &self.votes.keys;
+            let index = |k: &ValidatorKey| keys.iter().position(|v| v == k);
+            match &recipients {
+                Recipients::All => (0..keys.len()).filter(|&j| j != self.node).collect(),
+                Recipients::Some(list) => list.iter().filter_map(index).collect(),
+                Recipients::One(k) => index(k).into_iter().collect(),
+            }
+        };
+        let checked = self.inner.check(recipients);
+        let allowed: Vec<usize> = match &checked {
+            Ok(c) => {
+                let keys = &self.votes.keys;
+                c.recipients()
+                    .iter()
+                    .filter_map(|k| keys.iter().position(|v| v == k))
+                    .collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        {
+            let mut inner = self.votes.inner.lock();
+            for peer in asked.into_iter().filter(|p| !allowed.contains(p)) {
+                *inner.refused.entry((self.node, peer)).or_default() += 1;
+            }
+        }
         Ok(SentChecked {
-            inner: self.inner.check(recipients)?,
+            inner: checked?,
             votes: self.votes.clone(),
             node: self.node,
+            vote: true,
         })
     }
 }
@@ -175,8 +237,22 @@ impl<S: LimitedSender> CheckedSender for SentChecked<'_, S> {
 
     fn send(self, message: impl Into<IoBufs> + Send, priority: bool) -> Unreliable<Feedback> {
         let message = message.into().coalesce();
-        if let Some((view, kind)) = decode(message.clone()) {
+        if !self.vote {
+            return self.inner.send(message, priority);
+        }
+        if let Some((view, kind, block)) = decode_vote(message.clone()) {
             let now = self.votes.now();
+            if let Some(block) = block {
+                let built = Built {
+                    view,
+                    by: self.node,
+                    at: now,
+                    height: 0,
+                    payments: 0,
+                    arrivals: Vec::new(),
+                };
+                self.votes.meter.built(block, built);
+            }
             let mut inner = self.votes.inner.lock();
             let entry = inner
                 .sent
@@ -195,6 +271,7 @@ pub struct Received {
     inner: Receiver,
     votes: Votes,
     node: usize,
+    vote: bool,
 }
 
 impl std::fmt::Debug for Received {
@@ -209,6 +286,9 @@ impl commonware_p2p::Receiver for Received {
 
     async fn recv(&mut self) -> Result<Message<ValidatorKey>, Self::Error> {
         let (from, message) = self.inner.recv().await?;
+        if !self.vote {
+            return Ok((from, message));
+        }
         let sender = self.votes.keys.iter().position(|k| *k == from);
         if let (Some(sender), Some((view, kind))) = (sender, decode(message.clone())) {
             let now = self.votes.now();

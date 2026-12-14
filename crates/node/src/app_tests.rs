@@ -409,9 +409,9 @@ fn pause_during_store_wait_stops_fetches() {
         let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
         let [b1, b2, b3] = [&f.blocks[0], &f.blocks[1], &f.blocks[2]];
         let clock = Arc::new(ctx.child("charge"));
-        let charge: crate::store::Charge = Arc::new(move |n| {
+        let charge: crate::store::Charge = Arc::new(move |work: crate::store::Work| {
             let clock = clock.clone();
-            Box::pin(async move { clock.sleep(Duration::from_secs(2 * n)).await })
+            Box::pin(async move { clock.sleep(Duration::from_secs(2 * work.executed)).await })
         });
         let n = node_charged(&ctx, &f, "pause-wait", Some(charge)).await;
         let store = n.store.clone();
