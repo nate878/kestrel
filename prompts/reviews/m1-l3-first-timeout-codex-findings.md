@@ -1,0 +1,29 @@
+# M1 L3 first timeout (#93): Codex round 1 of 3
+
+Verbatim. Disposition: approve with fixes, no High. Medium (T3 bar) fixed: distinct finalizations across all members after the grace period, none new during the cut; spec T3 row updated. Lows fixed: L3 trigger wording (a timeout that constructs a nullify), patch header repeat wording, rationale scoped to a late joiner without the leader vote, certificate evidence or a verified quorum; mailbox comment, consensus CLAUDE.md, STATUS. Missing test (one Stalled per nullify; the None path) left for round 2.
+
+---
+
+## 1. Verdict
+
+**Approve with fixes.** The L3 code change preserves vote durability and the resolver’s bounds. T3 still checks that finality stops advancing during the cut, but its assertion is weaker than its failure message and the current test plan claim.
+
+- **Trigger and durability.** `timeout` sends `Stalled` exactly once after `construct_nullify` succeeds, on the first attempt and every retry. The `None` path sends nothing. The pre-append message carries the view and triggers a certificate fetch. The signed nullify still goes through journal sync before publication. [Voter timeout](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:606) · [Sync and publish](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:1484)
+- **Bounds and load.** The overflow keeps one `Stalled`, at the highest queued view. The resolver advances its accepted view only on a strictly higher report, keeps one pending retirement, and waits for retirement before admitting a replacement. A repeat can admit an already-deferred replacement. Each member can now open one ask in a view it previously left before its first retry, such as an offline leader’s view. Longer stalls can start the existing paced network retries earlier. Repeated voter timeouts add no separate fetch. [Overflow policy](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/resolver/ingress.rs:177) · [Resolver admission](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/resolver/actor.rs:406)
+- **Patch stack.** Patch 3’s trigger matches its hunk, with the eligibility qualification below. I reversed both stacks in memory to the same base, then reapplied `0003`–`0007` and matched all 16 touched files byte for byte. The published archive checksum, full `vendor-check` rerun, and runtime test results are **unverified** in this review.
+
+## 2. Findings
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [T3 assertion](/home/nate/kestrel-wt/l3first/sim/src/scenarios/t03_cut.rs:60) · [T3 test plan](/home/nate/kestrel-wt/l3first/docs/spec/consensus.md:480) | The maximum-view assertion can miss a newly reported finalization at or below the grace-period maximum. | The split is 3/4 seats and 12/13 stake, both below W2/W3’s quorum of 5 seats and 17 stake. The new bar catches forward progress and permits L3 catch-up. The old counts also caught first reports below the maximum. The end-of-run chain check catches forks, but a newly reported same-chain ancestor can pass both checks. | Snapshot distinct `(view, payload)` finalizations across all members after grace and reject new identities during the cut. This permits another member to report an already-known finalization. Update the test-plan row and assertion message to describe that observable. |
+| Low | [L3 trigger](/home/nate/kestrel-wt/l3first/docs/spec/consensus.md:242) · [Patch 3 header](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus.patches/0003-local-certificates.patch:8) | “Every timeout” omits the construction guard. The header also says repeats “change nothing.” | `construct_nullify` can return `None`. A repeated report can admit the latest deferred fetch once retirement completes. | Say “whenever a timeout constructs a nullify, including the first attempt and every retry.” Say repeats never advance the accepted view or open a duplicate ask. |
+| Low | [L3 rationale](/home/nate/kestrel-wt/l3first/docs/spec/consensus.md:264) | The explanation overstates the leader-vote and current-view requirements. | With rotating terms, future rounds can buffer votes through `v + 3` without a leader stamp. The verifier also accepts an authoritative proposal from a certificate, allows an already verified quorum, and can process retained past rounds above local finalization. [Batcher processing](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/batcher/actor.rs:684) · [Certificate handling](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/batcher/round.rs:127) | Scope the rationale to the late joiner that lacks the leader’s proposal, authoritative certificate evidence, and an already verified quorum. |
+
+## 3. Missing tests
+
+The voter test checks for an early `Stalled` and allows one to four later messages. It can miss a skipped retry or an extra send. Pair each observed nullify with one `Stalled` and cover a timeout where construction returns `None`. The staggered-start test correctly measures the 3 s bar from the late member’s own launch. [Voter test](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/mod.rs:14940) · [Staggered-start test](/home/nate/kestrel-wt/l3first/sim/src/scenarios/m1_staggered_start.rs:110)
+
+## 4. Anything to simplify
+
+Keep the one-call move. Replace the retry-only mailbox comment and crate guidance, and condense the superseded options in `STATUS.md` to the accepted decision and current bar. [Mailbox comment](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/resolver/ingress.rs:313) · [Crate guidance](/home/nate/kestrel-wt/l3first/crates/consensus/CLAUDE.md:9) · [Status](/home/nate/kestrel-wt/l3first/docs/STATUS.md:7)

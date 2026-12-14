@@ -1,8 +1,8 @@
 //! T3 (L3, L4, W2): one-third cut off. The f heaviest members are partitioned for 60 s and
 //! reconnected: the rest keep finalizing. Then f + 1 members are partitioned for 60 s: after an
 //! in-flight grace period of `GRACE` (votes and certificates already sent may still land), no
-//! node reports a finalization above the highest held then for the rest of the cut (a cut
-//! member may still learn an older one from another, through L3), and progress resumes after
+//! node reports, for the rest of the cut, a finalization that no node held then (a cut member
+//! may still learn one another member held, through L3), and progress resumes after
 //! reconnecting.
 //!
 //! L3 recovery checks: one member is cut off from view `HOLD` on (every vote to it at that
@@ -11,7 +11,12 @@
 //! sufficiently behind. By finalization the rest keep finalizing; by nullification every node
 //! refuses certification from `HOLD` until the member has left it.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
+
+use commonware_codec::Encode as _;
+use commonware_consensus::Viewable as _;
+use commonware_consensus::simplex::types::Certificate;
 
 use commonware_consensus::types::{View, ViewDelta};
 use commonware_runtime::{Clock as _, Runner as _};
@@ -57,23 +62,36 @@ fn t3_cut_f_then_f_plus_one() {
         // The cut members are sufficiently behind; only L3 brings them back.
         sim.finalized(&all, during.next()).await;
 
-        // f + 1 cut off: after the grace period, no finalization forms. A cut member may still
-        // learn, through L3 from another cut member, a finalization formed before the cut.
+        // f + 1 cut off: after the grace period, no node reports a finalization that no node
+        // held then. A cut member may still learn one another member held, through L3.
         let cut = &order[..=f];
         sim.profile.cut(&sim.oracle, &keys, cut).await;
         sim.context.sleep(GRACE).await;
+        let held = finalized(&sim, &all);
         let frozen = highest_finalized(&sim, &all);
         sim.context.sleep(CUT - GRACE).await;
-        let after = highest_finalized(&sim, &all);
-        assert_eq!(
-            after, frozen,
-            "f + 1 cut: a finalization formed during the cut"
+        let formed: Vec<_> = finalized(&sim, &all).difference(&held).cloned().collect();
+        assert!(
+            formed.is_empty(),
+            "f + 1 cut: finalizations no node held after the grace period: {formed:?}"
         );
         sim.profile.heal(&sim.oracle, &keys, cut).await;
         sim.finalized(&all, frozen.saturating_add(ViewDelta::new(5)))
             .await;
         sim.check(&[]);
     });
+}
+
+/// Every distinct finalization any of `members` has reported: (view, encoded proposal).
+fn finalized(sim: &Sim, members: &[usize]) -> BTreeSet<(View, Vec<u8>)> {
+    members
+        .iter()
+        .flat_map(|&i| sim.ledger.certificates_of(i))
+        .filter_map(|(c, _)| match c {
+            Certificate::Finalization(f) => Some((f.view(), f.proposal.encode().to_vec())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The highest view any of `members` has finalized.

@@ -5,10 +5,11 @@ L1. The voter's broadcast phase no longer sends notarizations, nullifications or
     on the certificate channel. It still journals them, reports them and gives them to the
     resolver. The debug traces now say "reporting" instead of "broadcasting".
 L2. A nullify retry still broadcasts its entry certificate (unchanged code, now tested).
-L3. On every timeout in its current view v, the first included, the voter sends the resolver Stalled { view: v }.
+L3. Whenever a timeout in its current view v constructs a nullify (first attempt and every retry), the voter sends the resolver Stalled { view: v }.
     The resolver keeps at most one stalled ask, Ask { kind: Nullification, until: Until::Stalled }:
     it retires stalled asks below v, then fetches key v untargeted unless v is settled. A report
-    at or below the last stalled view is a repeat and changes nothing. A stalled ask retires on a
+    at or below the last stalled view is a repeat: it never advances the accepted view or opens
+    a duplicate ask. A stalled ask retires on a
     covering nullification or a finalization at or above v, never on a floor raise. In the
     mailbox overflow queue, a Stalled message replaces a queued one with a lower view. Each
     epoch has its own resolver, so its views restart. At most one stalled-ask retirement is
@@ -765,7 +766,7 @@ index 01e2312..7376863 100644
 +    }
  }
 diff --git a/src/simplex/actors/resolver/ingress.rs b/src/simplex/actors/resolver/ingress.rs
-index d6faaa5..c328ab1 100644
+index d6faaa5..b42186d 100644
 --- a/src/simplex/actors/resolver/ingress.rs
 +++ b/src/simplex/actors/resolver/ingress.rs
 @@ -46,6 +46,14 @@ pub enum MailboxMessage<S: Scheme, D: Digest> {
@@ -838,8 +839,8 @@ index d6faaa5..c328ab1 100644
          });
      }
  
-+    /// Reports that the voter retried a nullify in `view`, its current view,
-+    /// so the resolver asks peers for it (Kestrel Patch 3, consensus spec L3).
++    /// Reports that the voter timed out in `view`, its current view, so the
++    /// resolver asks peers for it (Kestrel Patch 3, consensus spec L3).
 +    pub(crate) fn stalled(&mut self, view: View) {
 +        let _ = self.sender.enqueue(MailboxMessage::Stalled {
 +            span: info_span!("simplex.resolver.mailbox.stalled", view = view.traced()),
