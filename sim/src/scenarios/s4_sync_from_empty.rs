@@ -10,11 +10,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use commonware_cryptography::sha256::Digest;
+use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Runner as _, Spawner as _, Supervisor as _, deterministic};
 use commonware_storage::qmdb::sync::{Request, Response, Source, source};
+use commonware_storage::translator::EightCap;
 use commonware_utils::sync::{AsyncRwLock, Mutex};
 use kestrel_execution::history::SyncReject;
-use kestrel_execution::state::{Family, Key, Offer, Op, Peer, Reject};
+use kestrel_execution::state::{Family, Key, Layout, Offer, Op, Peer, Reject};
 use kestrel_execution::store::{
     BackfillReject, Backfilled, Finished, Handover, Kept, Retained, retention,
 };
@@ -22,11 +24,11 @@ use kestrel_node::proofs::{Reply, Request as Query, Service};
 use kestrel_protocol::{header::Header, state::scheme1};
 use kestrel_wallet::proof::{Anchor, ReceiptProof, StateProof};
 
-use crate::coded::app::Load;
-use crate::coded::exec::{self, Shared};
+use crate::coded::ns::Ns;
 use crate::coded::run::Coded;
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
 use crate::network::Home;
 
 const SEED: u64 = 0x5713;
@@ -36,7 +38,9 @@ const WINDOW: u64 = 24;
 const BATCH: u64 = 4;
 const STEP: Duration = Duration::from_millis(5);
 
-type Handing = Handover<deterministic::Context, exec::Translator, exec::Strategy>;
+type Handing = Handover<deterministic::Context, EightCap, Sequential>;
+/// A member's store as the node shares it.
+type Shared = kestrel_node::proofs::Shared<Ns, EightCap, Sequential>;
 
 /// A member's store served as a sync peer (Y6): each request waits `delay`, operations
 /// batches are cut to `cap`, and the operations served are counted. With `tamper_last`, the
@@ -216,16 +220,17 @@ fn t13_sync_from_empty_storage() {
         )
         .await;
         let context = sim.context.child("t13");
-        sim.execute().await;
         sim.start_all().await;
-        let execution = sim.execution.as_ref().expect("execution enabled");
-        let (oracle, members) = (execution.oracle.clone(), execution.members.clone());
-        while oracle.height().await < 3 * WINDOW {
+        let members: Vec<Shared> = (0..n)
+            .map(|i| sim.store(i).expect("running").shared())
+            .collect();
+        let height = |sim: &Coded| sim.tip(0).map_or(0, |t| t.height);
+        while height(&sim) < 3 * WINDOW {
             context.sleep(Duration::from_millis(100)).await;
         }
 
         // X: member 0's published tip, and the offer at it (Y6.1).
-        let store = members[0].store.clone();
+        let store = members[0].clone();
         let (x, offer, history) = {
             let slot = store.read().await;
             let member = slot.as_ref().expect("member 0");
@@ -233,9 +238,13 @@ fn t13_sync_from_empty_storage() {
             let history = (member.history().root().expect("history root"), member.history().leaves());
             (x, offer, history)
         };
-        assert_eq!(oracle.header_at(x.height).await, Some(x));
+        assert_eq!(sim.header_at(1, x.height).await, Some(x));
         let b = retention(x.height + 1 - WINDOW, x.height, Kept::for_tests(4)).b;
-        let l = exec::layout("sync".into());
+        let l = Layout {
+            prefix: "sync".into(),
+            translator: EightCap,
+            strategy: Sequential,
+        };
 
         // Killed mid-state-sync: a peer with one-operation batches is still serving.
         let short = peer(&context, &store, offer.clone(), 1);
@@ -260,7 +269,7 @@ fn t13_sync_from_empty_storage() {
         assert!(served.load(Ordering::Relaxed) < total, "the state sync finished first");
 
         // The chain moves on; an offer at a later tip is another height's.
-        let later = members[1].store.clone();
+        let later = members[1].clone();
         context.sleep(Duration::from_secs(2)).await;
         let (y, other) = later.read().await.as_ref().expect("member 1").sync_offer();
         assert!(y.height > x.height);
@@ -361,7 +370,7 @@ fn t13_sync_from_empty_storage() {
         for height in b..=x.height {
             let held = synced.retained(height).await.expect("archive").expect("held");
             for (i, member) in members.iter().enumerate() {
-                let theirs = response(&member.store, height, height).await.remove(0);
+                let theirs = response(member, height, height).await.remove(0);
                 assert_eq!(held, theirs, "block {height}, member {i}");
             }
             if oldest.is_none() && !held.receipts.is_empty() {
@@ -372,7 +381,8 @@ fn t13_sync_from_empty_storage() {
         // It serves a kind-1 proof of its oldest retained receipt, and a tip state proof, that
         // the wallet verifies.
         let published = synced.published();
-        let shared: Shared = Arc::new(AsyncRwLock::new(Some(synced)));
+        let shared: kestrel_node::proofs::Shared<deterministic::Context, EightCap, Sequential> =
+            Arc::new(AsyncRwLock::new(Some(synced)));
         let (service, ingress) = Service::new(context.child("proofs"), shared, published);
         let _service = context.child("service").spawn(|_| service.run());
         let (height, receipt) = oldest.expect("a receipt in b … X");
@@ -390,7 +400,7 @@ fn t13_sync_from_empty_storage() {
         assert!(matches!(proof.anchor, Anchor::History { .. }), "kind 1");
         let verified = proof.verify(&anchor, height, 0).expect("the wallet's check");
         assert_eq!(verified.receipt, receipt);
-        let account = Key::new(exec::h("acct", 0));
+        let account = Key::new(*sim.wallets.addresses[0].hash());
         let reply = ingress
             .admit(Query::State { account: account.clone() }, b)
             .expect("admitted")

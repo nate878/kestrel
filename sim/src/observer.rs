@@ -70,8 +70,14 @@ impl<S: LimitedSender, P: Digest> LimitedSender for Watched<S, P> {
         &mut self,
         recipients: Recipients<Self::PublicKey>,
     ) -> Result<Self::Checked<'_>, SystemTime> {
+        // Unjudged (another channel, or a self-test), the sender is the inner one exactly.
+        let inner = match self.inner.check(recipients) {
+            Ok(checked) => Some(checked),
+            Err(retry) if !self.judged => return Err(retry),
+            Err(_) => None,
+        };
         Ok(WatchedChecked {
-            inner: self.inner.check(recipients).ok(),
+            inner,
             ledger: self.ledger.clone(),
             node: self.node,
             judged: self.judged,

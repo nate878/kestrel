@@ -13,21 +13,29 @@
 //!
 //! `reopen` is the check by CW's own code: it opens the cache archives as a restarted node does.
 
+use commonware_coding::ReedSolomon;
+use commonware_consensus::marshal::coding::types::StoredCodedBlock;
 use commonware_consensus::types::View;
+use commonware_cryptography::Sha256;
 use commonware_runtime::buffer::paged::CacheRef;
 use commonware_runtime::{Supervisor as _, deterministic};
 use commonware_storage::archive::prunable;
 use commonware_storage::archive::{Archive as _, Identifier};
 use commonware_storage::translator::TwoCap;
-use commonware_utils::{NZU16, NZU64, NZUsize};
+use commonware_utils::{NZU16, NZUsize};
+use kestrel_consensus::key::ValidatorKey;
+use kestrel_node::engine::{CACHE_SECTION, MARSHAL};
 
-use crate::coded::{EPOCH, StoredBlock};
+use crate::coded::{Block, EPOCH, ns};
 use crate::ledger::D;
+
+type StoredBlock = StoredCodedBlock<Block, ReedSolomon<Sha256>, Sha256>;
 
 /// Marshal's prunable cache archives a block is stored in before it is finalized.
 const CACHES: [&str; 2] = ["verified", "notarized"];
-/// `node.rs`: `prunable_items_per_section` and the logical page size of `page_cache`.
-const ITEMS_PER_SECTION: u64 = 10;
+/// The engine's `prunable_items_per_section` (`CACHE_SECTION`) and the logical page size of
+/// its `page_cache`.
+const ITEMS_PER_SECTION: u64 = CACHE_SECTION.get();
 const PAGE: usize = 1024;
 /// A paged blob's physical page: the logical page, then its CRC record.
 const PHYSICAL: usize = PAGE + 12;
@@ -35,8 +43,9 @@ const PHYSICAL: usize = PAGE + 12;
 const RECORD: usize = 8 + 32 + 8 + 4;
 
 fn prefix(node: usize, cache: &str) -> String {
-    // CW marshal: `{prefix}-cache` (`core/actor.rs`), then `-cache-{epoch}-{name}` (`cache.rs`).
-    format!("coded-{node}-cache-cache-{EPOCH}-{cache}")
+    // The member's namespace (`ns.rs`), then CW marshal's `{prefix}-cache` (`core/actor.rs`),
+    // then `-cache-{epoch}-{name}` (`cache.rs`).
+    format!("{}{MARSHAL}-cache-cache-{EPOCH}-{cache}", ns::prefix(node))
 }
 
 /// Whether `node`'s synced storage holds `block`, stored at `view`, in one of marshal's caches.
@@ -77,7 +86,12 @@ fn record(blob: &[u8], index: u64, key: &D) -> Option<(u64, u32)> {
 
 /// Whether `node`'s caches, reopened from its storage as a restart reopens them, hold `block`.
 /// The node must not be running.
-pub async fn reopen(context: &deterministic::Context, node: usize, block: &D) -> bool {
+pub async fn reopen(
+    context: &deterministic::Context,
+    node: usize,
+    block: &D,
+    first: &ValidatorKey,
+) -> bool {
     let mut found = false;
     for cache in CACHES {
         let prefix = prefix(node, cache);
@@ -88,8 +102,8 @@ pub async fn reopen(context: &deterministic::Context, node: usize, block: &D) ->
             key_page_cache: CacheRef::new(NZU16!(1024), NZUsize!(10)),
             value_partition: format!("{prefix}-value"),
             compression: None,
-            codec_config: (),
-            items_per_section: NZU64!(ITEMS_PER_SECTION),
+            codec_config: first.clone(),
+            items_per_section: CACHE_SECTION,
             key_write_buffer: NZUsize!(1024 * 1024),
             value_write_buffer: NZUsize!(1024 * 1024),
             replay_buffer: NZUsize!(1024 * 1024),

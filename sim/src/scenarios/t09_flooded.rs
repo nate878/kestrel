@@ -10,14 +10,14 @@ use std::time::Duration;
 use commonware_p2p::{Recipients, Sender as _};
 use commonware_runtime::{Clock as _, Runner as _, Spawner as _, Supervisor as _};
 
-use crate::coded::app::Load;
 use crate::coded::run::{Coded, mbps};
 use crate::coded::votes::Kind;
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
 use crate::meter::{ms, percentile};
 use crate::network::{Home, QUOTA, SHARDS};
-use crate::node::Timeouts;
+use kestrel_node::engine::Timeouts;
 
 const SLOW_BYTES_PER_SEC: usize = 5_000_000 / 8;
 /// Junk the flooder sends the slow member: 16 KB every 10 ms, about 13 Mbps.

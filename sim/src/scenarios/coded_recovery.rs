@@ -8,11 +8,11 @@ use commonware_consensus::simplex::types::Certificate;
 use commonware_consensus::types::View;
 use commonware_runtime::{Clock as _, Runner as _};
 
-use crate::coded::app::Load;
 use crate::coded::run::Coded;
 use crate::coded::votes::Kind;
 use crate::committee::Validators;
 use crate::harness::runner;
+use crate::load::Load;
 use crate::meter::ms;
 use crate::network::Home;
 
@@ -159,7 +159,7 @@ fn b2(seed: u64, holders: Holders) {
             sim.context.sleep(Duration::from_millis(1)).await;
             waited += 1;
         }
-        let (block, built) = sim.meter.built_between(armed, u64::MAX)[0];
+        let (block, built) = sim.meter.built_between(armed, u64::MAX).remove(0);
         let view = View::new(built.view);
         let leader = built.by;
         let mut killed = vec![leader];
@@ -273,11 +273,34 @@ fn b2(seed: u64, holders: Holders) {
                 if leader_finalized { "one" } else { "none" }
             )
         } else {
-            for i in 0..n {
+            for i in (0..n).filter(|i| !killed.contains(i)) {
                 assert!(finalized(&sim, i), "member {i} never finalized view {view}");
                 assert!(
                     sim.meter.delivered_at(i, &block).is_some(),
                     "member {i} never stored it"
+                );
+            }
+            // A killed member was down when the view finalized, so its Simplex never reports
+            // that finalization. After its restart it finalizes the block all the same, within
+            // 30 s: its marshal delivers the block (stored, and committed by its store), and the
+            // member reports finalizing a later block, which M3 (`check`) ties to the block's
+            // descendants. Finalizing a block finalizes its ancestors.
+            for &i in &killed {
+                let delivered = sim.meter.delivered_at(i, &block);
+                assert!(
+                    delivered.is_some_and(|at| at >= resumed && at <= resumed + 30_000),
+                    "member {i} did not store view {view}'s block within 30 s of its restart: \
+                     {delivered:?}, restarted at {resumed}"
+                );
+                let later = sim
+                    .meter
+                    .built_between(resumed, u64::MAX)
+                    .iter()
+                    .filter_map(|(b, _)| sim.meter.finalized_at(i, b))
+                    .min();
+                assert!(
+                    later.is_some_and(|at| at <= resumed + 30_000),
+                    "member {i} finalized nothing after its restart within 30 s: {later:?}"
                 );
             }
             "rebuilt, finalized and stored everywhere".to_string()

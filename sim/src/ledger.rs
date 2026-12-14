@@ -27,7 +27,6 @@ use commonware_utils::sync::Mutex;
 use kestrel_consensus::scheme::Scheme;
 
 use crate::finality::Finalized;
-use crate::network::Receiver;
 use crate::node::Relay;
 use crate::observer::Watched;
 
@@ -185,12 +184,12 @@ impl Ledger<D> {
 impl<P: Digest> Ledger<P> {
     /// Wraps `node`'s vote sender so every vote is judged as the voter sends it (unless
     /// `judged` is false: the harness self-tests). Messages pass through unchanged.
-    pub fn watch<S>(
+    pub fn watch<S, R>(
         &self,
         node: usize,
-        (sender, receiver): (S, Receiver),
+        (sender, receiver): (S, R),
         judged: bool,
-    ) -> (Watched<S, P>, Receiver) {
+    ) -> (Watched<S, P>, R) {
         let watched = Watched {
             inner: sender,
             ledger: self.clone(),

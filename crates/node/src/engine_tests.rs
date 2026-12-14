@@ -118,6 +118,7 @@ fn config(ctx: &Ctx) -> Config<Ctx> {
             *Chain::of(&g.encode()).unwrap().params(),
         ))),
         timeouts: Timeouts::HOME,
+        tap: None,
     }
 }
 

@@ -1,6 +1,6 @@
 //! Measurements taken from outside the engine (PR 5c, T10 and T11): bytes each node hands to
-//! the network, by channel, counted at its senders; and the harness's own timestamps of when
-//! each block was built and when each node finalized it. Nothing here is inside Commonware.
+//! the network, by channel, counted at its senders; and when each finalized block was built
+//! (its own timestamp) and when each node finalized and delivered it. Nothing here is inside Commonware.
 //!
 //! Bytes are the messages' encoded bytes times the recipients the network accepted them for,
 //! which is what the simulated network carries; it adds no framing, so real links (the hybrid
@@ -24,17 +24,22 @@ pub fn ms(now: SystemTime) -> u64 {
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// One block as its leader built it.
-#[derive(Clone, Copy, Debug)]
+/// One block as its leader built it: first seen as its leader's notarize vote leaves, then
+/// filled in from the finalized block itself.
+#[derive(Clone, Debug)]
 pub struct Built {
     pub view: u64,
     /// The member that built it.
     pub by: usize,
-    /// When it was built (ms).
+    /// When it was built (ms): when its leader's notarize vote left (the leader votes as it
+    /// proposes), or, for a block first seen delivered, its header's timestamp.
     pub at: u64,
-    /// Payments carried by its ancestors; this block carries the next `payments`.
-    pub before: u64,
+    /// Its height; zero until it is delivered.
+    pub height: u64,
+    /// The transfers it carries.
     pub payments: u32,
+    /// When each of its load's transfers was submitted (ms), for the payment proxy.
+    pub arrivals: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -78,8 +83,22 @@ impl Meter {
         }
     }
 
+    /// Records `block` as built, at its first sighting: its leader's notarize vote, or its
+    /// delivery.
     pub fn built(&self, block: D, built: Built) {
-        self.0.lock().built.insert(block, built);
+        self.0.lock().built.entry(block).or_insert(built);
+    }
+
+    /// What the delivered block itself says: its height and transfers. A block first seen at
+    /// delivery is recorded whole.
+    pub fn contents(&self, block: D, built: Built) {
+        let mut inner = self.0.lock();
+        let entry = inner.built.entry(block).or_insert_with(|| built.clone());
+        if entry.height == 0 {
+            entry.height = built.height;
+            entry.payments = built.payments;
+            entry.arrivals = built.arrivals;
+        }
     }
 
     pub fn finalized(&self, node: usize, block: D, now: SystemTime) {
@@ -127,7 +146,7 @@ impl Meter {
             .built
             .iter()
             .filter(|(_, b)| b.at >= from && b.at < to)
-            .map(|(d, b)| (*d, *b))
+            .map(|(d, b)| (*d, b.clone()))
             .collect()
     }
 

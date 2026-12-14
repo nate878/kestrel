@@ -121,7 +121,15 @@ pub struct Config<C: Clock + Supervisor> {
     /// The node's admission, which the transaction channel (PR 7) and the sim share.
     pub admission: Shared<C, ValidatorKey>,
     pub timeouts: Timeouts,
+    /// The sim's view of the engine (decision 0048); `None` in a release build.
+    pub tap: MaybeTap,
 }
+
+/// The sim's tap, or nothing in a release build.
+#[cfg(any(test, feature = "test-utils"))]
+pub type MaybeTap = Option<crate::tap::Tap>;
+#[cfg(not(any(test, feature = "test-utils")))]
+pub type MaybeTap = Option<()>;
 
 /// Starts the engine for a voter whose start returned `running` and K1's `key`. The returned
 /// handle resolves with the `Stop` that ends it: a store error in delivery, or consensus ending.
@@ -247,6 +255,9 @@ where
     let cell = running.cell.clone();
     let partition = kestrel_signer::journal_partition(&running.chain_id.0, 0);
     let timeouts = config.timeouts;
+    let tap = config.tap;
+    #[cfg(not(any(test, feature = "test-utils")))]
+    let _ = tap;
     let Network {
         votes,
         certificates,
@@ -305,7 +316,11 @@ where
             marshal_config,
         )
         .await;
-        let marshal_task = actor.start(app.clone(), shard_mailbox.clone(), resolver);
+        #[cfg(any(test, feature = "test-utils"))]
+        let delivered = crate::tap::Delivered::new(app.clone(), tap.clone());
+        #[cfg(not(any(test, feature = "test-utils")))]
+        let delivered = app.clone();
+        let marshal_task = actor.start(delivered, shard_mailbox.clone(), resolver);
         // B4: marshal's archives follow the store's retention.
         let pruner = marshal.clone();
         context.child("prune").spawn(move |context| {
@@ -327,6 +342,8 @@ where
             },
         );
         let reporter = OwnReported::new(marshaled.clone(), me, cell.clone());
+        #[cfg(any(test, feature = "test-utils"))]
+        let reporter = crate::tap::Reported::new(reporter, tap);
         let engine = Engine::new(
             context.child("simplex"),
             config::Config {

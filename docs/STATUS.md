@@ -2,18 +2,38 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88) and 6c (#89) are merged. 6d (#90, the engine): Codex's three rounds are spent. Round 3's Medium is fixed; its High is answered as unreachable and its other Medium is a PR 8 requirement. **Ready for the owner's merge, with AP6's new text for approval.** 6e (the sim drives the real node) is next, stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88), 6c (#89) and 6d (#90) are merged. **6e** (branch `m1/pr6e-sim-node`, worktree `~/kestrel-wt/pr6e`): built; PR #91; its one Codex round (tests) is done: approve with fixes, no High, three Mediums fixed and two recorded as limits (`prompts/reviews/m1-pr6e-codex-findings.md`). Owner, on #91: decisions 1, 2, 3 and 5 approved. Before merge, (b) and (c) are done: T6 B2's restarted members must store the block and finalize a later block within 30 s of their restart, and `m1_stall_recover`, `t10_t11_n7` and `t10_t11_n13` are nightly only (the PR suite takes about 5.5 minutes). The owner merges #91 when CI is green. **Then (a), before 6f is done:** the slow rejoin (handoff below). **Next: 6f**, the M1 scenarios (plan Task 8), stacked on 6e. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-- **6d (`m1/pr6d-engine`, worktree `~/kestrel-wt/pr6d`):** plan Task 6, decision 0047.
-  - `engine`: CW's coded marshal, resolver, shard engine, `Marshaled` around `App`, and Simplex, all under one task whose handle ends with a `Stop`. It adds `OwnVotes` and `OwnReported` on `Running`'s cell, the voter's partition from the signer, and the genesis chain check.
-  - `archives`: marshal's finalized archives are CW's prunable archives (4,096-height sections), pruned every 60 s below the store's b (B4). AP6's start: marshal uses CW's floor start whenever it or the synced entry holds a finalization, and genesis only when fresh.
-  - `channels`: eight ids; `quota` (burst 1, votes 3); `Limits::compute` (pinned; `MAX_MESSAGE` = 1,364,224 B; C2's bound 313,771,520 B of 320 MiB); `Framed` (C1's drop before decoding).
-  - `engine_config_is_pinned` moved from the sim; the sim takes the node's elector and timeouts.
-- **Owner decisions on 6d (2026-12-14; decision 0047):**
-  1. CW's panics on disk errors are accepted as "stops the node", since neither runtime catches task panics. The tests prove it, the root `CLAUDE.md` code rule names Kestrel's own code, and an upstream issue draft is in `docs/research/cw-expect-on-disk-errors-issue.md` (low priority, not filed).
-  2. Restart after state sync: the owner's lean, marshal's floor start, is built now because pruning needs it. **AP6's new text is for the owner's approval.** PR 8's `m1_state_sync` tests it.
-  3. Marshal's archives are bounded: prunable, on the store's schedule.
-  4. The votes burst is 3 (network C2); 6e asserts zero dropped own votes in a healthy run.
+- **6e (2026-12-14; decision 0048, for the owner's review):** the sim's coded runs drive the real node.
+  - **Wiring:** each member runs `start` on its own provisioned store, in its own storage namespace (`sim/src/coded/ns.rs`, partition names prefixed `m<i>-`), then `engine` on the five channels registered with `channels::quota`. Members run without a signer record (key straight to the engine; the signer is 6g's), and `start_all` releases every member at one instant.
+  - **Load:** real signed transfers (`sim/src/load.rs`, D-5): 64 accounts, 300 a second, one at a time until an account's keys commit.
+  - **Deleted:** the six stand-in files (`app`, `block`, `certify`, `certify_tests`, `exec`, `exec_tests`) and the sim's marshal archives (`store.rs`). `sim/src` went from 11,734 lines of Rust at `c795fc2` to 11,558.
+  - **Node hooks (`test-utils` only):** the store's `Charge` now takes `Work { executed, committed }`, so a commit from the cache is charged too (35 ms). A new engine `tap` gives the sim Simplex's reports and marshal's deliveries.
+  - **Checks:**
+    - `m1_stall_recover` pays decision 0042's costs and adds F6 against the real proposer (K = 256) and the deadline-miss bars. The members that stayed up had no miss in the first full run.
+    - `coded_smoke` and T10's healthy runs assert no own vote refused at the vote sender's rate limit; none was.
+  - **First figures (n = 7, loaded healthy, 20 s):** finality p50 269 ms, p99 304 ms; payment proxy p50 386 ms; upload max 13.9 Mbps.
+  - **For the owner:**
+    - `governor` (already in the lock) becomes a sim dev-dependency.
+    - T10's "keys every transfer" run is now "half first sends": genesis admits at most 512 accounts, and only an account's first send carries its keys.
+    - Two scenario bars were adjusted for the real node:
+      - T6 B2: a member killed while its view finalized need only store the block, not report the finalization.
+      - `m1_stall_recover`: the restarted member's window also covers certifications in flight within 1.5 s of its kill.
+    - **The deadline-miss proxy** (Codex 6e finding 1): exact deadline misses need the voter's view entry and certification outcome, which CW journals but does not report. Getting them takes a hook in the vendored voter, or a probe reading the voter's journal; until then, the finalize-vote proxy stays.
+- **Slow-rejoin handoff (owner, #91 item (a); its own small PR after #91, before 6f is done):**
+  - **What was seen:** in 6e's idle T10 run, with members started one after another (about 20 ms each), member 5 entered view 1 at about 221 ms, after view 1's notarize votes and shards had been sent. It nullified view 1 at its 1 s leader timeout, then sent no vote until view 55, about 14.6 s in. It reported certificates for view 11 at 3.3 s and view 39 at 11.0 s, and nullified view 40 at 12.0 s. Its leader views were nullified by the others.
+  - **To do:**
+    1. Restore staggered starts in a dedicated scenario: members start 0–500 ms apart, plus one 20 ms late. Measure each member's time from start to its first vote and its first finalization.
+    2. Find why a late member takes about 11 s to vote. Compare with the known 72 s restarted-member lag (`docs/research/cw-restart-catch-up-in-stall-issue.md`).
+    3. If the cause is Commonware's, record it in that draft. If it is Kestrel's (for example the AP5 walk, BV2's window or the pause), fix it test-first.
+    4. Report the findings before changing any bar.
+  - **Leads:**
+    - a missed proposal's ancestry fetch (marshal's resolver, 1 s timeout, 250 ms retry);
+    - the 20 ms start cost itself (`start::start` takes simulated time);
+    - whether view 1's finalize votes, sent after member 5's channels were registered, reached its batcher.
+  - **Tooling:** `start_all` releases members together (`Coded::start_all`, a shared `go` signal). A staggered start launches each member with its own signal. The trace above came from a throwaway test (not committed) that printed, per view, `Votes::sent` for each kind and `Votes::ended_at` for members 0 and 5.
+- **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.
+- **6d (#90, merged 2026-12-14):** `engine`, `archives` and `channels` (decision 0047). The owner approved AP6's new marshal start (`Start::Floor` at or below committed − 4; genesis only for a fresh node), accepted CW's disk-error panics as "stops the node", bounded marshal's archives (prunable, pruned on the store's schedule) and set the votes burst to 3. Codex: 3 rounds (`prompts/reviews/m1-pr6d-codex-findings.md`).
 - **6e–6g requirements added to the plan:** each sim member through `start` in its own storage namespace, channels registered with `channels::quota` (6e); 6c's three deferred tests (6g step 1b).
 - **For 6e and 6g:** the signer record's partition is the fixed `signer`, the voter's `voter-<chain>-0` and marshal's `marshal-*`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.

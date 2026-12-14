@@ -7,33 +7,33 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use commonware_consensus::types::View;
-use commonware_cryptography::Digestible as _;
-use commonware_p2p::max_message_size;
 use commonware_p2p::simulated::Oracle;
-use commonware_runtime::{Clock as _, Supervisor as _, deterministic};
+use commonware_runtime::{Clock as _, Handle, Supervisor as _, deterministic};
 use commonware_utils::sync::Mutex;
 use kestrel_consensus::key::ValidatorKey;
-use kestrel_consensus::scheme::Scheme;
+use kestrel_execution::ledger::validity::Chain;
+use kestrel_node::channels::{BACKFILL, CERTIFICATES, Limits, RESOLVER, SHARDS, VOTES};
+use kestrel_node::engine::Timeouts;
+use kestrel_protocol::header::Header;
 
-use crate::coded::app::Load;
-use crate::coded::block::Commit;
 use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
+use crate::coded::probe::{Costs, Probe};
 use crate::coded::votes::Votes;
-use crate::coded::{Variant, durable, exec};
-use crate::committee::Validators;
+use crate::coded::{Commit, chain, durable};
+use crate::committee::{Validators, outsider};
 use crate::harness::check_run;
 use crate::ledger::{D, Ledger};
+use crate::load::{self, Arrivals, Load, Targets, Wallets};
 use crate::meter::{Meter, ms, percentile};
-use crate::network::{self, BACKFILL, CERTIFICATE, Home, RESOLVER, SHARDS, VOTE};
-use crate::node::Timeouts;
+use crate::network::{self, Home};
 
 /// How long `check_repair` waits for lagging members to store what they missed.
 const REPAIR: Duration = Duration::from_secs(120);
 
 pub const CHANNELS: [(u64, &str); 5] = [
-    (VOTE, "vote"),
-    (CERTIFICATE, "certificate"),
+    (VOTES, "vote"),
+    (CERTIFICATES, "certificate"),
     (RESOLVER, "resolver"),
     (BACKFILL, "backfill"),
     (SHARDS, "shards"),
@@ -48,33 +48,28 @@ pub struct Trip {
     pub fired: Option<(View, D, bool)>,
 }
 
-/// The run's reference executor and each member's executor handle.
-pub struct Execution {
-    pub oracle: Arc<exec::Oracle>,
-    pub members: Vec<exec::Member>,
-    /// When set, members also certify through their stores and pay this much simulated time
-    /// per executed block (`certify.rs`).
-    pub cost: Option<std::time::Duration>,
-}
-
 pub struct Coded {
     pub context: deterministic::Context,
     pub oracle: Oracle<ValidatorKey, deterministic::Context>,
     pub validators: Validators,
     pub profile: Home,
     pub timeouts: Timeouts,
-    pub load: Load,
-    /// When payments start arriving (ms).
-    pub start: u64,
+    /// The load's accounts, funded at genesis.
+    pub wallets: Arc<Wallets>,
+    /// The run's genesis body, and its block's digest.
+    pub genesis: Vec<u8>,
+    genesis_digest: D,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
     pub votes: Votes,
+    pub probe: Probe,
     pub nodes: Vec<Option<CodedNode>>,
     pub reporters: Vec<Vec<CodedReporter>>,
     /// Each member's send filter, kept across restarts.
     pub gates: Vec<Gate>,
-    /// Execution of finalized blocks, when enabled (`execute`).
-    pub execution: Option<Execution>,
+    /// Each running member's store and admission, for the load.
+    targets: Targets,
+    _load: Handle<()>,
     /// Each running member's task, for `trip`.
     tasks: Arc<Mutex<Vec<Option<Task>>>>,
     trip: Arc<Mutex<Option<Trip>>>,
@@ -87,15 +82,13 @@ impl Coded {
         profile: Home,
         load: Load,
     ) -> Self {
-        let n = u32::try_from(validators.n()).expect("small committee");
-        let max_size = max_message_size([
-            commonware_consensus::simplex::max_payload_size::<Scheme, Commit>(n),
-            commonware_consensus::marshal::max_payload_size::<Variant, Scheme>(n, &()),
-        ]);
+        let n = validators.n();
+        let wallets = Arc::new(Wallets::new(&load));
+        let genesis = chain::genesis(&validators, &wallets, ms(context.current())).encode();
+        let limits = Limits::compute(&validators.keys[0]);
+        let max_size = u32::try_from(limits.max_message()).expect("a frame limit");
         let oracle = network::start_sized(&context, &validators.keys, &[], max_size).await;
         profile.apply(&oracle, &validators.keys).await;
-        let n = validators.n();
-        let start = ms(context.current());
         let ledger = Ledger::default();
         let tasks: Arc<Mutex<Vec<Option<Task>>>> = Arc::new(Mutex::new(vec![None; n]));
         let trip: Arc<Mutex<Option<Trip>>> = Arc::default();
@@ -122,50 +115,94 @@ impl Coded {
             }
         };
         ledger.set_durable(Arc::new(probe));
-        let votes = Votes::new(context.child("votes"), validators.keys.clone());
+        let meter = Meter::default();
+        let votes = Votes::new(
+            context.child("votes"),
+            validators.keys.clone(),
+            meter.clone(),
+        );
+        let arrivals = Arrivals::default();
+        let probe = Probe::new(
+            context.child("probe"),
+            validators.keys.clone(),
+            meter.clone(),
+            ledger.clone(),
+            votes.clone(),
+            arrivals.clone(),
+        );
+        let mut genesis_digest = None;
+        for i in 0..n {
+            genesis_digest = Some(node::provision(&context, i, &genesis).await);
+        }
+        let targets: Targets = Arc::new(Mutex::new(vec![None; n]));
+        let params = *Chain::of(&genesis).expect("the run's genesis").params();
+        let load_task = load::spawn(
+            context.child("load"),
+            load,
+            wallets.clone(),
+            params,
+            targets.clone(),
+            arrivals,
+            outsider(0),
+            profile.seed,
+        );
         Self {
             context,
             oracle,
             validators,
             profile,
             timeouts: Timeouts::HOME,
-            load,
-            start,
-            meter: Meter::default(),
+            wallets,
+            genesis,
+            genesis_digest: genesis_digest.expect("a member"),
+            meter,
             ledger,
             votes,
+            probe,
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
-            execution: None,
+            targets,
+            _load: load_task,
             tasks,
             trip,
         }
     }
 
+    /// From now on, members started pay decision 0042's costs for their store work.
+    pub fn charge(&mut self, costs: Costs) {
+        self.probe.costs = Some(costs);
+    }
+
     pub async fn start(&mut self, i: usize) {
-        let node = node::start(
+        let (go, signal) = futures::channel::oneshot::channel();
+        let starting = self.launch(i, futures::FutureExt::shared(signal)).await;
+        let _ = go.send(());
+        let node = starting.ready().await;
+        self.started(i, node);
+    }
+
+    async fn launch(&self, i: usize, go: node::Go) -> node::Starting {
+        node::launch(
             &self.context,
             &self.oracle,
             Spec {
                 validators: &self.validators,
                 index: i,
+                genesis: &self.genesis,
                 timeouts: self.timeouts,
-                load: self.load,
-                start: self.start,
-                meter: self.meter.clone(),
-                ledger: self.ledger.clone(),
+                probe: self.probe.clone(),
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
-                votes: self.votes.clone(),
-                exec: self
-                    .execution
-                    .as_ref()
-                    .map(|e| (e.oracle.clone(), e.members[i].clone(), e.cost)),
+                go,
             },
         )
-        .await;
+        .await
+    }
+
+    fn started(&mut self, i: usize, node: CodedNode) {
         self.tasks.lock()[i] = Some(node.task.clone());
+        self.targets.lock()[i] = Some(node.target.clone());
         self.reporters[i].push(node.reporter.clone());
         self.nodes[i] = Some(node);
     }
@@ -175,42 +212,71 @@ impl Coded {
     pub async fn kill(&mut self, i: usize) {
         if let Some(node) = self.nodes[i].take() {
             self.tasks.lock()[i] = None;
-            if let Some(task) = node.kill() {
+            self.targets.lock()[i] = None;
+            let (task, target) = node.kill();
+            if let Some(task) = task {
                 let _ = task.await;
             }
-            self.context
-                .sleep(std::time::Duration::from_millis(1))
-                .await;
+            // A reader still holding the store (the load, a check) closes nothing: take it out.
+            drop(target.store.shared().write().await.take());
+            self.context.sleep(Duration::from_millis(1)).await;
         }
     }
 
-    /// Members started from now on execute every finalized block before acknowledging it
-    /// (storage spec G5, `exec.rs`).
-    pub async fn execute(&mut self) {
-        let oracle = exec::Oracle::new(self.context.child("oracle")).await;
-        let members = (0..self.validators.n())
-            .map(|_| exec::Member::default())
-            .collect();
-        self.execution = Some(Execution {
-            oracle,
-            members,
-            cost: None,
-        });
-    }
-
-    /// As `execute`, and members started from now on also certify through their stores,
-    /// paying `cost` of simulated time per executed block (`certify.rs`).
-    pub async fn execute_certifying(&mut self, cost: std::time::Duration) {
-        self.execute().await;
-        if let Some(e) = self.execution.as_mut() {
-            e.cost = Some(cost);
-        }
-    }
-
+    /// Starts every member at the same instant, as a devnet's members start together: each
+    /// member's start takes simulated time (its stores open), and one started late misses the
+    /// first view's shards.
     pub async fn start_all(&mut self) {
+        let (go, signal) = futures::channel::oneshot::channel();
+        let signal = futures::FutureExt::shared(signal);
+        let mut launched = Vec::new();
         for i in 0..self.validators.n() {
-            self.start(i).await;
+            launched.push(self.launch(i, signal.clone()).await);
         }
+        let _ = go.send(());
+        for (i, starting) in launched.into_iter().enumerate() {
+            let node = starting.ready().await;
+            self.started(i, node);
+        }
+    }
+
+    /// Member `i`'s store, while it runs.
+    pub fn store(&self, i: usize) -> Option<node::NodeStore> {
+        self.nodes[i].as_ref().map(|n| n.target.store.clone())
+    }
+
+    /// Member `i`'s committed tip, while it runs.
+    pub fn tip(&self, i: usize) -> Option<Header> {
+        self.store(i).map(|s| s.published().tip().header)
+    }
+
+    /// Member `i`'s committed header at `height`, while it runs.
+    pub async fn header_at(&self, i: usize, height: u64) -> Option<Header> {
+        let store = self.store(i)?;
+        let shared = store.shared();
+        let slot = shared.read().await;
+        let retained = slot
+            .as_ref()?
+            .retained(height)
+            .await
+            .expect("the archive")?;
+        Some(Header::decode(&retained.header).expect("a retained header"))
+    }
+
+    /// Every running member's tip, each checked against the highest member's header at its
+    /// height: one chain, one execution (G1, D1).
+    pub async fn agreed_tips(&self) -> Vec<Option<u64>> {
+        let tips: Vec<Option<Header>> = (0..self.nodes.len()).map(|i| self.tip(i)).collect();
+        let reference = (0..tips.len()).max_by_key(|&i| tips[i].map_or(0, |t| t.height));
+        let mut out = Vec::new();
+        for (i, tip) in tips.iter().enumerate() {
+            if let (Some(tip), Some(r)) = (tip, reference) {
+                let theirs = self.header_at(r, tip.height).await;
+                assert_eq!(theirs, Some(*tip), "member {i} at height {}", tip.height);
+            }
+            out.push(tip.map(|t| t.height));
+        }
+        out
     }
 
     /// Aborts member `node` at the first finalize it releases from view `from` on (`Trip`).
@@ -282,13 +348,12 @@ impl Coded {
 
     /// The checks every scenario ends with (`harness::check_run`), every node honest.
     pub fn check(&mut self) {
-        for (i, node) in self.nodes.iter_mut().enumerate() {
-            if let Some(node) = node {
-                assert!(!node.stopped(), "node {i} stopped during the run");
+        for (i, node) in self.nodes.iter().enumerate() {
+            if let Some(stop) = node.as_ref().and_then(CodedNode::stopped) {
+                unreachable!("node {i} stopped during the run: {stop}");
             }
         }
-        let (genesis, _) = node::genesis(&self.validators);
-        let roots = BTreeMap::from([(genesis.digest(), View::zero())]);
+        let roots = BTreeMap::from([(self.genesis_digest, View::zero())]);
         check_run(
             self.reporters.iter().flatten(),
             &self.ledger,
@@ -307,7 +372,8 @@ impl Coded {
         let mut delivery = Vec::new();
         let mut payment = Vec::new();
         let mut final_blocks = 0;
-        let mut payments = 0;
+        let mut payments = 0u64;
+        let mut unreported = Vec::new();
         for (block, b) in &built {
             let reached = (0..n).filter_map(|i| self.meter.finalized_at(i, block));
             let at: Vec<u64> = reached.map(|t| t.saturating_sub(b.at)).collect();
@@ -317,14 +383,19 @@ impl Coded {
             final_blocks += 1;
             payments += u64::from(b.payments);
             finality.extend(at);
+            unreported.extend(
+                (0..n)
+                    .filter(|&i| self.nodes[i].is_some())
+                    .filter(|&i| self.meter.finalized_at(i, block).is_none())
+                    .map(|i| (i, b.view)),
+            );
             for i in 0..n {
                 let Some(delivered) = self.meter.delivered_at(i, block) else {
                     continue;
                 };
                 delivery.push(delivered.saturating_sub(b.at));
-                for k in b.before + 1..=b.before + u64::from(b.payments) {
-                    let arrived = self.start + k * 1000 / self.load.rate.max(1);
-                    payment.push(delivered.saturating_sub(arrived));
+                for arrived in &b.arrivals {
+                    payment.push(delivered.saturating_sub(*arrived));
                 }
             }
         }
@@ -347,6 +418,7 @@ impl Coded {
             _ => 0,
         };
         Report {
+            refused_votes: self.votes.refused(),
             n,
             live,
             views,
@@ -354,6 +426,7 @@ impl Coded {
             final_blocks,
             payments,
             missing_finality: expected.saturating_sub(finality.len()),
+            unreported,
             missing_delivery: expected.saturating_sub(delivery.len()),
             expected,
             finality: Quantiles::of(&mut finality),
@@ -388,6 +461,8 @@ impl Quantiles {
 }
 
 pub struct Report {
+    /// Own votes the vote sender's rate limit refused, by (member, peer) (decision 0047).
+    pub refused_votes: BTreeMap<(usize, usize), u64>,
     pub n: usize,
     /// Members running at the end, from each of which every finalized block is expected.
     pub live: usize,
@@ -403,6 +478,8 @@ pub struct Report {
     /// percentiles leave out.
     pub expected: usize,
     pub missing_finality: usize,
+    /// (member, view) of each finalized block a live member never reported finalized.
+    pub unreported: Vec<(usize, u64)>,
     pub missing_delivery: usize,
     /// Block finality: build to each validator's report of the finalization.
     pub finality: Quantiles,
