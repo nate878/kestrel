@@ -67,3 +67,17 @@ The redesign is approved, along with both Medium fixes and the Low. It lands in 
 - **Finding 5 (refusals):** `verify` runs the answer-time recheck for either verdict. `verify_rechecks_before_answering` holds a refusal back during a pause. Removing the recheck for false fails it.
 - **`leader_proposes_nothing_refused`:** an unreachable parent now leaves `propose` pending (CW cancels it at the leader timeout) instead of returning `None` at once.
 - **Finding 6 (the Low):** decision 0042, O5's draft and STATUS are reworded for the premise. AP3 adds `m1_stall_recover` to its proof.
+
+## Round 3, the last (reject; `m1-pr6b-codex-r3.md`, output `m1-pr6b-codex-r3-output.md`)
+
+**Stopped:** the review budget is spent (safety code, 3 rounds). Nothing is patched. The findings go to the owner.
+
+| # | Severity | Finding | Verified | Proposed disposition |
+| --- | --- | --- | --- | --- |
+| 1 | High | Live application work has no bound during a finality stall. CW's unclaimed deferrals (O5) each keep a walk alive, and a walk whose stream has ended wakes every 50 ms until the committed block moves. | Yes. The memory is O5's; the polling is Kestrel's. | Replace the 50 ms polling with a notification the writer fires after each request: no CPU per waiting walk. The memory stays O5's, upstream. |
+| 2 | High | Decision 0042's two-thirds load argument is wrong: the leader's `build` executes the block twice, to fill it and then to certify it (`execution/src/store/build.rs:53-61`, decision 0038 D-3). Deliveries' commits (writes and syncs) are not counted, and verifications can arrive in bursts. | Yes. | Restate the premise as the writer's full service time per view (builds, verifications and commits), and measure it in the sim under load with real commit costs. Or remove the double execution in `build`, which would change decision 0038's D-3. For the owner. |
+| 3 | Medium | The walk replans only when the committed height changes; a concurrent certification can cache the missing state at the same height. | Yes. | The same writer notification (finding 1) wakes the walk on any store change. |
+| 4 | Medium | The planned `m1_stall_recover` assertion (latency of successful certifications) can miss the failure: Simplex arms its deadline at view entry (`simplex/actors/voter/state.rs:393-405`), and timeouts or cancellations are never measured. | Yes. | Count certifications that miss their view's deadline, and state how long the restarted member may miss views (its rebuild is about 6 s). |
+| 5 | Low | Overstated coverage: AP2's negative context cases and AP5's sibling case have no unit test; STATUS lists nine tests instead of ten; AP3's FIFO starts at the lock; O5 conflates live tasks with finished gate entries. | Yes. | Wording, and the tests named. |
+
+Round 3 also confirms that both success paths require store certification, writer work survives caller cancellation, delivery is acknowledged after commit, both verdicts are rechecked, and `holds` is read-only.
