@@ -183,6 +183,10 @@ fn bytes(id: &FixedBytes<32>) -> [u8; 32] {
 
 type IdStore<E> = Metadata<E, U64, FixedBytes<32>>;
 
+/// The names of CW `Metadata`'s two copies (`commonware-storage` `metadata/storage.rs`,
+/// `BLOB_NAMES`).
+const COPIES: [&[u8]; 2] = [b"left", b"right"];
+
 /// Opens the configuration partition. If it holds a key, it first syncs twice: CW's `init`
 /// adopts the newer valid copy and rewrites it whole at the next sync, so both copies then hold
 /// what is returned, and a copy a stop between two syncs left behind never outlives this read
@@ -299,9 +303,10 @@ pub(super) async fn check_id<E: commonware_storage::Context>(
     partition: String,
     id: [u8; 32],
 ) -> Result<(), Error> {
-    // CW's `init` creates a missing partition's copies, so a directory without one is refused
-    // before it: a refused open creates nothing (network D2), as the signer record's open.
-    match context.scan(&partition).await {
+    // CW's `init` creates any of its two copies that is missing, so a partition holding
+    // neither is refused before it: a refused open creates nothing (network D2), as the signer
+    // record's open. One copy left is CW's to recover (Q1).
+    let names = match context.scan(&partition).await {
         Err(commonware_runtime::Error::PartitionMissing(_)) => return Err(Error::ConfigIdMissing),
         Err(e) => {
             return Err(Error::Metadata {
@@ -309,7 +314,10 @@ pub(super) async fn check_id<E: commonware_storage::Context>(
                 source: commonware_storage::metadata::Error::Runtime(e),
             });
         }
-        Ok(_) => {}
+        Ok(names) => names,
+    };
+    if !names.iter().any(|n| COPIES.contains(&n.as_slice())) {
+        return Err(Error::ConfigIdMissing);
     }
     let store = id_store(context, partition).await?;
     match store.get(&CONFIG_ID_KEY).map(bytes) {

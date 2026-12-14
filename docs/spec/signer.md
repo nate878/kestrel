@@ -90,7 +90,7 @@ No other keys exist.
 - **KEY without BINDING:** an inconsistent record (K1).
 - **Open:** a voter whose record is missing, lacks one of `Metadata`'s two copies, or holds neither KEY nor BINDING (which is how `Metadata` opens a lost or damaged copy) stops the node; only provisioning creates a record (network D2). Any other blob in the partition, a value with another length or layout, `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
 - Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`, `open_refuses_stray_or_empty_blobs`, `open_refuses_a_lost_or_damaged_record`.
-- **Writes:** every write of the record (K3, K5, K6 step 3) syncs it twice, so both `Metadata` copies hold it and one damaged copy rolls nothing back. A stop between the two syncs followed by damage to the newer copy is part of F1 (decision 0040).
+- **Writes:** every write of the record (K1 step 6, K3, K5, K6 step 3) syncs it twice, so both `Metadata` copies hold it and one damaged copy rolls nothing back. A stop between the two syncs followed by damage to the newer copy is part of F1 (decision 0040).
 - Proved by: `kestrel-signer` test `every_write_survives_one_damaged_copy`.
 
 ### Journal partition name
@@ -384,7 +384,7 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
   - Commonware's exclusions (X1–X3) then forbid every pair in the conflict table (D4);
   - a retry re-creates identical bytes (D1), so it is never a second message.
 - **Loss detection:**
-  - a lost or older journal, or a record from another chain, shows up through BINDING, which changes only after durable votes (K3), so K1 sees it. A joint rollback of the record and journal does not (AR3);
+  - a lost or older journal, or a record from another chain, shows up through BINDING, which records an epoch only after a durable vote (K3) or a journal for it that may hold one (K1 step 6, conservatively), so K1 sees it. A joint rollback of the record and journal does not (AR3);
   - corruption that is detected and not repaired, including conflicting own votes above the replay floor (Patch 4), stops the node and stays stopped (J4, K2);
   - a detected loss retires the key on this machine, even across a crash during retirement (K5).
 - **Fencing:**
@@ -496,4 +496,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-08: the signed subject's payload corrected to the 100-byte coding commitment (Codex round 1 on the wallet-trust spec). No rule changed.
 - 2026-12-09: `validator` and the rotation authorization's account hash grow to 32 bytes (owner's address decision, crypto spec and decision 0021); the authorization is 1,389 bytes and a signed rotation 9,245.
 - 2026-12-12: S5 part 1, before M1 (decision 0032): P1 runs T1 by one member's power loss at every flush point that exists before M1, P2 runs T4, and P3 measures A2's flush latency on the development host. No rule changed.
-- 2026-12-14 (owner, 6c Codex round 1): K1 step 6 writes BINDING at start when the epoch's journal holds a blob and BINDING is older. CW's voter does not replay-report own votes at or below its floor, so K3's replay path missed them (decision 0046). AR4 ends at the next start.
+- 2026-12-14 (owner, 6c Codex round 1): K1 step 6 writes BINDING at start when the epoch's journal holds a blob and BINDING is older. CW's voter does not replay-report own votes at or below its floor, so K3's replay path missed them (decision 0046). AR4 ends at the next start. Writes lists K1 step 6; O1's loss detection says BINDING may also record a journaled epoch.

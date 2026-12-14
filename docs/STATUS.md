@@ -11,7 +11,7 @@
   - AP6's inputs: the synced finalization is decoded at start, and `start::floor` picks the newer one. The engine (6d) reads marshal's newest from the archive it opens;
   - K3's record task;
   - R3's retention task: b = tip − 72,000 (RT0's hour at 50 ms spacing), every 60 s, with the `retention_capped` alarm.
-- **6c's owner decisions (2026-12-14):** D2's wording ("provisions nothing"); K1 step 6 records a journaled vote at start (decision 0046); decision 0045 approved. Codex round 2 next (1 more after it).
+- **6c's owner decisions (2026-12-14):** D2's wording ("provisions nothing"); K1 step 6 records a journaled vote at start (decision 0046); decision 0045 approved. Codex round 2 (approve with fixes) applied; round 3 next, the last.
 - **6d (`m1/pr6d-engine`):** plan Task 6. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter, takes `Running`'s key and cell, opens marshal's archives, and calls `start::floor` (Simplex's floor) with marshal starting from `Running::synced` while it is present.
 - **For 6e and 6g:** the signer record's partition is the fixed `signer`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.

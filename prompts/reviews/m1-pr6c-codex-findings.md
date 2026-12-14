@@ -18,3 +18,16 @@ Missing tests named by Codex, deferred: injected record-sync and prune errors re
 - **Finding 3 (K3/AR4):** option (a), as decision 0046: K1 step 6 writes BINDING = (c, 1, e) with both syncs when the epoch's journal holds a blob and BINDING is older. The signer spec now has K1 step 6, K3's crash sentence, AR4 (it ends at the next start), O1's closed path and the changelog.
   - **Tests, failing first:** `journal_with_older_binding_records_the_vote_at_start`, and `crash_stop_and_lost_journal_never_restart_the_key` (without the rule, the third start returns `Vote`).
   - The test helper `vote_tests::voting` now writes the journal after K1, as the voter does, unless K1 step 5 requires it first.
+
+## Round 2 (approve with fixes; `m1-pr6c-codex-r2.md`, output `m1-pr6c-codex-r2-output.md`)
+
+| # | Severity | Finding | Verified | Disposition |
+| --- | --- | --- | --- | --- |
+| 1 | Medium | `Record::start` set `voting` before step 6's journal listing, so a failed listing left the handle authorized. | Yes. | **Fixed:** the listing runs first. Test: `failed_journal_listing_leaves_the_key_unauthorized` (a scan fault injected by the runtime; `record_vote` is then refused). It failed first. |
+| 2 | Low | Q1's check passed a partition that exists but holds neither copy, and CW's `init` then created both. | Yes. | **Fixed:** a partition without CW's `left` or `right` copy is refused as `ConfigIdMissing` before `init`. One copy left is still CW's to recover. Test: `open_leaves_a_partition_without_either_copy_unchanged`. It failed first. |
+| 3 | Low | The replacement case in `record_vote_refused_after_retired_or_replaced` no longer proved K3's write, since step 6 wrote BINDING first. | Yes. | **Fixed:** it now starts in a fresh epoch with no journal, asserts BINDING is unvoted, then records the vote. |
+| 4 | Low | O1 and Writes did not list K1 step 6 as a BINDING writer. | Yes. | **Fixed** in the signer spec (Writes; Security argument, Loss detection). |
+
+Missing tests named by Codex, deferred:
+- A real synced own vote replayed below the floor, then a stop and a lost journal: needs the engine (6g's `binding_written_after_first_vote` family).
+- Step 6's write interrupted at each sync: covered by the existing `binding_at_epoch_transition_survives_each_stop`. After 0 syncs its restart now runs step 6, since the journal for epoch 2 exists.

@@ -491,3 +491,19 @@ fn interrupted_create_never_opens() {
         assert_eq!(s.root(), reference.root());
     });
 }
+
+#[test]
+fn open_leaves_a_partition_without_either_copy_unchanged() {
+    run(|ctx| async move {
+        let l = layout::<EightCap>("node");
+        // The configuration partition exists but holds neither of CW's two copies.
+        let partition = config_partition("node");
+        ctx.open(&partition, b"stray").await.unwrap();
+        assert!(matches!(
+            State::open(ctx.child("open"), &l).await,
+            Err(Error::ConfigIdMissing)
+        ));
+        let names = ctx.scan(&partition).await.unwrap();
+        assert_eq!(names, vec![b"stray".to_vec()], "open created a copy");
+    });
+}
