@@ -125,3 +125,21 @@ Missing tests it names: eviction during dispatch; a simultaneous ready fetch and
 - **Also recorded:** the setup check approved (decision 0042, STATUS), and the signature-cost item for PR 10 (STATUS).
 
 One more Codex round (round 5) reviews the result.
+
+## Round 5: approve with fixes (`m1-pr6b-codex-r5.md`, output `m1-pr6b-codex-r5-output.md`)
+
+**Owner, 2026-12-14:** approved. Fix Mediums 1–3 and the Low test-first. Add the two missing tests. Put Medium 4 in the 6e plan. No further round.
+
+| # | Severity | Finding | Verified | Fix |
+| --- | --- | --- | --- | --- |
+| 1 | Medium | `Store::holds` scans every pending key, so each poll costs more the deeper the stall. | Yes. | `holds(height, digest)` is one lookup on the cache's own (height, digest) key. `holds_committed_and_cached` now checks that a wrong height misses. |
+| 2 | Medium | A pause or catch-up gap that begins during a store wait lets the next fetch start. | Yes. `pause_during_store_wait_stops_fetches` failed first: 2 blocks were fetched during the pause. | `next_or_recheck` waits out the pause and the gap before every fetch; the separate wait after each read is removed. |
+| 3 | Medium | The measurement's run line does not reproduce decision 0042's stated build, and it hides the table. | Yes. The root `Cargo.toml` keeps dependencies and `kestrel-crypto` at opt-level 2. | Decision 0042 and the module doc now state the build that was measured (workspace crates at opt-level 3, those packages at 2). The run line adds `--no-capture`, and the `#[ignore]` reason is updated. |
+| 4 | Medium | 6e's planned 35 ms commit charge cannot be modelled by today's hook. | Yes. The hook charges only executed blocks. | In the 6e plan: 6e charges each successful new commit on its own. |
+| 5 | Low | `certify`'s doc still described the deleted signal. | Yes. | Rewritten for the timer and the checks before each fetch. |
+
+**Missing tests added:**
+- `store_stop_ends_a_stalled_walk`: no verdict and no polls for 5 s after the store stops.
+- `retries_respect_the_timer_after_the_stream_ends`: 18–22 polls a second after marshal's stream ends.
+
+Both pass on the existing code; they pin behaviour that round 5 checked by reading.

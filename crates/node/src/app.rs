@@ -158,11 +158,12 @@ where
 
     /// Certifies `block` with the ancestry its store lacks (AP5). It reads marshal's ancestry
     /// (newest first, into `read`) only down to the first block whose parent the store holds, or
-    /// to just above the committed block, then asks the store. Whenever the store changes while
-    /// it waits on marshal (a commit, or another certification caching the missing state), or
-    /// after marshal's stream has ended, it plans again; a `Missing` with no change (a held
-    /// ancestor evicted) reads one block more. It waits on the writer's change signal, never on
-    /// a timer. `None` while the answer is not yet known for good: the store stopped.
+    /// to just above the committed block, then asks the store. It looks at the store again
+    /// before each read and every `RECHECK` (50 ms) while marshal fetches or after its stream
+    /// has ended, so a commit or another certification caching the missing state ends the walk
+    /// early; a `Missing` on a walk that still looks complete (a held ancestor evicted) reads one
+    /// block more. AP4's pause and AP5's gap are checked before every fetch and every store
+    /// call. `None` once the store has stopped.
     async fn certify(
         &self,
         block: &Block,
@@ -176,7 +177,6 @@ where
                 if let Some(next) = self.next_or_recheck(ancestry).await {
                     read.push(next);
                 }
-                self.until_unblocked().await;
             }
             self.until_unblocked().await;
             let committed = self.store.committed();
@@ -209,13 +209,16 @@ where
         if oldest.height().get() <= self.store.committed().saturating_add(1) {
             return Some(true);
         }
-        self.store.holds(&oldest.header().parent).await.ok()
+        let parent = oldest.height().get().saturating_sub(1);
+        self.store.holds(parent, &oldest.header().parent).await.ok()
     }
 
     /// Marshal's next ancestor, or `None` after `RECHECK` so the walk looks at the store again.
     /// The stream's `next` is cancel-safe (its fetch is the stream's), so the race loses
     /// nothing. Polling is bounded: marshal keeps at most 16 verifications alive (consensus E1).
     async fn next_or_recheck(&self, ancestry: &mut impl Ancestry<Block>) -> Option<Block> {
+        // A pause or gap may have begun while the walk waited on the store.
+        self.until_unblocked().await;
         let next = ancestry.next();
         let tick = self.clock.sleep(RECHECK);
         futures::pin_mut!(next, tick);

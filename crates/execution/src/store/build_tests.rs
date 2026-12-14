@@ -367,7 +367,7 @@ fn build_executes_once() {
         assert_eq!(store.executions() - before, 1, "one ledger run");
         assert_eq!(Block::decode(&built).unwrap().txs.len(), 3);
         let digest = Block::decode(&built).unwrap().digest();
-        assert!(store.holds(&digest), "held as certified");
+        assert!(store.holds(1, &digest), "held as certified");
         let (store, again) = store.certify(&chain, &built, &[]).await.unwrap();
         assert_eq!(again.unwrap(), digest);
         assert_eq!(
