@@ -6,6 +6,19 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Public interface
 
+- `app::App` (execution AP1–AP5): CW's coded `Application` and marshal's `Reporter`.
+  - `App::new(context, store, admission, pause)` starts the delivery task under the node's `context` and returns its handle, which resolves only with a `Fatal`.
+  - `propose`:
+    - waits for BP1's time;
+    - builds on the parent CW names from the pool's candidates (T5's 10,000 at most), through the store writer, which certifies the block before it is returned (requirement 3);
+    - on `Missing`, executes the parent's path first, then builds once more.
+  - `verify`:
+    - waits until the block is at most 1 s ahead of the clock, and stays pending for one more than 10 s behind (BV2);
+    - is true once the store certifies the block, false only when the store refuses it, and otherwise pending.
+    - CW's coded marshal has already checked the context, the parent link and the height.
+  - **Both** read marshal's ancestry only when the store answers `Missing`, and then down to the height it names (AP5; requirement 1). Both stop while AP4's pause holds, or while the committed block is more than `CATCH_UP_GAP` (64) below marshal's finalized tip (`Update::Tip`).
+  - **Delivery:** each `Update::Block` goes to the store's `deliver`, then marshal's acknowledgement, then admission's `committed` with the block's senders (AP3, T5).
+- `clock::Pause` (AP4): `Pause::watch(context)` sleeps 1 s at a time and pauses the node for 60 s when the clock went backward or more than 1 s past the sleep (`jumped`). `paused()` is read by the application.
 - `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
   - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.
   - Its digest is the block digest (protocol P4), the one the store and the certificates use; since the body is bound, the digest names the whole block.

@@ -57,7 +57,7 @@ type Delivery = (Digested<Block>, Exact);
 
 pub struct App<E, T, S, C, P>
 where
-    E: commonware_storage::Context + Spawner,
+    E: commonware_storage::Context + Spawner + Supervisor,
     T: OrderedTranslator,
     S: Strategy,
     C: Clock + Supervisor,
@@ -65,7 +65,7 @@ where
 {
     store: StoreTask<E, T, S>,
     admission: Shared<C, P>,
-    clock: C,
+    clock: Arc<C>,
     pause: Pause,
     finalized: Arc<AtomicU64>,
     deliveries: mpsc::UnboundedSender<Delivery>,
@@ -73,10 +73,10 @@ where
 
 impl<E, T, S, C, P> Clone for App<E, T, S, C, P>
 where
-    E: commonware_storage::Context + Spawner,
+    E: commonware_storage::Context + Spawner + Supervisor,
     T: OrderedTranslator,
     S: Strategy,
-    C: Clock + Supervisor + Clone,
+    C: Clock + Supervisor,
     P: Ord + Clone,
 {
     fn clone(&self) -> Self {
@@ -93,10 +93,10 @@ where
 
 impl<E, T, S, C, P> App<E, T, S, C, P>
 where
-    E: commonware_storage::Context + Spawner,
+    E: commonware_storage::Context + Spawner + Supervisor,
     T: OrderedTranslator,
     S: Strategy,
-    C: Clock + Supervisor + Spawner + Clone + Send + Sync + 'static,
+    C: Clock + Supervisor + Spawner + Send + Sync + 'static,
     P: Ord + Clone + Send + Sync + 'static,
 {
     /// The application, with its delivery task started under `context`, the node's own. `clock`
@@ -111,16 +111,14 @@ where
         // Marshal holds at most `max_pending_acks` deliveries unacknowledged, which bounds this
         // queue (storage G5).
         let (deliveries, rx) = mpsc::unbounded::<Delivery>();
-        let handle = context
-            .child("delivery")
-            .spawn({
-                let (store, admission) = (store.clone(), admission.clone());
-                move |_| deliver(store, admission, rx)
-            });
+        let handle = context.child("delivery").spawn({
+            let (store, admission) = (store.clone(), admission.clone());
+            move |_| deliver(store, admission, rx)
+        });
         let app = Self {
             store,
             admission,
-            clock: context,
+            clock: Arc::new(context),
             pause,
             finalized: Arc::new(AtomicU64::new(0)),
             deliveries,
@@ -145,7 +143,7 @@ where
     /// behind never resolves: Commonware's timeout ends the verification.
     async fn in_window(&self, timestamp_ms: u64) {
         loop {
-            let now = now_ms(&self.clock);
+            let now = now_ms(self.clock.as_ref());
             if timestamp_ms > now.saturating_add(AHEAD_MS) {
                 let at = UNIX_EPOCH + Duration::from_millis(timestamp_ms - AHEAD_MS);
                 self.clock.sleep_until(at).await;
@@ -180,7 +178,9 @@ where
                 Verdict::Refused(_) => return Some(false),
                 Verdict::Missing { from } => {
                     // The same request again would give the same answer.
-                    if last_from == Some(from) && read.last().is_some_and(|b| b.height().get() <= from) {
+                    if last_from == Some(from)
+                        && read.last().is_some_and(|b| b.height().get() <= from)
+                    {
                         return None;
                     }
                     last_from = Some(from);
@@ -202,10 +202,10 @@ where
 impl<R, E, T, S, C, P> Application<R> for App<E, T, S, C, P>
 where
     R: Send + 'static,
-    E: commonware_storage::Context + Spawner,
+    E: commonware_storage::Context + Spawner + Supervisor,
     T: OrderedTranslator,
     S: Strategy,
-    C: Clock + Supervisor + Spawner + Clone + Send + Sync + 'static,
+    C: Clock + Supervisor + Spawner + Send + Sync + 'static,
     P: Ord + Clone + Send + Sync + 'static,
 {
     type SigningScheme = Scheme;
@@ -223,7 +223,7 @@ where
             return None;
         }
         let parent = ancestry.next().await?.inner().clone();
-        let at = timestamp(&self.clock, parent.header().timestamp_ms).await?;
+        let at = timestamp(self.clock.as_ref(), parent.header().timestamp_ms).await?;
         if self.blocked() {
             return None;
         }
@@ -241,7 +241,11 @@ where
             if self.certify(&parent, &mut ancestry, &mut read).await != Some(true) {
                 return None;
             }
-            built = self.store.build(parent_digest, context, at, pool).await.ok()?;
+            built = self
+                .store
+                .build(parent_digest, context, at, pool)
+                .await
+                .ok()?;
         }
         match built {
             Built::Block(block) => {
@@ -252,11 +256,7 @@ where
         }
     }
 
-    async fn verify(
-        &mut self,
-        _: (R, Ctx),
-        mut ancestry: impl Ancestry<Block>,
-    ) -> bool {
+    async fn verify(&mut self, _: (R, Ctx), mut ancestry: impl Ancestry<Block>) -> bool {
         let Some(block) = ancestry.next().await else {
             return futures::future::pending().await;
         };
@@ -276,10 +276,10 @@ where
 
 impl<E, T, S, C, P> Reporter for App<E, T, S, C, P>
 where
-    E: commonware_storage::Context + Spawner,
+    E: commonware_storage::Context + Spawner + Supervisor,
     T: OrderedTranslator,
     S: Strategy,
-    C: Clock + Supervisor + Clone + Send + Sync + 'static,
+    C: Clock + Supervisor + Send + Sync + 'static,
     P: Ord + Clone + Send + Sync + 'static,
 {
     type Activity = Update<Block>;
@@ -306,7 +306,7 @@ async fn deliver<E, T, S, C, P>(
     mut rx: mpsc::UnboundedReceiver<Delivery>,
 ) -> Result<(), Fatal>
 where
-    E: commonware_storage::Context + Spawner,
+    E: commonware_storage::Context + Spawner + Supervisor,
     T: OrderedTranslator,
     S: Strategy,
     C: Clock + Supervisor,
