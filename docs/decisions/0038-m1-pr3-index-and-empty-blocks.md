@@ -1,7 +1,7 @@
 # 0038: V2's index of committed headers, and F6's empty-block rule
 
 Date: 2026-12-13
-Status: accepted (owner, 2026-12-13, with the M1 PR 3 plan, #72)
+Status: accepted (owner, 2026-12-13, with the M1 PR 3 plan, #72); D-3 amended by decision 0042 (owner, 2026-12-14)
 
 ## Context
 - **V2:** under D-5 (M1 PR 2 plan), V2 walked parent links through the retained-block archive. That cost up to 12,000 disk reads, header decodes and hashes per block, and it had to be replaced before PR 6.
@@ -18,7 +18,7 @@ Status: accepted (owner, 2026-12-13, with the M1 PR 3 plan, #72)
   - The memory F6 bounds is the path held above the committed block.
   - The committed height is never above marshal's finalized height, so the rule fires at least as early.
   - AP5 already stops proposals while the two differ by more than 64.
-- **D-3: a leader certifies the block it built with its own store before proposing it** (AP1; PR 6 requirement 3). The builder is then checked by the code every verifier runs.
+- **D-3: a leader certifies the block it built with its own store before proposing it** (AP1; PR 6 requirement 3). The builder is then checked by the code every verifier runs. *Amended by decision 0042:* the build's own step-by-step execution is that check's ledger run, so the leader executes once; every other certification check still runs.
 
 ## Alternatives considered
 - An index of the last hour: six times the memory and restart reads, for no reader.

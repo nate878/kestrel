@@ -360,3 +360,35 @@ fn wal_keeps_only_what_restart_needs() {
         assert_eq!(tip_height(&store), 5);
     });
 }
+
+/// `holds`: the committed block and every cached one, nothing else; a delivered block's cache
+/// entry becomes the committed block.
+#[test]
+fn holds_committed_and_cached() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(3)).await;
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
+        assert!(store.holds(0, &digest(&blocks[0])));
+        assert!(!store.holds(1, &digest(&blocks[1])));
+        let store = certify(store, &blocks[1]).await;
+        assert!(store.holds(1, &digest(&blocks[1])));
+        assert!(
+            !store.holds(2, &digest(&blocks[1])),
+            "the key is the height and digest"
+        );
+        assert!(!store.holds(2, &digest(&blocks[2])));
+        let store = deliver(store, &blocks[1]).await;
+        assert!(store.holds(1, &digest(&blocks[1])));
+        assert!(
+            !store.holds(0, &digest(&blocks[1])),
+            "the committed block at its height only"
+        );
+        assert!(
+            !store.holds(0, &digest(&blocks[0])),
+            "genesis is below the committed block"
+        );
+    });
+}

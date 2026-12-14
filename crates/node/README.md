@@ -6,6 +6,19 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Public interface
 
+- `app::App` (execution AP1–AP5): CW's coded `Application` and marshal's `Reporter`.
+  - `App::new(context, store, admission, pause)` starts the delivery task under the node's `context` and returns its handle, which resolves only with a `Fatal`.
+  - `propose`:
+    - waits for BP1's time;
+    - builds on the parent CW names from the pool's candidates (T5's 10,000 at most), through the store writer, which certifies the block before it is returned (requirement 3);
+    - on `Missing`, executes the parent's path first, then builds once more.
+  - `verify`:
+    - waits until the block is at most 1 s ahead of the clock, and stays pending for one more than 10 s behind (BV2);
+    - is true once the store certifies the block, false only when the store refuses it, and otherwise pending.
+    - CW's coded marshal has already checked the context, the parent link and the height.
+  - **Both** read marshal's ancestry only down to the first block whose parent the store holds, or to just above the committed block (AP5; requirement 1). Before each read, and every 50 ms while marshal fetches or after its stream ends, it looks at the store again, so a commit or another certification caching the missing state ends the walk early; a `Missing` on a walk that still looks complete reads one block more. The polling is bounded: marshal keeps at most 16 verifications alive (consensus E1). The pause and the gap are checked again before each fetch and each store call, and before `verify` answers (either verdict), BV2's window too. Both stop while AP4's pause holds, or while the committed block is more than `CATCH_UP_GAP` (64) below marshal's finalized tip (`Update::Tip`).
+  - **Delivery:** each `Update::Block` goes to the store's `deliver`, then marshal's acknowledgement, then admission's `committed` with the block's senders (AP3, T5).
+- `clock::Pause` (AP4): `Pause::watch(context)` sleeps 1 s at a time and pauses the node for 60 s when the clock went backward or more than 1 s past the sleep (`jumped`). `paused()` is read by the application.
 - `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
   - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.
   - Its digest is the block digest (protocol P4), the one the store and the certificates use; since the body is bound, the digest names the whole block.
@@ -14,6 +27,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
   - `new(context, store, chain, first_member, charge)` returns the handle and a receiver that resolves once, with the first store error (`Fatal`), which stops the node. `context` is the node's root context.
   - Each request awaits the store slot's write lock (first in, first out), then spawns its work as a child of the handle's context, never the caller's.
   - `certify(block, ancestry)` gives `Verdict::Certified`, `Refused(reject)` or `Missing { from }` (AP5).
+  - `holds(height, digest)` is `Store::holds` under the read lock. No request is scheduled ahead of another: requests run in the order they take the write lock (decision 0042's premise: the writer's work per view stays under half the view time).
   - `build(parent, context, timestamp_ms, pool)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused` or `Missing`.
   - `deliver(block)` (G5) and `prune(b)` (R3, with `Kept::V2`).
   - `shared()` is the store behind its lock, for readers; `published()` and `committed()` give the published tip.

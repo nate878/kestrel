@@ -9,6 +9,7 @@ pub(crate) mod million;
 mod receipt;
 mod state;
 mod t1;
+mod writer;
 
 use std::path::PathBuf;
 

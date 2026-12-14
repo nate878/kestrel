@@ -234,6 +234,15 @@ where
         self.ask(|reply| Request::Prune { b, reply }).await
     }
 
+    /// Whether the store holds the executed state of block `digest` at `height`
+    /// (`Store::holds`), read under the lock: the ancestry walk reads only past it (AP5).
+    pub async fn holds(&self, height: u64, digest: &Digest) -> Result<bool, Fatal> {
+        let slot = self.shared.read().await;
+        slot.as_ref()
+            .map(|s| s.holds(height, digest))
+            .ok_or_else(stopped)
+    }
+
     /// The store, for readers: borrow it under the read lock, never across a request. The slot
     /// is empty once the store has stopped.
     pub fn shared(&self) -> Shared<E, T, S> {

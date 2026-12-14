@@ -5,7 +5,7 @@
 
 use super::{Error, Pending, Reject, Store, recent::Link};
 use crate::ledger::{
-    execute::{Execution, View},
+    execute::{Executed, Execution, View},
     order::Order,
     validity::{self, BlockReject, Chain},
 };
@@ -50,14 +50,16 @@ where
         timestamp_ms: u64,
         pool: impl IntoIterator<Item = &'p Transaction>,
     ) -> Result<(Self, Result<Vec<u8>, Reject>), Error> {
-        let built = match self
+        let (built, filled) = match self
             .fill(chain, parent, context, timestamp_ms, pool)
             .await?
         {
             Ok(built) => built,
             Err(r) => return Ok((self, Err(r))),
         };
-        let (store, verdict) = self.certify(chain, &built, &[]).await?;
+        // Certified with the fill's own executed form: the leader executes once, and the block
+        // still passes every certification check before it is returned (D-3 as amended).
+        let (store, verdict) = self.certify_built(chain, &built, filled).await?;
         Ok((store, verdict.map(|_| built)))
     }
 
@@ -70,7 +72,7 @@ where
         context: &[u8],
         timestamp_ms: u64,
         pool: impl IntoIterator<Item = &'p Transaction>,
-    ) -> Result<Result<Vec<u8>, Reject>, Error> {
+    ) -> Result<Result<(Vec<u8>, Executed), Reject>, Error> {
         let held: Option<&Pending<S>> = if *parent == self.applied.digest {
             None
         } else {
@@ -169,6 +171,9 @@ where
         block.header.receipts_root = roots.receipts_root;
         block.header.state_root = roots.state_root;
         block.header.history_root = roots.history_root;
-        Ok(block.encode().map_err(Reject::Block))
+        Ok(block
+            .encode()
+            .map(|bytes| (bytes, executed))
+            .map_err(Reject::Block))
     }
 }
