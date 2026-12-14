@@ -1,0 +1,201 @@
+//! BP2: the leader's block, built from a pool on a held parent, certified by its own store
+//! before it is returned (decision 0038, D-3).
+
+use super::Reject;
+use super::real_tests::{created, genesis_block};
+use super::testing::TestStore;
+use crate::genesis_tests;
+use crate::ledger::{
+    fixtures::{FUNDS, Wallet, fresh, sign},
+    validity::{self, Chain},
+    validity_tests::{context, leader},
+};
+use commonware_cryptography::sha256::Digest;
+use commonware_runtime::{Runner as _, deterministic};
+use kestrel_crypto::{
+    address::Address,
+    composite::{CompositePurpose, CompositeSigningKey, SIGNATURE_LEN},
+    context::Suite,
+};
+use kestrel_protocol::{
+    block::{BLOCK_MAX, Block, MAX_TXS},
+    genesis::{Genesis, GenesisAccount},
+    header::HeaderM1,
+    tx::{Keys, Transaction, Transfer},
+};
+
+/// Wallet `i`, from a seed of its index's two bytes.
+fn wallet(i: u16) -> Wallet {
+    let mut seed = [0x31; 64];
+    seed[..2].copy_from_slice(&i.to_be_bytes());
+    let key = CompositeSigningKey::from_bytes(&seed, CompositePurpose::AccountSpending).unwrap();
+    let recovery = [0x9a; 32];
+    let address = Address::wallet_account_from_fingerprint(&key.public_key(), &recovery);
+    Wallet {
+        key,
+        recovery,
+        address,
+    }
+}
+
+/// Four members, and wallets 0 … `n − 1` funded without keys.
+fn genesis(n: u16) -> Genesis {
+    let mut g = genesis_tests::genesis(4, Suite::Composite.id());
+    for i in 0..n {
+        g.accounts.push(GenesisAccount {
+            address: wallet(i).address,
+            balance: FUNDS,
+            keys: None,
+        });
+    }
+    g.accounts
+        .sort_by(|a, b| a.address.hash().cmp(b.address.hash()));
+    g
+}
+
+/// A signed transfer from `w` on `chain`, naming `recent`, with first-send keys at nonce 0.
+fn send(
+    chain: &Chain,
+    w: &Wallet,
+    nonce: u64,
+    amount: u64,
+    tip: u64,
+    recent: Digest,
+) -> Transaction {
+    let mut t = Transaction {
+        chain_id: chain.params().chain_id,
+        sender: w.address,
+        nonce,
+        recent,
+        max_fee_per_byte: chain.params().fee_per_byte,
+        tip,
+        keys: (nonce == 0).then(|| Keys {
+            public_key: *w.key.public_key().as_bytes(),
+            recovery: w.recovery,
+        }),
+        transfer: Transfer {
+            recipient: fresh(1),
+            amount,
+            reference: 0,
+        },
+        signature: [0; SIGNATURE_LEN],
+    };
+    sign(w, &mut t);
+    t
+}
+
+/// The block `store` builds at view 1 on genesis from `pool`, decoded.
+async fn build_on_genesis(
+    store: TestStore,
+    chain: &Chain,
+    g: &Genesis,
+    pool: &[Transaction],
+) -> (TestStore, Result<Vec<u8>, Reject>, HeaderM1) {
+    let parent = genesis_block(&store).await.header;
+    let ctx = context(1, &leader(g, 1), &parent.digest());
+    let at = parent.timestamp_ms + 250;
+    let (store, built) = store
+        .build(chain, &parent.digest(), &ctx, at, pool)
+        .await
+        .unwrap();
+    (store, built, parent)
+}
+
+/// Every Review Focus 2 candidate is skipped and the rest are built in BP2's order; the block
+/// passes BV1, is held certified, delivers, and is built the same twice (D1).
+#[test]
+fn builds_valid_blocks() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(5);
+        let chain = Chain::of(&g.encode()).unwrap();
+        let store = created(&ctx, "node", &g).await;
+        let gd = genesis_block(&store).await.digest();
+        let w: Vec<Wallet> = (0..5).map(wallet).collect();
+
+        let w1_first = send(&chain, &w[1], 0, 1, 0, gd);
+        let mut bad_signature = send(&chain, &w[2], 0, 1, 1_000_000, gd);
+        bad_signature.signature[7] ^= 1;
+        let w2_first = send(&chain, &w[2], 0, 2, 1_000_000, gd);
+        let mut other_chain = send(&chain, &w[3], 0, 1, 0, gd);
+        other_chain.chain_id.0[0] ^= 1;
+        sign(&w[3], &mut other_chain);
+        let w1_second = send(&chain, &w[1], 1, 1, 0, gd);
+        let pool = vec![
+            w1_first.clone(),
+            bad_signature,
+            w2_first.clone(),
+            send(&chain, &w[1], 3, 1, 0, gd), // a nonce gap
+            w1_first.clone(),                 // the same transaction twice
+            w1_second.clone(),
+            send(&chain, &w[1], 1, 9, 0, gd), // a second nonce 1
+            other_chain,                      // another chain's
+            send(&chain, &w[3], 0, 1, 0, [0x51; 32].into()), // `recent` names no ancestor
+            send(&chain, &w[4], 0, FUNDS, 0, gd), // an overspend
+        ];
+
+        let (store, built, parent) = build_on_genesis(store, &chain, &g, &pool).await;
+        let built = built.unwrap();
+        let block = Block::decode(&built).unwrap();
+        assert_eq!(block.txs, [w2_first, w1_first, w1_second]);
+        validity::check(&chain, &block, &parent).unwrap();
+        assert_eq!(store.pending_blocks(), [(1, block.digest())]);
+
+        let (store, again, _) = build_on_genesis(store, &chain, &g, &pool).await;
+        assert_eq!(again.unwrap(), built);
+        let (store, verdict) = store.deliver(&chain, &built).await.unwrap();
+        assert!(verdict.is_ok());
+        assert_eq!(store.published().tip().header.digest, block.digest());
+    });
+}
+
+/// The builder stops at `MAX_TXS`, and at `BLOCK_MAX` when first sends fill the bytes first;
+/// both blocks certify.
+#[test]
+fn builder_stops_at_block_limits() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(5);
+        let chain = Chain::of(&g.encode()).unwrap();
+        let gd = genesis_block(&created(&ctx, "probe", &g).await)
+            .await
+            .digest();
+        let w0 = wallet(0);
+        let plain: Vec<Transaction> = (0..=400).map(|n| send(&chain, &w0, n, 1, 0, gd)).collect();
+
+        let store = created(&ctx, "count", &g).await;
+        let (_, built, _) = build_on_genesis(store, &chain, &g, &plain).await;
+        let block = Block::decode(&built.unwrap()).unwrap();
+        assert_eq!(block.txs.len(), MAX_TXS);
+
+        // Four more first sends (4,040 bytes each) ahead of wallet 0's run: the bytes run out
+        // before the count does.
+        let mut pool: Vec<Transaction> = (1..5)
+            .map(|i| send(&chain, &wallet(i), 0, 1, 0, gd))
+            .collect();
+        pool.extend(plain);
+        let store = created(&ctx, "bytes", &g).await;
+        let (_, built, _) = build_on_genesis(store, &chain, &g, &pool).await;
+        let built = built.unwrap();
+        let block = Block::decode(&built).unwrap();
+        assert!(block.txs.len() < MAX_TXS);
+        assert!(built.len() <= BLOCK_MAX);
+        assert!(built.len() + 4 + block.txs[block.txs.len() - 1].encoded_len() > BLOCK_MAX);
+    });
+}
+
+/// A parent the store does not hold is `MissingAncestry`, and nothing is held.
+#[test]
+fn builder_needs_a_held_parent() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(1);
+        let chain = Chain::of(&g.encode()).unwrap();
+        let store = created(&ctx, "node", &g).await;
+        let unknown = Digest::from([0x77; 32]);
+        let ctx_bytes = context(1, &leader(&g, 1), &unknown);
+        let (store, built) = store
+            .build(&chain, &unknown, &ctx_bytes, 1_000_000, &[])
+            .await
+            .unwrap();
+        assert!(matches!(built, Err(Reject::MissingAncestry { from: 1 })));
+        assert!(store.pending_blocks().is_empty());
+    });
+}

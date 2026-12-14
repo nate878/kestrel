@@ -19,6 +19,9 @@ mod backfill_tests;
 mod block;
 #[cfg(test)]
 mod bounds_tests;
+mod build;
+#[cfg(test)]
+mod build_tests;
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]

@@ -125,27 +125,61 @@ where
     ) -> Result<Result<(), Reject>, Error> {
         let mut wanted: BTreeSet<Digest> = block.txs.iter().map(|tx| tx.recent).collect();
         // BV1 bound the block's parent link to `parent`, so its digest is not hashed again.
-        let mut at = Link {
+        let parent_link = Link {
             digest: block.header.parent,
             parent: parent.parent,
             timestamp_ms: parent.timestamp_ms,
         };
-        let mut height = parent.height;
-        while in_window(block.header.timestamp_ms, at.timestamp_ms) {
-            wanted.remove(&at.digest);
-            // Nothing more is read once every `recent` is found.
-            let (false, Some(below)) = (wanted.is_empty(), height.checked_sub(1)) else {
-                break;
-            };
-            at = self.ancestor(below, &at.parent, lineage)?;
-            height = below;
-        }
+        // Nothing more is read once every `recent` is found.
+        self.walk(
+            block.header.timestamp_ms,
+            (parent.height, parent_link),
+            lineage,
+            |d| {
+                wanted.remove(d);
+                !wanted.is_empty()
+            },
+        )?;
         Ok(
             match block.txs.iter().position(|tx| wanted.contains(&tx.recent)) {
                 Some(index) => Err(Reject::Invalid(BlockReject::Recent { index })),
                 None => Ok(()),
             },
         )
+    }
+
+    /// Every digest a transaction in a block at `timestamp_ms` on `parent` may name (V2): the
+    /// builder's filter (BP2), from the same walk as [`Store::check_recent`].
+    pub(super) fn window(
+        &self,
+        timestamp_ms: u64,
+        parent: (u64, Link),
+    ) -> Result<BTreeSet<Digest>, Error> {
+        let mut found = BTreeSet::new();
+        self.walk(timestamp_ms, parent, &[], |d| {
+            found.insert(*d);
+            true
+        })?;
+        Ok(found)
+    }
+
+    /// Visits the digests of the ancestors of a block at `timestamp_ms`, from its parent at
+    /// (height, link) down, while they are in V2's window and `visit` asks for more.
+    fn walk(
+        &self,
+        timestamp_ms: u64,
+        (mut height, mut at): (u64, Link),
+        lineage: &[Pending<S>],
+        mut visit: impl FnMut(&Digest) -> bool,
+    ) -> Result<(), Error> {
+        while in_window(timestamp_ms, at.timestamp_ms) {
+            let (true, Some(below)) = (visit(&at.digest), height.checked_sub(1)) else {
+                break;
+            };
+            at = self.ancestor(below, &at.parent, lineage)?;
+            height = below;
+        }
+        Ok(())
     }
 
     /// The ancestor `digest` at `height`. A certified block descends from the committed one,

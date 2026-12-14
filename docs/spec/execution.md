@@ -169,7 +169,7 @@ BP1. The leader builds on the parent Commonware gives it. It waits until its clo
 - Proved by: unit test `proposal_timestamp`.
 
 BP2. It takes transactions from its pool by tip per byte, highest first, then by arrival. It keeps each sender's nonces consecutive, skips any transaction that fails V on the running state, and stops at `MAX_TXS` or `BLOCK_MAX`. An empty block is valid.
-- Proved by: unit test `builds_valid_blocks` (every built block passes BV1); sim scenario `m1_transfers_finalize`.
+- Proved by: unit tests `builds_valid_blocks` (every built block passes BV1 and certifies, and invalid candidates are skipped), `order_by_tip_per_byte`, `order_keeps_nonces_consecutive` and `builder_stops_at_block_limits`; sim scenario `m1_transfers_finalize`.
 
 ### Determinism (D)
 
