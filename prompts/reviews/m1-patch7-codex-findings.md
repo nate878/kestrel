@@ -18,3 +18,21 @@ Budget: safety code, 3 rounds.
   - A certification in progress: `claim` removes its gate before driving it, so nothing remains in the registry to evict.
 
 The offered PR is regenerated. Commonware main renamed `SigningScheme` to `Verifier` and `scheme_provider` to `verifier_provider`; its marshal suite passes (639 tests).
+
+## Round 2: approve with fixes (`m1-patch7-codex-r2.md`, output `m1-patch7-codex-r2-output.md`)
+
+It confirms round 1's Medium answer: honest verifiers reject a non-boundary re-proposal, so no notarization, and no finalize vote, can follow.
+
+| # | Severity | Finding | Answer |
+| --- | --- | --- | --- |
+| 1 | Low | Recovery and cancellation are still stated too broadly. | E1 now names the registry of unclaimed gates and the notarization precondition. Decision 0044 records the re-proposal difference, and the patches README states the bound. |
+| 2 | Low | The measurement reads like a guarantee; the upstream draft used claim-time samples and a stale test count. | Both documents now present the numbers as observations from these runs, not a bound. The upstream draft uses the capped results, and the test count is fixed. |
+
+**Missing tests:**
+- **Added:** `test_gate_cap_keeps_staged_block`. The cap drops a staged proposal's gate, and a later claim still persists the block. It fails without the cap.
+- **Not added, all unchanged upstream paths that eviction reaches as a restart does:**
+  - a boundary re-proposal after eviction;
+  - an overflow while a claimed certification is pending (the registry no longer holds a claimed gate);
+  - a held store acknowledgment in the fallback.
+
+The offered PR is regenerated: four tests, and main's marshal suite passes (640 tests).

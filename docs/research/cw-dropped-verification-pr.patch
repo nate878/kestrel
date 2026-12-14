@@ -1,5 +1,5 @@
 diff --git a/consensus/src/simplex/marshal/application/gates.rs b/consensus/src/simplex/marshal/application/gates.rs
-index 7ad3d22c9..50c72990d 100644
+index 7ad3d22c9..d29aaea51 100644
 --- a/consensus/src/simplex/marshal/application/gates.rs
 +++ b/consensus/src/simplex/marshal/application/gates.rs
 @@ -48,6 +48,23 @@ struct Inner<D: Digest, B> {
@@ -56,7 +56,7 @@ index 7ad3d22c9..50c72990d 100644
  
              // Pruning discarded the sent marks at or below the decided cutoff, so a block
              // staged there is marked sent and cannot go out a second time.
-@@ -411,6 +425,51 @@ mod tests {
+@@ -411,6 +425,84 @@ mod tests {
          unreachable!("certification must not fall back")
      }
  
@@ -102,6 +102,39 @@ index 7ad3d22c9..50c72990d 100644
 +            }
 +            assert!(gates.take(round(2), digest).is_none());
 +            assert!(gates.take(round(max + 2), digest).is_some());
++        });
++    }
++
++    /// The cap drops a staged proposal's gate but not its staged block, so a
++    /// later claim still persists the block, and certification takes its recovery path.
++    #[test]
++    fn test_gate_cap_keeps_staged_block() {
++        deterministic::Runner::default().start(|context| async move {
++            let gates = TestGates::new();
++            let digest = Sha256::hash(&[b"block"]);
++            let (published_tx, published) = oneshot::channel();
++            let staging = gates.clone();
++            context.child("stage").spawn(move |_| async move {
++                staging
++                    .stage(
++                        round(1),
++                        digest,
++                        7,
++                        |digest| {
++                            published_tx.send_lossy(digest);
++                        },
++                        "test",
++                    )
++                    .await;
++            });
++            published.await.expect("digest published");
++            for view in 2..=MAX_GATES as u64 + 1 {
++                gates.insert(round(view), digest, pending_task());
++            }
++            let mut persisted = None;
++            let gate = gates.claim(round(1), digest, |block, _| persisted = Some(block));
++            assert!(gate.is_none(), "the staged proposal's gate was dropped");
++            assert_eq!(persisted, Some(7), "the staged block is still persisted");
 +        });
 +    }
 +

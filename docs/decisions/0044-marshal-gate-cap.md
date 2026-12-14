@@ -25,7 +25,8 @@ Status: accepted (owner, 2026-12-14: option (b), the root-cause fix, after 6b's 
   - **Claimed rounds are never affected.** A certification in progress is not in the map: `claim` removes its gate before driving it (`gates.rs:173`).
   - **A staged proposal's block survives.** Its gate counts toward the cap, but its staged block and ack stay, so the lock-in broadcast or `claim` still persists it.
   - **The gate never makes a certification succeed;** it only lets one reuse work. Dropping it costs at most one verification again, never safety.
-- **N = 16, measured.**
+  - **One marshal-level difference** (Codex rounds 1–2): for a non-boundary block re-proposed at a later round, the gate holds a rejection, and the restart path would verify it from its embedded round instead. Certification is asked only for a notarized round. Honest verifiers refuse to notarize such a re-proposal, so with less than one-third Byzantine stake the notarization cannot form, and no finalize vote follows. This is upstream's restart behaviour, unchanged.
+- **N = 16, from measurement.** These are observations from the runs below, not a protocol bound: a delayed notarization or an uncertified parent can postpone a claim while later gates arrive, and the cap then costs a re-verification.
   - **Method:** temporary counters in `claim`, not committed, record two numbers. One is the gates of later rounds present when a gate is claimed. If that is ever ≥ N, the cap would have cost a re-verification. The other is the live gates at any claim. All seven members ran in one process.
   - **Scenarios:** `kestrel-sim`'s coded scenarios, ignored ones included. `t9_votes_keep_flowing` is ignored as a known failure and failed as known.
 

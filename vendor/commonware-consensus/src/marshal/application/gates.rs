@@ -471,6 +471,39 @@ mod tests {
         });
     }
 
+    /// Kestrel Patch 7: the cap drops a staged proposal's gate but not its staged block, so a
+    /// later claim still persists the block, and certification takes its recovery path.
+    #[test]
+    fn test_gate_cap_keeps_staged_block() {
+        deterministic::Runner::default().start(|context| async move {
+            let gates = TestGates::new();
+            let digest = Sha256::hash(&[b"block"]);
+            let (published_tx, published) = oneshot::channel();
+            let staging = gates.clone();
+            context.child("stage").spawn(move |_| async move {
+                staging
+                    .stage(
+                        round(1),
+                        digest,
+                        7,
+                        |digest| {
+                            published_tx.send_lossy(digest);
+                        },
+                        "test",
+                    )
+                    .await;
+            });
+            published.await.expect("digest published");
+            for view in 2..=MAX_GATES as u64 + 1 {
+                gates.insert(round(view), digest, pending_task());
+            }
+            let mut persisted = None;
+            let gate = gates.claim(round(1), digest, |block, _| persisted = Some(block));
+            assert!(gate.is_none(), "the staged proposal's gate was dropped");
+            assert_eq!(persisted, Some(7), "the staged block is still persisted");
+        });
+    }
+
     #[test]
     fn test_insert_and_take_returns_task() {
         let tasks = TestGates::new();

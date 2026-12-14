@@ -1,6 +1,6 @@
 # Upstream issue and offered PR: deferred verifications outlive Simplex's request
 
-For the owner to file on `commonwarexyz/monorepo`. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its two tests pass there, and so does main's marshal suite (639 tests).
+For the owner to file on `commonwarexyz/monorepo`. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its four tests pass there, and so does main's marshal suite (640 tests).
 
 ---
 
@@ -26,7 +26,7 @@ Version: v2026.11.0 (`2a4fd93`); the code is unchanged on main (`945f8921c`), wh
 - **Claimed gates are untouched:** `claim` removes a gate before driving it.
 - **A staged proposal is untouched:** its gate counts toward the cap, but its block and ack stay staged.
 
-We measured the gates in a 7-validator simulation, including a 5-minute finality stall with a restarted validator. No claim ever found a gate of a later round, so Simplex claims each gate before it verifies a later view. At most 9 gates were live. We use 16.
+Observations from a 7-validator simulation, including a 5-minute finality stall with a restarted validator: with the cap at 16, no gate was evicted. With it at 4, 5 gates were evicted in the stall, none of them later claimed. These are measurements, not a bound: a delayed notarization or an uncertified parent can postpone a claim while later gates arrive, and the cap then costs a re-verification. We use 16.
 
 ## PR
 
@@ -42,7 +42,8 @@ Tests:
 - `test_gates_past_cap_drop_the_lowest_round`: the lowest round, not the oldest insert, is dropped, whichever path registered it, and its task's sender sees the receiver gone.
 - `test_coding_gate_cap_cancels_verification`: with a verification that never resolves, the cap cancels it, and a later `certify` starts a new one from the embedded context. Making the test's `gates()` accessor generic over the application lets it use `RecordingVerifyingApp`.
 - `test_coding_gate_cap_round_still_certifies`: a round whose gate was dropped still certifies.
+- `test_gate_cap_keeps_staged_block`: a staged proposal's gate is dropped, but a later claim still persists its block.
 
-All three fail without the cap. The marshal suite passes.
+All four fail without the cap. The marshal suite passes.
 
 Open to a configurable bound (a `MarshaledConfig` field) if you prefer one to a constant.

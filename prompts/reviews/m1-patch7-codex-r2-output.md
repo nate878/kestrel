@@ -1,0 +1,21 @@
+**Verdict: approve with fixes.** Keep the cap at 16. The round‑1 Medium is resolved for Simplex. The remaining fixes are documentation.
+
+| Severity | File and line | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [Decision 0044](/home/nate/kestrel-wt/patch7/docs/decisions/0044-marshal-gate-cap.md:27), [E1](/home/nate/kestrel-wt/patch7/docs/spec/consensus.md:343), [patches README](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus.patches/README.md:11) | Recovery and cancellation are still stated too broadly. | Eviction can change an isolated marshal rejection into success for a non-boundary re-proposal. Valid boundary re-proposals reuse prior validation, inline recovery fetches and persists, and the 16-entry cap excludes claimed work and staged acknowledgments. | State the notarization precondition and describe the registry bound and cancellation of deferred waits. |
+| Low | [Upstream issue](/home/nate/kestrel-wt/patch7/docs/research/cw-dropped-verification-issue.md:29), [Decision 0044](/home/nate/kestrel-wt/patch7/docs/decisions/0044-marshal-gate-cap.md:29) | Claim-time samples still read like a protocol guarantee. | The capped logs show zero evictions at 16 and five at 4, with no logged eviction-related claim miss. A delayed notarization or uncertified parent can postpone `claim` until 16 higher keys coexist. | Use the capped results in the upstream draft and qualify both documents as observations from those runs. Fix the draft’s stale two-test count. |
+
+The round‑1 answer holds. An honest verifier rejects a non-boundary re-proposal. Presenting the same commitment as an ordinary proposal in the later round fails context binding, and an honest leader only reuses a boundary block. More than two-thirds stake cannot notarize it with less than one-third Byzantine stake. The voter requires both notarization and successful local certification before a finalize vote. [Coded verification](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:854) · [Finalize vote](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/simplex/actors/voter/round.rs:801)
+
+Both `insert` and `stage` use `admit`. `claim` removes the gate before `drive`, which forwards a ready verdict or recovers on `Recover` or sender closure. `claim` and `relay::broadcast` can still persist the separately staged leader block. A miss uses the restart path. Coded and standard deferred recovery require validation and durability, boundary re-proposals reuse prior validation and await durability, and inline relies on notarizers’ verification and awaits persistence. Eviction can add fetch and verification latency. I found no cap-specific path that strands a valid round. [Gates](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/marshal/application/gates.rs:175) · [Relay](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/marshal/application/relay.rs:38)
+
+Cancellation selects are coded `marshaled.rs:399,426,489,937`, standard `deferred.rs:670`, `gates.rs:298`, and `standard/validation.rs:144,245`. Started stores and resolver requests can continue. Staging still awaits its ack, and inline verification watches the voter’s receiver.
+
+All three tests would fail with eviction disabled. Together they cover eviction order through both registration paths, coded cancellation, and successful coded recovery. Replaying the numbered patches reproduced all 124 source files from `2a4fd93`. The offered PR applies to `945f8921c` and matches the implementation and tests with upstream adaptations. Full `vendor-check.sh` stopped at read-only `mktemp`. Published-package verification, fresh test runs, the temporary measurement instrumentation, and the reported upstream suite are **unverified**.
+
+**Missing tests**
+
+- Evict the leader’s staged gate and check durable completion in both broadcast-first and claim-first order.
+- Evict a valid boundary re-proposal’s gate and check certification.
+- Overflow after `claim` while certification is pending and check completion.
+- Hold the fallback store acknowledgment and check that certification waits for durability.

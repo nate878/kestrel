@@ -15,19 +15,20 @@ E1. Coded marshal starts a deferred verification for every proposal Simplex asks
     embedded context (certify_from_embedded_context, and gates::drive on a dropped sender), the
     path every gate takes after a restart. A staged proposal's gate counts toward the cap, and
     its staged block and ack are untouched, so the lock-in broadcast and claim still persist it.
-    16 is above everything measured in Kestrel's simulation (decision 0044): no claim ever
+    16 is above everything observed in Kestrel's simulation (decision 0044; observations, not a
+    bound): no claim ever
     found a gate of a later round, at most 9 gates were live, in the 5-minute stall, and with
     the cap in place no gate was evicted (at 4: 5 evictions, none of a gate later claimed).
 
-New tests: marshal::application::gates::tests::test_gates_past_cap_drop_the_lowest_round,
-marshal::coding::tests::test_coding_gate_cap_cancels_verification and
+New tests: marshal::application::gates::tests::test_gates_past_cap_drop_the_lowest_round and
+test_gate_cap_keeps_staged_block, marshal::coding::tests::test_coding_gate_cap_cancels_verification and
 test_coding_gate_cap_round_still_certifies. The coding tests' gates() accessor now takes any
 application, so the cancellation test can record it.
 
 No upstream test is adapted or excepted.
 
 diff --git a/src/marshal/application/gates.rs b/src/marshal/application/gates.rs
-index 5c2b373..469ef9a 100644
+index 5c2b373..20f2a8b 100644
 --- a/src/marshal/application/gates.rs
 +++ b/src/marshal/application/gates.rs
 @@ -48,6 +48,23 @@ struct Inner<D: Digest, B> {
@@ -84,7 +85,7 @@ index 5c2b373..469ef9a 100644
  
              // Pruning discarded the sent marks at or below the decided cutoff, so a block
              // staged there is marked sent and cannot go out a second time.
-@@ -412,6 +426,51 @@ mod tests {
+@@ -412,6 +426,84 @@ mod tests {
          unreachable!("certification must not fall back")
      }
  
@@ -130,6 +131,39 @@ index 5c2b373..469ef9a 100644
 +            }
 +            assert!(gates.take(round(2), digest).is_none());
 +            assert!(gates.take(round(max + 2), digest).is_some());
++        });
++    }
++
++    /// Kestrel Patch 7: the cap drops a staged proposal's gate but not its staged block, so a
++    /// later claim still persists the block, and certification takes its recovery path.
++    #[test]
++    fn test_gate_cap_keeps_staged_block() {
++        deterministic::Runner::default().start(|context| async move {
++            let gates = TestGates::new();
++            let digest = Sha256::hash(&[b"block"]);
++            let (published_tx, published) = oneshot::channel();
++            let staging = gates.clone();
++            context.child("stage").spawn(move |_| async move {
++                staging
++                    .stage(
++                        round(1),
++                        digest,
++                        7,
++                        |digest| {
++                            published_tx.send_lossy(digest);
++                        },
++                        "test",
++                    )
++                    .await;
++            });
++            published.await.expect("digest published");
++            for view in 2..=MAX_GATES as u64 + 1 {
++                gates.insert(round(view), digest, pending_task());
++            }
++            let mut persisted = None;
++            let gate = gates.claim(round(1), digest, |block, _| persisted = Some(block));
++            assert!(gate.is_none(), "the staged proposal's gate was dropped");
++            assert_eq!(persisted, Some(7), "the staged block is still persisted");
 +        });
 +    }
 +
