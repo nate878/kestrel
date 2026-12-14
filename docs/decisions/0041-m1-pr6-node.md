@@ -14,7 +14,7 @@ M1 PR 6 assembles the validator in `kestrel-node` and makes the simulation run i
   - **At restart:** the voter reports replayed own votes straight to the reporter (`actor.rs:1173-1201`). `Reporter::report` is synchronous (`consensus/src/lib.rs:399-410`), so the node's reporter raises the same cell.
   - **The write:** the record's task waits on the cell and calls `record_vote`. The cell keeps only the highest epoch, so it neither overflows nor loses the epoch K3 needs. Raising it never blocks voting.
   - **AR4 is unchanged:** one write after the first durable vote of an epoch.
-- **D-2: the sim's execution-time charge is a `test-utils` hook on the store task** (owner, 2026-12-13: sim-only). The store counts the blocks its ledger executes (`Store::executions`, under `test-utils`), and the writer calls `Charge` with the count for each request. CI's `release_has_no_test_utils` keeps it out of release builds.
+- **D-2: the sim's execution-time charge is a `test-utils` hook on the store task** (owner, 2026-12-13: sim-only). The store counts the blocks its ledger executes (`Store::executions`, under `test-utils`), and the writer calls `Charge` with each successful request's count when it is positive. CI's `release_has_no_test_utils` keeps it out of release builds.
 - **D-3: CW's block traits are implemented in `kestrel-node`** (`node::block::Block`). Protocol P6 keeps CW's runtime out of `kestrel-protocol`, and `commonware-consensus` would bring it in.
 - **D-4: the descriptor limit (F4).**
   - At start, `node::limits::raise_nofile` raises the soft `RLIMIT_NOFILE` to the hard limit, and refuses to start when the hard limit is below `NOFILE_MIN` = 4,096.

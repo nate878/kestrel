@@ -17,7 +17,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
   - `build(parent, context, timestamp_ms, pool)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused` or `Missing`.
   - `deliver(block)` (G5) and `prune(b)` (R3, with `Kept::V2`).
   - `shared()` is the store behind its lock, for readers; `published()` and `committed()` give the published tip.
-  - In tests and under `test-utils` only, `Charge` is the sim's execution-time charge (D-2), given the store's own count of the blocks a request executed (`Store::executions`).
+  - In tests and under `test-utils` only, `Charge` is the sim's execution-time charge (D-2), given the store's own count of the blocks a request executed (`Store::executions`); it is called only for a positive count, and not for a request that fails the store.
 - `pool` (network T2–T5; decision 0039):
   - `Admission::new(context, params)` holds the T4 caches, the T3 queue, the T5 pool and a `RateLimiter` of `CHECKS_PER_SECOND` (2,000) with a burst of `CHECK_BURST` (2): a verifier woken by the runtime's 1 ms timer keeps the rate, and no second holds more than 2,002.
     - `receive(peer, bytes, store)` runs T2's items in the spec's order against the published tip, returning a `Dropped` naming the item: decode, chain ID, the envelope cache, the verified-ID cache or the pool, `recent` (a committed block in the index that a block on the tip can still name), the sender's leaf and keys, the nonce range (64 ahead), and the sender's 64 in the pool and queue. Then T3's caps apply: 4,096 queued, 256 per peer. The envelope enters its cache only once queued. No signature is checked.
@@ -40,7 +40,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Invariants
 
-- Store writes run one at a time, in arrival order, and never read a clock. Work runs as a task of the node's context: a caller that is dropped or aborted never cancels it, and a caller dropped while waiting for the lock started nothing. A store error leaves the slot empty and fires the stop signal once; every later request is `Fatal` at once.
+- Store writes run one at a time, in arrival order, and never read a clock. Work runs as a task of the node's context: a caller that is dropped or aborted never cancels it, and a caller dropped while waiting for the lock started nothing. A store error leaves the slot empty and fires the stop signal once; every later request is `Fatal` as soon as it takes the lock, without running.
 - Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. The disabled flag is re-checked immediately before each reply is sent. A store error while reading inputs stops both builders before `run` returns it (the ingress then answers `busy`), and stops the node. A job's 2 s deadline is checked when a builder takes it; a clock that went backwards counts as late. A builder panic stops the process.
 - Validator links are always encrypted and authenticated with the hybrid X25519 + ML-KEM-768 handshake, binding chain ID and version.
 - Network input never causes unbounded queues, retries or allocations.
