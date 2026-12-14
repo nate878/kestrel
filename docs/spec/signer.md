@@ -89,7 +89,9 @@ No other keys exist.
 - **BINDING without KEY:** a retired key whose rotation has not yet run (K5).
 - **KEY without BINDING:** an inconsistent record (K1).
 - **Open:** a `signer` partition with no blob stops the node; only provisioning creates one (network D2). A value with another length or layout, `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
-- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`.
+- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`, `open_refuses_stray_or_empty_blobs`.
+- **Writes:** every write of the record (K3, K5, K6 step 3) syncs it twice, so both `Metadata` copies hold it and one damaged copy rolls nothing back. A stop between the two syncs followed by damage to the newer copy is part of F1 (decision 0040).
+- Proved by: `kestrel-signer` test `every_write_survives_one_damaged_copy`.
 
 ### Journal partition name
 
@@ -279,30 +281,29 @@ Commonware opens an absent partition as an empty journal without error (CW `stor
 K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 6 retires the key.
 - Proved by: `sim::signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`.
 
-K3. When the reporter delivers this node's first own vote of epoch `e` (after it is durable, CW `config.rs:191-193`) and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) and syncs the record. This write never delays voting. A crash before it lands leaves BINDING older and the journal non-empty, which K1 accepts (see AR4).
+K3. When the reporter delivers this node's first own vote of epoch `e` (after it is durable, CW `config.rs:191-193`) and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) to the record (Writes). This write never delays voting. A crash before it lands leaves BINDING older and the journal non-empty, which K1 accepts (see AR4).
 - Proved by: `sim::signer::binding_written_after_first_vote`, with a crash injected between the vote sync and the record sync.
 
 K4. When finalized state records double-vote evidence (D4) against this node's current consensus key (staking spec, M3), the node retires the key. Before M3 there is no signal for a copy of the key voting elsewhere (AR2).
 - Proved by: M3 test `retire_on_own_slashing_evidence`.
 
 K5. Retiring a key does the following, in order:
-1. remove KEY from the signer record, keeping BINDING, or writing BINDING = (`c`, 0, 0) if it is absent, and sync. BINDING without KEY therefore always marks a retirement;
-2. sync again, so the older `Metadata` copy is also rewritten without KEY (CW `storage.rs:358-362`);
-3. drop the in-memory key;
-4. return to the caller.
+1. remove KEY from the signer record, keeping BINDING, or writing BINDING = (`c`, 0, 0) if it is absent, and write the record (Writes). BINDING without KEY therefore always marks a retirement;
+2. drop the in-memory key;
+3. return to the caller.
 
 **Callers.** On startup (K1, K2, K4), the node exits with a clear message naming the reason. `rotate-key` (K6) continues to generate the new key.
 - **In M2:** `Consensus key retired (journal missing for epoch 41). This validator sits out until key rotation arrives in M3, or until a testnet reset.`
 - **From M3:** `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
 
 
-A crash after step 1 leaves BINDING without KEY, and the next start (K1 step 2) or `rotate-key` (K6 step 1) repeats step 2. A crash before step 1 leaves the trigger in place (K1's conditions and K4's evidence are durable), so retirement runs again. A retired key is never written back; there is no un-retire path.
-- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `retire_key_without_binding_leaves_marker`, `startup_exits_after_retirement`, `rotate_key_continues_after_retirement`.
+A crash during or after step 1's write leaves BINDING without KEY in at least the newer copy, and the next start (K1 step 2) or `rotate-key` (K6 step 1) writes the record again. A crash before step 1 leaves the trigger in place (K1's conditions and K4's evidence are durable), so retirement runs again. A retired key is never written back; there is no un-retire path.
+- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `interrupted_retirement_completes_on_retire`, `retire_key_without_binding_leaves_marker`, `startup_exits_after_retirement`, `rotate_key_continues_after_retirement`.
 
 K6. `kestrel validator rotate-key`:
-1. if the record holds KEY, retires it (K5); if it holds BINDING without KEY, finishes K5 step 2 first;
+1. if the record holds KEY, or BINDING without KEY, retires it (K5), which finishes an interrupted retirement;
 2. generates a new key;
-3. writes KEY and BINDING = (`c`, 0, 0) in one sync;
+3. writes KEY and BINDING = (`c`, 0, 0) in one write (Writes);
 4. only then writes the rotation authorization for the operator to sign offline.
 
 The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
@@ -360,7 +361,7 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 | Crash, power cut or WSL2 shutdown at any point, including between signing and journaling | Restart under J2, J3, K0 and K1; never releases two conflicting votes (A1) |
 | Torn tail or torn interior page from an in-flight sync | Commonware truncates that section to its last valid entry (J4). Safe, because unsynced votes were never sent |
 | Damage that is detected and not repaired (decode failure, conflicting own votes for one view above the replay floor, I/O error, both signer-record copies invalid; views at or below the floor are finalized and never voted again) | Node stops (J4, K2); persistent; rotation is the way back |
-| A checksum failure in synced journal data | Detected but repaired as a torn write: open finding F1 |
+| A checksum failure in synced journal data, or in the newer signer-record copy | Detected but repaired as a torn write: open finding F1 |
 | Signer record or journal missing, older or from another chain | Retire (K1) |
 | Retirement interrupted | Completed on the next start or by `rotate-key` (K5) |
 | Disk full | Commonware's sync fails and the voter panics (CW `actor.rs:356-360`); the node stops before publishing |
@@ -393,10 +394,12 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 
 ## Open finding
 
-**F1:** journal damage inside one section.
-- **What happens:** a checksum failure in synced journal data is detected, but Commonware cannot tell it from a crash's torn write, so it truncates the section instead of stopping (J4; CW `paged/mod.rs:150-152`, `variable.rs:2311-2370`).
-- **Why it matters:** if the truncated entries held a sent vote in a still-active view, the node can sign a conflicting vote.
-- **Status:** this is an explicit, time-boxed exception to "corruption stops the node". It must be closed before M5, by an upstream Commonware fix (issue draft in `docs/spec/consensus.md`) or by Kestrel's own (decision 0004).
+**F1:** damage to synced signing state that Commonware repairs as a torn write.
+- **What happens:**
+  - **Journal:** a checksum failure inside one section is detected, but Commonware cannot tell it from a crash's torn write, so it truncates the section instead of stopping (J4; CW `paged/mod.rs:150-152`, `variable.rs:2311-2370`).
+  - **Signer record:** `Metadata` silently adopts the older copy when the newer one fails its checksum. With every write synced twice (Writes), this matters only after a stop between a write's two syncs followed by damage to the newer copy. The older copy then brings back the record before that write: a retired key, or an older BINDING (decision 0040).
+- **Why it matters:** if the truncated entries held a sent vote in a still-active view, the node can sign a conflicting vote. A key retired by `rotate-key`, whose trigger is not durable, can vote again, and an older BINDING can hide a lost journal from K1.
+- **Status:** this is an explicit, time-boxed exception to "corruption stops the node". It must be closed before M5, by an upstream Commonware fix that covers both the journal and `Metadata`'s silent fallback (issue draft in `docs/spec/consensus.md`), or by Kestrel's own (decision 0004).
 
 ## Accepted gaps
 
