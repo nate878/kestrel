@@ -197,10 +197,7 @@ fn oversized_value_stops() {
         raw.put(U64::new(1), vec![0; 69]);
         drop(raw.sync().await.unwrap());
         let opened = Record::open(ctx.child("open")).await;
-        assert!(
-            matches!(opened, Err(Error::Metadata { .. } | Error::Corrupt { .. })),
-            "{opened:?}"
-        );
+        assert!(matches!(opened, Err(Error::Corrupt { .. })), "{opened:?}");
     });
 }
 
@@ -236,5 +233,52 @@ fn open_refuses_a_lost_or_damaged_record() {
             Err(Error::Missing)
         ));
         assert_eq!(ctx.scan(PARTITION).await.unwrap(), vec![b"left".to_vec()]);
+    });
+}
+
+#[test]
+fn provisioned_record_missing_a_copy_stops_unchanged() {
+    for removed in [b"left".as_slice(), b"right"] {
+        deterministic::Runner::default().start(|ctx| async move {
+            let mut record = Record::create(ctx.child("create")).await.unwrap();
+            record.new_key(CHAIN).await.unwrap();
+            drop(record);
+            ctx.remove(PARTITION, Some(removed)).await.unwrap();
+            let kept: &[u8] = if removed == b"left" {
+                b"right"
+            } else {
+                b"left"
+            };
+            let (blob, len) = ctx.open(PARTITION, kept).await.unwrap();
+            let before = blob
+                .read_at(0, len as usize, Default::default())
+                .await
+                .unwrap();
+            drop(blob);
+            assert!(matches!(
+                Record::open(ctx.child("open")).await,
+                Err(Error::Missing)
+            ));
+            assert_eq!(ctx.scan(PARTITION).await.unwrap(), vec![kept.to_vec()]);
+            let (blob, len) = ctx.open(PARTITION, kept).await.unwrap();
+            let after = blob
+                .read_at(0, len as usize, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(before.coalesce().as_ref(), after.coalesce().as_ref());
+        });
+    }
+}
+
+#[test]
+fn both_copies_damaged_is_corrupt() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let mut record = Record::create(ctx.child("create")).await.unwrap();
+        record.new_key(CHAIN).await.unwrap();
+        drop(record);
+        damage(&ctx, b"left").await;
+        damage(&ctx, b"right").await;
+        let opened = Record::open(ctx.child("open")).await;
+        assert!(matches!(opened, Err(Error::Corrupt { .. })), "{opened:?}");
     });
 }

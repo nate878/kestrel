@@ -27,3 +27,17 @@ D-4 is confirmed in CW: a replace marks both copies modified, an insert or remov
 | 4 | Low | `Error::Rng` drops its cause; a generation failure is labelled as an invalid stored key. | Yes. Both runtime contexts' generators are infallible. | Fixed: `Error::Rng` keeps its cause, and `Error::Generate` labels a generation failure. |
 
 The version panic (round 1 #3, 5b round 1 #3) is added to the upstream issue draft (`docs/spec/consensus.md`, draft 1), per the owner.
+
+## Round 3, the last (approve with fixes; `m1-pr5a-codex-r3.md`, output `m1-pr5a-codex-r3-output.md`)
+
+Codex confirms D-5 at the pinned CW: no partition, one absent copy, two empty copies, and a bad copy beside an empty one all give `Missing`; a stray blob gives `Corrupt`; `create` then `new_key` provisions, and `create` alone reopens as `Missing`.
+
+| # | Severity | Finding | Verified | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Medium | Open can change blobs before it fails: CW's `init` truncates a damaged copy (`storage.rs:232-242`), and the runtime can rewrite a torn blob header. | Yes. The damaged bytes are unreadable either way; this loses them for diagnosis only. | No code change (it needs a CW open that reports before repairing). Added to the upstream issue draft. Test `provisioned_record_missing_a_copy_stops_unchanged` shows that the missing-copy case changes nothing. |
+| 2 | Medium | CW-reported corruption comes back as `Metadata`, not `Corrupt`. | Yes. | Fixed: `init`'s `Corruption` maps to `Corrupt` with CW's detail. Tests `both_copies_damaged_is_corrupt` and `oversized_value_stops` (now asserting `Corrupt`), red first. |
+| 3 | Medium | Network D2 still said a lost record retires; K5 promised the old contents until the first sync returns. | Yes. | Fixed: D1 and D2 (every devnet node votes; a lost or damaged record stops, a lost journal retires), and K5 (either state while the first sync is in flight). T5's snapshot prerequisites are left for S5's T5 drill, which writes them. |
+| 4 | Low | The plan's live instructions keep `Observe` and the old numbering. | Yes. | Fixed in 5b, which owns the plan's Task 3 and PR 6's requirements. |
+| 5 | Medium | The version panic. | Yes. | Upstream (draft updated in round 2's fixes). |
+
+Round budget for safety code used (3 of 3); no further round.
