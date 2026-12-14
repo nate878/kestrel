@@ -307,8 +307,18 @@ fn empty_past_k() {
             .await
             .unwrap();
         assert!(verdict.is_ok());
-        let (_, again) = on(store, &path[256].header, 1_001).await;
+        let (store, again) = on(store, &path[256].header, 1_001).await;
         assert!(again.txs.is_empty());
+
+        // Once block 1 commits, the same height is K above the committed block, and the
+        // transfer is included again (Codex 3c round 1).
+        let (store, verdict) = store.deliver(&chain, &bytes(&path[1])).await.unwrap();
+        assert!(verdict.is_ok());
+        let (_, refilled) = on(store, &path[256].header, 1_001).await;
+        assert_eq!(
+            (refilled.header.height, refilled.txs.len()),
+            (EMPTY_PAST + 1, 1)
+        );
     });
 }
 
