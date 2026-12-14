@@ -416,6 +416,9 @@ where
     rebuilds: rebuild::Rebuilds,
     /// The finalization in the synced entry the WAL held at open, if any (execution AP6).
     synced: Option<Vec<u8>>,
+    /// Blocks the ledger executed, for the sim's execution-time charge (decision 0041, D-2).
+    #[cfg(any(test, feature = "test-utils"))]
+    executions: core::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub(crate) hooks: Hooks,
 }
@@ -426,6 +429,20 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
+    /// How many blocks the ledger has executed in this process: each certification's blocks
+    /// not already held, and the leader's fill (decision 0041, D-2). Only the sim reads it.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn executions(&self) -> u64 {
+        self.executions.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Counts one execution by the ledger.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn executed(&self) {
+        self.executions
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// X's finalization, while the WAL held X's synced boundary entry at open (storage Y5):
     /// Simplex and marshal start from it or a newer one (execution AP6).
     pub fn synced_finalization(&self) -> Option<&[u8]> {

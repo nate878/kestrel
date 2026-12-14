@@ -4,8 +4,9 @@ use super::*;
 use crate::block::Block;
 use commonware_parallel::Sequential;
 use commonware_runtime::Clock as _;
-use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use commonware_runtime::{Runner as _, deterministic};
 use commonware_storage::translator::EightCap;
+use commonware_utils::sync::Mutex;
 use core::time::Duration;
 use futures::FutureExt as _;
 use kestrel_consensus::key::ValidatorKey;
@@ -47,14 +48,34 @@ async fn reference(ctx: &deterministic::Context, g: &Genesis) -> Vec<Block> {
     blocks
 }
 
-/// A node's store task on a fresh store from the same genesis.
-async fn task(ctx: &deterministic::Context, g: &Genesis) -> Task {
+/// A node's store writer on a fresh store from the same genesis, under the root context.
+async fn task(
+    ctx: &deterministic::Context,
+    g: &Genesis,
+    charge: Option<Charge>,
+) -> (Task, oneshot::Receiver<Fatal>) {
     let store = TestStore::create(ctx.child("node"), &layout("node"), &g.encode())
         .await
         .unwrap();
     let chain = Chain::of(&g.encode()).unwrap();
-    let (task, _handle) = StoreTask::spawn(ctx.child("store"), store, chain, first_member(g), None);
-    task
+    StoreTask::new(ctx.child("store"), store, chain, first_member(g), charge)
+}
+
+/// A charge of one simulated second a block, logging each count.
+fn slow(log: &Arc<Mutex<Vec<u64>>>, ctx: &deterministic::Context) -> Charge {
+    let (log, ctx) = (log.clone(), ctx.child("charge"));
+    Arc::new(move |n| {
+        log.lock().push(n);
+        let ctx = ctx.child("sleep");
+        Box::pin(async move { ctx.sleep(Duration::from_secs(n)).await })
+    })
+}
+
+/// Block 1 with its state root changed: bound, but corruption once finalized (execution BV3).
+fn corrupt(block: &Block, g: &Genesis) -> Block {
+    let mut raw = Raw::decode(block.bytes()).unwrap();
+    raw.header.state_root = [9; 32].into();
+    Block::new(raw.encode().unwrap().into(), &first_member(g)).unwrap()
 }
 
 #[test]
@@ -62,12 +83,42 @@ fn store_work_outlives_its_request() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis(4, 1);
         let blocks = reference(&ctx, &g).await;
-        let task = task(&ctx, &g).await;
-        // Block 1's certification is sent, then its caller is dropped before the answer.
+        let (task, _) = task(&ctx, &g, None).await;
+        // Block 1's certification starts, then its caller is dropped before the answer.
         let mut first = Box::pin(task.certify(&blocks[0], &[]));
         assert!((&mut first).now_or_never().is_none());
         drop(first);
         // Block 2 certifies on block 1's state alone: the dropped request's work was done.
+        let verdict = task.certify(&blocks[1], &[]).await.unwrap();
+        assert!(matches!(verdict, Verdict::Certified), "{verdict:?}");
+    });
+}
+
+/// Ported from the sim's `worker_outlives_an_aborted_request` (Codex 2d3 round 1; #68): a
+/// request whose task is aborted mid-charge, as consensus drops a verification past its timeout.
+/// The work, a child of the node's context and not the caller's, keeps the store for the whole
+/// charge, then leaves it usable and holding the block.
+#[test]
+fn worker_outlives_an_aborted_request() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        let blocks = reference(&ctx, &g).await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (task, _) = task(&ctx, &g, Some(slow(&log, &ctx))).await;
+        let requester = ctx.child("verify").spawn({
+            let (task, block) = (task.clone(), blocks[0].clone());
+            move |_| async move {
+                let _ = task.certify(&block, &[]).await;
+            }
+        });
+        ctx.sleep(Duration::from_millis(500)).await;
+        requester.abort();
+        ctx.sleep(Duration::from_millis(400)).await;
+        assert!(task.shared().try_write().is_err(), "the charge ended early");
+        ctx.sleep(Duration::from_millis(200)).await;
+        assert!(task.shared().try_write().is_ok());
+        assert_eq!(*log.lock(), vec![1]);
+        // The store holds block 1: block 2 certifies on it alone.
         let verdict = task.certify(&blocks[1], &[]).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified), "{verdict:?}");
     });
@@ -78,7 +129,7 @@ fn requests_served_in_arrival_order() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis(4, 1);
         let blocks = reference(&ctx, &g).await;
-        let task = task(&ctx, &g).await;
+        let (task, _) = task(&ctx, &g, None).await;
         let second = task.certify(&blocks[1], &[]);
         let first = task.certify(&blocks[0], &[]);
         let (second, first) = futures::join!(second, first);
@@ -93,7 +144,7 @@ fn delivery_commits_and_publishes() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis(4, 1);
         let blocks = reference(&ctx, &g).await;
-        let task = task(&ctx, &g).await;
+        let (task, _) = task(&ctx, &g, None).await;
         assert_eq!(task.committed(), 0);
         task.deliver(&blocks[0]).await.unwrap().unwrap();
         assert_eq!(task.committed(), 1);
@@ -101,106 +152,64 @@ fn delivery_commits_and_publishes() {
     });
 }
 
+/// A store error stops the node: the signal fires once, the slot stays empty, a request waiting
+/// for the lock gets `Fatal`, and a later request gets `Fatal` at once, without waiting.
 #[test]
-fn store_error_stops_the_task() {
+fn store_error_stops_the_store() {
     deterministic::Runner::default().start(|ctx| async move {
         let g = genesis(4, 1);
         let blocks = reference(&ctx, &g).await;
-        let task = task(&ctx, &g).await;
-        // A finalized block whose state root is wrong is corruption (execution BV3).
-        let mut raw = Raw::decode(blocks[0].bytes()).unwrap();
-        raw.header.state_root = [9; 32].into();
-        let bad = Block::new(raw.encode().unwrap().into(), &first_member(&g)).unwrap();
-        assert!(task.deliver(&bad).await.is_err());
-        // The task has stopped: every later call is fatal.
-        assert!(task.certify(&blocks[0], &[]).await.is_err());
-        assert!(task.shared().read().await.is_none());
-    });
-}
-
-/// The sim's charge counts the blocks a request executed (decision 0041, D-2).
-#[cfg(feature = "test-utils")]
-#[test]
-fn charge_counts_executed_blocks() {
-    use commonware_utils::sync::Mutex;
-    deterministic::Runner::default().start(|ctx| async move {
-        let g = genesis(4, 1);
-        let blocks = reference(&ctx, &g).await;
-        let store = TestStore::create(ctx.child("node"), &layout("node"), &g.encode())
-            .await
-            .unwrap();
-        let chain = Chain::of(&g.encode()).unwrap();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
-        let charge: Charge = Arc::new(move |n| {
-            log.lock().push(n);
-            Box::pin(async {})
-        });
-        let (task, _) = StoreTask::spawn(
-            ctx.child("store"),
-            store,
-            chain,
-            first_member(&g),
-            Some(charge),
-        );
-        // Block 2 alone: its parent is missing, nothing executes. Delivered first: a gap.
-        let verdict = task.certify(&blocks[1], &[]).await.unwrap();
-        assert!(matches!(verdict, Verdict::Missing { from: 1 }));
-        assert!(task.deliver(&blocks[1]).await.unwrap().is_err());
-        // Block 2 with block 1 as ancestry executes both; again, it executes nothing.
-        let verdict = task.certify(&blocks[1], &blocks[..1]).await.unwrap();
-        assert!(matches!(verdict, Verdict::Certified));
-        task.certify(&blocks[1], &[]).await.unwrap();
-        assert_eq!(*seen.lock(), vec![2]);
-    });
-}
-
-#[test]
-fn queue_never_exceeds_its_bound() {
-    deterministic::Runner::default().start(|ctx| async move {
-        let g = genesis(4, 1);
-        let blocks = reference(&ctx, &g).await;
-        let task = task(&ctx, &g).await;
-        // Stall the worker: it takes one request, then waits for the store.
-        let shared = task.shared();
-        let held = shared.write().await;
-        let mut first = Box::pin(task.certify(&blocks[0], &[]));
-        assert!((&mut first).now_or_never().is_none());
-        ctx.sleep(Duration::from_millis(1)).await;
-        // Many callers, each cancelled after one poll.
-        for _ in 0..(3 * QUEUE) {
-            let mut call = Box::pin(task.certify(&blocks[0], &[]));
-            let _ = (&mut call).now_or_never();
-        }
-        assert!(task.queued() <= QUEUE, "{} queued", task.queued());
-        drop(held);
-    });
-}
-
-#[test]
-fn queued_callers_see_the_stop() {
-    deterministic::Runner::default().start(|ctx| async move {
-        let g = genesis(4, 1);
-        let blocks = reference(&ctx, &g).await;
-        let store = TestStore::create(ctx.child("node"), &layout("node"), &g.encode())
-            .await
-            .unwrap();
-        let chain = Chain::of(&g.encode()).unwrap();
-        let (task, handle) =
-            StoreTask::spawn(ctx.child("store"), store, chain, first_member(&g), None);
-        let mut raw = Raw::decode(blocks[0].bytes()).unwrap();
-        raw.header.state_root = [9; 32].into();
-        let bad = Block::new(raw.encode().unwrap().into(), &first_member(&g));
-        // A block whose state root is wrong but whose body is bound is corruption at delivery.
-        let bad = bad.unwrap();
+        let (task, stop) = task(&ctx, &g, None).await;
+        let bad = corrupt(&blocks[0], &g);
         let shared = task.shared();
         let held = shared.write().await;
         let deliver = task.deliver(&bad);
-        let certify = task.certify(&blocks[0], &[]);
+        let waiting = task.certify(&blocks[0], &[]);
         drop(held);
-        let (delivered, certified) = futures::join!(deliver, certify);
-        assert!(delivered.is_err() && certified.is_err());
-        assert!(handle.await.unwrap().is_err());
+        let (delivered, waited) = futures::join!(deliver, waiting);
+        assert!(delivered.is_err() && waited.is_err());
+        assert!(stop.await.is_ok(), "the stop signal fired");
         assert!(task.shared().read().await.is_none());
+        let later = task.certify(&blocks[0], &[]).now_or_never();
+        assert!(matches!(later, Some(Err(Fatal(_)))), "{later:?}");
+    });
+}
+
+/// The sim's charge is the store's own count of the blocks a request executed (D-2).
+#[test]
+fn charge_counts_executed_blocks() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        let blocks = reference(&ctx, &g).await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (task, _) = task(&ctx, &g, Some(slow(&log, &ctx))).await;
+        // Refused before executing: a missing parent, and a delivery gap.
+        let verdict = task.certify(&blocks[1], &[]).await.unwrap();
+        assert!(matches!(verdict, Verdict::Missing { from: 1 }));
+        assert!(task.deliver(&blocks[1]).await.unwrap().is_err());
+        assert!(log.lock().is_empty());
+        // Block 2 with block 1 as ancestry executes both; again, from the cache, nothing.
+        let verdict = task.certify(&blocks[1], &blocks[..1]).await.unwrap();
+        assert!(matches!(verdict, Verdict::Certified));
+        task.certify(&blocks[1], &[]).await.unwrap();
+        assert_eq!(*log.lock(), vec![2]);
+        // A rebuild of block 2: the fill executes, its certification is a cache hit.
+        let parent = blocks[0].header();
+        let bytes = context(2, &leader(&g, 2), &parent.digest());
+        let rebuilt = task
+            .build(
+                parent.digest(),
+                bytes,
+                parent.timestamp_ms + 250,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(&rebuilt, Built::Block(b) if b.bytes() == blocks[1].bytes()));
+        assert_eq!(*log.lock(), vec![2, 1]);
+        // Delivering a cached block, then certifying it with ancestry, executes nothing.
+        task.deliver(&blocks[0]).await.unwrap().unwrap();
+        task.certify(&blocks[0], &blocks[..1]).await.unwrap();
+        assert_eq!(*log.lock(), vec![2, 1]);
     });
 }
