@@ -2,18 +2,18 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86) and the #6241 records (#88) are merged. 6c (#89, startup and the signer) is approved by Codex (3 rounds) and waits for the owner's merge; 6d (the engine) is stacked on it, worktree `~/kestrel-wt/pr6d`, not started. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88) and 6c (#89) are merged. 6d (the engine) is in Codex review; 6e (the sim drives the real node) is next, stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-- **6c (`m1/pr6c-start`, worktree `~/kestrel-wt/pr6c`):** `limits::raise_nofile`, `own_votes` (decision 0043) and `start` (decision 0045, approved), and K1 step 6 in the signer (decision 0046):
-  - a voter's record is found first, then G4's open. An empty directory is refused without creating anything: Q1's ID check lists the configuration partition before CW's `Metadata::init`, as the signer record's open does;
-  - D2's chain ID, read from the committed tip's header in the archive;
-  - K1 for a voter (`Stop::Retired` carries K5's message);
-  - AP6's inputs: the synced finalization is decoded at start, and `start::floor` picks the newer one. The engine (6d) reads marshal's newest from the archive it opens;
-  - K3's record task;
-  - R3's retention task: b = tip − 72,000 (RT0's hour at 50 ms spacing), every 60 s, with the `retention_capped` alarm.
-- **6c's owner decisions (2026-12-14):** D2's wording ("provisions nothing"); K1 step 6 records a journaled vote at start (decision 0046); decision 0045 approved. Codex round 3 approved (one comment Low fixed): **ready for the owner's merge**.
-- **6d (`m1/pr6d-engine`, worktree `~/kestrel-wt/pr6d`, branched at 6c's first commit `7ee8f26`; merge `origin/m1/pr6c-start` in first, or `main` once #89 merges):** plan Task 6. Start a fresh session; the template is `sim/src/coded/node.rs` (marshal, shards, resolver, `Marshaled`, Simplex), with its channel ids in `sim/src/network.rs`. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter, takes `Running`'s key and cell, opens marshal's archives, and calls `start::floor` (Simplex's floor) with marshal starting from `Running::synced` while it is present.
-- **For 6e and 6g:** the signer record's partition is the fixed `signer`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
+- **6d (`m1/pr6d-engine`, worktree `~/kestrel-wt/pr6d`):** plan Task 6, decision 0047 (for the owner's review).
+  - `engine`: CW's coded marshal, resolver, shard engine, `Marshaled` around `App`, and Simplex under one task, with `OwnVotes` and `OwnReported` on `Running`'s cell, the voter's partition from the signer, and AP6's floor and marshal start. Genesis comes from marshal's height-0 block, else the store's retained header.
+  - `channels`: eight ids, `quota` (burst 1), `Limits::compute` (CW's helpers at n = 127, pinned: `MAX_MESSAGE` = 1,364,224 B; C2's bound 251 MB of 320 MiB) and `Framed` (C1's drop before decoding).
+  - Marshal's archive sections sized for F4 (65,536 heights, 1 GiB values, 256-view cache).
+  - `engine_config_is_pinned` moved from the sim; the sim takes the node's elector and timeouts.
+- **Owner items from 6d (decision 0047):**
+  - marshal's finalized archives are never pruned (about 345 GB a day at full load; B4 needs RT3's hour): prunable archives pruned with the store's retention, or keep immutable archives for now;
+  - burst 1 (C2) can drop a second own vote to a peer within 3.9 ms (CW's sender rate limit); 6e counts refusals and stops if a healthy run has any.
+- **6e–6g requirements added to the plan:** each sim member through `start` in its own storage namespace, channels registered with `channels::quota` (6e); 6c's three deferred tests (6g step 1b).
+- **For 6e and 6g:** the signer record's partition is the fixed `signer`, the voter's `voter-<chain>-0` and marshal's `marshal-*`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.
 
 ## Done
@@ -591,6 +591,7 @@
 
 - 2026-12-14: M1 PR 6 plan approved (#84) with decision 0041 (D-1 to D-6; the owner adds that K3's sender wrapper is transparent, proved by a test, and that macOS caps the descriptor limit at `OPEN_MAX`). 6a (branch `m1/pr6a-store-task`): `node::block::Block`, CW's block traits over a Kestrel block's bytes, and `node::store::StoreTask`, the store's one writer (AP3; requirement 2): each request takes the store's write lock, then runs as a task of the node's context; after Codex round 2's second queue High (rule 3) the owner approved this design in place of a queue and worker. The sim's charge (D-2) uses the store's own execution count. The real-chain fixtures move unchanged from `kestrel-execution`'s tests into `store::testing_chain` (`test-utils`), for the node's and the sim's tests. Signer K3's text and network D2's descriptor check are in the specs.
 - 2026-12-14: 6b (branch `m1/pr6b-app`, stacked on 6a): `node::app::App`, which proposes, verifies and delivers through the store writer (AP1–AP5, BV2), and `node::clock::Pause` (AP4). Ten application tests: `verify_verdicts`, `proposal_time_window`, `ancestry_read_only_as_deep_as_needed`, `tip_moves_during_ancestry_fetch`, `clock_jump_abstains`, `propose_is_cancellation_safe`, `leader_proposes_nothing_refused`, `delivery_acknowledges_after_commit`, `delivery_feeds_admission` and `verify_rechecks_before_answering`; execution adds `holds_committed_and_cached` and `build_executes_once`.
+- 2026-12-14: 6c (#89, merged): `limits::raise_nofile`, `own_votes` (decision 0043), `start` (decision 0045) and K1 step 6 in the signer (decision 0046). A voter's record is found first, then G4's open, which creates nothing when refused; D2's chain ID from the committed tip's header; K1 for a voter; AP6's inputs (the synced finalization decoded, `start::floor`); K3's record task; R3's retention task (b = tip − 72,000, every 60 s, the `retention_capped` alarm). Codex approved in round 3. Its three deferred tests are 6g's step 1b.
 ## Up next, in order
 
 1. Spike S1 part 1, simulation suite:

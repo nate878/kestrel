@@ -2,7 +2,9 @@
 
 pub mod app;
 pub mod block;
+pub mod channels;
 pub mod clock;
+pub mod engine;
 pub mod limits;
 pub mod own_votes;
 #[cfg(test)]

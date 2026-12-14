@@ -2675,6 +2675,7 @@ dependencies = [
  "kestrel-signer",
  "kestrel-wallet",
  "libc",
+ "rand_core 0.10.1",
  "tracing",
 ]
 

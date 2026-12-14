@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use commonware_consensus::simplex::Engine;
 use commonware_consensus::simplex::config::{self, ForwardPolicy, SkipBudget, SkipPolicy};
-use commonware_consensus::simplex::elector::{self, RoundRobin};
+use commonware_consensus::simplex::elector;
 use commonware_consensus::simplex::kestrel_test;
 use commonware_consensus::simplex::mocks::{application, relay, reporter};
 use commonware_consensus::simplex::types::Finalization;
@@ -34,38 +34,12 @@ use crate::committee::Validators;
 use crate::ledger::{D, Ledger};
 use crate::observer::Observed;
 
-pub type Elector = RoundRobin<Sha256>;
 pub type Reporter<L = Elector, P = D> = reporter::Reporter<deterministic::Context, Scheme, L, P>;
 pub type Relay = Arc<relay::Relay<D, ValidatorKey>>;
 
-/// The leader configuration O-C6 pins: round robin, rotating terms (term length 1, no stall
-/// timeout, no optimistic views). The mock application answers every handoff with `Wait`.
-pub fn pinned_elector() -> Elector {
-    RoundRobin::default()
-}
-
-/// Local timeouts (O-C6 "tuned from T8–T11"; not consensus rules).
-#[derive(Clone, Copy, Debug)]
-pub struct Timeouts {
-    pub leader: Duration,
-    pub certification: Duration,
-    pub retry: Duration,
-    /// CW's skip policy timeout; `None` disables skipping.
-    pub skip: Option<Duration>,
-    pub fetch: Duration,
-    pub fetch_retry: Duration,
-}
-
-impl Timeouts {
-    pub const HOME: Self = Self {
-        leader: Duration::from_millis(1_000),
-        certification: Duration::from_millis(1_500),
-        retry: Duration::from_millis(2_000),
-        skip: Some(Duration::from_secs(10)),
-        fetch: Duration::from_secs(1),
-        fetch_retry: Duration::from_millis(250),
-    };
-}
+/// O-C6's pinned leader configuration and the local timeouts are the node's (`kestrel_node::engine`),
+/// whose `engine_config_is_pinned` checks them.
+pub use kestrel_node::engine::{Elector, Timeouts, pinned_elector};
 
 /// How one node is built.
 pub struct Spec<'a, L> {
@@ -329,25 +303,5 @@ async fn block_point(
     if kestrel_test::halt(signer, point) {
         ledger.halted_block(node, point, payload);
         std::future::pending::<()>().await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use commonware_consensus::simplex::elector::{Elector as _, Terms};
-    use commonware_utils::ordered::Set;
-
-    use super::*;
-
-    /// O-C6: the harness builds every engine with the pinned leader configuration: round robin
-    /// with rotating terms (term length 1, no stall timeout, no optimistic views). The mock
-    /// application answers every handoff request with `Wait` unless a test changes it, and no
-    /// scenario does.
-    #[test]
-    fn engine_config_is_pinned() {
-        let validators = Validators::equal(4);
-        let participants: Set<ValidatorKey> = validators.keys.clone().try_into().expect("keys");
-        let elector = <Elector as elector::Config<Scheme>>::build(pinned_elector(), &participants);
-        assert_eq!(elector.terms(), Terms::rotating());
     }
 }
