@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a–6e are merged (#85–#91; Patch 7 #87, the #6241 records #88). **Slow rejoin (#91 item (a))**, branch `m1/rejoin`, worktree `~/kestrel-wt/rejoin`: investigated, waiting on the owner (below). **Next: 6f**, the M1 scenarios (plan Task 8). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a–6e are merged (#85–#91; Patch 7 #87, the #6241 records #88). **Slow rejoin (#91 item (a))**: findings #92 merged; the fix, L3 asking from the first timeout (owner's option 1, decision 0049), #93 (branch `m1/l3-first-timeout`, now on main): Codex round 1 approve with fixes, fixed; the voter tests Codex asked for added (each nullify paired with one `Stalled`; no `Stalled` when no nullify is constructed); round 2: approve with fixes, Lows only, applied. **Ready for the owner's merge.** **BV2 hang** (owner, 2026-12-14: BV2's clock window applies only to a fresh proposal; certifying a notarized block skips it): its own PR, before 6f. **Next: 6f**, the M1 scenarios (plan Task 8). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
 - **Slow rejoin (2026-12-14; `docs/research/slow-rejoin-findings.md`; for the owner):**
   - **The cause is Kestrel's Patch 3, not Commonware's.**
@@ -11,15 +11,8 @@
     - It then lands one view behind its peers, in a view whose leader's vote it dropped, and waits again.
     - In the runs where a late member (0.2–10 s) missed its first view's leader vote, it first voted 3.6–6.6 s after its start (the findings' table gives the seeds). The 6e observation (silent until view 55) is probably the same cycle repeated: an inference, as its trace was not rerun.
   - **New scenario `m1_staggered_start`:** 0–500 ms apart and one 20 ms late all join within 0.6 s; one 400 ms late votes at 3.6 s. Joins are timed from each member's actual launch. No bar was changed. Its bar is only that every member votes and finalizes.
-  - **Owner decision (consensus change):**
-    1. L3 also asks on the first timeout: about 2.2 s.
-    2. Option 1, plus a capped number of asks right after a view entered through an L3 reply: about 1.2 s. **Recommended.**
-    3. Bring back finalization broadcast: 211 KB per certificate per recipient at n = 127, so 26.6 MB sent per certificate per sender.
-
-    The times are estimates.
-
-    Fix test-first once chosen: the 400 ms member votes within 2 s.
-  - **Spec correction pending:** L3's rationale says a node a little behind assembles views up to v + 3 itself. At the pin it can't verify those votes before entering the view.
+  - **Decided (owner, 2026-12-14): option 1, L3 asks from the first timeout** (decision 0049, #93). The 400 ms-late member now votes at 1.52 s; the bar is 3 s.
+  - **L3's rationale is corrected** in #93.
   - **The 72 s draft:** do not file (marked). Its 3.4 s per view was one L3 cycle per view on the stand-in application.
   - **New finding, unexplained:** with the real node, a member restarted during a stall stays at its replayed view for the whole stall: 120 s observed, at view 163 and committed height 79 while the others reached view 659. L3 delivered view 163's notarization, but the member never certified it. First suspect: BV2's indefinite wait on a block over 10 s old (Codex); then AP5's walk. `m1_stall_recover` passes, as its bar starts at the lift. This needs its own investigation before M2.
 - **6e (2026-12-14; decision 0048, for the owner's review):** the sim's coded runs drive the real node.

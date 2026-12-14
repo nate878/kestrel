@@ -310,8 +310,9 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
         });
     }
 
-    /// Reports that the voter retried a nullify in `view`, its current view,
-    /// so the resolver asks peers for it (Kestrel Patch 3, consensus spec L3).
+    /// Reports that a timeout in `view`, the voter's current view, constructed
+    /// a nullify, so the resolver asks peers for it (Kestrel Patch 3, consensus
+    /// spec L3).
     pub(crate) fn stalled(&mut self, view: View) {
         let _ = self.sender.enqueue(MailboxMessage::Stalled {
             span: info_span!("simplex.resolver.mailbox.stalled", view = view.traced()),

@@ -601,8 +601,9 @@ impl<
     /// certificate for the current view (on retry) to help others enter it
     /// (see [State::get_best_certificate]).
     ///
-    /// Kestrel Patch 3 (consensus spec L3): a retry also reports the view as
-    /// stalled to the resolver, which asks peers for it.
+    /// Kestrel Patch 3 (consensus spec L3): every timeout that constructs a
+    /// nullify, the first attempt included, reports the view as stalled to the
+    /// resolver, which asks peers for it.
     async fn timeout(
         mut self,
         resolver: &mut resolver::Mailbox<S, D>,
@@ -614,6 +615,10 @@ impl<
             return (self, None);
         };
 
+        // Kestrel Patch 3 (L3): without routine certificate broadcast, ask peers
+        // for the view this node is stuck in, from its first timeout on.
+        resolver.stalled(view);
+
         // Persist the nullify if it is a first attempt
         if !retry {
             self = self
@@ -621,10 +626,6 @@ impl<
                 .await;
             return (self, Some((nullify, None)));
         }
-
-        // Kestrel Patch 3 (L3): without routine certificate broadcast, ask peers
-        // for the view this node is stuck in.
-        resolver.stalled(view);
 
         // Include entry to help others enter the view (if on retry).
         //

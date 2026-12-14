@@ -5,10 +5,11 @@ L1. The voter's broadcast phase no longer sends notarizations, nullifications or
     on the certificate channel. It still journals them, reports them and gives them to the
     resolver. The debug traces now say "reporting" instead of "broadcasting".
 L2. A nullify retry still broadcasts its entry certificate (unchanged code, now tested).
-L3. On a nullify retry in its current view v, the voter sends the resolver Stalled { view: v }.
+L3. Whenever a timeout in its current view v constructs a nullify (first attempt and every retry), the voter sends the resolver Stalled { view: v }.
     The resolver keeps at most one stalled ask, Ask { kind: Nullification, until: Until::Stalled }:
     it retires stalled asks below v, then fetches key v untargeted unless v is settled. A report
-    at or below the last stalled view is a repeat and changes nothing. A stalled ask retires on a
+    at or below the last stalled view is a repeat: it never advances the accepted view or opens
+    a duplicate ask. A stalled ask retires on a
     covering nullification or a finalization at or above v, never on a floor raise. In the
     mailbox overflow queue, a Stalled message replaces a queued one with a lower view. Each
     epoch has its own resolver, so its views restart. At most one stalled-ask retirement is
@@ -24,7 +25,8 @@ stalled_ask_retires_on_finalization, stalled_asks_bounded_without_finalization,
 stalled_view_restarts_with_new_epoch, stalled_recovery_counted_once_per_ask,
 stalled_recovery_counts_only_unsettled_asks, stalled_retirements_coalesce_under_backpressure},
 resolver::ingress::tests::stalled_messages_coalesce_in_overflow,
-voter::tests::{no_routine_certificate_broadcast, stalled_view_requests_current_view}.
+voter::tests::{no_routine_certificate_broadcast, stalled_view_requests_current_view,
+timeout_without_nullify_asks_nothing}.
 
 Adapted upstream tests (none is excepted under F2):
 - the resolver mailbox match arms in voter tests gain the new Stalled variant;
@@ -765,7 +767,7 @@ index 01e2312..7376863 100644
 +    }
  }
 diff --git a/src/simplex/actors/resolver/ingress.rs b/src/simplex/actors/resolver/ingress.rs
-index d6faaa5..c328ab1 100644
+index d6faaa5..40de6b4 100644
 --- a/src/simplex/actors/resolver/ingress.rs
 +++ b/src/simplex/actors/resolver/ingress.rs
 @@ -46,6 +46,14 @@ pub enum MailboxMessage<S: Scheme, D: Digest> {
@@ -834,12 +836,13 @@ index d6faaa5..c328ab1 100644
          // Ignore duplicate work. Resolve requests with the same proposal,
          // requested view, and kind share one network fetch. An unrestricted
          // duplicate removes the target. Different kinds remain distinct
-@@ -281,6 +310,15 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
+@@ -281,6 +310,16 @@ impl<S: Scheme, D: Digest> Mailbox<S, D> {
          });
      }
  
-+    /// Reports that the voter retried a nullify in `view`, its current view,
-+    /// so the resolver asks peers for it (Kestrel Patch 3, consensus spec L3).
++    /// Reports that a timeout in `view`, the voter's current view, constructed
++    /// a nullify, so the resolver asks peers for it (Kestrel Patch 3, consensus
++    /// spec L3).
 +    pub(crate) fn stalled(&mut self, view: View) {
 +        let _ = self.sender.enqueue(MailboxMessage::Stalled {
 +            span: info_span!("simplex.resolver.mailbox.stalled", view = view.traced()),
@@ -850,7 +853,7 @@ index d6faaa5..c328ab1 100644
      /// Requests missing proposal ancestry. If `target` is provided, the
      /// resolver queries only that peer.
      pub(crate) fn resolve(
-@@ -917,4 +955,43 @@ mod tests {
+@@ -917,4 +956,43 @@ mod tests {
              ));
          }
      }
@@ -895,7 +898,7 @@ index d6faaa5..c328ab1 100644
 +    }
  }
 diff --git a/src/simplex/actors/voter/actor.rs b/src/simplex/actors/voter/actor.rs
-index 51e9dd4..b36cfa6 100644
+index 51e9dd4..a1a7c09 100644
 --- a/src/simplex/actors/voter/actor.rs
 +++ b/src/simplex/actors/voter/actor.rs
 @@ -53,8 +53,9 @@ use std::{
@@ -910,31 +913,32 @@ index 51e9dd4..b36cfa6 100644
  #[allow(clippy::type_complexity)]
  struct Staged<S: Scheme<D>, D: Digest> {
      nullify: Option<(Nullify<S>, Option<Certificate<S, D>>)>,
-@@ -590,8 +591,12 @@ impl<
+@@ -590,8 +591,13 @@ impl<
      /// the vote for broadcast by [Self::notify], along with the best entry
      /// certificate for the current view (on retry) to help others enter it
      /// (see [State::get_best_certificate]).
 +    ///
-+    /// Kestrel Patch 3 (consensus spec L3): a retry also reports the view as
-+    /// stalled to the resolver, which asks peers for it.
++    /// Kestrel Patch 3 (consensus spec L3): every timeout that constructs a
++    /// nullify, the first attempt included, reports the view as stalled to the
++    /// resolver, which asks peers for it.
      async fn timeout(
          mut self,
 +        resolver: &mut resolver::Mailbox<S, D>,
          reason: TimeoutReason,
      ) -> (Self, Option<(Nullify<S>, Option<Certificate<S, D>>)>) {
          // Construct a nullify vote for the current view
-@@ -608,6 +613,10 @@ impl<
-             return (self, Some((nullify, None)));
-         }
+@@ -600,6 +606,10 @@ impl<
+             return (self, None);
+         };
  
 +        // Kestrel Patch 3 (L3): without routine certificate broadcast, ask peers
-+        // for the view this node is stuck in.
++        // for the view this node is stuck in, from its first timeout on.
 +        resolver.stalled(view);
 +
-         // Include entry to help others enter the view (if on retry).
-         //
-         // We don't worry about recording this certificate because it must've already existed (and thus
-@@ -693,7 +702,7 @@ impl<
+         // Persist the nullify if it is a first attempt
+         if !retry {
+             self = self
+@@ -693,7 +703,7 @@ impl<
          (self, Some(notarize))
      }
  
@@ -943,7 +947,7 @@ index 51e9dd4..b36cfa6 100644
      fn prepare_notarization(&mut self, view: View) -> Option<Notarization<S, D>> {
          let notarization = self.state.broadcast_notarization(view)?;
  
-@@ -722,7 +731,7 @@ impl<
+@@ -722,7 +732,7 @@ impl<
          (self, Some(finalize))
      }
  
@@ -952,7 +956,7 @@ index 51e9dd4..b36cfa6 100644
      fn prepare_finalization(&mut self, view: View) -> Option<Finalization<S, D>> {
          let finalization = self.state.broadcast_finalization(view)?;
  
-@@ -938,7 +947,7 @@ impl<
+@@ -938,7 +948,7 @@ impl<
      }
  
      /// Builds and records any votes that became available for `view`, and takes
@@ -961,7 +965,7 @@ index 51e9dd4..b36cfa6 100644
      ///
      /// Returned artifacts must be synced through [Self::sync_journal] before
      /// [Self::notify] publishes them.
-@@ -1010,20 +1019,15 @@ impl<
+@@ -1010,20 +1020,15 @@ impl<
              debug!(proposal=?notarize.proposal, "broadcasting notarize");
              self.publish_vote(batcher, vote_sender, Vote::Notarize(notarize));
          }
@@ -987,7 +991,7 @@ index 51e9dd4..b36cfa6 100644
              self.reporter.report(Activity::Nullification(nullification));
          }
          if let Some(finalize) = staged.finalize {
-@@ -1031,11 +1035,7 @@ impl<
+@@ -1031,11 +1036,7 @@ impl<
              self.publish_vote(batcher, vote_sender, Vote::Finalize(finalize));
          }
          if let Some(finalization) = staged.finalization {
@@ -1000,7 +1004,7 @@ index 51e9dd4..b36cfa6 100644
              self.reporter.report(Activity::Finalization(finalization));
          }
      }
-@@ -1318,7 +1318,7 @@ impl<
+@@ -1318,7 +1319,7 @@ impl<
                      view = current_view.traced(),
                      reason = reason.as_str()
                  );
@@ -1009,7 +1013,7 @@ index 51e9dd4..b36cfa6 100644
                  view = self.state.current_view();
              },
              (request, span, proposed) = propose_wait => {
-@@ -1451,7 +1451,8 @@ impl<
+@@ -1451,7 +1452,8 @@ impl<
                      // durable by the end of the iteration that appended it.
                      self = self.sync_journal().await;
  
@@ -1019,7 +1023,7 @@ index 51e9dd4..b36cfa6 100644
                      self.notify(
                          &mut batcher,
                          &mut resolver,
-@@ -1465,8 +1466,8 @@ impl<
+@@ -1465,8 +1467,8 @@ impl<
                  .await;
  
                  // Close the root span of any view the chain has now decided.
@@ -1031,7 +1035,7 @@ index 51e9dd4..b36cfa6 100644
  
                  // Update the batcher if we have moved to a new view
 diff --git a/src/simplex/actors/voter/mod.rs b/src/simplex/actors/voter/mod.rs
-index e837b4e..c182954 100644
+index e837b4e..c76d55d 100644
 --- a/src/simplex/actors/voter/mod.rs
 +++ b/src/simplex/actors/voter/mod.rs
 @@ -1048,27 +1048,9 @@ mod tests {
@@ -1184,7 +1188,7 @@ index e837b4e..c182954 100644
                          | MailboxMessage::Replayed { .. } => {}
                      },
                      msg = batcher_receiver.recv() => {
-@@ -14688,4 +14680,322 @@ mod tests {
+@@ -14688,4 +14680,378 @@ mod tests {
              .await;
          });
      }
@@ -1441,9 +1445,10 @@ index e837b4e..c182954 100644
 +        });
 +    }
 +
-+    /// L2 and L3: a nullify retry in the current view still broadcasts its entry
-+    /// certificate, and asks the resolver for the current view; the first
-+    /// nullify does not.
++    /// L2 and L3: every nullify in the current view, the first and each retry,
++    /// comes with exactly one stalled ask for that view, received after the
++    /// previous nullify and no later than its own; each retry still broadcasts
++    /// its entry certificate.
 +    #[test_traced]
 +    fn stalled_view_requests_current_view() {
 +        let n = 5;
@@ -1463,47 +1468,102 @@ index e837b4e..c182954 100644
 +            mailbox.recovered(entry.clone());
 +            kestrel_enter(&mut batcher, View::new(2)).await;
 +
-+            // The first nullify in view 2.
++            // Time out view 2, then record every stalled ask and every nullify
++            // for 450 ms: the first nullify and about four retries.
 +            mailbox.timeout(
 +                Round::new(Epoch::new(333), View::new(2)),
 +                TimeoutReason::Inactivity,
 +            );
-+            loop {
-+                if let batcher::Message::Constructed(Vote::Nullify(nullify)) =
-+                    batcher.recv().await.unwrap()
-+                    && nullify.view() == View::new(2)
-+                {
-+                    break;
-+                }
-+            }
-+            let first_retry = context.current() + Duration::from_millis(100);
-+
-+            // Every stalled message names view 2, and none comes before the
-+            // first retry.
-+            let mut stalled = 0;
++            let mut stalled = Vec::new();
++            let mut nullifies = Vec::new();
 +            let deadline = context.current() + Duration::from_millis(450);
 +            loop {
 +                select! {
 +                    message = resolver.recv() => {
 +                        if let resolver::MailboxMessage::Stalled { view, .. } = message.unwrap() {
 +                            assert_eq!(view, View::new(2));
-+                            assert!(context.current() >= first_retry, "stalled before a retry");
-+                            stalled += 1;
++                            stalled.push(context.current());
++                        }
++                    },
++                    message = batcher.recv() => {
++                        if let batcher::Message::Constructed(Vote::Nullify(nullify)) =
++                            message.unwrap()
++                        {
++                            assert_eq!(nullify.view(), View::new(2));
++                            nullifies.push(context.current());
 +                        }
 +                    },
 +                    _ = context.sleep_until(deadline) => break,
 +                }
 +            }
-+            assert!(
-+                (1..=4).contains(&stalled),
-+                "{stalled} stalled messages in 450 ms"
-+            );
++
++            // One stalled ask per nullify, each no later than its nullify and
++            // after the previous one.
++            assert!(nullifies.len() >= 3, "{} nullifies in 450 ms", nullifies.len());
++            assert_eq!(stalled.len(), nullifies.len(), "stalled {stalled:?}, nullifies {nullifies:?}");
++            for (i, (asked, nullified)) in stalled.iter().zip(&nullifies).enumerate() {
++                assert!(asked <= nullified, "stalled {i} after its nullify");
++                if i > 0 {
++                    assert!(nullifies[i - 1] < *asked, "stalled {i} before nullify {}", i - 1);
++                }
++            }
 +
 +            // The retry's entry certificate is still broadcast (L2).
 +            let (_, encoded) = certificates.recv().await.unwrap();
 +            let received: Certificate<ed25519::Scheme, Sha256Digest> =
 +                Certificate::decode_cfg(encoded, &schemes[0].certificate_codec_config()).unwrap();
 +            assert_eq!(received.encode(), entry.encode());
++        });
++    }
++
++    /// L3: a timeout that constructs no nullify asks nothing. A voter that
++    /// holds only a verifier cannot sign one.
++    #[test_traced]
++    fn timeout_without_nullify_asks_nothing() {
++        let executor = deterministic::Runner::timed(Duration::from_secs(30));
++        executor.start(|mut context| async move {
++            let Fixture {
++                participants,
++                mut schemes,
++                verifier,
++                ..
++            } = ed25519::fixture(&mut context, b"timeout_without_nullify_asks_nothing", 5);
++            schemes[0] = verifier;
++            let oracle =
++                start_test_network_with_peers(context.child("network"), participants.clone(), true)
++                    .await;
++            let (_mailbox, mut batcher, mut resolver, _relay, _reporter) = setup_voter(
++                &context,
++                &oracle,
++                &participants,
++                &schemes,
++                RoundRobin::<Sha256>::default(),
++                VoterOptions {
++                    timeout_retry: Duration::from_millis(100),
++                    ..Default::default()
++                },
++            )
++            .await;
++            kestrel_enter(&mut batcher, View::new(1)).await;
++
++            // The 500 ms leader timeout and its retries pass without a nullify
++            // or a stalled ask.
++            let deadline = context.current() + Duration::from_secs(2);
++            loop {
++                select! {
++                    message = resolver.recv() => {
++                        if let resolver::MailboxMessage::Stalled { view, .. } = message.unwrap() {
++                            panic!("stalled ask for {view} without a nullify");
++                        }
++                    },
++                    message = batcher.recv() => {
++                        if let batcher::Message::Constructed(vote) = message.unwrap() {
++                            panic!("constructed {vote:?}");
++                        }
++                    },
++                    _ = context.sleep_until(deadline) => break,
++                }
++            }
 +        });
 +    }
  }
