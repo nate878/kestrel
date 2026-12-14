@@ -175,7 +175,15 @@ impl Coded {
     }
 
     pub async fn start(&mut self, i: usize) {
-        let node = node::start(
+        let (go, signal) = futures::channel::oneshot::channel();
+        let starting = self.launch(i, futures::FutureExt::shared(signal)).await;
+        let _ = go.send(());
+        let node = starting.ready().await;
+        self.started(i, node);
+    }
+
+    async fn launch(&self, i: usize, go: node::Go) -> node::Starting {
+        node::launch(
             &self.context,
             &self.oracle,
             Spec {
@@ -186,9 +194,13 @@ impl Coded {
                 probe: self.probe.clone(),
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
+                go,
             },
         )
-        .await;
+        .await
+    }
+
+    fn started(&mut self, i: usize, node: CodedNode) {
         self.tasks.lock()[i] = Some(node.task.clone());
         self.targets.lock()[i] = Some(node.target.clone());
         self.reporters[i].push(node.reporter.clone());
@@ -211,9 +223,20 @@ impl Coded {
         }
     }
 
+    /// Starts every member at the same instant, as a devnet's members start together: each
+    /// member's start takes simulated time (its stores open), and one started late misses the
+    /// first view's shards.
     pub async fn start_all(&mut self) {
+        let (go, signal) = futures::channel::oneshot::channel();
+        let signal = futures::FutureExt::shared(signal);
+        let mut launched = Vec::new();
         for i in 0..self.validators.n() {
-            self.start(i).await;
+            launched.push(self.launch(i, signal.clone()).await);
+        }
+        let _ = go.send(());
+        for (i, starting) in launched.into_iter().enumerate() {
+            let node = starting.ready().await;
+            self.started(i, node);
         }
     }
 
@@ -350,6 +373,7 @@ impl Coded {
         let mut payment = Vec::new();
         let mut final_blocks = 0;
         let mut payments = 0u64;
+        let mut unreported = Vec::new();
         for (block, b) in &built {
             let reached = (0..n).filter_map(|i| self.meter.finalized_at(i, block));
             let at: Vec<u64> = reached.map(|t| t.saturating_sub(b.at)).collect();
@@ -359,6 +383,12 @@ impl Coded {
             final_blocks += 1;
             payments += u64::from(b.payments);
             finality.extend(at);
+            unreported.extend(
+                (0..n)
+                    .filter(|&i| self.nodes[i].is_some())
+                    .filter(|&i| self.meter.finalized_at(i, block).is_none())
+                    .map(|i| (i, b.view)),
+            );
             for i in 0..n {
                 let Some(delivered) = self.meter.delivered_at(i, block) else {
                     continue;
@@ -396,6 +426,7 @@ impl Coded {
             final_blocks,
             payments,
             missing_finality: expected.saturating_sub(finality.len()),
+            unreported,
             missing_delivery: expected.saturating_sub(delivery.len()),
             expected,
             finality: Quantiles::of(&mut finality),
@@ -447,6 +478,8 @@ pub struct Report {
     /// percentiles leave out.
     pub expected: usize,
     pub missing_finality: usize,
+    /// (member, view) of each finalized block a live member never reported finalized.
+    pub unreported: Vec<(usize, u64)>,
     pub missing_delivery: usize,
     /// Block finality: build to each validator's report of the finalization.
     pub finality: Quantiles,

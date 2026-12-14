@@ -170,10 +170,11 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
     // Every finalized block is in every percentile, from every member.
     assert!(
         report.complete(),
-        "{name}: samples missing: {} finality, {} delivery of {}",
+        "{name}: samples missing: {} finality, {} delivery of {}; unreported (member, view): {:?}",
         report.missing_finality,
         report.missing_delivery,
-        report.expected
+        report.expected,
+        report.unreported
     );
     let refused = &report.refused_votes;
     assert!(

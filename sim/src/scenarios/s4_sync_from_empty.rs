@@ -16,8 +16,7 @@ use commonware_storage::qmdb::sync::{Request, Response, Source, source};
 use commonware_storage::translator::EightCap;
 use commonware_utils::sync::{AsyncRwLock, Mutex};
 use kestrel_execution::history::SyncReject;
-use kestrel_execution::ledger::records::leaf_key;
-use kestrel_execution::state::{Family, Layout, Offer, Op, Peer, Reject};
+use kestrel_execution::state::{Family, Key, Layout, Offer, Op, Peer, Reject};
 use kestrel_execution::store::{
     BackfillReject, Backfilled, Finished, Handover, Kept, Retained, retention,
 };
@@ -401,7 +400,7 @@ fn t13_sync_from_empty_storage() {
         assert!(matches!(proof.anchor, Anchor::History { .. }), "kind 1");
         let verified = proof.verify(&anchor, height, 0).expect("the wallet's check");
         assert_eq!(verified.receipt, receipt);
-        let account = leaf_key(&sim.wallets.addresses[0]);
+        let account = Key::new(*sim.wallets.addresses[0].hash());
         let reply = ingress
             .admit(Query::State { account: account.clone() }, b)
             .expect("admitted")

@@ -81,7 +81,12 @@ pub struct Spec<'a> {
     pub gate: Gate,
     /// The run's link profile, for TCP-like loss (`retransmit.rs`).
     pub profile: &'a Home,
+    /// The member starts once this resolves: members launched together start at one instant.
+    pub go: Go,
 }
+
+/// A start signal shared by the members launched together.
+pub type Go = futures::future::Shared<futures::channel::oneshot::Receiver<()>>;
 
 /// A coded node's task, shared so a check can abort it at the instant it observes something
 /// (`Coded::trip`).
@@ -112,12 +117,33 @@ impl CodedNode {
     }
 }
 
-/// Starts member `spec.index`: `start`, then the engine on its five channels.
-pub async fn start(
+/// A member launched and starting: `ready` waits until its engine runs.
+pub struct Starting {
+    reporter: CodedReporter,
+    task: Handle<()>,
+    stopped: Arc<Mutex<Option<String>>>,
+    started: oneshot::Receiver<Target>,
+}
+
+impl Starting {
+    pub async fn ready(self) -> CodedNode {
+        let target = self.started.await.expect("the member started");
+        CodedNode {
+            reporter: self.reporter,
+            task: Arc::new(Mutex::new(Some(self.task))),
+            target,
+            stopped: self.stopped,
+        }
+    }
+}
+
+/// Launches member `spec.index`: `start`, then the engine on its five channels. Its channels
+/// are registered before this returns, so members launched together all hear the first view.
+pub async fn launch(
     context: &deterministic::Context,
     oracle: &Oracle<ValidatorKey, deterministic::Context>,
     spec: Spec<'_>,
-) -> CodedNode {
+) -> Starting {
     let Spec {
         validators,
         index,
@@ -126,6 +152,7 @@ pub async fn start(
         probe,
         gate,
         profile,
+        go,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -183,6 +210,7 @@ pub async fn start(
     let task = context.child("coded").with_attribute("node", node).spawn({
         let stopped = stopped.clone();
         move |context| async move {
+            let _ = go.await;
             let root = Ns::new(context, ns::prefix(index));
             let running = start::start(
                 root.child("node"),
@@ -227,11 +255,10 @@ pub async fn start(
             *stopped.lock() = Some(stop.to_string());
         }
     });
-    let target = started.await.expect("the member started");
-    CodedNode {
+    Starting {
         reporter,
-        task: Arc::new(Mutex::new(Some(task))),
-        target,
+        task,
         stopped,
+        started,
     }
 }

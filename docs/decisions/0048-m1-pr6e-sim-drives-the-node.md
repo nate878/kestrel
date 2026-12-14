@@ -41,6 +41,8 @@ Status: accepted (decided by Claude on the owner's standing instructions, 2026-1
 - **Decision 0042's deadline miss, as observed.** A member misses view v when it reported v's notarization and released no finalize vote for v.
   - CW's voter votes finalize only after certification succeeds. It nullifies instead at the certification timeout or on a refusal, and a cancelled certification sends neither.
   - Notarizations from the last 2 s of the run are not judged.
+  - The restarted member's window opens at its kill, not its restart: a certification in flight when the member is killed can only end with it.
+- **Members start together.** A member's start takes simulated time (its stores open, its channels register). `Coded::start_all` launches every member, then releases them at one instant, as a devnet's members start together. Started one after another, the last members missed the first view's shards. Member 5 of the idle T10 run then took about 11 s to vote again, though T5's member joining 30 s late finalizes within about 3 s. That observation is left for the owner (STATUS).
 - **The votes burst** (decision 0047): the vote channel's tap compares each own vote's requested peers with those the rate limit passed, and counts the refused ones per peer. `coded_smoke` and T10's healthy runs assert none.
 - **The sim's vote watcher** (`observer::Watched`) on a channel it does not judge now passes the inner sender's rate-limit refusal through unchanged. The engine takes one sender type for its five channels, so every channel carries the same wrappers, and only the vote channel's are read.
 

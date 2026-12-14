@@ -18,7 +18,8 @@
 //!   certification succeeded, and nullifies instead at the certification timeout (1.5 s from view
 //!   entry) or on a refusal; a cancelled certification sends neither. The restarted member may
 //!   miss only from its restart until 10 s after its first certification (its first finalize
-//!   vote); the run reports the window it used.
+//!   vote), besides the certifications in flight when it was killed; the run reports the window
+//!   it used.
 //!
 //! It reports the stall's depth, each store's deepest rebuild, the time from the lift to the
 //! first new commit, and the process's resident memory through the run.
@@ -123,6 +124,7 @@ fn stall_recover(seed: u64, minutes: u64) {
         sim.context.sleep(Duration::from_secs(2)).await;
         let frozen = highest(&sim).await;
         sim.context.sleep(Duration::from_secs(58)).await;
+        let killed = ms(sim.context.current());
         sim.kill(RESTARTED).await;
         sim.context.sleep(Duration::from_secs(10)).await;
         let restarted = ms(sim.context.current());
@@ -206,6 +208,41 @@ fn stall_recover(seed: u64, minutes: u64) {
             );
             sim.context.sleep(STEP).await;
         }
+        // The restarted member's first certification since its restart: its first finalize vote.
+        let first_finalize = |sim: &Coded| {
+            sim.votes
+                .sent_by(RESTARTED)
+                .into_iter()
+                .filter(|((_, kind), (_, at))| *kind == Kind::Finalize && *at >= restarted)
+                .map(|(_, (_, at))| at)
+                .min()
+        };
+        while first_finalize(&sim).is_none() {
+            if ms(sim.context.current()) - caught_up > 120_000 {
+                let notarized = sim.probe.notarized(RESTARTED);
+                let after: Vec<_> = notarized
+                    .iter()
+                    .filter(|(_, at)| **at >= restarted)
+                    .collect();
+                let others = sim.probe.notarized(0).keys().next_back().copied();
+                let nullifies = sim
+                    .votes
+                    .sent_by(RESTARTED)
+                    .into_iter()
+                    .filter(|((_, kind), (_, at))| *kind == Kind::Nullify && *at >= restarted)
+                    .count();
+                unreachable!(
+                    "the restarted member never certified after its restart: tip {:?}, \
+                     {} notarizations reported since (first {:?}, last {:?}), {nullifies} \
+                     nullify votes since, member 0's last notarized view {others:?}",
+                    sim.tip(RESTARTED).map(|t| t.height),
+                    after.len(),
+                    after.first(),
+                    after.last(),
+                );
+            }
+            sim.context.sleep(STEP).await;
+        }
         let end = ms(sim.context.current());
 
         // F6 against the real proposer: K bounds what a block far above its proposer's
@@ -243,20 +280,14 @@ fn stall_recover(seed: u64, minutes: u64) {
             stayed.is_empty(),
             "certifications missed their deadline, (member, [(view, at)]): {stayed:?}"
         );
-        // The restarted member: only from its restart until 10 s after its first certification.
-        let first_certification = sim
-            .votes
-            .sent_by(RESTARTED)
-            .into_iter()
-            .filter(|((_, kind), (_, at))| *kind == Kind::Finalize && *at >= restarted)
-            .map(|(_, (_, at))| at)
-            .min()
-            .expect("the restarted member certified");
+        // The restarted member: only from its restart until 10 s after its first certification,
+        // and the certifications its kill cut short.
+        let first_certification = first_finalize(&sim).unwrap_or(end);
         let window_end = first_certification + REBUILD_GRACE;
         let restarted_misses = misses(&sim, RESTARTED, stalled_at, end);
         let outside: Vec<_> = restarted_misses
             .iter()
-            .filter(|&&(_, at)| at < restarted || at > window_end)
+            .filter(|&&(_, at)| at < killed || at > window_end)
             .collect();
         assert!(
             outside.is_empty(),
