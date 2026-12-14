@@ -1,6 +1,6 @@
 # M1 L3 first timeout (#93): Codex round 1 of 3
 
-Verbatim. Disposition: approve with fixes, no High. Medium (T3 bar) fixed: distinct finalizations across all members after the grace period, none new during the cut; spec T3 row updated. Lows fixed: L3 trigger wording (a timeout that constructs a nullify), patch header repeat wording, rationale scoped to a late joiner without the leader vote, certificate evidence or a verified quorum; mailbox comment, consensus CLAUDE.md, STATUS. Missing test (one Stalled per nullify; the None path) left for round 2.
+Verbatim. Disposition: approve with fixes, no High. Medium (T3 bar) fixed: distinct finalizations across all members after the grace period, none new during the cut; spec T3 row updated. Lows fixed: L3 trigger wording (a timeout that constructs a nullify), patch header repeat wording, rationale scoped to a late joiner without the leader vote, certificate evidence or a verified quorum; mailbox comment, consensus CLAUDE.md, STATUS. Missing test (one Stalled per nullify; the None path) added before round 2: `stalled_view_requests_current_view` now pairs every nullify in 450 ms (the first and each retry) with exactly one earlier `Stalled`, and `timeout_without_nullify_asks_nothing` runs a verifier-only voter, whose timeouts construct no nullify, for 2 s with no `Stalled`. Each fails on its mutation (`Stalled` only on the first attempt; `Stalled` above the construct guard).
 
 ---
 

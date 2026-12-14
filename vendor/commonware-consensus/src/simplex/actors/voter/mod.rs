@@ -14933,9 +14933,9 @@ mod tests {
         });
     }
 
-    /// L2 and L3: the first nullify in the current view asks the resolver for
-    /// that view, and so does each retry, which still broadcasts its entry
-    /// certificate.
+    /// L2 and L3: every nullify in the current view, the first and each retry,
+    /// comes with exactly one stalled ask for that view, sent before it; each
+    /// retry still broadcasts its entry certificate.
     #[test_traced]
     fn stalled_view_requests_current_view() {
         let n = 5;
@@ -14955,56 +14955,102 @@ mod tests {
             mailbox.recovered(entry.clone());
             kestrel_enter(&mut batcher, View::new(2)).await;
 
-            // The first nullify in view 2.
+            // Time out view 2, then record every stalled ask and every nullify
+            // for 450 ms: the first nullify and about four retries.
             mailbox.timeout(
                 Round::new(Epoch::new(333), View::new(2)),
                 TimeoutReason::Inactivity,
             );
-            loop {
-                if let batcher::Message::Constructed(Vote::Nullify(nullify)) =
-                    batcher.recv().await.unwrap()
-                    && nullify.view() == View::new(2)
-                {
-                    break;
-                }
-            }
-
-            // The first nullify already asked for view 2, before any retry.
-            let first_retry = context.current() + Duration::from_millis(100);
-            loop {
-                if let resolver::MailboxMessage::Stalled { view, .. } =
-                    resolver.recv().await.unwrap()
-                {
-                    assert_eq!(view, View::new(2));
-                    assert!(context.current() < first_retry, "no stalled before a retry");
-                    break;
-                }
-            }
-
-            // Every later stalled message names view 2.
-            let mut stalled = 0;
+            let mut stalled = Vec::new();
+            let mut nullifies = Vec::new();
             let deadline = context.current() + Duration::from_millis(450);
             loop {
                 select! {
                     message = resolver.recv() => {
                         if let resolver::MailboxMessage::Stalled { view, .. } = message.unwrap() {
                             assert_eq!(view, View::new(2));
-                            stalled += 1;
+                            stalled.push(context.current());
+                        }
+                    },
+                    message = batcher.recv() => {
+                        if let batcher::Message::Constructed(Vote::Nullify(nullify)) =
+                            message.unwrap()
+                        {
+                            assert_eq!(nullify.view(), View::new(2));
+                            nullifies.push(context.current());
                         }
                     },
                     _ = context.sleep_until(deadline) => break,
                 }
             }
-            assert!(
-                (1..=4).contains(&stalled),
-                "{stalled} stalled messages in 450 ms"
-            );
+
+            // One stalled ask per nullify, each no later than its nullify and
+            // after the previous one.
+            assert!(nullifies.len() >= 3, "{} nullifies in 450 ms", nullifies.len());
+            assert_eq!(stalled.len(), nullifies.len(), "stalled {stalled:?}, nullifies {nullifies:?}");
+            for (i, (asked, nullified)) in stalled.iter().zip(&nullifies).enumerate() {
+                assert!(asked <= nullified, "stalled {i} after its nullify");
+                if i > 0 {
+                    assert!(nullifies[i - 1] < *asked, "stalled {i} before nullify {}", i - 1);
+                }
+            }
 
             // The retry's entry certificate is still broadcast (L2).
             let (_, encoded) = certificates.recv().await.unwrap();
             let received: Certificate<ed25519::Scheme, Sha256Digest> =
                 Certificate::decode_cfg(encoded, &schemes[0].certificate_codec_config()).unwrap();
             assert_eq!(received.encode(), entry.encode());
+        });
+    }
+
+    /// L3: a timeout that constructs no nullify asks nothing. A voter that
+    /// holds only a verifier cannot sign one.
+    #[test_traced]
+    fn timeout_without_nullify_asks_nothing() {
+        let executor = deterministic::Runner::timed(Duration::from_secs(30));
+        executor.start(|mut context| async move {
+            let Fixture {
+                participants,
+                mut schemes,
+                verifier,
+                ..
+            } = ed25519::fixture(&mut context, b"timeout_without_nullify_asks_nothing", 5);
+            schemes[0] = verifier;
+            let oracle =
+                start_test_network_with_peers(context.child("network"), participants.clone(), true)
+                    .await;
+            let (_mailbox, mut batcher, mut resolver, _relay, _reporter) = setup_voter(
+                &context,
+                &oracle,
+                &participants,
+                &schemes,
+                RoundRobin::<Sha256>::default(),
+                VoterOptions {
+                    timeout_retry: Duration::from_millis(100),
+                    ..Default::default()
+                },
+            )
+            .await;
+            kestrel_enter(&mut batcher, View::new(1)).await;
+
+            // The 500 ms leader timeout and its retries pass without a nullify
+            // or a stalled ask.
+            let deadline = context.current() + Duration::from_secs(2);
+            loop {
+                select! {
+                    message = resolver.recv() => {
+                        if let resolver::MailboxMessage::Stalled { view, .. } = message.unwrap() {
+                            panic!("stalled ask for {view} without a nullify");
+                        }
+                    },
+                    message = batcher.recv() => {
+                        if let batcher::Message::Constructed(vote) = message.unwrap() {
+                            panic!("constructed {vote:?}");
+                        }
+                    },
+                    _ = context.sleep_until(deadline) => break,
+                }
+            }
         });
     }
 }
