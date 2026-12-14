@@ -12,7 +12,7 @@
   - K3's record task;
   - R3's retention task: b = tip − 72,000 (RT0's hour at 50 ms spacing), every 60 s, with the `retention_capped` alarm.
 - **6c's owner decisions (2026-12-14):** D2's wording ("provisions nothing"); K1 step 6 records a journaled vote at start (decision 0046); decision 0045 approved. Codex round 3 approved (one comment Low fixed): **ready for the owner's merge**.
-- **6d (`m1/pr6d-engine`):** plan Task 6. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter, takes `Running`'s key and cell, opens marshal's archives, and calls `start::floor` (Simplex's floor) with marshal starting from `Running::synced` while it is present.
+- **6d (`m1/pr6d-engine`, worktree `~/kestrel-wt/pr6d`, branched at 6c's first commit `7ee8f26`; merge `origin/m1/pr6c-start` in first, or `main` once #89 merges):** plan Task 6. Start a fresh session; the template is `sim/src/coded/node.rs` (marshal, shards, resolver, `Marshaled`, Simplex), with its channel ids in `sim/src/network.rs`. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter, takes `Running`'s key and cell, opens marshal's archives, and calls `start::floor` (Simplex's floor) with marshal starting from `Running::synced` while it is present.
 - **For 6e and 6g:** the signer record's partition is the fixed `signer`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.
 
