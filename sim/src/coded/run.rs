@@ -240,6 +240,34 @@ impl Coded {
         }
     }
 
+    /// Starts member `i` at `at[i]` from now, as members whose processes start at different
+    /// times: a member's channels exist only from its start. Members due together launch
+    /// together.
+    pub async fn start_staggered(&mut self, at: &[Duration]) {
+        let t0 = self.context.current();
+        let mut due: Vec<Duration> = at.to_vec();
+        due.sort();
+        due.dedup();
+        let mut launched = Vec::new();
+        for offset in due {
+            if let Ok(wait) = (t0 + offset).duration_since(self.context.current()) {
+                self.context.sleep(wait).await;
+            }
+            let (go, signal) = futures::channel::oneshot::channel();
+            let signal = futures::FutureExt::shared(signal);
+            let group: Vec<usize> = (0..at.len()).filter(|&i| at[i] == offset).collect();
+            let starting =
+                futures::future::join_all(group.iter().map(|&i| self.launch(i, signal.clone())))
+                    .await;
+            let _ = go.send(());
+            launched.extend(group.into_iter().zip(starting));
+        }
+        for (i, starting) in launched {
+            let node = starting.ready().await;
+            self.started(i, node);
+        }
+    }
+
     /// Member `i`'s store, while it runs.
     pub fn store(&self, i: usize) -> Option<node::NodeStore> {
         self.nodes[i].as_ref().map(|n| n.target.store.clone())

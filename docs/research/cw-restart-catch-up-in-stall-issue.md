@@ -1,6 +1,8 @@
 # Upstream issue draft: a validator restarted during a finalization stall catches up slowly
 
-For the owner to file on `commonwarexyz/monorepo`, once the items under "Before filing" are done. Found by M1 PR 2d3's stall-and-recover run (`sim/src/scenarios/m1_stall_recover.rs`, #68).
+For the owner to file on `commonwarexyz/monorepo`, once the items under "Before filing" are done.
+
+**Status (2026-12-14): do not file.** The slow-rejoin investigation (`docs/research/slow-rejoin-findings.md`) puts the "one view every 3.4 s" below down to Kestrel's Patch 3: one L3 cycle per view (the 1 s leader timeout, the 2 s retry, then the fetch), measured on 2d3's stand-in application. With the real node (6e), a member restarted during a stall does not advance at all until the stall ends. That is Kestrel's, and is still to be explained. Found by M1 PR 2d3's stall-and-recover run (`sim/src/scenarios/m1_stall_recover.rs`, #68).
 
 **Before filing:**
 - Reproduce on stock CW, without Kestrel's vendored consensus patches (`docs/spec/consensus.md`), in CW's own coding harness (`marshal/mocks/harness.rs`).
