@@ -53,6 +53,7 @@ impl<E: Context + Supervisor> Record<E> {
     where
         E: TryCryptoRng,
     {
+        self.meta_mut()?;
         if self.has_key() || self.binding.is_some() {
             self.retire(chain_id).await?;
         }

@@ -25,6 +25,9 @@ pub(crate) const SECRET_LEN: usize = 64;
 const KEY_LEN: usize = 4 + SECRET_LEN;
 const BINDING_LEN: usize = 32 + 1 + 8;
 
+/// CW `Metadata`'s two copies (CW `storage/src/metadata/storage.rs`).
+const BLOB_NAMES: [&[u8]; 2] = [b"left", b"right"];
+
 pub(crate) type RawMetadata<E> = Metadata<E, U64, Vec<u8>>;
 
 pub(crate) fn config() -> MetadataConfig<(RangeCfg<usize>, ())> {
@@ -157,13 +160,12 @@ impl<E: Context + Supervisor> Record<E> {
         })
     }
 
-    /// Opens the record. A partition with no blob is `Missing`: CW's `init` would create one,
-    /// and a lost record would open empty (decision 0040). Any value the spec does not allow,
-    /// or any other key, is corruption.
+    /// Opens the record. A partition with no blob, or with only empty copies, is `Missing`:
+    /// CW's `init` would create them, and a lost record would open empty (decision 0040). A blob
+    /// other than CW's two copies, any value the spec does not allow, or any other key, is
+    /// corruption.
     pub async fn open(context: E) -> Result<Self, Error> {
-        if !holds_blob(&context, PARTITION).await? {
-            return Err(Error::Missing);
-        }
+        Self::check_copies(&context).await?;
         let meta = Self::init(&context).await?;
         if let Some(other) = meta.keys().find(|k| **k != KEY && **k != BINDING) {
             return Err(Error::Corrupt {
@@ -180,6 +182,35 @@ impl<E: Context + Supervisor> Record<E> {
             meta: Some(meta),
             binding,
         })
+    }
+
+    /// Only CW's two copies may exist, and at least one must hold bytes: `create`'s first sync
+    /// writes one, and no later write empties both.
+    async fn check_copies(context: &E) -> Result<(), Error> {
+        let storage = |source| Error::Storage {
+            op: "read the signer record's copies",
+            source,
+        };
+        let names = match context.scan(PARTITION).await {
+            Ok(names) => names,
+            Err(commonware_runtime::Error::PartitionMissing(_)) => return Err(Error::Missing),
+            Err(source) => return Err(storage(source)),
+        };
+        let mut bytes = 0;
+        for name in &names {
+            if !BLOB_NAMES.contains(&name.as_slice()) {
+                return Err(Error::Corrupt {
+                    what: "record",
+                    detail: format!("unknown blob {name:02x?}"),
+                });
+            }
+            let (_, len) = context.open(PARTITION, name).await.map_err(storage)?;
+            bytes += len;
+        }
+        if bytes == 0 {
+            return Err(Error::Missing);
+        }
+        Ok(())
     }
 
     async fn init(context: &E) -> Result<RawMetadata<E>, Error> {
