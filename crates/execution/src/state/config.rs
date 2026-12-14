@@ -304,8 +304,9 @@ pub(super) async fn check_id<E: commonware_storage::Context>(
     id: [u8; 32],
 ) -> Result<(), Error> {
     // CW's `init` creates any of its two copies that is missing, so a partition holding
-    // neither is refused before it: a refused open creates nothing (network D2), as the signer
-    // record's open. One copy left is CW's to recover (Q1).
+    // neither is refused before it, and creates nothing (network D2), as the signer record's
+    // open. One copy left is CW's to recover (Q1): `init` may then recreate the other, even
+    // when the ID it holds is refused below.
     let names = match context.scan(&partition).await {
         Err(commonware_runtime::Error::PartitionMissing(_)) => return Err(Error::ConfigIdMissing),
         Err(e) => {

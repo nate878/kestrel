@@ -31,3 +31,11 @@ Missing tests named by Codex, deferred: injected record-sync and prune errors re
 Missing tests named by Codex, deferred:
 - A real synced own vote replayed below the floor, then a stop and a lost journal: needs the engine (6g's `binding_written_after_first_vote` family).
 - Step 6's write interrupted at each sync: covered by the existing `binding_at_epoch_transition_survives_each_stop`. After 0 syncs its restart now runs step 6, since the journal for epoch 2 exists.
+
+## Round 3 (approve; `m1-pr6c-codex-r3.md`, output `m1-pr6c-codex-r3-output.md`)
+
+| # | Severity | Finding | Verified | Disposition |
+| --- | --- | --- | --- | --- |
+| 1 | Low | `check_id`'s comment overstated the no-creation guarantee: with one copy left and a mismatched ID, CW's `init` can recreate the other copy before the mismatch is returned. | Yes. | **Fixed:** the comment is scoped to the neither-copy refusal and names the one-copy case. |
+
+The round budget (3) is spent; the PR is ready for the owner. Missing tests named by Codex, deferred: each Q1 copy removed in turn (CW's recovery, existing behaviour); a fault at each step-6 sync, a real vote replayed below the floor, and record-write or prune failures resolving `Running::stopped()`, which need 6g's record crash points and the engine.
