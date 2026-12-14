@@ -120,8 +120,9 @@ where
         lineage: &[Pending<S>],
     ) -> Result<Result<(), Reject>, Error> {
         let mut wanted: BTreeSet<Digest> = block.txs.iter().map(|tx| tx.recent).collect();
+        // BV1 bound the block's parent link to `parent`, so its digest is not hashed again.
         let mut at = Link {
-            digest: parent.digest(),
+            digest: block.header.parent,
             parent: parent.parent,
             timestamp_ms: parent.timestamp_ms,
         };
