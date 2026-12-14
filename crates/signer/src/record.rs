@@ -212,12 +212,20 @@ impl<E: Context + Supervisor> Record<E> {
         Ok(())
     }
 
+    /// CW's `init`. Corruption it reports (both copies invalid, or a value its codec refuses)
+    /// is `Corrupt`, with CW's detail.
     async fn init(context: &E) -> Result<RawMetadata<E>, Error> {
         RawMetadata::init(context.child("metadata"), config())
             .await
-            .map_err(|source| Error::Metadata {
-                op: "open the signer record",
-                source,
+            .map_err(|source| match source {
+                commonware_storage::metadata::Error::Corruption(detail) => Error::Corrupt {
+                    what: "record",
+                    detail,
+                },
+                source => Error::Metadata {
+                    op: "open the signer record",
+                    source,
+                },
             })
     }
 

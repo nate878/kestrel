@@ -517,6 +517,8 @@ A simple tail-only rule does not work. The voter writes sections other than the 
 
 `Metadata` also panics on a version read from disk. A copy whose checksum is valid and whose version is `u64::MAX` panics at `init` (`version.checked_add(1).expect("version overflow")`, `storage.rs:126`), and one at `u64::MAX − 1` panics at the next sync (`storage.rs:383`). Disk input should give a typed error, not a panic.
 
+`init` also repairs before its caller can judge: it truncates and syncs a copy that fails its checksum (`storage.rs:232-242`), so a caller that would refuse the record (Kestrel refuses an empty signer record) has already lost the damaged bytes. An open that reports first and repairs only when asked would keep them for diagnosis.
+
 **Possible directions:**
 1. Record a durable synced length per section, so recovery can refuse to truncate below it.
 2. Have `Recovery` report which sections it repaired, so the voter can refuse more than one. Each voter iteration writes at most one section before syncing (`actor.rs:331-334`).

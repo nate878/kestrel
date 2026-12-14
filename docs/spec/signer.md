@@ -298,7 +298,7 @@ K5. Retiring a key does the following, in order:
 - **From M3:** `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
 
 
-A crash before step 1's first sync completes leaves the record as it was: K1's conditions and K4's evidence are durable, so retirement runs again, and an interrupted `rotate-key` is run again by the operator. A crash after that sync leaves BINDING without KEY in at least the newer copy, and the next start (K1 step 1) or `rotate-key` (K6 step 1) writes the record again. A retired key is never written back; there is no un-retire path.
+A crash before step 1's first sync returns leaves the record as it was, or already retired if that sync's write reached the disk. In the first case K1's conditions and K4's evidence are durable, so retirement runs again, and an interrupted `rotate-key` is run again by the operator. A crash after that sync leaves BINDING without KEY in at least the newer copy, and the next start (K1 step 1) or `rotate-key` (K6 step 1) writes the record again. A retired key is never written back; there is no un-retire path.
 - Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `interrupted_retirement_completes_on_retire`, `retire_key_without_binding_leaves_marker`, `startup_exits_after_retirement`, `rotate_key_continues_after_retirement`.
 
 K6. `kestrel validator rotate-key`:
