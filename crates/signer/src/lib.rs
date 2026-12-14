@@ -6,6 +6,8 @@
 mod error;
 mod record;
 mod retire;
+mod start;
 
 pub use error::Error;
 pub use record::{Binding, PARTITION, Record};
+pub use start::{Reason, Startup, journal_partition};
