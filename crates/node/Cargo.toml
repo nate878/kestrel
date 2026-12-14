@@ -20,6 +20,7 @@ commonware-coding = "=2026.11.0"
 # their block and application traits (M1 PR 6).
 commonware-consensus = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
+commonware-p2p = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
