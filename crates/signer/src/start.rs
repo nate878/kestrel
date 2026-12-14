@@ -75,7 +75,8 @@ impl fmt::Display for Reason {
 }
 
 impl<E: Context + Supervisor> Record<E> {
-    /// K1 for epoch `epoch` on chain `chain_id`, steps 1–6 in order. A record holding neither
+    /// K1 for epoch `epoch` on chain `chain_id`, steps 1–6 in order. Step 6 first writes BINDING =
+    /// (c, 1, e) when the epoch's journal holds a blob and BINDING is older. A record holding neither
     /// KEY nor BINDING is `Missing`: a voter's record is never empty (decision 0040, D-5).
     pub async fn start(&mut self, chain_id: [u8; 32], epoch: u64) -> Result<Startup, Error> {
         let reason = match (self.has_key(), self.binding) {
@@ -87,6 +88,13 @@ impl<E: Context + Supervisor> Record<E> {
                 None => {
                     let key = self.key()?;
                     self.voting = true;
+                    // Step 6: a journal for this epoch may hold a durable vote whose K3 write
+                    // never landed, and CW replays no vote at or below its floor. Record it
+                    // before the key is used (two syncs, Writes); `record_vote` writes only
+                    // when BINDING is older.
+                    if holds_blob(&self.context, &journal_partition(&chain_id, epoch)).await? {
+                        self.record_vote(epoch).await?;
+                    }
                     return Ok(Startup::Vote(Box::new(key)));
                 }
             },

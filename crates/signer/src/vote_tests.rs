@@ -22,14 +22,21 @@ async fn voting(
         ],
     )
     .await;
-    ctx.open(&journal_partition(&CHAIN, at), b"0")
-        .await
-        .unwrap();
+    // The voter writes its journal after K1, except one K1 step 5 already requires (BINDING
+    // names this epoch); K1 step 6 would otherwise record the vote at start.
+    let journal = journal_partition(&CHAIN, at);
+    let required = voted == 1 && epoch == at;
+    if required {
+        ctx.open(&journal, b"0").await.unwrap();
+    }
     let mut record = Record::open(ctx.child("record")).await.unwrap();
     assert!(matches!(
         record.start(CHAIN, at).await.unwrap(),
         Startup::Vote(_)
     ));
+    if !required {
+        ctx.open(&journal, b"0").await.unwrap();
+    }
     record
 }
 

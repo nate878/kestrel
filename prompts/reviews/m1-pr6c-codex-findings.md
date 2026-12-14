@@ -12,3 +12,9 @@
 | 4 | Low | On macOS, an inherited soft limit above `OPEN_MAX` stays above it. | Yes. | Answered: a soft limit the process already holds is valid. `raise_nofile` only raises, and lowering one would be a new behaviour with no user. |
 
 Missing tests named by Codex, deferred: injected record-sync and prune errors resolving `stopped()` (no fault hook exists in `Record` yet; 6g adds the record's crash points); a raise during a pending record sync; votes with the production `Commit` and a start after a handover (6e/6f, with the real engine).
+
+### Owner decisions (2026-12-14) and the fixes
+- **Finding 1 (D2):** the wording is approved: "It provisions nothing: it creates no store and no record. G4's recovery is the only repair it makes." It is now in network D2, and decision 0045 is approved.
+- **Finding 3 (K3/AR4):** option (a), as decision 0046: K1 step 6 writes BINDING = (c, 1, e) with both syncs when the epoch's journal holds a blob and BINDING is older. The signer spec now has K1 step 6, K3's crash sentence, AR4 (it ends at the next start), O1's closed path and the changelog.
+  - **Tests, failing first:** `journal_with_older_binding_records_the_vote_at_start`, and `crash_stop_and_lost_journal_never_restart_the_key` (without the rule, the third start returns `Vote`).
+  - The test helper `vote_tests::voting` now writes the journal after K1, as the voter does, unless K1 step 5 requires it first.

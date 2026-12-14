@@ -12,7 +12,7 @@ The signer decides when a validator may sign a consensus vote and what it keeps 
 - key rotation through the offline authority key;
 - halt detection.
 
-This narrows risk O1 (cloned or rolled-back signing state can double-sign) but does not close it. O1 stays open with open finding F1 and the accepted gaps AR1–AR5.
+This narrows risk O1 (cloned or rolled-back signing state can double-sign) but does not close it. O1 stays open with open finding F1 and the accepted gaps AR1–AR5. One path is closed (decision 0046): a vote made durable just before a crash, then a stop and a lost journal before the next vote. CW's replay does not report it, so K1 step 6 records it.
 
 ## Scope
 
@@ -272,17 +272,17 @@ K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node read
 3. BINDING `chain_id ≠ c`: retire.
 4. `voted = 1` and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote).
 5. `voted = 1`, `last_voted_epoch = e`, and partition `voter-<c>-<e>` holds no blob: retire (missing journal).
-6. Otherwise start.
+6. Otherwise start. First, if partition `voter-<c>-<e>` holds a blob and BINDING has `voted = 0` or `last_voted_epoch < e`, write BINDING = (`c`, 1, `e`) (Writes): the journal may hold a durable vote whose K3 write never landed, which CW's replay does not report at or below its floor (decision 0046).
 
 A record holding neither KEY nor BINDING never reaches K1: it stops the node at open (Signer record, Open).
 
 Commonware opens an absent partition as an empty journal without error (CW `storage/src/journal/segmented/manager.rs:280-300`). This check is the only thing that tells a lost journal from a new one. K1 detects a journal that is missing or older than the signer record. It cannot detect the signer record and journal rolled back together (AR3).
-- Proved by: `kestrel-signer` tests `empty_record_never_votes`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`.
+- Proved by: `kestrel-signer` tests `empty_record_never_votes`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `journal_with_older_binding_records_the_vote_at_start`, `crash_stop_and_lost_journal_never_restart_the_key`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`.
 
 K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 5 retires the key.
 - Proved by: `sim::signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`.
 
-K3. When the voter sends this node's first own vote of epoch `e` on the vote channel (after its journal sync), or replay reports one at start, and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) to the record (Writes). It observes the vote through a transparent wrapper on the vote channel's sender and a latest-epoch cell, which never drop it and never delay voting (decision 0041). A crash before the write lands leaves BINDING older and the journal non-empty, which K1 accepts (see AR4).
+K3. When the voter sends this node's first own vote of epoch `e` on the vote channel (after its journal sync), or replay reports one at start, and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) to the record (Writes). It observes the vote through a transparent wrapper on the vote channel's sender and a latest-epoch cell, which never drop it and never delay voting (decision 0041). A crash before the write lands leaves BINDING older and the journal non-empty; the next start writes it (K1 step 6), since replay does not report votes at or below its floor.
 - Proved by: unit tests `own_votes_seen_before_rate_limits` and `own_votes_wrapper_is_transparent` (`kestrel-node`); sim `binding_written_after_first_vote`, with a crash injected between the vote sync and the record's first sync; `kestrel-signer` tests `binding_written_once_per_epoch`, `binding_never_moves_back`, `older_epoch_vote_leaves_both_copies_unchanged`, `binding_crash_before_sync_still_starts`, `binding_at_epoch_transition_survives_each_stop`, `binding_survives_one_damaged_copy`, `record_vote_needs_a_voting_key`, `record_vote_needs_start_to_authorize`, `record_vote_refused_after_retired_or_replaced`. Only the key K1 authorized records votes.
 
 K4. When finalized state records double-vote evidence (D4) against this node's current consensus key (staking spec, M3), the node retires the key. Before M3 there is no signal for a copy of the key voting elsewhere (AR2).
@@ -412,7 +412,7 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
   - the current epoch's journal alone is rolled back to an earlier, non-empty state within the epoch BINDING records.
 
   K1 compares the journal only with the signer record, and Kestrel keeps no durable record outside the data directory, so the restored pair looks consistent. This breaks A1. The hard rule "a restored or copied consensus key is retired" is enforced by the wizard, which always makes a new key, not by detection. The guides say to restore a validator only through the wizard and never to snapshot-roll-back its data directory (decision 0005).
-- **AR4:** the journal is deleted or lost between the first durable vote of an epoch and the BINDING write (K3). K1 then sees an older BINDING and starts with an empty journal. The window is one `Metadata` sync, once per epoch.
+- **AR4:** the journal is deleted or lost after the first durable vote of an epoch and before BINDING records it, at K3's write or, after a stop inside that window, at the next start (K1 step 6). K1 then sees an older BINDING and starts with an empty journal. The window is one `Metadata` sync once per epoch, plus the time until the next start if the node stops inside it; it no longer extends past that start (decision 0046).
 - **AR5:** the deterministic ML-DSA variant gives up fresh signing randomness, which FIPS 204 §3.4 says helps against side channels, especially fault attacks. Home validators are not exposed to physical fault injection by others (decision 0003).
 
 ## Test plan
@@ -496,3 +496,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-08: the signed subject's payload corrected to the 100-byte coding commitment (Codex round 1 on the wallet-trust spec). No rule changed.
 - 2026-12-09: `validator` and the rotation authorization's account hash grow to 32 bytes (owner's address decision, crypto spec and decision 0021); the authorization is 1,389 bytes and a signed rotation 9,245.
 - 2026-12-12: S5 part 1, before M1 (decision 0032): P1 runs T1 by one member's power loss at every flush point that exists before M1, P2 runs T4, and P3 measures A2's flush latency on the development host. No rule changed.
+- 2026-12-14 (owner, 6c Codex round 1): K1 step 6 writes BINDING at start when the epoch's journal holds a blob and BINDING is older. CW's voter does not replay-report own votes at or below its floor, so K3's replay path missed them (decision 0046). AR4 ends at the next start.

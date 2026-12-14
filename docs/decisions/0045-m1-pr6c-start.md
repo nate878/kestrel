@@ -1,7 +1,7 @@
 # 0045: the node's start: the chain-ID check, RT0's retention and AP6's inputs (M1 PR 6c)
 
 Date: 2026-12-14
-Status: accepted (decided by Claude on the owner's standing instructions, 2026-12-14; for the owner's review with 6c)
+Status: accepted (owner, 2026-12-14)
 
 ## Context
 6c implements `node::start` (plan Task 5). Three points were not fixed by the plan or the specs:

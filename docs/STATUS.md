@@ -2,19 +2,16 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86) and the #6241 records (#88) are merged. 6c (#89, startup and the signer) had Codex round 1 (reject): **two owner decisions pending** (below); 6d (the engine) is stacked on it, worktree `~/kestrel-wt/pr6d`, not started. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86) and the #6241 records (#88) are merged. 6c (#89, startup and the signer) had Codex round 1 (reject); the owner's decisions are applied (below); 6d (the engine) is stacked on it, worktree `~/kestrel-wt/pr6d`, not started. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-- **6c (`m1/pr6c-start`, worktree `~/kestrel-wt/pr6c`):** `limits::raise_nofile`, `own_votes` (decision 0043) and `start` (decision 0045, for the owner's review):
+- **6c (`m1/pr6c-start`, worktree `~/kestrel-wt/pr6c`):** `limits::raise_nofile`, `own_votes` (decision 0043) and `start` (decision 0045, approved), and K1 step 6 in the signer (decision 0046):
   - a voter's record is found first, then G4's open. An empty directory is refused without creating anything: Q1's ID check lists the configuration partition before CW's `Metadata::init`, as the signer record's open does;
   - D2's chain ID, read from the committed tip's header in the archive;
   - K1 for a voter (`Stop::Retired` carries K5's message);
   - AP6's inputs: the synced finalization is decoded at start, and `start::floor` picks the newer one. The engine (6d) reads marshal's newest from the archive it opens;
   - K3's record task;
   - R3's retention task: b = tip − 72,000 (RT0's hour at 50 ms spacing), every 60 s, with the `retention_capped` alarm.
-- **Owner decisions for 6c** (`prompts/reviews/m1-pr6c-codex-findings.md`):
-  1. **D2's wording:** start "never creates or removes anything", but G4's recovery removes an uncommitted block, and runs before the chain-ID refusal. Proposed: "It provisions nothing: it creates no store and no record. G4's recovery is the only repair it makes."
-  2. **K3/AR4's replay gap:** CW's voter does not report replayed votes at or below its floor (`voter/actor.rs:1166`). A crash before K3's first write, then another stop and a lost journal before the next vote, would let K1 start with `voted = 0`. Recommended: at start, a non-empty journal for (c, e) with BINDING older than e writes BINDING = (c, 1, e) first (one K3 rule; no patch).
-  - 6c has 2 Codex rounds left.
+- **6c's owner decisions (2026-12-14):** D2's wording ("provisions nothing"); K1 step 6 records a journaled vote at start (decision 0046); decision 0045 approved. Codex round 2 next (1 more after it).
 - **6d (`m1/pr6d-engine`):** plan Task 6. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter, takes `Running`'s key and cell, opens marshal's archives, and calls `start::floor` (Simplex's floor) with marshal starting from `Running::synced` while it is present.
 - **For 6e and 6g:** the signer record's partition is the fixed `signer`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.
