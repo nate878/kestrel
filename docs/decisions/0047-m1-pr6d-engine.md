@@ -18,9 +18,9 @@ Status: accepted (owner, 2026-12-14, after 6d's Codex rounds 1–2: points 1, 5 
    - **Disk:** at most about 76,000 blocks, 72,000 plus one section.
    - **The cache:** sections of 256 views. A stall of F6's measured depth (1,378 blocks above the last finalization) keeps about 6 open per cache archive.
 2. **Marshal's start uses CW's floor start** (AP6; the owner's lean, "marshal's native sync start").
-   - **From a finalization:** `Start::Floor` at the newer of the synced entry's finalization and marshal's newest finalization at or below the store's committed height.
-   - **Below its processed height,** CW leaves a floor as it is (`marshal/core/actor.rs` `apply_floor`, the "at or below existing" branch).
-   - **Above it:** after a restart that lost up to `max_pending_acks` (4) acknowledgements, marshal resumes delivery at the floor. The store has already committed that block, and G5 step 1 accepts it again.
+   - **From a finalization:** `Start::Floor` at the newer of the synced entry's finalization and marshal's newest finalization at or below committed − `max_pending_acks` (4), else at or below committed (`archives::floor_height`).
+   - **At or below its processed height,** CW leaves a floor as it is (`marshal/core/actor.rs` `apply_floor`, the "at or below existing" branch), so an ordinary restart resumes from marshal's own position. Marshal's durable processed height is at least committed − 4 (G5).
+   - **Above it** (only when no finalization lies below committed − 4): marshal resumes delivery at the floor, which the store has already committed, and G5 step 1 accepts it again. But `apply_floor` then prunes every finalized block below the floor (`prune_after_floor`), so this is kept to that case (Codex 6d round 3, Medium).
    - **Genesis** is marshal's start only on a fresh node, with no finalization anywhere. It is read from marshal's height-0 block, else the store's retained header, and a fresh node holds both. So no restart needs a pruned genesis, and no retention exception is needed.
    - **Simplex's floor** is unchanged: the newer of marshal's newest finalization and the synced entry's.
 3. **C1's drop:** `channels::Framed` wraps each consensus receiver and drops a frame over the channel's limit before CW's codec sees it.
@@ -54,6 +54,8 @@ Status: accepted (owner, 2026-12-14, after 6d's Codex rounds 1–2: points 1, 5 
   - network C2: the votes burst;
   - root `CLAUDE.md`: the code rule's scope.
 - No rule is removed. `engine_config_is_pinned` moves from the sim to `kestrel-node`.
-- **For PR 8:** a synced node's restart is covered by point 2: marshal archived X's finalization when it installed the floor. `m1_state_sync` checks it, including restarts after X + 2.
+- **For PR 8:**
+  - **A synced node's restart** is covered by point 2: marshal archived X's finalization when it installed the floor. `m1_state_sync` checks it, including restarts after X + 2.
+  - **Marshal's backlog above a stalled delivery** (Codex 6d round 3, Medium): while a gap blocks delivery, marshal keeps archiving later finalized blocks, and pruning follows the committed height, so that backlog is unbounded. PR 8 bounds it and hands such a node to state sync.
 - **For 6e:** the sim registers its channels with `channels::quota`, and a healthy run drops no own vote at the sender's rate limit.
 - **For PR 9:** the binary builds CW's tokio runtime without enabling `catch_panics`.

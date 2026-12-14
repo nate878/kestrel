@@ -16,7 +16,7 @@
 
 use crate::app::{App, Shared};
 use crate::archives::{
-    self, Archive, Stored, genesis_block, newest_at_or_below, prune_marshal, starts,
+    self, Archive, Stored, floor_height, genesis_block, newest_at_or_below, prune_marshal, starts,
 };
 use crate::block::{Block, Commit};
 use crate::channels::{Framed, Limits};
@@ -214,7 +214,12 @@ where
     .await?;
     // AP6: genesis is read only on a fresh node, which neither marshal nor the synced entry
     // gives a finalization to start from.
-    let at_committed = newest_at_or_below(&finalizations, running.store.committed()).await?;
+    let at_committed = floor_height(
+        &finalizations,
+        running.store.committed(),
+        MAX_PENDING_ACKS as u64,
+    )
+    .await?;
     let newest = newest_at_or_below(&finalizations, u64::MAX).await?;
     let (marshal_floor, simplex_floor) = starts(at_committed, newest, running.synced.clone());
     let genesis = match (&marshal_floor, &simplex_floor) {

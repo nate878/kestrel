@@ -5,11 +5,13 @@
 //!   `RT0_HEIGHTS`, the store's own rule. Marshal ignores a height above its processed one and
 //!   keeps its newest finalization at or below it (CW `marshal/core/mailbox.rs` `prune`).
 //! - **Marshal's start (AP6):** CW's floor start (`Start::Floor`) from the newer of the synced
-//!   finalization and marshal's newest finalization at or below the store's committed height.
-//!   CW leaves a floor at or below its processed height as it is (`marshal/core/actor.rs`
-//!   `apply_floor`). A floor above it, after a restart that lost up to `max_pending_acks`
-//!   acknowledgements, resumes delivery at the floor, which the store already committed (G5
-//!   step 1). Genesis is marshal's start only when neither exists: a fresh node.
+//!   finalization and marshal's newest finalization at or below committed − `max_pending_acks`
+//!   ([`floor_height`]). Marshal's durable processed height is at least that (G5), and CW leaves a
+//!   floor at or below it as it is (`marshal/core/actor.rs` `apply_floor`): an ordinary restart
+//!   resumes from marshal's own position. A floor above it would prune every finalized block
+//!   below the floor (`prune_after_floor`), so it is used only when no finalization lies below
+//!   that height (Codex 6d round 3). Genesis is marshal's start only when neither exists: a fresh
+//!   node.
 
 use crate::block::Block;
 use crate::start::{Finalized, PRUNE_EVERY, RT0_HEIGHTS, Running, Stop, floor};
@@ -98,8 +100,24 @@ where
         .ok_or_else(|| Stop::Corrupt(format!("marshal's finalization {index} is missing")))
 }
 
-/// AP6's starts: (marshal's floor, Simplex's floor). Marshal's is the newer of `synced` and its
-/// newest finalization at or below the committed height; Simplex's the newer of `synced` and
+/// Marshal's floor finalization: its newest at or below `committed` − `max_pending_acks`, which
+/// is at or below its durable processed height (G5), else its newest at or below `committed`.
+pub(crate) async fn floor_height<E>(
+    archive: &Archive<E, Finalized>,
+    committed: u64,
+    max_pending_acks: u64,
+) -> Result<Option<Finalized>, Stop>
+where
+    E: commonware_storage::Context,
+{
+    match newest_at_or_below(archive, committed.saturating_sub(max_pending_acks)).await? {
+        Some(finalization) => Ok(Some(finalization)),
+        None => newest_at_or_below(archive, committed).await,
+    }
+}
+
+/// AP6's starts: (marshal's floor, Simplex's floor). Marshal's is the newer of `synced` and
+/// [`floor_height`]'s; Simplex's the newer of `synced` and
 /// marshal's newest. `None` for both only on a fresh node, which starts from genesis.
 pub(crate) fn starts(
     committed: Option<Finalized>,

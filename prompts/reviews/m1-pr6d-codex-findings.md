@@ -33,3 +33,22 @@ Missing tests named by Codex: independent exits of each component (6e), store co
 2. Round 1's finding 1 (genesis after state sync): marshal starts from CW's floor start whenever it or the synced entry holds a finalization (`archives::starts`; test `marshal_starts_from_its_floor_once_it_holds_a_finalization`). This is the owner's lean, built now because item 3 prunes genesis from marshal. AP6's text is for the owner's approval.
 3. Marshal's finalized archives are bounded: CW's prunable archives, pruned every 60 s below the store's b (B4; `marshal_pruned_on_the_store_schedule`).
 4. The votes burst is 3 (network C2: 313,771,520 B of 320 MiB); 6e asserts no own vote dropped in a healthy run.
+
+## Round 3 (reject; output `m1-pr6d-codex-r3-output.md`; the last round)
+
+Codex confirmed:
+- prunable archives as marshal's store;
+- pruning at b keeps pending deliveries;
+- the floor start's normal paths;
+- C2's arithmetic (313,771,520 B);
+- the panic tests.
+
+| # | Severity | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | High | A restart could need pruned genesis when every finalization at or below the committed height was repaired by walk-back, so none is archived. | Answered: not reachable. Marshal's prune keeps its newest finalization at or below its processed height (`marshal/core/actor.rs:2715-2725`), so a node that ever archived one keeps one. A node with none must have committed only walk-back repairs from genesis. Genesis leaves both stores only after committed ≥ 2¹⁸ + 72,000 = 334,144 (the store's first period prune). Peers keep only RT3's window, about 76,000 blocks (B4), so such a node cannot backfill that far and must state-sync (PR 8), where the synced entry and then marshal's floor anchor give the finalization. |
+| 2 | Medium | A floor above marshal's durable processed height runs `prune_after_floor`, deleting recent blocks peers may need. | Fixed: marshal's floor is its newest finalization at or below committed − `max_pending_acks`, at or below its durable processed height (G5), so CW leaves it as it is; only with none there does it take one up to committed (`archives::floor_height`; tests in `marshal_starts_from_its_floor_once_it_holds_a_finalization`). AP6's text and decision 0047 updated. |
+| 3 | Medium | While a gap blocks delivery, marshal archives later finalizations without bound, since pruning follows the committed height. | Deferred to PR 8 (plan; decision 0047): such a node cannot catch up by backfill and needs state sync, which PR 8 wires. PR 8 bounds the backlog and hands off to state sync. |
+
+Missing tests named by Codex: lost acknowledgements across a section boundary, a stalled delivery's bound, and a first synced start without X locally are PR 8's `m1_state_sync` and 6f's `m1_catch_up`.
+
+The round budget (3) is spent; the PR is ready for the owner.

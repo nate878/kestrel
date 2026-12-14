@@ -48,6 +48,14 @@ fn marshal_starts_from_its_floor_once_it_holds_a_finalization() {
         assert_eq!(view(below(9).await.unwrap()), Some(9));
         assert_eq!(view(below(u64::MAX).await.unwrap()), Some(9));
 
+        // Marshal's floor lies at or below committed − 4, its durable processed height at least
+        // (G5), so CW leaves it as it is; only with none there does it take one up to committed.
+        let at = |committed| floor_height(&archive, committed, 4);
+        assert_eq!(view(at(9).await.unwrap()), Some(5));
+        assert_eq!(view(at(8).await.unwrap()), Some(3));
+        assert_eq!(view(at(6).await.unwrap()), Some(5));
+        assert_eq!(view(at(2).await.unwrap()), None);
+
         // Committed at 7: marshal from 5, Simplex from 9; a newer synced entry wins for both.
         let (marshal, simplex) = starts(
             below(7).await.unwrap(),
