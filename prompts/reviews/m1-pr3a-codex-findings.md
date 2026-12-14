@@ -37,3 +37,28 @@ Missing tests:
 - **The 12,000-height boundary across a reopen:** `index_rebuild_refuses_broken_links` proves the trim (`first` = 6 after 12,005 heights), and the walk's deepest read is h + 1 − 12,000, the index's `first` when it is full. A full-scale run is V2's sim scenarios, `m1_catch_up` (PR 6) and `m1_state_sync` (PR 8), already named in the spec.
 - **V2 after a handover:** the handover fixture's blocks are synthetic, so V2 is `m1_state_sync`'s (PR 8).
 - **The crash matrix:** added. `crash_between_wal_qmdb_mmr_publish`'s `assert_at` now checks the index's range and tip link at each recovered tip.
+
+## Round 2
+
+Prompt: `m1-pr3a-codex-r2.md`, at commit 4059c7c. Output, verbatim:
+
+**Verdict: approve with fixes.** For valid production chains, V2 preserves the old walk’s lookup order and first rejection. A candidate at `h + 1` can read as far back as `h + 1 − 12,000`, including the first expired header. G4 rebuilds through the WAL-checked tip before publication. The bound-parent change, README correction, and crash-matrix assertions are correct.
+
+At Commonware `2a4fd93`, `get_index` returns `None` for an absent height. Otherwise it reads the offset and size from the stored record (`prunable/storage.rs:470–489`). Appends derive offsets from the writer’s size (`glob.rs:115–123`). A Kestrel caller’s height cannot supply a bad byte offset, and valid writes are bounded by the archive’s section size and entry limits. The overflow classification is sound here.
+
+| Severity | File:line or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [archive.rs:171](/home/nate/kestrel-wt/pr3a/crates/execution/src/store/archive.rs:171) | Round 1’s corruption diagnostic still lacks the height. | Rebuild propagates `archive.get(height)` directly. `archive_variants` checks the predicate alone. | Include the height in the archive read error. Add a G4 regression with a well-framed wrong interior header. |
+| Low | [recent.rs:84](/home/nate/kestrel-wt/pr3a/crates/execution/src/store/recent.rs:84) | Mixed `test-utils` and real certification loses the old M1-format guard. | `deliver_executed` admits prefix-only headers. The old walk returned `Corrupt` when it reached one. The new walk can use its link behind a well-formed M1 parent. | Preserve the M1 length check when V2 consumes an ancestor link. |
+| Low | [docs/STATUS.md:594](/home/nate/kestrel-wt/pr3a/docs/STATUS.md:594) | The round 1 response says F7 is tracked in STATUS, where it is absent. | F7 appears in the review files only. | Add the promised tracking entry. |
+
+Deferring full-window certification and post-handover V2 to the planned simulations is acceptable if they explicitly exercise the 11,999- and 12,000-height cases. The current trim, short restart, and synthetic handover tests cover pieces of that behavior. Exact-boundary simulation coverage and test execution are **unverified**. Cargo could not create its build directory in the read-only checkout.
+### Responses
+
+| # | Severity | Finding | Verified? | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Low | The rebuild's corruption error lacks the height | Yes. | The rebuild prefixes a corrupt archive read with `committed block {height}`. A regression with a well-framed wrong interior header would need raw writes into CW's archive. `Index::push`'s link check, proved by `index_rebuild_refuses_broken_links`, refuses one at open. |
+| 2 | Low | With `test-utils`, a prefix-only header delivered by `deliver_executed` loses the old M1-length guard | True only under `test-utils`. On the release path, `certify` and `deliver` take real blocks alone (D-3), whose headers decode as M1 before anything is held. So every cached or committed header is M1, and the walk never meets another kind. | No change. Keeping the length check would carry a test-only path's concern into the release code. |
+| 3 | Low | F7 is missing from STATUS | Yes: the STATUS edit was part of a command a hook refused, and it never ran. | F7 added under Open findings. |
+
+Round 2 has no High and no behaviour-changing Medium, so there is no round 3 (the owner's process rules). Exact-boundary coverage stays with V2's sim scenarios: `m1_catch_up` (PR 6) and `m1_state_sync` (PR 8). PR 6's carried requirements now list the 11,999- and 12,000-height cases.

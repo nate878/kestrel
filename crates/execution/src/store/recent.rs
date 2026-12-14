@@ -76,7 +76,11 @@ impl Index {
         let mut index = Self::default();
         let from = floor.max(h.saturating_add(1).saturating_sub(RECENT_HEIGHTS));
         for height in from..=h {
-            let Some(retained) = archive.get(height).await? else {
+            let read = archive.get(height).await.map_err(|e| match e {
+                Error::Corrupt(what) => Error::Corrupt(format!("committed block {height}: {what}")),
+                e => e,
+            })?;
+            let Some(retained) = read else {
                 return Err(Error::Corrupt(format!(
                     "committed block {height} is not in the retained-block archive"
                 )));
