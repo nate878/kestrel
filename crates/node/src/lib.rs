@@ -3,6 +3,7 @@
 pub mod app;
 pub mod block;
 pub mod clock;
+pub mod limits;
 pub mod pool;
 pub mod proofs;
 pub mod propose;

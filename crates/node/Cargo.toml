@@ -25,6 +25,7 @@ commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
 futures = "0.3.34"
+libc = "0.2.191"
 kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }

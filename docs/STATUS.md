@@ -2,7 +2,26 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, approved with decision 0041; seven stacked PRs). 6a (block type and store writer, #85) stopped after its last Codex round on a High (the verification backlog during a finality stall) and waits for the owner; 6b (the application) is pushed, stacked, and its Codex review waits on that decision. Owner, 2026-12-14: 6a is done (round 3's Medium and Low fixed as wording). Its High was answered in 6b first with a scheduling slot; after two routing Highs the owner chose option (a): no scheduling, the store's throughput premise instead (decision 0042; F6's O5). After round 3 the owner restated the premise (the writer's full work per view, under 50% of the loaded view time) and had the leader execute once; one final round (4) reviews the result. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
+**Next step:** see the handoff below (2026-12-14 night). 6a (#85) is merged. 6b (#86) is stopped on Codex round 4's High and waits for the owner. 6c (`m1/pr6c-start`, stacked on 6b, pushed, no PR yet) has `limits::raise_nofile` done and `OwnVotes` decided (decision 0043) but not written.
+
+**Handoff (2026-12-14 night, Claude; context nearly spent).**
+- **6b (#86): stopped, waiting on the owner.** Its 4th round (the owner's final) found a High: the walks CW keeps alive (O5) are woken, and read the store, after every writer request. Options (a)–(c) are in `prompts/reviews/m1-pr6b-codex-findings.md`, round 4. Done in 6b:
+  - the leader executes once (D-3 amended, `build_executes_once`);
+  - the premise is restated and measured (decision 0042: the writer is 38% busy in RAM and 49% on one consumer SSD at a 300 ms view);
+  - the walk waits on the writer's change signal;
+  - the deadline-miss proof plan for 6e;
+  - the context and sibling tests.
+- **6c, `m1/pr6c-start`:**
+  - **Done:** `limits.rs` with `nofile_raised_or_refused` (macOS capped at `OPEN_MAX`), and the `libc` dependency.
+  - **Decided:** decision 0043. `OwnVotes` implements `LimitedSender` and wraps the inner check's result, because CW's blanket `impl<S: LimitedSender> Sender for S` forbids overriding `send`. It still needs the owner's review.
+  - **To do:**
+    - `own_votes.rs`: `OwnVotes`, `OwnChecked` and `EpochCell` (a `watch` holding the highest epoch). Model it on `sim/src/coded/votes.rs` `Sent`.
+    - Its tests, `own_votes_seen_before_rate_limits` and `own_votes_wrapper_is_transparent`. A real signed vote needs a committee member's key: build one with `kestrel_consensus::scheme::Scheme::new(chain, admitted, key)` and `Nullify::sign`, keys as in `crates/consensus/src/tests/scheme.rs`.
+    - The replayed-vote reporter.
+    - `start.rs`, in the plan's order.
+    - The network D2 wiring, the README, then the PR (Codex, 3 rounds).
+- **6d:** not started.
+
 
 ## Done
 
