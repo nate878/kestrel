@@ -1,7 +1,7 @@
 # 0040: the signer record in M1 (M1 PR 5)
 
 Date: 2026-12-13
-Status: accepted (owner, 2026-12-13, with the M1 PR 5 plan, #81)
+Status: accepted (owner, 2026-12-13: D-1 to D-3 with the M1 PR 5 plan, #81; D-4 after Codex round 1 on #82)
 
 ## Context
 M1 PR 5 builds the signer record, K0, K1, K3, K5 and K6's record steps (decision 0033). Three points needed a decision before code:
@@ -14,10 +14,14 @@ M1 PR 5 builds the signer record, K0, K1, K3, K5 and K6's record steps (decision
 - **D-2: `Record::open` never creates the record.** A `signer` partition with no blob is `Missing`, and the node stops (network D2). Only provisioning calls `Record::create`, which refuses a partition that already holds a blob.
 - **D-3: K6's record steps are proved by `kestrel-signer` unit tests**, under the spec's names `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync` and `rotate_key_after_interrupted_retirement`. They become CLI tests when `kestrel validator rotate-key` lands (M2/M3; STATUS). `setup_never_reuses_existing_key` stays with the wizard.
 
+- **D-4: every signer-record write syncs twice (K3, K5, K6 step 3).** Both `Metadata` copies then hold the same record, so one damaged copy rolls nothing back. This general rule replaces K5's own second sync. CW `Metadata` adopts the older copy when the newer one fails its checksum (CW `storage/src/metadata/storage.rs:99-125`, `232-242`), and it cannot tell that from a crash during a sync. So the case that remains is a stop between a write's two syncs followed by damage to the newer copy. It brings back the record before that write: a retired key (one that `rotate-key` retired, since K1's own triggers are durable and retire it again), or an older BINDING. It is part of open finding F1, whose upstream fix must also cover `Metadata`'s silent fallback (Codex round 1 on #82, High).
+
 ## Alternatives considered
 - An epoch-0 handoff record written at provisioning, as network D2 said: a storage format with no reader until M3, duplicating what genesis and the store already make durable.
 - Letting a lost record open empty (K1 step 1, run without voting): safe, but it is the silent fresh start network D2 forbids.
 - Waiting for the CLI to test K6: leaves the retirement and new-key steps untested until M3.
+- For D-4, patching CW `Metadata` to stop on a damaged copy: it cannot tell damage from its own interrupted write, so it would also stop nodes after ordinary crashes, and it would vendor a second CW crate.
+- For D-4, a new accepted gap (AR6) with no code change: it leaves a single damaged copy able to roll the record back at any time.
 
 ## Consequences
-K0 needs no code in M1. One rule is added (the record's open rule, signer spec), and none removed; it cannot be dropped, because without it CW's `init` silently writes an empty record. K0's sim tests and T10 wait for M3's epoch driver.
+K0 needs no code in M1. Two rules are added (the record's Open and Writes rules), and one is removed (K5's own second sync, now the Writes rule). Open cannot be dropped, because without it CW's `init` silently writes an empty record. K0's sim tests and T10 wait for M3's epoch driver.

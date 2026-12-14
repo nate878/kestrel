@@ -9,8 +9,9 @@ Owns the signing rules on top of Commonware's vote journal: the signer record, k
 - `Record<E>`: the signer record, CW `Metadata` partition `PARTITION` (`"signer"`). The node's only reader and writer of it.
   - `Record::create(context)`: provisioning only; refuses a partition that holds a blob (`Error::Exists`).
   - `Record::open(context)`: refuses a missing record (`Error::Missing`) and any value or key the spec does not allow (`Error::Corrupt`).
-  - `retire(chain_id)`: K5. Removes KEY and syncs twice, so neither of CW's copies keeps it; finishes an interrupted retirement.
-  - `new_key(chain_id)`: K6 steps 1–3. Retires any key, then writes a new random key (from the runtime context's generator) with BINDING = (`chain_id`, 0, 0) in one sync. Returns its public key.
+  - `retire(chain_id)`: K5. Removes KEY and writes the record, so neither of CW's copies keeps it; finishes an interrupted retirement.
+  - `new_key(chain_id)`: K6 steps 1–3. Retires any key, then writes a new random key (from the runtime context's generator) with BINDING = (`chain_id`, 0, 0) in one write. Returns its public key.
+  - Every write syncs twice, so both copies hold the same record (signer spec, Writes).
   - `binding()`, `has_key()`.
 - `Binding`: BINDING's chain ID, `voted` and `last_voted_epoch`.
 - `Error`: every variant stops the node.
@@ -20,5 +21,6 @@ Owns the signing rules on top of Commonware's vote journal: the signer record, k
 - A vote is durable in the vote journal before it leaves the process; a retry produces identical bytes (deterministic signing).
 - A restored or copied consensus key is retired, never reused: a retired key is absent from both of CW's copies and is never written back.
 - `open` never creates a record, so a lost record never looks like a fresh start.
+- After each write both CW copies hold the same record; one damaged copy rolls nothing back. A stop between a write's two syncs followed by damage to the newer copy is open finding F1.
 - No code path signs without going through the journal.
 - Every copy of the secret this crate holds is `Zeroizing`. CW's `Metadata` keeps KEY's value in its own map and encode buffers while the record is open.

@@ -236,6 +236,13 @@ impl<E: Context + Supervisor> Record<E> {
         self.meta.as_mut().ok_or(Error::Closed)
     }
 
+    /// Writes the record: two syncs, so both of CW's copies hold it and one damaged copy rolls
+    /// nothing back (signer spec, Writes). CW's sync writes the older copy each time.
+    pub(crate) async fn commit(&mut self, op: &'static str) -> Result<(), Error> {
+        self.sync(op).await?;
+        self.sync(op).await
+    }
+
     /// Syncs the record; on error the handle is gone and every later call is `Closed`.
     pub(crate) async fn sync(&mut self, op: &'static str) -> Result<(), Error> {
         let meta = self.meta.take().ok_or(Error::Closed)?;

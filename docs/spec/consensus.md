@@ -501,7 +501,7 @@ Run later, on the owner's machines and people: 7 then 13 validators on Linux and
 
 ### 1. Journal recovery (closes Kestrel open finding F1)
 
-**Title:** segmented journal recovery cannot tell a torn in-flight write from loss of synced data
+**Title:** segmented journal recovery and `Metadata` cannot tell a torn in-flight write from loss of synced data
 
 **Body:**
 
@@ -513,10 +513,13 @@ For the Simplex voter this matters, because each section is a view and synced it
 
 A simple tail-only rule does not work. The voter writes sections other than the newest, for example certification results for earlier views (`actor.rs:646-666`), so a crash can legitimately tear a non-newest section.
 
+`metadata::Metadata` has the same blind spot. When one of its two copies fails its checksum, `init` resets that copy and adopts the other, with no error (`storage/src/metadata/storage.rs:99-125`, `232-242`). A copy that was synced and later damaged is therefore indistinguishable from a copy torn by a crash mid-sync, and the store silently rolls back to the older copy's contents. Kestrel's signer record (a consensus key and its binding) syncs every write twice so that both copies match. But a crash between the two syncs, followed by damage to the newer copy, still brings back the record before that write, for example a key that was being retired.
+
 **Possible directions:**
 1. Record a durable synced length per section, so recovery can refuse to truncate below it.
 2. Have `Recovery` report which sections it repaired, so the voter can refuse more than one. Each voter iteration writes at most one section before syncing (`actor.rs:331-334`).
-3. Document the gap as a property of the journal.
+3. For `Metadata`, report to the caller which copy it adopted and whether the other failed validation, so the caller can treat damage outside a crash window as corruption.
+4. Document the gap as a property of the journal and of `Metadata`.
 
 We are happy to help with a patch for whichever direction you prefer.
 

@@ -10,19 +10,16 @@ use rand_core::TryCryptoRng;
 use zeroize::Zeroizing;
 
 impl<E: Context + Supervisor> Record<E> {
-    /// K5. Removes KEY (writing BINDING = (`chain_id`, 0, 0) if absent) and syncs, then syncs
-    /// again so CW's older copy is rewritten without KEY too. On a record already holding
-    /// BINDING without KEY it runs the second sync only. The in-memory key is dropped with the
-    /// removed value.
+    /// K5. Removes KEY (writing BINDING = (`chain_id`, 0, 0) if absent) and writes the record,
+    /// so neither copy keeps KEY. On a record already holding BINDING without KEY it writes the
+    /// record again, finishing a retirement a stop interrupted. The removed value is zeroized.
     pub async fn retire(&mut self, chain_id: [u8; 32]) -> Result<(), Error> {
-        if self.has_key() {
-            self.retire_step1(chain_id).await?;
-        }
-        self.sync("retire the key in the older copy").await
+        self.stage_retire(chain_id)?;
+        self.commit("retire the key").await
     }
 
-    /// K5 step 1 alone; `retire` and tests that stop between the two syncs call it.
-    pub(crate) async fn retire_step1(&mut self, chain_id: [u8; 32]) -> Result<(), Error> {
+    /// `retire`'s change to the record, before its write.
+    fn stage_retire(&mut self, chain_id: [u8; 32]) -> Result<(), Error> {
         let meta = self.meta_mut()?;
         drop(meta.remove(&KEY).map(Zeroizing::new));
         if self.binding.is_none() {
@@ -30,22 +27,29 @@ impl<E: Context + Supervisor> Record<E> {
             self.meta_mut()?.put(BINDING, marker.encode());
             self.binding = Some(marker);
         }
+        Ok(())
+    }
+
+    /// `retire` stopped between its two syncs, for tests.
+    #[cfg(test)]
+    pub(crate) async fn retire_one_sync(&mut self, chain_id: [u8; 32]) -> Result<(), Error> {
+        self.stage_retire(chain_id)?;
         self.sync("retire the key").await
     }
 
     /// K6 steps 1–3: retires any KEY (or finishes an interrupted retirement), then writes a new
-    /// random key with BINDING = (`chain_id`, 0, 0) in one sync. Provisioning calls it on a new
+    /// random key with BINDING = (`chain_id`, 0, 0) in one write. Provisioning calls it on a new
     /// record. Returns the new public key.
     pub async fn new_key(&mut self, chain_id: [u8; 32]) -> Result<CompositePublicKey, Error>
     where
         E: TryCryptoRng,
     {
         let public = self.stage_new_key(chain_id).await?;
-        self.sync("write the new key").await?;
+        self.commit("write the new key").await?;
         Ok(public)
     }
 
-    /// `new_key` up to its final sync; tests stop here.
+    /// `new_key` up to its write; tests stop here.
     pub(crate) async fn stage_new_key(
         &mut self,
         chain_id: [u8; 32],
