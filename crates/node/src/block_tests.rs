@@ -1,0 +1,102 @@
+//! The consensus block over a Kestrel block's bytes (decision 0041, D-3).
+
+use super::*;
+use commonware_codec::{Copying, Decode as _, Encode as _, varint::UInt};
+use commonware_consensus::Block as _;
+use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
+use kestrel_consensus::genesis::genesis_context;
+use kestrel_execution::ledger::validity::Chain;
+use kestrel_execution::store::testing::{TestStore, layout};
+use kestrel_execution::store::testing_chain::{context, genesis, leader};
+use kestrel_protocol::block::Block as Raw;
+use kestrel_protocol::header::HeaderM1;
+
+/// A store on a four-member genesis, its chain, the genesis block's raw form, and block 1's
+/// bytes as the leader of view 1 builds them (empty).
+async fn chain_of_two(ctx: &deterministic::Context) -> (TestStore, Chain, Raw, Vec<u8>) {
+    let g = genesis(4, 1);
+    let chain = Chain::of(&g.encode()).unwrap();
+    let store = TestStore::create(ctx.child("create"), &layout("node"), &g.encode())
+        .await
+        .unwrap();
+    let retained = store.retained(0).await.unwrap().unwrap();
+    let genesis = Raw {
+        header: HeaderM1::decode(&retained.header).unwrap(),
+        context: Vec::new(),
+        txs: Vec::new(),
+    };
+    let parent = genesis.digest();
+    let bytes = context(1, &leader(&g, 1), &parent);
+    let at = genesis.header.timestamp_ms + 250;
+    let (store, built) = store.build(&chain, &parent, &bytes, at, []).await.unwrap();
+    (store, chain, genesis, built.unwrap())
+}
+
+/// The committee's first member, the lowest key (W1), which leads genesis's context.
+fn first_member() -> ValidatorKey {
+    let g = genesis(4, 1);
+    let admitted = kestrel_execution::genesis::admit(&g).unwrap();
+    admitted.committee().members()[0].key.clone()
+}
+
+#[test]
+fn block_digest_is_the_store_digest() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (store, chain, genesis, bytes) = chain_of_two(&ctx).await;
+        let block =
+            Block::decode_cfg(Copying(Block::frame(&bytes).as_slice()), &first_member()).unwrap();
+        let (_, certified) = store.certify(&chain, &bytes, &[]).await.unwrap();
+        assert_eq!(block.digest(), certified.unwrap());
+        assert_eq!(block.digest(), Raw::decode(&bytes).unwrap().digest());
+        assert_eq!(block.parent(), genesis.digest());
+        assert_eq!(block.height().get(), 1);
+        assert_eq!(block.bytes(), bytes.as_slice());
+    });
+}
+
+#[test]
+fn block_codec_round_trips_and_bounds() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (_, _, _, bytes) = chain_of_two(&ctx).await;
+        let first = first_member();
+        let block = Block::decode_cfg(Copying(Block::frame(&bytes).as_slice()), &first).unwrap();
+        let encoded = block.encode();
+        assert_eq!(encoded.len(), block.encode_size());
+        let again = Block::decode_cfg(Copying(encoded.as_ref()), &first).unwrap();
+        assert_eq!(again.bytes(), block.bytes());
+        assert_eq!(again.context(), block.context());
+
+        // One byte over BLOCK_MAX is refused before the body is read.
+        let mut long = Vec::new();
+        UInt(BLOCK_MAX as u32 + 1).write(&mut long);
+        long.extend(std::iter::repeat_n(0, BLOCK_MAX + 1));
+        assert!(Block::decode_cfg(Copying(long.as_slice()), &first).is_err());
+
+        // A context that is not Commonware's canonical encoding is refused.
+        let mut raw = Raw::decode(&bytes).unwrap();
+        raw.context.push(0);
+        let bad = raw.encode().unwrap();
+        assert!(Block::decode_cfg(Copying(Block::frame(&bad).as_slice()), &first).is_err());
+
+        assert_eq!(
+            Block::max_encode_size(&first),
+            UInt(BLOCK_MAX as u32).encode_size() + BLOCK_MAX
+        );
+    });
+}
+
+#[test]
+fn genesis_block_has_consensus_genesis_context() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (_, _, genesis, _) = chain_of_two(&ctx).await;
+        let first = first_member();
+        let block = Block::genesis(&genesis.encode().unwrap(), &first).unwrap();
+        assert_eq!(block.height().get(), 0);
+        assert_eq!(block.digest(), genesis.digest());
+        assert_eq!(block.context(), genesis_context::<Block>(&first));
+        // Its frame decodes back to the same genesis block under the same configuration.
+        let again = Block::decode_cfg(Copying(block.encode().as_ref()), &first).unwrap();
+        assert_eq!(again.context(), block.context());
+        assert_eq!(again.digest(), block.digest());
+    });
+}

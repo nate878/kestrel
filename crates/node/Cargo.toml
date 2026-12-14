@@ -12,11 +12,18 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bytes = "1.12.2"
+commonware-codec = "=2026.11.0"
+commonware-coding = "=2026.11.0"
+# CW's coded marshal, shards and Simplex, as vendored (consensus spec F1); the node implements
+# their block and application traits (M1 PR 6).
+commonware-consensus = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
+kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
 kestrel-protocol = { path = "../protocol" }
