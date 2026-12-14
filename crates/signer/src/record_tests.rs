@@ -1,0 +1,133 @@
+//! The signer record's format, `create` and `open` (signer spec, Signer record; decision 0040).
+
+use super::*;
+use commonware_runtime::{Blob as _, Runner as _, Storage as _, deterministic};
+
+pub(crate) const CHAIN: [u8; 32] = [0xab; 32];
+
+/// A valid KEY value for a fixed test secret.
+pub(crate) fn key_value(secret: &[u8]) -> Vec<u8> {
+    let mut v = vec![0x00, 0x01, 0x00, 0x40];
+    v.extend_from_slice(secret);
+    v
+}
+
+pub(crate) fn binding_value(chain_id: [u8; 32], voted: u8, epoch: u64) -> Vec<u8> {
+    let mut v = chain_id.to_vec();
+    v.push(voted);
+    v.extend_from_slice(&epoch.to_be_bytes());
+    v
+}
+
+/// Writes `entries` into the `signer` partition through a raw `Metadata`, bypassing `Record`.
+pub(crate) async fn write_raw(ctx: &deterministic::Context, entries: &[(u64, Vec<u8>)]) {
+    let mut raw = RawMetadata::init(ctx.child("raw"), config()).await.unwrap();
+    for (k, v) in entries {
+        raw.put(U64::new(*k), v.clone());
+    }
+    raw.sync().await.unwrap();
+}
+
+/// The bytes of both of `Metadata`'s blobs, concatenated.
+pub(crate) async fn raw_blobs(ctx: &deterministic::Context) -> Vec<u8> {
+    let mut out = Vec::new();
+    for name in [b"left".as_slice(), b"right"] {
+        let (blob, len) = ctx.open(PARTITION, name).await.unwrap();
+        let buf = blob
+            .read_at(0, len as usize, Default::default())
+            .await
+            .unwrap();
+        out.extend_from_slice(buf.coalesce().as_ref());
+    }
+    out
+}
+
+pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn open_refuses_missing_record() {
+    deterministic::Runner::default().start(|ctx| async move {
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Missing)
+        ));
+        let blobs = ctx.scan(PARTITION).await.unwrap_or_default();
+        assert!(blobs.is_empty(), "open created {blobs:?}");
+    });
+}
+
+#[test]
+fn create_refuses_existing_record() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let record = Record::create(ctx.child("create")).await.unwrap();
+        assert!(record.binding().is_none() && !record.has_key());
+        drop(record);
+        assert!(matches!(
+            Record::create(ctx.child("again")).await,
+            Err(Error::Exists)
+        ));
+        // The empty record it made opens (K1 step 1's empty record).
+        let record = Record::open(ctx.child("open")).await.unwrap();
+        assert!(record.binding().is_none() && !record.has_key());
+    });
+}
+
+#[test]
+fn record_round_trips() {
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(
+            &ctx,
+            &[(1, key_value(&[7; 64])), (2, binding_value(CHAIN, 1, 41))],
+        )
+        .await;
+        let record = Record::open(ctx.child("open")).await.unwrap();
+        assert!(record.has_key());
+        assert_eq!(
+            record.binding(),
+            Some(Binding {
+                chain_id: CHAIN,
+                voted: true,
+                last_voted_epoch: 41
+            })
+        );
+    });
+}
+
+#[test]
+fn malformed_record_is_corrupt() {
+    let mut short_secret = key_value(&[7; 64]);
+    short_secret.pop();
+    let mut short_len = key_value(&[7; 63]);
+    short_len[3] = 0x3f;
+    let mut other_suite = key_value(&[7; 64]);
+    other_suite[1] = 0x02;
+    let mut long_binding = binding_value(CHAIN, 1, 1);
+    long_binding.push(0);
+    let rows: [(&str, Vec<(u64, Vec<u8>)>); 8] = [
+        ("KEY one byte short", vec![(1, short_secret)]),
+        ("KEY with a 63-byte secret", vec![(1, short_len)]),
+        ("KEY with suite 0x0002", vec![(1, other_suite)]),
+        ("BINDING one byte long", vec![(2, long_binding)]),
+        ("BINDING one byte short", vec![(2, CHAIN.to_vec())]),
+        ("voted = 2", vec![(2, binding_value(CHAIN, 2, 1))]),
+        (
+            "voted = 0 with epoch 5",
+            vec![(2, binding_value(CHAIN, 0, 5))],
+        ),
+        ("an unknown key 3", vec![(3, vec![0])]),
+    ];
+    for (name, entries) in rows {
+        deterministic::Runner::default().start(|ctx| async move {
+            write_raw(&ctx, &entries).await;
+            assert!(
+                matches!(
+                    Record::open(ctx.child("open")).await,
+                    Err(Error::Corrupt { .. })
+                ),
+                "{name}"
+            );
+        });
+    }
+}
