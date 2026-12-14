@@ -40,3 +40,30 @@ Missing tests:
 - **Reinserting a removed ID into the same pool, and a same-ID copy with other signature bytes:** added.
 - **`tip_ms + 50` overflow, and iterator non-consumption:** added.
 - **Arrival exhaustion:** not added. It needs 2⁶⁴ inserts, or a test-only setter for a private field. The check is one line.
+
+## Round 2
+
+Prompt: `m1-pr4a-codex-r2.md`, at commit 75512ac (its prompt committed on top). Output, verbatim:
+
+**Verdict — approve with fixes.**
+
+| Severity | File:line or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [cache.rs:65](/home/nate/kestrel-wt/pr4a/crates/node/src/pool/cache.rs:65), T4 | Wall time cannot enforce a 10-minute elapsed lifetime. | Insert at wall time 1,000 s, then roll back 100 s. After 600 elapsed seconds, the key still appears 500 s old. A forward jump can expire it early. Sorting fixes expiry for each supplied timestamp. Pinned Commonware `Clock::current()` uses `SystemTime::now()`. | Pass monotonic elapsed time into the cache, with a deterministic source in simulation. |
+| Low | [cache.rs:38](/home/nate/kestrel-wt/pr4a/crates/node/src/pool/cache.rs:38) | Rollback changes which entry is evicted at capacity. | `caches_bounded` now expects the second arrival to leave before the first. The approved plan’s `VecDeque` evicted in arrival order. The wrapping counter can also reverse equal-time arrival order. | Keep FIFO capacity eviction and timestamp-ordered expiry, or explicitly approve timestamp eviction and define the tie behavior at rollover. |
+| Low | [order.rs:69](/home/nate/kestrel-wt/pr4a/crates/execution/src/ledger/order.rs:69) | The public builder accepts an unbounded iterator. | `collect()` drains it before the block limits apply. The intended T5 caller supplies at most 10,000 entries. | Enforce the documented candidate cap before collection. |
+
+`build` leaves the iterator untouched on parent, height, epoch and BV1 refusals, and past K. Within K it consumes the source in one pass. Execution, root staging and certification follow that pass, so a late storage failure can occur after consumption. A reachable late inner `Reject` on valid M1 state is **unverified**.
+
+The cache cap and index consistency hold. The pool’s checked arrival increment and `tip_ms + 50` overflow handling are correct. BP2 ordering is preserved.
+
+Verified Commonware runtime and cache source at `2a4fd93`. Test execution is **unverified** because Cargo could not create its target directory on the read-only filesystem.
+### Responses
+
+| # | Severity | Finding | Verified? | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Medium | Wall time cannot enforce 10 elapsed minutes | True: a step back makes an entry look younger, and a jump forward expires it early. But the pinned runtime's only clock is `Clock::current()` (`SystemTime`), which every Kestrel timer uses (BV2, AP4, proof serving's deadline), and AP4 already pauses the node on a clock jump. An entry kept past 10 minutes stays within the 100,000-entry cap, so memory stays bounded. An entry expired early costs one repeat signature check under T3's budget. | **No change, for the owner.** A monotonic source would be a new mechanism, and CW has none (process rules 1 and 2). T4's time is the runtime clock's, like every other Kestrel timer. |
+| 2 | Low | At the cap, a rollback changes which entry leaves | Yes: the oldest time leaves, which is T4's "evict the oldest". The plan's `VecDeque` was replaced in round 1 to fix expiry, and one index now serves both. The counter's wrap needs 2⁶⁴ inserts. | No change. Recorded as built in the plan. |
+| 3 | Low | `build` accepts an unbounded iterator | As in round 1: T5 bounds the only caller. | No change. A second cap would duplicate T5's rule (process rule 2). |
+
+Round 2 changes no behaviour and finds no High, so there is no round 3 (the owner's process rules). Finding 1 is left to the owner.
