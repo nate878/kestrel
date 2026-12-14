@@ -33,7 +33,15 @@ const GENESIS_MS: u64 = 1_765_000_000_000;
 /// A deterministic runtime whose clock starts at genesis's time (BV2 reads it).
 fn runner() -> deterministic::Runner {
     let start = UNIX_EPOCH + Duration::from_millis(GENESIS_MS);
-    deterministic::Runner::new(deterministic::Config::new().with_start_time(start))
+    deterministic::Runner::new(config(start))
+}
+
+/// The runtime's configuration: a walk that never ends fails the test after an hour of
+/// simulated time instead of hanging it.
+fn config(start: std::time::SystemTime) -> deterministic::Config {
+    deterministic::Config::new()
+        .with_start_time(start)
+        .with_timeout(Some(Duration::from_secs(3_600)))
 }
 
 fn first_member(g: &Genesis) -> ValidatorKey {
@@ -99,7 +107,7 @@ struct Node {
 
 /// A node on a fresh store of the fixture's genesis.
 async fn node(ctx: &Ctx, f: &Fixture, name: &'static str) -> Node {
-    node_charged(ctx, f, name, None, 1).await
+    node_charged(ctx, f, name, None).await
 }
 
 /// A node whose store work is charged `charge` of simulated time (decision 0041, D-2).
@@ -108,7 +116,6 @@ async fn node_charged(
     f: &Fixture,
     name: &'static str,
     charge: Option<crate::store::Charge>,
-    slots: usize,
 ) -> Node {
     let store = TestStore::create(ctx.child("node"), &layout(name), &f.g.encode())
         .await
@@ -120,7 +127,6 @@ async fn node_charged(
         first_member(&f.g),
         charge,
     );
-    let store = store.with_slots(slots);
     let admission = Arc::new(AsyncMutex::new(Admission::new(
         ctx.child("admission"),
         *f.chain.params(),
@@ -170,13 +176,6 @@ impl Feed {
         let feed = Self::new(blocks);
         feed.open.store(open, Ordering::SeqCst);
         feed
-    }
-
-    fn open_all(&self) {
-        self.open.store(usize::MAX, Ordering::SeqCst);
-        if let Some(w) = self.waker.lock().take() {
-            w.wake();
-        }
     }
 
     fn taken(&self) -> usize {
@@ -265,7 +264,7 @@ fn ancestry_read_only_as_deep_as_needed() {
         assert_eq!(feed.taken(), 3, "down to height 1, never genesis");
         // A cached grandparent: verifying block 3 reads block 2 alone.
         let cached = node(&ctx, &f, "cached").await;
-        let verdict = cached.store.certify(b1, &[], 1).await.unwrap();
+        let verdict = cached.store.certify(b1, &[]).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified));
         let mut cached = cached;
         let feed = Feed::new(&[b3, b2, b1, &f.genesis]);
@@ -274,34 +273,60 @@ fn ancestry_read_only_as_deep_as_needed() {
     });
 }
 
-/// AP5: the committed block moves to the candidate's parent while the ancestry is read, and a
-/// pause holds the walk; the verification then certifies on the new tip.
+/// Spawns `verify` of `block` on `n`, answering on the returned channel.
+fn spawn_verify(
+    ctx: &Ctx,
+    n: &Node,
+    block: &Block,
+    feed: Feed,
+) -> futures::channel::oneshot::Receiver<bool> {
+    let (done, result) = futures::channel::oneshot::channel();
+    let (mut app, v, block) = (n.app.clone(), ctx.child("v"), block.clone());
+    ctx.child("verifier").spawn(move |_| async move {
+        let _ = done.send(verify(&mut app, &v, &block, feed).await);
+    });
+    result
+}
+
+/// AP5: the committed block moves while marshal's fetch is stalled. The walk plans again from
+/// the new committed block and never needs the stalled fetch: on the same branch to the
+/// candidate's parent (with a pause during it), to the candidate itself, and after marshal's
+/// stream has ended.
 #[test]
 fn tip_moves_during_ancestry_fetch() {
     runner().start(|ctx| async move {
         let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
         let [b1, b2, b3] = [&f.blocks[0], &f.blocks[1], &f.blocks[2]];
-        let n = node(&ctx, &f, "moves").await;
+        // To the candidate's parent, with a pause.
+        let n = node(&ctx, &f, "parent").await;
         let feed = Feed::gated(&[b3, b2, b1, &f.genesis], 1);
-        let (done, result) = futures::channel::oneshot::channel();
-        ctx.child("verifier").spawn({
-            let (mut app, ctx2, b3, feed) =
-                (n.app.clone(), ctx.child("v"), b3.clone(), feed.clone());
-            move |_| async move {
-                let _ = done.send(verify(&mut app, &ctx2, &b3, feed).await);
-            }
-        });
+        let mut result = spawn_verify(&ctx, &n, b3, feed.clone());
         ctx.sleep(Duration::from_millis(10)).await;
         assert_eq!(feed.taken(), 1, "waiting on the ancestry");
-        // The tip moves on the same branch, to the candidate's parent.
         n.store.deliver(b1).await.unwrap().unwrap();
         n.store.deliver(b2).await.unwrap().unwrap();
         n.pause.set(true);
-        feed.open_all();
-        let mut result = result;
         ctx.sleep(Duration::from_secs(2)).await;
         assert!((&mut result).now_or_never().is_none(), "paused");
         n.pause.set(false);
+        assert!(result.await.unwrap());
+        assert_eq!(feed.taken(), 1, "the stalled fetch was never needed");
+        // To the candidate itself.
+        let n = node(&ctx, &f, "candidate").await;
+        let feed = Feed::gated(&[b3, b2, b1, &f.genesis], 1);
+        let result = spawn_verify(&ctx, &n, b3, feed.clone());
+        ctx.sleep(Duration::from_millis(10)).await;
+        for b in [b1, b2, b3] {
+            n.store.deliver(b).await.unwrap().unwrap();
+        }
+        assert!(result.await.unwrap());
+        // Marshal's stream ends before the store can certify; the tip then moves.
+        let n = node(&ctx, &f, "ended").await;
+        let mut result = spawn_verify(&ctx, &n, b3, Feed::new(&[b3]));
+        ctx.sleep(Duration::from_secs(1)).await;
+        assert!((&mut result).now_or_never().is_none(), "waits for the tip");
+        n.store.deliver(b1).await.unwrap().unwrap();
+        n.store.deliver(b2).await.unwrap().unwrap();
         assert!(result.await.unwrap());
     });
 }
@@ -367,14 +392,13 @@ fn leader_proposes_nothing_refused() {
         let built = propose(&mut n.app, &ctx, b1, Feed::new(&[&f.genesis]))
             .await
             .unwrap();
-        let verdict = n.store.certify(built.inner(), &[], 1).await.unwrap();
+        let verdict = n.store.certify(built.inner(), &[]).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified));
         // Block 3's view on block 2, whose own parent is out of reach.
-        assert!(
-            propose(&mut n.app, &ctx, b3, Feed::new(&[b2]))
-                .await
-                .is_none()
-        );
+        // Nothing is proposed: the walk waits for the tip, and CW cancels it at the leader
+        // timeout.
+        let unreachable = propose(&mut n.app, &ctx, b3, Feed::new(&[b2]));
+        assert!(pending_after(&ctx, unreachable, Duration::from_secs(5)).await);
         // Marshal finalized 65 heights above the committed block.
         let round = Round::new(Epoch::zero(), View::zero());
         let _ = Reporter::report(&mut n.app, Update::Tip(round, Height::new(65), b1.digest()));
@@ -472,94 +496,16 @@ fn delivery_feeds_admission() {
 #[test]
 fn proposal_time_window() {
     let start = UNIX_EPOCH + Duration::from_millis(GENESIS_MS - 2_000);
-    deterministic::Runner::new(deterministic::Config::new().with_start_time(start)).start(
-        |ctx| async move {
-            let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
-            let b1 = &f.blocks[0];
-            let mut n = node(&ctx, &f, "window").await;
-            // Block 1 is 2.25 s ahead: pending for the first second.
-            let ahead = verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis]));
-            assert!(pending_after(&ctx, ahead, Duration::from_secs(1)).await);
-            assert!(verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis])).await);
-            assert!(ctx.current() >= UNIX_EPOCH + Duration::from_millis(GENESIS_MS - 750));
-        },
-    );
-}
-
-/// The sim's cost of executing one block near the cap (decision 0037; `EXEC_COST`).
-const EXEC_MS: u64 = 33;
-
-/// Decision 0042's measurement. Sixteen stale verifications (views 1 to 16, sibling blocks on
-/// genesis, each executing one block at `EXEC_MS`) wait for the store when the current view's
-/// (17) arrives. Returns its latency with `slots` store slots.
-fn latency_behind_backlog(slots: usize) -> Duration {
-    const STALE: u64 = 16;
-    runner().start(|ctx| async move {
-        let g = testing_chain::genesis(4, 1);
-        let f = fixture(&ctx, g).await;
-        let chain = Chain::of(&f.g.encode()).unwrap();
-        let first = first_member(&f.g);
-        let mut reference = TestStore::create(ctx.child("siblings"), &layout("sib"), &f.g.encode())
-            .await
-            .unwrap();
-        let parent = f.genesis.header();
-        let mut siblings = Vec::new();
-        for view in 1..=STALE + 1 {
-            let bytes = context(view, &leader(&f.g, view), &parent.digest());
-            let built;
-            (reference, built) = reference
-                .build(
-                    &chain,
-                    &parent.digest(),
-                    &bytes,
-                    parent.timestamp_ms + 250,
-                    [],
-                )
-                .await
-                .unwrap();
-            siblings.push(Block::new(built.unwrap().into(), &first).unwrap());
-        }
-        let charge: crate::store::Charge = {
-            let ctx = ctx.child("charge");
-            Arc::new(move |n| {
-                let ctx = ctx.child("sleep");
-                Box::pin(async move { ctx.sleep(Duration::from_millis(EXEC_MS * n)).await })
-            })
-        };
-        let n = node_charged(&ctx, &f, "backlog", Some(charge), slots).await;
-        let app = n.app.clone();
-        let mut stale = Vec::new();
-        for b in &siblings[..STALE as usize] {
-            let (mut app, b, genesis, v) =
-                (app.clone(), b.clone(), f.genesis.clone(), ctx.child("v"));
-            stale.push(ctx.child("stale").spawn(move |_| async move {
-                verify(&mut app, &v, &b, Feed::new(&[&b, &genesis])).await
-            }));
-            ctx.sleep(Duration::from_micros(10)).await;
-        }
-        let start = ctx.current();
-        let current = &siblings[STALE as usize];
-        let mut app2 = app.clone();
-        assert!(verify(&mut app2, &ctx, current, Feed::new(&[current, &f.genesis])).await);
-        let latency = ctx.current().duration_since(start).unwrap();
-        for h in stale {
-            assert!(h.await.unwrap(), "every stale verification still certifies");
-        }
-        latency
-    })
-}
-
-/// F6: the current view's verification waits behind at most the one store call already
-/// running, never behind the stale backlog; more slots only lengthen its wait.
-#[test]
-fn current_view_never_waits_behind_stale() {
-    let one = latency_behind_backlog(1);
-    let two = latency_behind_backlog(2);
-    let four = latency_behind_backlog(4);
-    let all = latency_behind_backlog(usize::MAX);
-    println!("slots 1: {one:?}; 2: {two:?}; 4: {four:?}; unbounded (arrival order): {all:?}");
-    assert!(one <= Duration::from_millis(2 * EXEC_MS), "{one:?}");
-    assert!(two > one && four > two && all > four);
+    deterministic::Runner::new(config(start)).start(|ctx| async move {
+        let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+        let b1 = &f.blocks[0];
+        let mut n = node(&ctx, &f, "window").await;
+        // Block 1 is 2.25 s ahead: pending for the first second.
+        let ahead = verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis]));
+        assert!(pending_after(&ctx, ahead, Duration::from_secs(1)).await);
+        assert!(verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis])).await);
+        assert!(ctx.current() >= UNIX_EPOCH + Duration::from_millis(GENESIS_MS - 750));
+    });
 }
 
 /// AP4 and BV2 are checked again before `verify` answers: a pause that starts, or a window that
@@ -570,7 +516,7 @@ fn verify_rechecks_before_answering() {
         let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
         let b1 = &f.blocks[0];
         let n = node(&ctx, &f, "recheck").await;
-        let spawn_verify = |name: &'static str| {
+        let start = |name: &'static str| {
             let (mut app, v, b1, g) = (
                 n.app.clone(),
                 ctx.child(name),
@@ -586,7 +532,7 @@ fn verify_rechecks_before_answering() {
         // Paused while the store is held.
         let shared = n.store.shared();
         let held = shared.write().await;
-        let mut paused = spawn_verify("paused");
+        let mut paused = start("paused");
         ctx.sleep(Duration::from_millis(10)).await;
         n.pause.set(true);
         drop(held);
@@ -597,6 +543,24 @@ fn verify_rechecks_before_answering() {
         );
         n.pause.set(false);
         assert!(paused.await.unwrap());
+        // A refusal is held back the same way.
+        let mut raw = Raw::decode(b1.bytes()).unwrap();
+        raw.header.state_root = [9; 32].into();
+        let bad = Block::new(raw.encode().unwrap().into(), &first_member(&f.g)).unwrap();
+        let refusing = node(&ctx, &f, "refusing").await;
+        let shared = refusing.store.shared();
+        let held = shared.write().await;
+        let mut refused = spawn_verify(&ctx, &refusing, &bad, Feed::new(&[&bad, &f.genesis]));
+        ctx.sleep(Duration::from_millis(10)).await;
+        refusing.pause.set(true);
+        drop(held);
+        ctx.sleep(Duration::from_secs(1)).await;
+        assert!(
+            (&mut refused).now_or_never().is_none(),
+            "held back by the pause"
+        );
+        refusing.pause.set(false);
+        assert!(!refused.await.unwrap());
         // Ten seconds behind by the time the store is free: pending.
         let mut late = node(&ctx, &f, "late").await;
         let shared = late.store.shared();

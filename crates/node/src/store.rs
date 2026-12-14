@@ -2,10 +2,8 @@
 //! (certification, the leader's build, delivery and pruning) runs one at a time, in arrival
 //! order, and never reads a clock.
 //!
-//! A certification or build first takes the writer's slot (`gate`, execution AP7), newest view
-//! first; deliveries and pruning do not. Every request then awaits the store slot's write lock.
-//! CW's `AsyncRwLock` is tokio's, which grants it first in, first out. The slot moves into the
-//! request's task and is freed when its work ends, never when its caller drops. Once it holds the lock, the request spawns its work as a task
+//! A request first awaits the store slot's write lock. CW's `AsyncRwLock` is tokio's, which
+//! grants it first in, first out. Once it holds the lock, the request spawns its work as a task
 //! of the handle's own context, the node's, never the caller's: CW aborts a task's children when
 //! the task ends, so a caller that is dropped or aborted can never stop work in flight. A caller
 //! dropped while still waiting for the lock has started nothing. Readers (admission, proof jobs)
@@ -15,7 +13,6 @@
 //! once, and the node stops. Every later request finds the slot empty and is `Fatal` at once.
 
 use crate::block::Block;
-use crate::gate::{Gate, Permit};
 use crate::proofs::Shared;
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
@@ -41,8 +38,6 @@ pub enum Verdict {
     Missing {
         from: u64,
     },
-    /// The view is at or below the finalized view: nothing ran (AP7).
-    Stale,
 }
 
 /// The leader's build (BP2, D-3 of decision 0038): the block, certified by this store.
@@ -50,11 +45,7 @@ pub enum Verdict {
 pub enum Built {
     Block(Box<Block>),
     Refused(Reject),
-    Missing {
-        from: u64,
-    },
-    /// The view is at or below the finalized view: nothing ran (AP7).
-    Stale,
+    Missing { from: u64 },
 }
 
 /// The store stopped: a storage fault or corruption. The node stops.
@@ -121,8 +112,6 @@ where
     published: Published,
     worker: Arc<Worker>,
     stop: Arc<Mutex<Option<oneshot::Sender<Fatal>>>>,
-    /// The slot for certifications and builds (AP7).
-    gate: Gate,
 }
 
 impl<E, T, S> Clone for StoreTask<E, T, S>
@@ -138,7 +127,6 @@ where
             published: self.published.clone(),
             worker: self.worker.clone(),
             stop: self.stop.clone(),
-            gate: self.gate.clone(),
         }
     }
 }
@@ -173,56 +161,20 @@ where
                 charge,
             }),
             stop: Arc::new(Mutex::new(Some(stop))),
-            gate: Gate::default(),
         };
         (task, stopped)
     }
 
-    /// The writer with `slots` slots, to measure the choice (decision 0042).
-    #[cfg(test)]
-    pub(crate) fn with_slots(mut self, slots: usize) -> Self {
-        self.gate = Gate::with_slots(slots);
-        self
-    }
-
-    /// Marshal finalized `view`: certifications and builds at or below it never run (AP7).
-    pub fn finalized(&self, view: u64) {
-        self.gate.finalized(view);
-    }
-
-    /// Whether the store holds `digest`'s executed state (`Store::holds`), read under the lock.
-    pub async fn holds(&self, digest: &Digest) -> Result<bool, Fatal> {
-        let slot = self.shared.read().await;
-        slot.as_ref().map(|s| s.holds(digest)).ok_or_else(stopped)
-    }
-
-    /// Serves one request. With a `view`, it takes the slot first, and is `Ok(None)` when the
-    /// view is at or below the finalized view, on arrival, while waiting or at its start.
-    async fn ask<V>(
-        &self,
-        view: Option<u64>,
-        make: impl FnOnce(oneshot::Sender<V>) -> Request,
-    ) -> Result<Option<V>, Fatal> {
-        // Cancelled while waiting for the slot or the lock, the caller has started nothing.
-        let permit: Option<Permit> = match view {
-            Some(view) => match self.gate.acquire(view).await {
-                Some(permit) => Some(permit),
-                None => return Ok(None),
-            },
-            None => None,
-        };
+    async fn ask<V>(&self, make: impl FnOnce(oneshot::Sender<V>) -> Request) -> Result<V, Fatal> {
+        // Cancelled while waiting, the caller has started nothing.
         let mut guard = self.shared.clone().write_owned().await;
-        if view.is_some_and(|v| self.gate.is_finalized(v)) {
-            return Ok(None);
-        }
         let Some(store) = guard.take() else {
             return Err(stopped());
         };
         let (reply, answer) = oneshot::channel();
         let request = make(reply);
         let (worker, stop) = (self.worker.clone(), self.stop.clone());
-        // No await between taking the lock and spawning: the work is the node's from here, and
-        // so is the slot, freed only after the work and the lock.
+        // No await between taking the lock and spawning: the work is the node's from here.
         self.context
             .child("store_request")
             .spawn(move |_| async move {
@@ -235,67 +187,58 @@ where
                         }
                     }
                 }
-                drop(guard);
-                drop(permit);
             });
-        answer.await.map(Some).map_err(|_| stopped())
+        answer.await.map_err(|_| stopped())
     }
 
-    /// G1 for `block` in round `view`, with `ancestry` (oldest first) from the committed block up
-    /// to its parent when the parent's state is not held.
-    pub async fn certify(
-        &self,
-        block: &Block,
-        ancestry: &[Block],
-        view: u64,
-    ) -> Result<Verdict, Fatal> {
-        let verdict = self
-            .ask(Some(view), |reply| Request::Certify {
-                block: block.clone(),
-                ancestry: ancestry.to_vec(),
-                reply,
-            })
-            .await?;
-        Ok(verdict.unwrap_or(Verdict::Stale))
+    /// G1 for `block`, with `ancestry` (oldest first) from the committed block up to its parent
+    /// when the parent's state is not held.
+    pub async fn certify(&self, block: &Block, ancestry: &[Block]) -> Result<Verdict, Fatal> {
+        self.ask(|reply| Request::Certify {
+            block: block.clone(),
+            ancestry: ancestry.to_vec(),
+            reply,
+        })
+        .await
     }
 
-    /// The leader's block on `parent` (BP2) in round `view`, certified before it is returned.
+    /// The leader's block on `parent` (BP2), certified before it is returned.
     pub async fn build(
         &self,
         parent: Digest,
         context: Vec<u8>,
         timestamp_ms: u64,
         pool: Vec<Arc<Transaction>>,
-        view: u64,
     ) -> Result<Built, Fatal> {
-        let built = self
-            .ask(Some(view), |reply| Request::Build {
-                parent,
-                context,
-                timestamp_ms,
-                pool,
-                reply,
-            })
-            .await?;
-        Ok(built.unwrap_or(Built::Stale))
+        self.ask(|reply| Request::Build {
+            parent,
+            context,
+            timestamp_ms,
+            pool,
+            reply,
+        })
+        .await
     }
 
-    /// G5 for a finalized block, in arrival order. `Err(Reject)` is a gap refused from the
-    /// header alone.
+    /// G5 for a finalized block. `Err(Reject)` is a gap refused from the header alone.
     pub async fn deliver(&self, block: &Block) -> Result<Result<(), Reject>, Fatal> {
-        self.ask(None, |reply| Request::Deliver {
+        self.ask(|reply| Request::Deliver {
             block: block.clone(),
             reply,
         })
-        .await?
-        .ok_or_else(stopped)
+        .await
     }
 
-    /// R3's pruning to `b`, with V2's window kept, in arrival order.
+    /// R3's pruning to `b`, with V2's window kept.
     pub async fn prune(&self, b: u64) -> Result<Retention, Fatal> {
-        self.ask(None, |reply| Request::Prune { b, reply })
-            .await?
-            .ok_or_else(stopped)
+        self.ask(|reply| Request::Prune { b, reply }).await
+    }
+
+    /// Whether the store holds `digest`'s executed state (`Store::holds`), read under the lock:
+    /// the ancestry walk reads only past it (AP5).
+    pub async fn holds(&self, digest: &Digest) -> Result<bool, Fatal> {
+        let slot = self.shared.read().await;
+        slot.as_ref().map(|s| s.holds(digest)).ok_or_else(stopped)
     }
 
     /// The store, for readers: borrow it under the read lock, never across a request. The slot

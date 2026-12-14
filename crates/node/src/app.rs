@@ -33,6 +33,7 @@ use commonware_utils::sync::AsyncMutex;
 use core::time::Duration;
 use futures::StreamExt as _;
 use futures::channel::mpsc;
+use futures::future::Either;
 use kestrel_consensus::scheme::Scheme;
 use kestrel_protocol::block::Block as Raw;
 use std::sync::Arc;
@@ -155,28 +156,31 @@ where
         }
     }
 
-    /// Certifies `block` in round `view` with the ancestry its store lacks (AP5). It reads
-    /// marshal's ancestry (newest first, into `read`) only down to the first block whose parent
-    /// the store holds, or to just above the committed block, then asks the store; a `Missing`
-    /// answer (the held ancestor evicted, or the committed block moved, in between) reads one
-    /// block more. `None` while the answer is not yet known for good: the ancestry ended, the
-    /// view is finalized, or the store stopped.
+    /// Certifies `block` with the ancestry its store lacks (AP5). It reads marshal's ancestry
+    /// (newest first, into `read`) only down to the first block whose parent the store holds, or
+    /// to just above the committed block, then asks the store. When the committed block moves
+    /// while it waits on marshal, or marshal's stream ends, it plans again from the new committed
+    /// block; a `Missing` with nothing moved (a held ancestor evicted) reads one block more.
+    /// `None` while the answer is not yet known for good: the store stopped.
     async fn certify(
         &self,
         block: &Block,
         ancestry: &mut impl Ancestry<Block>,
         read: &mut Vec<Block>,
-        view: u64,
     ) -> Option<bool> {
-        loop {
+        'plan: loop {
+            let committed = self.store.committed();
             loop {
                 let oldest = read.last().unwrap_or(block);
-                if oldest.height().get() <= self.store.committed().saturating_add(1)
+                if oldest.height().get() <= committed.saturating_add(1)
                     || self.store.holds(&oldest.header().parent).await.ok()?
                 {
                     break;
                 }
-                read.push(ancestry.next().await?.inner().clone());
+                match self.next_or_moved(ancestry, committed).await {
+                    Some(next) => read.push(next),
+                    None => continue 'plan,
+                }
                 self.until_unblocked().await;
             }
             self.until_unblocked().await;
@@ -187,18 +191,56 @@ where
                 .filter(|b| b.height().get() > committed)
                 .cloned()
                 .collect();
-            match self.store.certify(block, &above, view).await.ok()? {
+            match self.store.certify(block, &above).await.ok()? {
                 Verdict::Certified => return Some(true),
                 Verdict::Refused(_) => return Some(false),
-                Verdict::Stale => return None,
-                Verdict::Missing { from } => {
-                    // Read down to the committed block and still unlinked: not this branch's
-                    // to decide here; the store answers `ForeignBranch` once it is.
-                    if read.last().unwrap_or(block).height().get() <= from {
-                        return None;
+                Verdict::Missing { .. } if self.store.committed() == committed => {
+                    if let Some(next) = self.next_or_moved(ancestry, committed).await {
+                        read.push(next);
                     }
-                    read.push(ancestry.next().await?.inner().clone());
                 }
+                // The committed block moved during the call: plan again.
+                Verdict::Missing { .. } => {}
+            }
+        }
+    }
+
+    /// Marshal's next ancestor, or `None` once the committed block has moved from `committed`:
+    /// at once if it moves while marshal fetches, and otherwise when it moves after marshal's
+    /// stream has ended. The stream's `next` is cancel-safe, so the race loses nothing.
+    async fn next_or_moved(
+        &self,
+        ancestry: &mut impl Ancestry<Block>,
+        committed: u64,
+    ) -> Option<Block> {
+        let mut ended = false;
+        loop {
+            if self.store.committed() != committed {
+                return None;
+            }
+            if ended {
+                self.clock.sleep(RECHECK).await;
+                continue;
+            }
+            let next = ancestry.next();
+            let tick = self.clock.sleep(RECHECK);
+            futures::pin_mut!(next, tick);
+            match futures::future::select(next, tick).await {
+                Either::Left((Some(next), _)) => return Some(next.inner().clone()),
+                Either::Left((None, _)) => ended = true,
+                Either::Right(_) => {}
+            }
+        }
+    }
+
+    /// AP4, AP5 and BV2 again before an answer: the waits may have outlasted them. A block now
+    /// too far behind the clock stays pending.
+    async fn before_answering(&self, timestamp_ms: u64) {
+        loop {
+            self.until_unblocked().await;
+            self.in_window(timestamp_ms).await;
+            if !self.blocked() {
+                return;
             }
         }
     }
@@ -227,7 +269,6 @@ where
         if self.blocked() {
             return None;
         }
-        let view = consensus.round.view().get();
         let parent = ancestry.next().await?.inner().clone();
         let at = timestamp(self.clock.as_ref(), parent.header().timestamp_ms).await?;
         if self.blocked() {
@@ -238,18 +279,18 @@ where
         let parent_digest = parent.digest();
         let mut built = self
             .store
-            .build(parent_digest, context.clone(), at, pool.clone(), view)
+            .build(parent_digest, context.clone(), at, pool.clone())
             .await
             .ok()?;
         if let Built::Missing { .. } = built {
             // AP5: execute the parent's path first, then build again, once.
             let mut read = Vec::new();
-            if self.certify(&parent, &mut ancestry, &mut read, view).await != Some(true) {
+            if self.certify(&parent, &mut ancestry, &mut read).await != Some(true) {
                 return None;
             }
             built = self
                 .store
-                .build(parent_digest, context, at, pool, view)
+                .build(parent_digest, context, at, pool)
                 .await
                 .ok()?;
         }
@@ -263,35 +304,22 @@ where
         }
     }
 
-    async fn verify(
-        &mut self,
-        (_, consensus): (R, Ctx),
-        mut ancestry: impl Ancestry<Block>,
-    ) -> bool {
-        let view = consensus.round.view().get();
+    async fn verify(&mut self, _: (R, Ctx), mut ancestry: impl Ancestry<Block>) -> bool {
         let Some(block) = ancestry.next().await else {
             return futures::future::pending().await;
         };
-        // CW's coded marshal checked the block's context against `consensus` before this call
-        // (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
+        // CW's coded marshal checked the block's context against the one it passes before this
+        // call (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
         // digests), and its parent link and height (`validate_block`).
         let block = block.inner().clone();
         let timestamp_ms = block.header().timestamp_ms;
         self.in_window(timestamp_ms).await;
         self.until_unblocked().await;
         let mut read = Vec::new();
-        match self.certify(&block, &mut ancestry, &mut read, view).await {
-            Some(false) => false,
-            Some(true) => {
-                // Rechecked before answering: BV2's window, AP4's pause and AP5's gap may have
-                // lapsed during the waits. A block now too far behind stays pending.
-                loop {
-                    self.until_unblocked().await;
-                    self.in_window(timestamp_ms).await;
-                    if !self.blocked() {
-                        return true;
-                    }
-                }
+        match self.certify(&block, &mut ancestry, &mut read).await {
+            Some(verdict) => {
+                self.before_answering(timestamp_ms).await;
+                verdict
             }
             None => futures::future::pending().await,
         }
@@ -310,9 +338,7 @@ where
 
     fn report(&mut self, activity: Update<Block>) -> Feedback {
         match activity {
-            Update::Tip(round, height, _) => {
-                // Certifications and builds at or below this view never reach the store (AP7).
-                self.store.finalized(round.view().get());
+            Update::Tip(_, height, _) => {
                 self.finalized.fetch_max(height.get(), Ordering::AcqRel);
             }
             Update::Block(block, ack) => {

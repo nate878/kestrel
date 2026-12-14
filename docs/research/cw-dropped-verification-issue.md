@@ -1,6 +1,6 @@
 # Upstream issue draft: coded marshal keeps a deferred verification alive after Simplex drops it
 
-For the owner to file on `commonwarexyz/monorepo`. F6's O5. Found by Codex while reviewing M1 PR 6a (round 3). Kestrel's mitigation: one store slot, newest view first (execution AP7; decision 0042).
+For the owner to file on `commonwarexyz/monorepo`. F6's O5. Found by Codex while reviewing M1 PR 6a (round 3). Kestrel relies on its store executing a block well within the block spacing, so live verifications do not queue on it for long (decision 0042); the memory remains.
 
 ---
 
@@ -20,4 +20,4 @@ For an application whose verification serializes on one resource, such as a stat
 - Cancel a deferred verification once Simplex has dropped its receiver and more than a configured number of newer ones are held. `certify` already handles a round with no in-progress task by verifying from the block's embedded context (`certify_from_embedded_context`, `marshal/coding/marshaled.rs:516-540`), so a cancelled one could still be certified if Simplex asks.
 - Or tell the application when Simplex has dropped a verification, so it can deprioritize the work.
 
-**Workaround we use.** The application's store runs certifications one at a time, newest view first, and skips views at or below the finalized view. This bounds the current view's latency, but not the memory of the tasks CW keeps.
+**Our position.** Our application's verification work is short (one block's execution, well under our 50 ms block spacing), so the backlog does not delay the current view for long. The memory of the tasks CW keeps during a long stall is what we ask to bound.

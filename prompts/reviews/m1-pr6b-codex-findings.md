@@ -56,3 +56,14 @@ The redesign is approved, along with both Medium fixes and the Low. It lands in 
 - **Options:**
   - **(a) Delete the scheduling (recommended):** AP7, `gate.rs`, `Stale` and the views on `certify` and `build`, back to 6a's reviewed FIFO writer. Instead, state the throughput premise (execution of one block ≤ the 50 ms block spacing), and have 6e's `m1_stall_recover` measure certification latency during and after the stall, restarted member included. If it ever exceeds the timeout, revisit with that evidence. Findings 4 and 5 are fixed either way. This deletes a rule, and finding 3 with it.
   - **(b) Keep it, but select at writer availability:** one dispatcher picks the newest eligible request when the store is free, deliveries included. That brings back the worker loop 6a deleted (its Highs were the queue's bound and shutdown).
+
+### Owner decision on round 2 (2026-12-14): option (a)
+- **Scheduling deleted:** AP7, `gate.rs`, `Stale` and the views on `certify` and `build`. `store.rs` and `store_tests.rs` are 6a's reviewed versions again, plus `holds`.
+- **Decision 0042** now records the premise: one maximum-size block executes well under the 50 ms spacing (33 ms measured). 6e's `m1_stall_recover` asserts certification latency under the 1.5 s timeout, the restarted member included. STATUS carries the M2 and M5 measurements and the setup check (warn or refuse above about 25 ms).
+- **Finding 3** (finalization racing the worker's start) is gone with the scheduling.
+- **Finding 4 (the walk):** it waits on marshal and the tip together (`next_or_moved`). When the committed block moves, or marshal's stream ends and the tip then moves, it plans again from the new committed block. A `Missing` with nothing moved reads one block more.
+  - `tip_moves_during_ancestry_fetch` now covers three moves while the fetch is stalled: to the parent (the stalled fetch is never needed), to the candidate itself, and after the stream ended.
+  - Without the replan the test fails through the runtime's new one-hour simulated timeout, instead of hanging.
+- **Finding 5 (refusals):** `verify` runs the answer-time recheck for either verdict. `verify_rechecks_before_answering` holds a refusal back during a pause. Removing the recheck for false fails it.
+- **`leader_proposes_nothing_refused`:** an unreachable parent now leaves `propose` pending (CW cancels it at the leader timeout) instead of returning `None` at once.
+- **Finding 6 (the Low):** decision 0042, O5's draft and STATUS are reworded for the premise. AP3 adds `m1_stall_recover` to its proof.

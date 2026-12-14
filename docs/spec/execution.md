@@ -152,7 +152,7 @@ AP2. `verify(context, block)` answers true once BV1 and BV2 hold, the embedded c
 - Proved by: unit test `verify_verdicts` (one case per verdict, including a wrong embedded round and parent view); sim scenario `m1_finalize_after_execution`, whose harness checks B3 at each certification (the block is executed and in marshal's cache or finalized archive) on the proposer's and the embedded-context paths, with marshal's store blocked or failing, a state evicted, a `verify` cancelled and a crash before commit.
 
 AP3. Every finalized block marshal delivers goes to `Store::deliver` (storage G5), and the node acknowledges it once the call succeeds. `Store` writes run one at a time in arrival order, each as a task of the node's context that takes the store's write lock, so a caller dropped or aborted never cancels one; none reads a clock.
-- Proved by: sim scenario `m1_catch_up`, genesis delivery included.
+- Proved by: sim scenarios `m1_catch_up`, genesis delivery included, and `m1_stall_recover` (certification latency under the 1.5 s timeout during and after the stall, the restarted member included; decision 0042).
 
 AP4. A watcher sleeps 1 s at a time on the runtime's timer and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep (a late wake included), the node pauses for 60 s of the timer: `verify` stays pending and `propose` returns nothing, while votes on blocks already verified and coded notarize votes continue (decision 0033).
 - Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward and finality resumes after the pause; every clock steps 1 minute back and finality resumes once the clocks pass the last block's time).
@@ -163,8 +163,6 @@ AP5. When a parent's executed state is missing (evicted, lost in a restart, or c
 AP6. At every start, after G4, Simplex starts from the newer of marshal's newest finalization and the kind-1 WAL entry's (storage Y5), or from genesis with neither. While the WAL holds that entry, its finalization is also marshal's start.
 - Proved by: sim scenarios `m1_state_sync` (restarts before and after marshal installs X) and `m1_restart_after_repaired_commit` (a torn marshal sync keeps a committed block without its finalization).
 
-AP7. The store writer runs certifications and builds through one slot, handed to the newest waiting view first and held until the work ends; one at or below marshal's finalized view, on arrival or at its start, never runs (decision 0042).
-- Proved by: unit tests `current_view_never_waits_behind_stale`, `slot_held_until_detached_work_ends`, `finalized_view_rechecked_at_start`, `newest_view_goes_first`, `cancelled_waiters_leave_no_entry`; sim `m1_stall_recover` (certification latency under the certification timeout during and after the stall).
 
 ### Block production (BP)
 
