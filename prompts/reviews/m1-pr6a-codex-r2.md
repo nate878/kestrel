@@ -10,7 +10,7 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 
 **What the whole change does:** M1 PR 6a, as in round 1's prompt (`prompts/reviews/m1-pr6a-codex-r1.md`).
 
-**Review** `git diff origin/main...HEAD`, focusing on `git diff 9e7dbd9..HEAD` (round 1's fixes). If that commit is not found, use the commits after "Codex round 1 prompt for 6a".
+**Review** `git diff origin/main...HEAD`, focusing on `git diff a586d76..HEAD` (round 1's fixes).
 
 ## Check
 
