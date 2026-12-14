@@ -135,6 +135,8 @@ where
             parent: held.map(|p| &p.state),
         };
         let params = chain.params();
+        #[cfg(any(test, feature = "test-utils"))]
+        self.executed();
         let mut execution = Execution::new(&view, params, height, &payout)
             .await
             .map_err(Error::from)?;

@@ -26,10 +26,14 @@ kestrel-crypto = { path = "../crypto" }
 kestrel-protocol = { path = "../protocol" }
 # Decision 0034's rebuild-depth alarm.
 tracing = "0.1.44"
+# A block's context and its parent's coded commitment, built by the real-chain fixtures
+# (`store::testing_chain`), only under `test-utils`.
+commonware-coding = { version = "=2026.11.0", optional = true }
+commonware-consensus = { version = "=2026.11.0", optional = true }
 
 [features]
-# Block and store fixtures (`store::testing`) for other crates' tests.
-test-utils = []
+# Block and store fixtures (`store::testing`, `store::testing_chain`) for other crates' tests.
+test-utils = ["dep:commonware-coding", "dep:commonware-consensus"]
 
 [dev-dependencies]
 # A block's context and its parent's coded commitment, built in tests (ledger/validity_tests.rs).

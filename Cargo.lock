@@ -2656,11 +2656,17 @@ dependencies = [
 name = "kestrel-node"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "commonware-codec",
+ "commonware-coding",
+ "commonware-consensus",
  "commonware-cryptography",
  "commonware-parallel",
  "commonware-runtime",
  "commonware-storage",
  "commonware-utils",
+ "futures",
+ "kestrel-consensus",
  "kestrel-crypto",
  "kestrel-execution",
  "kestrel-protocol",
