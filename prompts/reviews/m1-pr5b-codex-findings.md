@@ -12,4 +12,18 @@ Confirmed by Codex against CW: the voter creates a section's first blob on its f
 | 4 | Low | Test lists drift; the plan's Task 4 says one sync. | Yes. | Fixed: K1's and K3's test lists, and the plan's Task 4 (D-4). |
 | — | Tests | Another chain with a missing journal; an unvoted key at a later epoch; K3 stops at an epoch transition; an older-epoch call leaves the blobs byte for byte. | — | Added: `other_chain_comes_before_missing_journal`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `binding_at_epoch_transition_survives_each_stop`, `older_epoch_vote_leaves_both_copies_unchanged`. The batcher-overflow test is PR 6's. |
 
-Medium 1's fix changes behaviour, so a round 2 runs after the owner's decision on 5a.
+Medium 1's fix changes behaviour, so a round 2 ran after the owner's decision on 5a.
+
+## Round 2 (approve with fixes, Lows only; `m1-pr5b-codex-r2.md`, output `m1-pr5b-codex-r2-output.md`)
+
+Codex confirms: K1 follows steps 1–6, an empty handle is `Missing`, `voting` is set only when `Vote` is returned, and K3 cannot write before authorization, after either retirement path, after `new_key`, or after a failed sync. `Observe` is gone.
+
+| # | Severity | Finding | Action |
+| --- | --- | --- | --- |
+| 1 | Low | The PR 5 plan's step numbers and the D-2 text predate D-5. | Fixed (steps 5, 3 and 1–6; D-2 notes it is superseded in part by D-5). |
+| 2 | Low | After a failed write, `record_vote` reports `Corrupt`, not `Closed`. | Fixed: it checks the handle first. |
+| 3 | Low | K3's test list omits `record_vote_needs_a_voting_key`. | Fixed. |
+| 4 | Low | The transition test's journal is an empty blob, not a real CW journal entry. | No change: K1 step 5 checks only that the partition holds a blob (the spec's rule). A real journal is PR 6's sim (`binding_written_after_first_vote`). |
+| — | Tests | Refused after `Retired` and after `new_key` until K1 runs again; a `Closed` handle after an injected sync failure. | Added `record_vote_refused_after_retired_or_replaced`. Sync-failure injection is left to the sim's storage faults (PR 6). |
+
+No High and no behaviour-changing Medium, so no round 3 (owner's rule).

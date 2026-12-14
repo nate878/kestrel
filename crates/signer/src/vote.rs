@@ -19,6 +19,7 @@ impl<E: Context + Supervisor> Record<E> {
 
     /// `record_vote`'s change, before its write. Whether it changed anything.
     pub(crate) fn stage_vote(&mut self, epoch: u64) -> Result<bool, Error> {
+        self.meta_mut()?;
         let binding = match (self.voting && self.has_key(), self.binding) {
             (true, Some(b)) => b,
             _ => {

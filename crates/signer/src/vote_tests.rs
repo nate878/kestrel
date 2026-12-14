@@ -198,3 +198,39 @@ fn binding_at_epoch_transition_survives_each_stop() {
         });
     }
 }
+
+#[test]
+fn record_vote_refused_after_retired_or_replaced() {
+    // K1 retires the key (another chain): the same handle records nothing.
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(
+            &ctx,
+            &[(1, key_value(&SECRET)), (2, binding_value([1; 32], 0, 0))],
+        )
+        .await;
+        let mut record = Record::open(ctx.child("record")).await.unwrap();
+        assert!(matches!(
+            record.start(CHAIN, 0).await.unwrap(),
+            Startup::Retired(_)
+        ));
+        assert!(matches!(
+            record.record_vote(0).await,
+            Err(Error::Corrupt { .. })
+        ));
+    });
+    // An authorized key replaced by `new_key`: the new key is not authorized until K1 runs.
+    deterministic::Runner::default().start(|ctx| async move {
+        let mut record = voting(&ctx, 0, 0, 0).await;
+        record.new_key(CHAIN).await.unwrap();
+        assert!(matches!(
+            record.record_vote(0).await,
+            Err(Error::Corrupt { .. })
+        ));
+        assert!(matches!(
+            record.start(CHAIN, 0).await.unwrap(),
+            Startup::Vote(_)
+        ));
+        record.record_vote(0).await.unwrap();
+        assert_eq!(record.binding(), voted_in(0));
+    });
+}
