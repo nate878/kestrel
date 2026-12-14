@@ -1,7 +1,7 @@
 //! Transfer validity (execution spec V1, V3–V6): each rule's named cases on a small funded
 //! state.
 
-use super::execute::{Error, Invalid, Reason, View, execute};
+use super::execute::{Error, Execution, Invalid, Reason, View, execute};
 use super::fixtures::*;
 use super::records::{KeyRecord, RecordError, key_record_key, leaf_key};
 use crate::state::Changes;
@@ -353,5 +353,49 @@ fn corrupt_or_stale_state_is_an_error() {
         let txs = [tx(&a, 0, c.address, 5, 0, true)];
         let result = execute(&view, &PARAMS, HEIGHT, &txs, &payout()).await;
         assert!(matches!(result, Err(Error::State(_))));
+    });
+}
+
+/// A transaction whose tip overflows the block's tip sum, each tip affordable alone, is refused
+/// by `push` with nothing changed: the block built around the refusal is the block without it
+/// (BP2; Codex 3b round 2).
+#[test]
+fn refused_push_changes_nothing() {
+    run(|ctx| async move {
+        let (a, b, c) = (wallet(0), wallet(1), wallet(2));
+        let s = state_with(
+            &ctx,
+            "tips",
+            &[
+                (a.address, leaf(u64::MAX, 0)),
+                (b.address, leaf(u64::MAX, 0)),
+                (c.address, leaf(FUNDS, 0)),
+                (payout(), leaf(0, 0)),
+            ],
+        )
+        .await;
+        let half = u64::MAX / 2 + 1;
+        let (first, over, small) = (
+            tx(&a, 0, fresh(1), 1, half, true),
+            tx(&b, 0, fresh(1), 1, half, true),
+            tx(&c, 0, fresh(1), 1, 7, true),
+        );
+        let view = View {
+            state: &s,
+            parent: None,
+        };
+        let payout = payout();
+        let mut execution = Execution::new(&view, &PARAMS, HEIGHT, &payout)
+            .await
+            .unwrap();
+        assert_eq!(execution.push(&first).await.unwrap(), Ok(()));
+        assert_eq!(execution.push(&over).await.unwrap(), Err(Reason::Overflow));
+        assert_eq!(execution.push(&small).await.unwrap(), Ok(()));
+        let built = execution.finish().await.unwrap().unwrap();
+        let without = execute(&view, &PARAMS, HEIGHT, &[first, small], &payout)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(built, without);
     });
 }

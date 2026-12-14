@@ -43,3 +43,26 @@ Missing tests:
 - **A parent below the committed tip is `MissingAncestry`:** added to `builder_needs_a_held_parent`.
 - **The tip-sum overflow's state and fatal errors:** finding 1's test.
 - **An oversized head stops selection while a later smaller transaction would fit:** not added. BP2 says the builder stops at `BLOCK_MAX`, and `builder_stops_at_block_limits` proves the stop at the boundary.
+
+## Round 2
+
+Prompt: `m1-pr3b-codex-r2.md`, at commit 44e2085 (its prompt committed on top). Output, verbatim:
+
+**Verdict — approve with fixes.**
+
+`execute` preserves the base revision’s verdicts, rejection indices, and errors, including corrupt records and stale QMDB reads. The payout is checked first, and each transfer’s fallible reads and checks still precede the aggregate tip check. Final payout overflow still reports the transaction count. Both `push` error paths leave the overlay, receipts, and tip sum unchanged. I verified the staged-read behavior in Commonware `2a4fd93`’s `MerkleizedBatch::get`.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [execute_tests.rs:328](/home/nate/kestrel-wt/pr3b/crates/execution/src/ledger/execute_tests.rs:328) | Tip-sum overflow atomicity lacks a direct regression test. | The new test verifies corruption takes precedence, then `execute` discards the accumulator. It never reaches the aggregate tip-overflow branch or inspects a failed `push`’s state. | Add a direct `push` test with two individually affordable tips whose sum overflows. Compare the overlay, receipts, and tip sum before and after the refusal. |
+
+Returned bytes pass the verifier’s `Store::certify` path, with body binding before cache reuse. The builder shares the V2 walk, matches the wire byte accounting, and uses deterministic integer ordering. I found no reachable panic in the new paths. The pinned Simplex source confirms proposals receive a typed context with a bounded encoding.
+
+**Unverified:** PR 4’s T5 enforcement at the builder call site. Test execution is also unverified because Cargo could not create its target directory in the read-only checkout.
+### Responses
+
+| # | Severity | Finding | Verified? | Action |
+| --- | --- | --- | --- | --- |
+| 1 | Low | No direct test that a tip-sum overflow leaves `push`'s state unchanged | Yes. | `refused_push_changes_nothing` added. Two senders each afford a tip of 2⁶³, whose sum overflows. The refused `push` is followed by a valid one, and the finished block equals `execute` without the refused transaction. |
+
+Round 2 has no High and no Medium, so there is no round 3 (the owner's process rules). T5's enforcement at the call site is PR 4's, carried in STATUS.
