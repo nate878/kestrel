@@ -40,15 +40,15 @@ pub(super) fn metadata(e: &MetadataError) -> bool {
 }
 
 /// The prunable archive uses only its journals and metadata; ordinal and freezer errors come
-/// from other archive kinds. A value frame shorter than its index entry says is corruption here:
-/// the archive reads only values its index holds, and a lookup outside the retained range
-/// returns nothing without reading.
+/// from other archive kinds. A value frame shorter than its index entry says, or one whose
+/// offset plus size overflows, is corruption here: the archive reads only values its index
+/// holds, and a lookup outside the retained range returns nothing without reading.
 pub(super) fn archive(e: &ArchiveError) -> bool {
     match e {
         ArchiveError::RecordCorrupted
-        | ArchiveError::Journal(JournalError::Runtime(RuntimeError::BlobInsufficientLength)) => {
-            true
-        }
+        | ArchiveError::Journal(JournalError::Runtime(
+            RuntimeError::BlobInsufficientLength | RuntimeError::OffsetOverflow,
+        )) => true,
         ArchiveError::Journal(e) => journal(e),
         ArchiveError::Metadata(e) => metadata(e),
         ArchiveError::Ordinal(_) | ArchiveError::Freezer(_) => false,

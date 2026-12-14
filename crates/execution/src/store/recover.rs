@@ -7,6 +7,7 @@ use super::{
     commit::{check_roots, check_size, reject_changes},
     decode_header,
     disk::{BoundaryStore, Wal},
+    recent::Index,
 };
 use crate::{
     genesis,
@@ -21,6 +22,15 @@ use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::sync::RwLock;
 use kestrel_protocol::genesis::Genesis;
 use std::{collections::BTreeMap, sync::Arc};
+
+/// The durable stores `assemble` takes.
+type Stores<E, T, S> = (
+    State<E, T, S>,
+    History<E, S>,
+    BoundaryStore<E>,
+    Wal<E>,
+    BlockArchive<E>,
+);
 
 /// Every store, opened in an empty data directory.
 struct Fresh<E: commonware_storage::Context + Spawner, T: OrderedTranslator, S: Strategy> {
@@ -146,7 +156,12 @@ where
 
         let config = context.child("config_write");
         let archive = archive.set_floor(0).await?;
-        let store = Self::assemble(&context, state, history, boundary, wal, archive, header);
+        let store = Self::assemble(
+            &context,
+            (state, history, boundary, wal, archive),
+            Index::default(),
+            header,
+        );
         let store = store.commit(pending).await?;
         State::record_id(config, layout).await?;
         Ok(store)
@@ -292,8 +307,12 @@ where
             )));
         }
 
+        // V2's index of committed headers, from the archive just checked (decision 0038).
+        let recent = Index::rebuild(&archive, floor, h).await?;
+
         // 4. Both stores are at h: finish G2 step 5's pruning if a stop cut it short.
-        let mut store = Self::assemble(&context, state, history, boundary, wal, archive, header);
+        let stores = (state, history, boundary, wal, archive);
+        let mut store = Self::assemble(&context, stores, recent, header);
         store.synced = synced;
         store.wal = store.wal.prune(h.saturating_sub(1)).await?;
 
@@ -318,11 +337,8 @@ where
 
     fn assemble(
         context: &E,
-        state: State<E, T, S>,
-        history: History<E, S>,
-        boundary: BoundaryStore<E>,
-        wal: Wal<E>,
-        archive: BlockArchive<E>,
+        (state, history, boundary, wal, archive): Stores<E, T, S>,
+        recent: Index,
         applied: Header,
     ) -> Self {
         Self {
@@ -334,6 +350,7 @@ where
             applied,
             published: Published(Arc::new(RwLock::new(Tip { header: applied }))),
             pending: BTreeMap::new(),
+            recent,
             rebuilds: super::rebuild::Rebuilds::register(context),
             synced: None,
             #[cfg(test)]

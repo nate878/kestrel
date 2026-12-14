@@ -88,6 +88,8 @@ fn archive_variants() {
         ArchiveError::Journal(JournalError::ChecksumMismatch(1, 2)),
         ArchiveError::Journal(JournalError::InvalidBlobName("x".into())),
         ArchiveError::Journal(JournalError::Runtime(RuntimeError::BlobInsufficientLength)),
+        // A value's stored offset plus size past `u64` (CW `Glob::get`; Codex 3a round 1).
+        ArchiveError::Journal(JournalError::Runtime(RuntimeError::OffsetOverflow)),
         ArchiveError::Metadata(MetadataError::Corruption("why".into())),
     ] {
         assert!(corrupt::archive(&e), "{e}");

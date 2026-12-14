@@ -27,6 +27,8 @@ pub enum HeaderError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub height: u64,
+    /// The block's time; V2's window reads it (execution spec).
+    pub timestamp_ms: u64,
     pub parent: Digest,
     pub tx_root: Digest,
     pub receipts_root: Digest,
@@ -53,6 +55,7 @@ impl Header {
             .map_err(|_| HeaderError::Length(bytes.len()))?;
         Ok(Self {
             height: p.height,
+            timestamp_ms: p.timestamp_ms,
             parent: p.parent,
             tx_root: p.tx_root,
             receipts_root: p.receipts_root,

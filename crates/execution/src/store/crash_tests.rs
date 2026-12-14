@@ -41,9 +41,15 @@ fn crash_at(point: Point) -> deterministic::Checkpoint {
     checkpoint
 }
 
-/// Asserts both stores and the tip are at block `h` of `blocks`.
+/// Asserts both stores, the tip and V2's index of committed headers are at block `h` of
+/// `blocks`.
 fn assert_at(store: &TestStore, blocks: &[Block], h: usize) {
     assert_eq!(tip_height(store), h as u64);
+    assert_eq!(store.recent.range(), Some((0, h as u64)));
+    assert_eq!(
+        store.recent.get(h as u64).unwrap().digest,
+        digest(&blocks[h])
+    );
     assert_eq!(store.published().tip().header, header(&blocks[h]));
     assert_eq!(
         scheme1(&store.state().root()),

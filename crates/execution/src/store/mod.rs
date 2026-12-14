@@ -405,6 +405,8 @@ where
     /// a certification executed, and others only while at most [`MAX_EXECUTED`] are held in
     /// all. A memory cache, never written (G1).
     pending: BTreeMap<(u64, Digest), Pending<S>>,
+    /// The committed headers V2's walk reads (decision 0038).
+    recent: recent::Index,
     rebuilds: rebuild::Rebuilds,
     /// The finalization in the synced entry the WAL held at open, if any (execution AP6).
     synced: Option<Vec<u8>>,

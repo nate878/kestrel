@@ -1,11 +1,14 @@
-//! V2 (execution spec; plan D-5): a transaction's `recent` names an ancestor of its block,
-//! genesis included, less than 600,000 ms older, found in this call's executed blocks, the
-//! cache or the retained-block archive.
+//! V2 (execution spec): a transaction's `recent` names an ancestor of its block, genesis
+//! included, less than 600,000 ms older, found in this call's executed blocks, the cache or the
+//! index of committed headers (decision 0038).
 
+use super::handover_tests::{B, X, chain as handover_chain, hand_over};
 use super::real_tests::{bytes, child, child_at, created, genesis, genesis_block, transfer};
+use super::recent::Index;
 use super::testing::{TestStore, layout};
-use super::{Block, Error, Kept, Reject};
+use super::{Block, Error, Header, Kept, Reject};
 use crate::ledger::execute::{View, execute};
+use crate::ledger::validity::RECENT_HEIGHTS;
 use crate::ledger::validity::{self, BlockReject, Chain, RECENT_MS};
 use commonware_cryptography::sha256::Digest;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
@@ -291,5 +294,134 @@ fn walk_stops_at_the_oldest_retained() {
         assert!(verdict.is_ok());
         let (_, verdict) = store.deliver(&chain, &bytes(&empty)).await.unwrap();
         assert!(verdict.is_ok());
+    });
+}
+
+/// A header at `height` on `parent`, whose digest is its height's.
+fn linked(height: u64, parent: Digest) -> Header {
+    let d = |i: u64| Digest::from(super::testing::h("index", i));
+    Header {
+        height,
+        parent,
+        tx_root: d(0),
+        receipts_root: d(0),
+        state_root: d(0),
+        history_root: d(0),
+        next_committee: d(0),
+        timestamp_ms: height * 50,
+        digest: d(height),
+    }
+}
+
+/// The index holds a run of linked headers, one per height, and at most `RECENT_HEIGHTS` of
+/// them; a header off the run's parent or height is corruption (decision 0038).
+#[test]
+fn index_rebuild_refuses_broken_links() {
+    let mut index = Index::default();
+    let mut parent = Digest::from([0; 32]);
+    for height in 1..=RECENT_HEIGHTS + 5 {
+        let header = linked(height, parent);
+        index.push(&header).unwrap();
+        parent = header.digest;
+    }
+    assert_eq!(index.range(), Some((6, RECENT_HEIGHTS + 5)));
+    assert!(index.get(5).is_none());
+    assert_eq!(index.get(6).unwrap().digest, linked(6, parent).digest);
+
+    let next = RECENT_HEIGHTS + 6;
+    let off_parent = linked(next, Digest::from([7; 32]));
+    assert!(matches!(index.push(&off_parent), Err(Error::Corrupt(_))));
+    let skipped = linked(next + 1, parent);
+    assert!(matches!(index.push(&skipped), Err(Error::Corrupt(_))));
+    assert_eq!(index.range(), Some((6, RECENT_HEIGHTS + 5)));
+}
+
+/// After a restart, the index rebuilt from the archive answers V2 for committed ancestors:
+/// an ancestor and genesis certify, a committed block's sibling is refused, and the index
+/// goes on growing at commit.
+#[test]
+fn recent_index_rebuilt_at_open() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis();
+        let chain = Chain::of(&g.encode()).unwrap();
+        let mut store = created(&ctx, "node", &g).await;
+        let genesis = genesis_block(&store).await;
+        let mut headers = vec![genesis.header];
+        let mut sibling = None;
+        for view in 1..=12u64 {
+            let parent = headers[headers.len() - 1];
+            if view == 5 {
+                sibling = Some(child(&store, &chain, &g, &parent, 105, Vec::new()).await);
+            }
+            let txs = vec![transfer(&chain, parent.digest(), view - 1)];
+            let b = child(&store, &chain, &g, &parent, view, txs).await;
+            let (s, verdict) = store.deliver(&chain, &bytes(&b)).await.unwrap();
+            assert!(verdict.is_ok());
+            store = s;
+            headers.push(b.header);
+        }
+        let sibling = sibling.unwrap().digest();
+        drop(store);
+        let store = TestStore::open(ctx.child("open"), &layout("node"))
+            .await
+            .unwrap();
+        assert_eq!(store.recent.range(), Some((0, 12)));
+
+        let tip = headers[12];
+        let naming = |recent: Digest| transfer(&chain, recent, 12);
+        let off = child(&store, &chain, &g, &tip, 13, vec![naming(sibling)]).await;
+        let (store, verdict) = store.certify(&chain, &bytes(&off), &[]).await.unwrap();
+        assert!(matches!(
+            verdict,
+            Err(Reject::Invalid(BlockReject::Recent { index: 0 }))
+        ));
+        let to_genesis = child(&store, &chain, &g, &tip, 13, vec![naming(genesis.digest())]);
+        let to_genesis = to_genesis.await;
+        let (store, verdict) = store
+            .certify(&chain, &bytes(&to_genesis), &[])
+            .await
+            .unwrap();
+        assert_eq!(verdict.unwrap(), to_genesis.digest());
+        let b13 = child(
+            &store,
+            &chain,
+            &g,
+            &tip,
+            14,
+            vec![naming(headers[3].digest())],
+        )
+        .await;
+        let (store, verdict) = store.certify(&chain, &bytes(&b13), &[]).await.unwrap();
+        assert_eq!(verdict.unwrap(), b13.digest());
+
+        let (store, verdict) = store.deliver(&chain, &bytes(&b13)).await.unwrap();
+        assert!(verdict.is_ok());
+        assert_eq!(store.recent.range(), Some((0, 13)));
+        let b14 = child(
+            &store,
+            &chain,
+            &g,
+            &b13.header,
+            15,
+            vec![transfer(&chain, b13.digest(), 13)],
+        );
+        let b14 = b14.await;
+        let (_, verdict) = store.certify(&chain, &bytes(&b14), &[]).await.unwrap();
+        assert_eq!(verdict.unwrap(), b14.digest());
+    });
+}
+
+/// The store a handover's `finish` opens holds the index of every committed header the archive
+/// holds, b … X, and keeps it through the next commit (Y5, decision 0038).
+#[test]
+fn index_covers_the_archive_after_handover() {
+    super::testing::run(|ctx| async move {
+        let chain = handover_chain(&ctx, "index", false).await;
+        let (store, _) = hand_over(&ctx, &chain, X, B, None, "a").await.unwrap();
+        assert_eq!(store.retained_from(), Some(B));
+        assert_eq!(store.recent.range(), Some((B, X)));
+        let store =
+            super::testing::extend(store, &chain.blocks[X as usize + 1..=X as usize + 1]).await;
+        assert_eq!(store.recent.range(), Some((B, X + 1)));
     });
 }

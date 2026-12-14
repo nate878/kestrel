@@ -166,7 +166,7 @@ where
             Ok(payout) => payout,
             Err(r) => return Ok(Err(Reject::Invalid(r))),
         };
-        if let Err(r) = self.check_recent(&block, &parent_header, lineage).await? {
+        if let Err(r) = self.check_recent(&block, &parent_header, lineage)? {
             return Ok(Err(r));
         }
         let view = View {

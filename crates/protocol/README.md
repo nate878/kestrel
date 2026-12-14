@@ -7,7 +7,7 @@ Owns the transaction, block header, certificate and handoff formats, and their c
 ## Public interface
 
 `header` (wallet-trust, HeaderV1):
-- `Header::decode(bytes)` reads the HeaderV1 prefix: `height`, `parent`, `receipts_root`, `state_root`, `history_root`, `next_committee` and the block `digest`. It refuses a length outside `HEADER_PREFIX` (249) ..= `HEADER_MAX` (1,024) bytes or a version other than `HEADER_VERSION` (`HeaderError`).
+- `Header::decode(bytes)` reads the HeaderV1 prefix: `height`, `timestamp_ms`, `parent`, `tx_root`, `receipts_root`, `state_root`, `history_root`, `next_committee` and the block `digest`. It refuses a length outside `HEADER_PREFIX` (249) ..= `HEADER_MAX` (1,024) bytes or a version other than `HEADER_VERSION` (`HeaderError`).
 - `block_digest(header)` is `H("KESTREL-BLOCK", header bytes)`.
 - `HeaderM1` is M1's whole header (protocol spec, Header): every HeaderV1 field, then `context_digest`, `HEADER_M1` (281) bytes. `decode` accepts exactly 281 bytes with version 1; `encode` and `digest` give the bytes and the block digest. Field values are execution's to check (BV1).
 
