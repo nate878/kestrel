@@ -82,9 +82,11 @@ fn create_refuses_existing_record() {
             Record::create(ctx.child("again")).await,
             Err(Error::Exists)
         ));
-        // The empty record it made opens (K1 step 1's empty record).
-        let record = Record::open(ctx.child("open")).await.unwrap();
-        assert!(record.binding().is_none() && !record.has_key());
+        // A voter's record is never empty: the empty record it made opens as a lost one.
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Missing)
+        ));
     });
 }
 
@@ -199,5 +201,40 @@ fn oversized_value_stops() {
             matches!(opened, Err(Error::Metadata { .. } | Error::Corrupt { .. })),
             "{opened:?}"
         );
+    });
+}
+
+/// Flips bytes inside one copy, so CW's checksum fails and `init` adopts the other copy.
+pub(crate) async fn damage(ctx: &deterministic::Context, copy: &[u8]) {
+    let (blob, len) = ctx.open(PARTITION, copy).await.unwrap();
+    assert!(len > 12, "copy {copy:?} is empty");
+    blob.write_at(10, vec![0xff, 0x00], Default::default())
+        .await
+        .unwrap();
+    blob.sync().await.unwrap();
+}
+
+#[test]
+fn open_refuses_a_lost_or_damaged_record() {
+    // One copy written, then damaged, beside an empty copy: CW would open it empty.
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(&ctx, &[(2, binding_value(CHAIN, 0, 0))]).await;
+        let (_, left) = ctx.open(PARTITION, b"left").await.unwrap();
+        let written: &[u8] = if left > 0 { b"left" } else { b"right" };
+        damage(&ctx, written).await;
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Missing)
+        ));
+    });
+    // One copy's blob removed: open neither recreates it nor opens the record.
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(&ctx, &[(2, binding_value(CHAIN, 0, 0))]).await;
+        ctx.remove(PARTITION, Some(b"right")).await.unwrap();
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Missing)
+        ));
+        assert_eq!(ctx.scan(PARTITION).await.unwrap(), vec![b"left".to_vec()]);
     });
 }

@@ -160,13 +160,17 @@ impl<E: Context + Supervisor> Record<E> {
         })
     }
 
-    /// Opens the record. A partition with no blob, or with only empty copies, is `Missing`:
-    /// CW's `init` would create them, and a lost record would open empty (decision 0040). A blob
-    /// other than CW's two copies, any value the spec does not allow, or any other key, is
-    /// corruption.
+    /// Opens a voter's record. A record that is missing, lacks one of CW's two copies, or holds
+    /// neither KEY nor BINDING is `Missing`: CW's `init` would create a missing copy, and opens
+    /// a lost or damaged copy as empty, while a voter's record is never empty (decision 0040).
+    /// A node that does not vote has no record. Any other blob, any value the spec does not
+    /// allow, or any other key, is corruption.
     pub async fn open(context: E) -> Result<Self, Error> {
         Self::check_copies(&context).await?;
         let meta = Self::init(&context).await?;
+        if meta.keys().next().is_none() {
+            return Err(Error::Missing);
+        }
         if let Some(other) = meta.keys().find(|k| **k != KEY && **k != BINDING) {
             return Err(Error::Corrupt {
                 what: "record",
@@ -184,30 +188,25 @@ impl<E: Context + Supervisor> Record<E> {
         })
     }
 
-    /// Only CW's two copies may exist, and at least one must hold bytes: `create`'s first sync
-    /// writes one, and no later write empties both.
+    /// Both of CW's copies must exist, and nothing else, so `init` creates nothing.
     async fn check_copies(context: &E) -> Result<(), Error> {
-        let storage = |source| Error::Storage {
-            op: "read the signer record's copies",
-            source,
-        };
         let names = match context.scan(PARTITION).await {
             Ok(names) => names,
             Err(commonware_runtime::Error::PartitionMissing(_)) => return Err(Error::Missing),
-            Err(source) => return Err(storage(source)),
-        };
-        let mut bytes = 0;
-        for name in &names {
-            if !BLOB_NAMES.contains(&name.as_slice()) {
-                return Err(Error::Corrupt {
-                    what: "record",
-                    detail: format!("unknown blob {name:02x?}"),
+            Err(source) => {
+                return Err(Error::Storage {
+                    op: "list the signer record's copies",
+                    source,
                 });
             }
-            let (_, len) = context.open(PARTITION, name).await.map_err(storage)?;
-            bytes += len;
+        };
+        if let Some(stray) = names.iter().find(|n| !BLOB_NAMES.contains(&n.as_slice())) {
+            return Err(Error::Corrupt {
+                what: "record",
+                detail: format!("unknown blob {stray:02x?}"),
+            });
         }
-        if bytes == 0 {
+        if names.len() != BLOB_NAMES.len() {
             return Err(Error::Missing);
         }
         Ok(())

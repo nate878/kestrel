@@ -2,11 +2,11 @@
 //! deterministic run: its unsynced writes are lost.
 
 use super::*;
+use crate::record::decode_key;
 use crate::record::tests::{
-    CHAIN, SECRET, binding_value, contains, key_value, raw_blobs, write_raw,
+    CHAIN, SECRET, binding_value, contains, damage, key_value, raw_blobs, write_raw,
 };
-use crate::record::{PARTITION, decode_key};
-use commonware_runtime::{Blob as _, Runner as _, Storage as _, deterministic};
+use commonware_runtime::{Runner as _, deterministic};
 use kestrel_crypto::composite::CompositePurpose;
 
 const OLD: [u8; 64] = SECRET;
@@ -66,9 +66,18 @@ const VOTED: Binding = Binding {
 
 #[test]
 fn retired_key_absent_from_both_copies() {
-    let checkpoint = stop_after(|mut record| async move {
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
+        write_raw(
+            &ctx,
+            &[(1, key_value(&OLD)), (2, binding_value(CHAIN, 1, 3))],
+        )
+        .await;
+        let mut record = Record::open(ctx.child("record")).await.unwrap();
         record.retire(CHAIN).await.unwrap();
         assert!(!record.has_key());
+        drop(record);
+        // Before any reopen, which could reset a copy.
+        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
     });
     after(checkpoint, |ctx, record| async move {
         retired(&record, VOTED);
@@ -147,13 +156,16 @@ fn rotate_key_crash_before_record_sync() {
         drop(record);
         assert!(!contains(&raw_blobs(&ctx).await, &OLD));
     });
-    // A new record: the stop leaves it empty.
+    // A new record: the stop leaves it empty, which opens as lost (provisioning discards it).
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         let mut record = Record::create(ctx.child("create")).await.unwrap();
         record.stage_new_key(CHAIN).await.unwrap();
     });
-    after(checkpoint, |_, record| async move {
-        assert!(!record.has_key() && record.binding().is_none());
+    deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        assert!(matches!(
+            Record::open(ctx.child("reopen")).await,
+            Err(Error::Missing)
+        ));
     });
 }
 
@@ -229,16 +241,6 @@ fn rotation_after_interrupted_retirement_rewrites_first() {
     });
 }
 
-/// Flips bytes inside one copy, so CW's checksum fails and `init` adopts the other copy.
-async fn damage(ctx: &deterministic::Context, copy: &[u8]) {
-    let (blob, len) = ctx.open(PARTITION, copy).await.unwrap();
-    assert!(len > 12, "copy {copy:?} is empty");
-    blob.write_at(10, vec![0xff, 0x00], Default::default())
-        .await
-        .unwrap();
-    blob.sync().await.unwrap();
-}
-
 /// What a reopened record holds: KEY's public key and BINDING.
 fn state(record: &Record<deterministic::Context>) -> (Option<CompositePublicKey>, Option<Binding>) {
     let key = record.has_key().then(|| stored_public(record));
@@ -247,7 +249,8 @@ fn state(record: &Record<deterministic::Context>) -> (Option<CompositePublicKey>
 
 #[test]
 fn every_write_survives_one_damaged_copy() {
-    // Each write: provisioning's new key, a rotation's new key, a retirement.
+    // Each write: provisioning's new key, a rotation's new key, a retirement. The expected record
+    // is stated, not read back from the handle.
     for write in 0..3u8 {
         for copy in [b"left".as_slice(), b"right"] {
             deterministic::Runner::default().start(|ctx| async move {
@@ -261,11 +264,16 @@ fn every_write_survives_one_damaged_copy() {
                     .await;
                     Record::open(ctx.child("record")).await.unwrap()
                 };
-                match write {
-                    0 | 1 => drop(record.new_key(CHAIN).await.unwrap()),
-                    _ => record.retire(CHAIN).await.unwrap(),
-                }
-                let expected = state(&record);
+                let expected = match write {
+                    0 | 1 => {
+                        let new = record.new_key(CHAIN).await.unwrap();
+                        (Some(new), Some(Binding::unvoted(CHAIN)))
+                    }
+                    _ => {
+                        record.retire(CHAIN).await.unwrap();
+                        (None, Some(VOTED))
+                    }
+                };
                 drop(record);
                 damage(&ctx, copy).await;
                 let record = Record::open(ctx.child("reopen")).await.unwrap();

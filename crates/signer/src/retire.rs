@@ -64,9 +64,9 @@ impl<E: Context + Supervisor> Record<E> {
         let mut secret = Zeroizing::new([0u8; SECRET_LEN]);
         self.context
             .try_fill_bytes(secret.as_mut())
-            .map_err(|_| Error::Rng)?;
+            .map_err(|e| Error::Rng(e.to_string()))?;
         let key = CompositeSigningKey::from_bytes(&secret, CompositePurpose::ValidatorConsensus)
-            .map_err(Error::Key)?;
+            .map_err(Error::Generate)?;
         let binding = Binding::unvoted(chain_id);
         let meta = self.meta_mut()?;
         meta.put(KEY, encode_key(&secret).to_vec());

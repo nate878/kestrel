@@ -4,8 +4,9 @@ use core::fmt;
 
 #[derive(Debug)]
 pub enum Error {
-    /// `open` found no `signer` partition: a lost record never looks like a fresh start
-    /// (network D2; decision 0040).
+    /// `open` found no record: no partition, a missing copy, or a record holding neither KEY
+    /// nor BINDING. A voter's lost or damaged record never looks like a fresh start (network
+    /// D2; decision 0040).
     Missing,
     /// `create` found a `signer` partition that already holds a blob (network D2).
     Exists,
@@ -24,7 +25,9 @@ pub enum Error {
     /// The stored key does not form a composite key.
     Key(kestrel_crypto::Error),
     /// The runtime's generator failed while drawing a new key.
-    Rng,
+    Rng(String),
+    /// A new key could not be formed from the drawn bytes.
+    Generate(kestrel_crypto::Error),
     /// A write failed earlier, which drops CW's handle; the record must be reopened.
     Closed,
 }
@@ -40,7 +43,8 @@ impl fmt::Display for Error {
             Self::Metadata { op, source } => write!(f, "signer record: {op}: {source}"),
             Self::Storage { op, source } => write!(f, "signer record: {op}: {source}"),
             Self::Key(e) => write!(f, "signer record: the stored key is invalid: {e:?}"),
-            Self::Rng => f.write_str("signer record: the generator failed"),
+            Self::Rng(cause) => write!(f, "signer record: the generator failed: {cause}"),
+            Self::Generate(e) => write!(f, "signer record: generating a new key failed: {e:?}"),
             Self::Closed => f.write_str("signer record: used after a failed write"),
         }
     }

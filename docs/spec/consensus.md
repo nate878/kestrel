@@ -515,10 +515,12 @@ A simple tail-only rule does not work. The voter writes sections other than the 
 
 `metadata::Metadata` has the same blind spot. When one of its two copies fails its checksum, `init` resets that copy and adopts the other, with no error (`storage/src/metadata/storage.rs:99-125`, `232-242`). A copy that was synced and later damaged is therefore indistinguishable from a copy torn by a crash mid-sync, and the store silently rolls back to the older copy's contents. Kestrel's signer record (a consensus key and its binding) syncs every write twice so that both copies match. But a crash between the two syncs, followed by damage to the newer copy, still brings back the record before that write, for example a key that was being retired.
 
+`Metadata` also panics on a version read from disk. A copy whose checksum is valid and whose version is `u64::MAX` panics at `init` (`version.checked_add(1).expect("version overflow")`, `storage.rs:126`), and one at `u64::MAX − 1` panics at the next sync (`storage.rs:383`). Disk input should give a typed error, not a panic.
+
 **Possible directions:**
 1. Record a durable synced length per section, so recovery can refuse to truncate below it.
 2. Have `Recovery` report which sections it repaired, so the voter can refuse more than one. Each voter iteration writes at most one section before syncing (`actor.rs:331-334`).
-3. For `Metadata`, report to the caller which copy it adopted and whether the other failed validation, so the caller can treat damage outside a crash window as corruption.
+3. For `Metadata`, report to the caller which copy it adopted and whether the other failed validation, so the caller can treat damage outside a crash window as corruption; and return an error, not a panic, when a stored version cannot be incremented.
 4. Document the gap as a property of the journal and of `Metadata`.
 
 We are happy to help with a patch for whichever direction you prefer.
