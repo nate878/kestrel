@@ -139,6 +139,8 @@ pub struct Record<E: Context> {
     /// `None` after a failed write: CW drops its handle on error.
     pub(crate) meta: Option<RawMetadata<E>>,
     pub(crate) binding: Option<Binding>,
+    /// K1 returned `Vote` for the KEY now held; cleared by retirement and by a new key (K3).
+    pub(crate) voting: bool,
 }
 
 impl<E: Context + Supervisor> Record<E> {
@@ -157,6 +159,7 @@ impl<E: Context + Supervisor> Record<E> {
             context,
             meta: Some(meta),
             binding: None,
+            voting: false,
         })
     }
 
@@ -185,6 +188,7 @@ impl<E: Context + Supervisor> Record<E> {
             context,
             meta: Some(meta),
             binding,
+            voting: false,
         })
     }
 

@@ -277,13 +277,13 @@ K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node read
 A record holding neither KEY nor BINDING never reaches K1: it stops the node at open (Signer record, Open).
 
 Commonware opens an absent partition as an empty journal without error (CW `storage/src/journal/segmented/manager.rs:280-300`). This check is the only thing that tells a lost journal from a new one. K1 detects a journal that is missing or older than the signer record. It cannot detect the signer record and journal rolled back together (AR3).
-- Proved by: `kestrel-signer` tests `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition`, `start_on_new_epoch`, `start_with_no_vote_yet`.
+- Proved by: `kestrel-signer` tests `empty_record_never_votes`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`.
 
 K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 5 retires the key.
 - Proved by: `sim::signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`.
 
 K3. When the reporter delivers this node's first own vote of epoch `e` (after it is durable, CW `config.rs:191-193`) and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) to the record (Writes). This write never delays voting. A crash before it lands leaves BINDING older and the journal non-empty, which K1 accepts (see AR4).
-- Proved by: `sim::signer::binding_written_after_first_vote`, with a crash injected between the vote sync and the record sync.
+- Proved by: `sim::signer::binding_written_after_first_vote`, with a crash injected between the vote sync and the record sync (PR 6); `kestrel-signer` tests `binding_written_once_per_epoch`, `binding_never_moves_back`, `older_epoch_vote_leaves_both_copies_unchanged`, `binding_crash_before_sync_still_starts`, `binding_at_epoch_transition_survives_each_stop`, `binding_survives_one_damaged_copy`, `record_vote_needs_a_voting_key`, `record_vote_needs_start_to_authorize`, `record_vote_refused_after_retired_or_replaced`. Only the key K1 authorized records votes.
 
 K4. When finalized state records double-vote evidence (D4) against this node's current consensus key (staking spec, M3), the node retires the key. Before M3 there is no signal for a copy of the key voting elsewhere (AR2).
 - Proved by: M3 test `retire_on_own_slashing_evidence`.
