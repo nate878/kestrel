@@ -59,3 +59,34 @@ Use the existing post-sync crash hook to show that replaying an unreported succe
 Fold the new dispatch assertion into `test_coding_gate_cap_cancels_verification`. Both already use the same never-resolving `RecordingVerifyingApp`. Await successful certification in place of the second sleep. [Tests](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/mod.rs:1784)
 
 Patches 0003–0008 reproduced all 124 vendored source files from the local pinned crate. Test execution, published archive checksum, and upstream-main claims are **unverified**.
+---
+
+# Round 3 of 3 (budget used)
+
+Verbatim below. Disposition: approve with fixes, no High.
+- Medium (the scenario's observable, third round in this area): partly applied. The later vote must now follow the matched certification. Not done: Codex's full fix, recording live success at the voter's `notify`, which needs a new voter hook (a new mechanism). Recorded as a limit in `certified_live`'s doc: store execution in the span could come from marshal's delivery, so the observable is not proof on its own. Non-vacuity rests on the negative control: at seed `0xb2` the run fails without Patch 8 (no qualifying certification within 10 s; tip 60). For the owner if a stronger observable is wanted.
+- Low: failure table splits BV2's two pending points from the ancestry row and qualifies the timeout to the current view; decision 0050 likewise.
+- Simplify: not taken, as in rounds 1 and 2.
+
+## 1. Verdict
+
+**Approve with fixes. No High findings.** Patch 8 preserves the hard rules. Both application paths retain AP4’s pause, AP5’s ancestry and gap checks, and the store’s execution and validation. Coded marshal still requires a durable block before reporting successful certification. Finalized delivery retains WAL-before-publication ordering. [App](/home/nate/kestrel-wt/bv2/crates/node/src/app.rs:238) · [Marshal](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:442) · [WAL](/home/nate/kestrel-wt/bv2/crates/execution/src/store/commit.rs:414)
+
+Round 3 fixes digest matching and checks age at restart. The reported negative control is evidence of non-vacuity for seed `0xb2`. The observable still leaves replay ambiguous. Decision 0050 correctly describes BV2’s effect on certification and finalize voting through a reused gate. The coded notarize vote follows the assigned-shard check independently. [Decision 0050](/home/nate/kestrel-wt/bv2/docs/decisions/0050-certify-skips-bv2.md:18) · [Shard check](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:1017)
+
+## 2. Findings
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [Restart scenario](/home/nate/kestrel-wt/bv2/sim/src/scenarios/m1_stall_restart.rs:48) | `certified_live` can pair a replayed success with unrelated store execution. It also accepts any qualifying higher view and can count a vote sent before the matched report. | Replay emits the same `Certification` report. Marshal delivery can execute a previously finalized block while the voter replays, and the charge records only node and time. The later-vote lookup starts at restart. Whether this occurs at `0xb2` is **unverified**. [Replay](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:1181) · [Delivery startup](/home/nate/kestrel-wt/bv2/crates/node/src/engine.rs:319) · [Store charge](/home/nate/kestrel-wt/bv2/crates/node/src/store.rs:339) | Record live success at the voter’s `notify` site. Match the replay target’s view and commitment, keep the age cutoff, and require the higher-view vote after that success. |
+| Low | [Failure table](/home/nate/kestrel-wt/bv2/docs/spec/execution.md:187) · [Decision 0050](/home/nate/kestrel-wt/bv2/docs/decisions/0050-certify-skips-bv2.md:23) | The wording still blurs the two BV2 checks and makes timeout unconditional. | An already-stale proposal waits before AP5’s walk. A proposal that ages out during the walk waits at the answer check. Certification failure triggers timeout handling, which ignores past views. [App checks](/home/nate/kestrel-wt/bv2/crates/node/src/app.rs:245) · [Timeout](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/simplex/actors/voter/state.rs:945) | Drop “ancestry still being fetched,” name both pending points, and qualify timeout to the active view. |
+
+## 3. Missing tests
+
+Use `journal-sync-after` to show that a durable, unreported success is excluded on replay even with unrelated store execution. Repeat `0xb2` with Patch 8 dispatch disabled after tightening the assertion.
+
+## 4. Anything to simplify
+
+Drop the execution timestamp log once the live voter event supplies the proof. Fold the gate-eviction dispatch test into the existing cancellation test by awaiting successful certification. [Gate tests](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/mod.rs:1784)
+
+The local archive matches the recorded pin and cached registry checksum. Patches 0003–0008 reproduced all 130 vendored files byte for byte. Test results, Clippy, the negative control, and upstream-main and issue-search claims are **unverified** in this review.

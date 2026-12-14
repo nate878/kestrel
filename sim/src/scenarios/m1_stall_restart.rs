@@ -44,7 +44,9 @@ const BEHIND_MS: u64 = 10_000;
 /// Member `i`'s first live certification after its restart at `restarted`: a report of a view
 /// above `above`, of a block (by digest) built more than `BEHIND_MS` before the restart, with
 /// its store having executed blocks between the restart and the report. A certification its
-/// journal replays executes nothing, so it cannot pass. (view, when, the block's age then).
+/// journal replays executes nothing itself; marshal's delivery could execute in the same span, so
+/// this is not proof on its own: the run fails at seed `0xb2` without Patch 8 (Codex #94 round
+/// 3). (view, when, the block's age then).
 fn certified_live(sim: &Coded, i: usize, above: u64, restarted: u64) -> Option<(u64, u64, u64)> {
     let built: BTreeMap<_, u64> = sim
         .meter
@@ -130,9 +132,9 @@ fn stall_restart(seed: u64) {
             );
             sim.context.sleep(STEP).await;
         };
-        // Then it votes in a later view.
+        // Then, after that certification, it votes in a later view.
         let left = loop {
-            if let Some(left) = voted_above(&sim, RESTARTED, replayed, restarted) {
+            if let Some(left) = voted_above(&sim, RESTARTED, replayed, certified_at) {
                 break left;
             }
             assert!(
