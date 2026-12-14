@@ -1,8 +1,8 @@
 //! Starting a node (network D2), in order:
 //! 1. G4's `Store::open`, which never creates anything;
 //! 2. the stores' chain ID against the configured genesis (D2);
-//! 3. for a voter, the signer record and K1 (requirement 9): a retired key stops the node
-//!    with its reason's message;
+//! 3. for a voter, K1 (requirement 9): a retired key stops the node with its reason's message.
+//!    The voter's record is opened before step 1, so a missing record stops it before G4;
 //! 4. AP6's start: the synced entry's finalization is decoded here, and [`floor`] picks the
 //!    newer of it and marshal's newest, which the engine reads from marshal's archive;
 //! 5. the record's task, which writes BINDING for each epoch the cell rises to (K3);
@@ -159,6 +159,19 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
+    // A voter's record is found first: a missing one stops the node before G4 touches the
+    // stores (its open lists both copies before CW opens them). K1 runs only after the chain
+    // check below, so a wrong genesis never retires the key.
+    let record = if config.votes {
+        Some(
+            Record::open(context.child("signer"))
+                .await
+                .map_err(Stop::Signer)?,
+        )
+    } else {
+        None
+    };
+
     // 1. G4. Open never creates: a missing store is an error, not a fresh start.
     let store = Store::open(context.child("store"), &config.layout)
         .await
@@ -171,16 +184,12 @@ where
     let first_member = first_member(&config.genesis)?;
 
     // 3. K1, for a voter only: a node that does not vote has no record.
-    let (record, key) = if config.votes {
-        let mut record = Record::open(context.child("signer"))
-            .await
-            .map_err(Stop::Signer)?;
-        match record.start(expected.0, 0).await.map_err(Stop::Signer)? {
+    let (record, key) = match record {
+        Some(mut record) => match record.start(expected.0, 0).await.map_err(Stop::Signer)? {
             Startup::Vote(key) => (Some(record), Some(key)),
             Startup::Retired(reason) => return Err(Stop::Retired(reason)),
-        }
-    } else {
-        (None, None)
+        },
+        None => (None, None),
     };
 
     // 4. AP6's input from the store: the synced entry's finalization, while the WAL holds it.

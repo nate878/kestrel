@@ -84,6 +84,18 @@ fn start_never_creates() {
             &["node-state-config", "node-boundary", "node-wal", "signer"],
         )
         .await;
+        // A voter with neither: refused for its record before the stores are touched.
+        let refused = start(ctx.child("voter"), config(&g, true)).await;
+        assert!(
+            matches!(refused, Err(Stop::Signer(kestrel_signer::Error::Missing))),
+            "{:?}",
+            refused.err()
+        );
+        assert_absent(
+            &ctx,
+            &["node-state-config", "node-boundary", "node-wal", "signer"],
+        )
+        .await;
         // The record alone does not start a voter without its stores.
         create_record(&ctx, chain_of(&g)).await;
         let refused = start(ctx.child("record_only"), config(&g, true)).await;

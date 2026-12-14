@@ -7,7 +7,9 @@
 //!   checked sender raises the cell from the vote's epoch, then forwards the same bytes to the
 //!   inner checked sender, or reports not accepted when the inner check refused every peer.
 //! - `OwnReported` wraps the reporter: at restart the voter reports its replayed own votes there.
-//! - `EpochCell` keeps only the highest epoch, so raising it never blocks and never overflows.
+//! - `EpochCell` keeps only the highest epoch, so it never overflows. Raises coalesce: the record
+//!   writes the highest epoch, which is all K3 needs. Raising takes the cell's lock only to compare
+//!   and store one value, as the record's task does to read it; no I/O or await runs under it.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
