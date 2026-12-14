@@ -2,7 +2,7 @@
 //! before it is returned (decision 0038, D-3).
 
 use super::Reject;
-use super::real_tests::{created, genesis_block};
+use super::real_tests::{bytes, child, created, genesis_block};
 use super::testing::TestStore;
 use crate::genesis_tests;
 use crate::ledger::{
@@ -197,5 +197,56 @@ fn builder_needs_a_held_parent() {
             .unwrap();
         assert!(matches!(built, Err(Reject::MissingAncestry { from: 1 })));
         assert!(store.pending_blocks().is_empty());
+
+        // A committed block below the tip is not held either.
+        let genesis = genesis_block(&store).await.header;
+        let b1 = child(&store, &chain, &g, &genesis, 1, Vec::new()).await;
+        let (store, verdict) = store.deliver(&chain, &bytes(&b1)).await.unwrap();
+        assert!(verdict.is_ok());
+        let ctx_bytes = context(2, &leader(&g, 2), &genesis.digest());
+        let at = genesis.timestamp_ms + 500;
+        let (store, built) = store
+            .build(&chain, &genesis.digest(), &ctx_bytes, at, &[])
+            .await
+            .unwrap();
+        assert!(matches!(built, Err(Reject::MissingAncestry { from: 2 })));
+        assert!(store.pending_blocks().is_empty());
+    });
+}
+
+/// On a cached parent, the builder runs on the parent's staged state: a sender's next nonce
+/// after the parent's transfer is included, and a `recent` past the window (genesis, over
+/// 600,000 ms older) or naming a sibling is skipped (V2).
+#[test]
+fn builds_on_a_cached_parent() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(1);
+        let chain = Chain::of(&g.encode()).unwrap();
+        let store = created(&ctx, "node", &g).await;
+        let genesis = genesis_block(&store).await.header;
+        let w0 = wallet(0);
+        let first = send(&chain, &w0, 0, 1, 0, genesis.digest());
+        let b1 = child(&store, &chain, &g, &genesis, 1, vec![first]).await;
+        let sibling = child(&store, &chain, &g, &genesis, 2, Vec::new()).await;
+        let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
+        assert!(verdict.is_ok());
+        let (store, verdict) = store.certify(&chain, &bytes(&sibling), &[]).await.unwrap();
+        assert!(verdict.is_ok());
+
+        let next = send(&chain, &w0, 1, 1, 0, b1.digest());
+        let pool = [
+            send(&chain, &w0, 1, 2, 0, genesis.digest()),
+            send(&chain, &w0, 1, 3, 0, sibling.digest()),
+            next.clone(),
+        ];
+        let ctx_bytes = context(3, &leader(&g, 3), &b1.digest());
+        let at = genesis.timestamp_ms + crate::ledger::validity::RECENT_MS + 1;
+        let (store, built) = store
+            .build(&chain, &b1.digest(), &ctx_bytes, at, &pool)
+            .await
+            .unwrap();
+        let block = Block::decode(&built.unwrap()).unwrap();
+        assert_eq!(block.txs, [next]);
+        assert!(store.pending_blocks().contains(&(2, block.digest())));
     });
 }

@@ -30,6 +30,24 @@ fn order_by_tip_per_byte() {
         tx(&c, 0, fresh(9), 1, u64::MAX, false),
     ];
     assert_eq!(order(&pool), [1, 2, 0]);
+
+    // The lower raw tip wins on tip per byte (1,000 / 2,662 > 1,400 / 4,040), and equal ratios
+    // at different lengths (2,662 / 2,662 = 4,040 / 4,040) go by arrival.
+    let pool = vec![
+        tx(&a, 0, fresh(9), 1, 1_400, true),
+        tx(&c, 0, fresh(9), 1, 1_000, false),
+    ];
+    assert_eq!(order(&pool), [1, 0]);
+    let pool = vec![
+        tx(&a, 0, fresh(9), 1, 4_040, true),
+        tx(&c, 0, fresh(9), 1, 2_662, false),
+    ];
+    assert_eq!(order(&pool), [0, 1]);
+    let pool = vec![
+        tx(&c, 0, fresh(9), 1, 2_662, false),
+        tx(&a, 0, fresh(9), 1, 4_040, true),
+    ];
+    assert_eq!(order(&pool), [0, 1]);
 }
 
 /// A sender's later nonce never comes before its earlier one, however high its tip; two

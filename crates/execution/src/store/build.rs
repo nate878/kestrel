@@ -32,7 +32,8 @@ where
     S: Strategy,
 {
     /// The leader's block (BP2) at `timestamp_ms` on `parent`, under the consensus `context`
-    /// bytes, from `pool` in arrival order. `parent` must be the committed block or a cached
+    /// bytes, from `pool` in arrival order: the node's pool, which network T5 bounds to 10,000
+    /// transactions (PR 4). `parent` must be the committed block or a cached
     /// one; otherwise it is `MissingAncestry`, and the node fetches the ancestry (AP5). The
     /// bytes are returned only once [`Store::certify`] has certified them, so the block is then
     /// held as any certified block is. The outer error is a storage fault or corruption.

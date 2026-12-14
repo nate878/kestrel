@@ -23,7 +23,13 @@ impl Ord for Head {
         // a before b when a.tip / a.len > b.tip / b.len, compared without division or floats.
         let ours = u128::from(self.tip) * u128::from(other.len);
         let theirs = u128::from(other.tip) * u128::from(self.len);
-        theirs.cmp(&ours).then(self.arrival.cmp(&other.arrival))
+        // The fields after arrival, unique within one pool, keep `Ord` consistent with `Eq`.
+        theirs
+            .cmp(&ours)
+            .then(self.arrival.cmp(&other.arrival))
+            .then(self.tip.cmp(&other.tip))
+            .then(self.len.cmp(&other.len))
+            .then(self.sender.cmp(&other.sender))
     }
 }
 

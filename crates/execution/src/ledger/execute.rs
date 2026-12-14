@@ -248,13 +248,10 @@ where
     }
 
     /// Runs `tx` on the running state. On `Err` nothing changes. A tip that would overflow
-    /// the block's tip sum is `Overflow`, checked before the transfer's own checks.
+    /// the block's tip sum is `Overflow`, after the transfer's own reads and checks.
     pub async fn push(&mut self, tx: &Transaction) -> Result<Result<(), Reason>, Error> {
-        let Some(tips) = self.tips.checked_add(tx.tip) else {
-            return Ok(Err(Reason::Overflow));
-        };
-        match apply(&mut self.overlay, self.params, tx).await? {
-            Ok(receipt) => {
+        match apply(&mut self.overlay, self.params, tx, self.tips).await? {
+            Ok((receipt, tips)) => {
                 self.receipts.push(receipt);
                 self.tips = tips;
                 Ok(Ok(()))
@@ -293,12 +290,14 @@ where
 }
 
 /// One transfer's checks (V1, V3–V6) and effects (E1, E2) on the running state, and its
-/// receipt (E4). Writes nothing unless every check passes.
+/// receipt (E4), with the block's tip sum after it. Writes nothing unless every check passes,
+/// the tip sum's included: a tip that overflows `tips` is `Overflow` (E3).
 async fn apply<E, T, S>(
     overlay: &mut Overlay<'_, E, T, S>,
     params: &Params,
     tx: &Transaction,
-) -> Result<Result<Receipt, Reason>, Error>
+    tips: u64,
+) -> Result<Result<(Receipt, u64), Reason>, Error>
 where
     E: commonware_storage::Context + Spawner,
     T: OrderedTranslator,
@@ -380,6 +379,9 @@ where
         return Ok(Err(Reason::Overflow));
     };
     credited.balance = credit;
+    let Some(tips) = tips.checked_add(tx.tip) else {
+        return Ok(Err(Reason::Overflow));
+    };
     overlay.put_leaf(&tx.sender, sender_leaf);
     if let Some(keys) = &tx.keys {
         let record = KeyRecord {
@@ -391,7 +393,7 @@ where
             .insert(key_record_key(&tx.sender), Some(record.encode()));
     }
     overlay.put_leaf(&recipient, credited);
-    Ok(Ok(Fields {
+    let receipt = Fields {
         tx_id: tx.id(),
         status: 0,
         tx_type: TRANSFER,
@@ -402,7 +404,8 @@ where
         amount: tx.transfer.amount,
         reference: tx.transfer.reference,
     }
-    .encode()))
+    .encode();
+    Ok(Ok((receipt, tips)))
 }
 
 /// V4: the key the signature must verify under: the stored one, or the supplied one that

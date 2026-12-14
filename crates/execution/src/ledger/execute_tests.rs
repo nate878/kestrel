@@ -325,6 +325,17 @@ fn corrupt_or_stale_state_is_an_error() {
                 "{expected:?}"
             );
         }
+        // A tip that would overflow the block's tip sum still reads the sender's records first,
+        // so their corruption stops the node (Codex 3b round 1).
+        let txs = [
+            tx(&c, 0, fresh(3), 5, 1, true),
+            tx(&a, 0, c.address, 5, u64::MAX, true),
+        ];
+        let result = execute(&view, &PARAMS, HEIGHT, &txs, &payout()).await;
+        assert!(
+            matches!(result, Err(Error::Corrupt { account, error: RecordError::LeafReserved }) if account == a.address),
+            "{result:?}"
+        );
 
         let s = state(&ctx, "stale").await;
         let fork = |n: u8| {
