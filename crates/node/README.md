@@ -8,10 +8,10 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 - `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
   - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.
-  - Its digest is the block digest (protocol P4), the one the store and the certificates use.
-  - `Block::new(bytes, first_member)` refuses bytes that do not decode (P1, P2) or whose context is not CW's canonical encoding. Genesis carries no context bytes, and its context is derived from the committee's first member. `Block::genesis` is marshal's start.
+  - Its digest is the block digest (protocol P4), the one the store and the certificates use; since the body is bound, the digest names the whole block.
+  - `Block::new(bytes, first_member)` refuses bytes that do not decode (P1, P2), whose body is not the one the header binds (execution's `bind_body`: `tx_root` and the context), or whose context is not CW's canonical encoding. Genesis carries no context bytes, and its context is derived from the committee's first member. `Block::genesis` is marshal's start.
 - `store::StoreTask` (execution AP3; PR 6 requirement 2): the one long-lived task that owns every store write.
-  - `spawn(context, store, chain, first_member, charge)` returns the handle and the task's `Handle`, which resolves only with the `Fatal` that stops the node.
+  - `spawn(context, store, chain, first_member, charge)` returns the handle and the task's `Handle`, which resolves only with the `Fatal` that stops the node. Requests wait in a queue of `QUEUE` (64); a caller reserves its place before it builds its request.
   - `certify(block, ancestry)` gives `Verdict::Certified`, `Refused(reject)` or `Missing { from }` (AP5).
   - `build(parent, context, timestamp_ms, pool)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused` or `Missing`.
   - `deliver(block)` (G5) and `prune(b)` (R3, with `Kept::V2`).

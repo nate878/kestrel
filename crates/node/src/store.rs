@@ -14,18 +14,18 @@ use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::{Handle, Spawner};
 use commonware_storage::translator::OrderedTranslator;
+use commonware_utils::channel::{mpsc, oneshot};
 use commonware_utils::sync::AsyncRwLock;
 use core::fmt;
-use futures::channel::{mpsc, oneshot};
-use futures::{SinkExt as _, StreamExt as _};
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::store::{Error, Kept, Published, Reject, Retention, Store};
 use kestrel_protocol::tx::Transaction;
 use std::sync::Arc;
 
 /// Requests waiting for the task. Callers are consensus's verifications and proposals, which CW
-/// bounds, marshal's deliveries (`max_pending_acks`) and the pruner.
-const QUEUE: usize = 64;
+/// bounds, marshal's deliveries (`max_pending_acks`) and the pruner. A caller reserves its place
+/// before it builds its request, and one that is cancelled while waiting takes none.
+pub const QUEUE: usize = 64;
 
 /// A certification's answer (storage G1).
 #[derive(Debug)]
@@ -151,7 +151,7 @@ where
                 #[cfg(feature = "test-utils")]
                 charge,
             };
-            while let Some(request) = rx.next().await {
+            while let Some(request) = rx.recv().await {
                 let mut guard = slot.write().await;
                 let Some(store) = guard.take() else {
                     return Err(Fatal("the store is gone".into()));
@@ -176,12 +176,9 @@ where
     }
 
     async fn ask<V>(&self, make: impl FnOnce(oneshot::Sender<V>) -> Request) -> Result<V, Fatal> {
+        let place = self.requests.reserve().await.map_err(stopped)?;
         let (reply, answer) = oneshot::channel();
-        self.requests
-            .clone()
-            .send(make(reply))
-            .await
-            .map_err(stopped)?;
+        place.send(make(reply));
         answer.await.map_err(stopped)
     }
 
@@ -240,6 +237,12 @@ where
         self.published.tip().header.height
     }
 
+    /// Requests waiting for the task, for tests.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.requests.max_capacity() - self.requests.capacity()
+    }
+
     /// The committee's first member, which genesis's context names (block codec).
     pub fn first_member(&self) -> &kestrel_consensus::key::ValidatorKey {
         &self.first_member
@@ -280,9 +283,12 @@ impl Worker {
                     Err(Reject::MissingAncestry { from }) => Verdict::Missing { from },
                     Err(r) => Verdict::Refused(r),
                 };
+                // Nothing is executed for a missing parent, a foreign branch or a wrong height
+                // (G1 refuses them first), as the sim charged before (`coded/certify.rs`).
                 #[cfg(feature = "test-utils")]
                 self.charge(match verdict {
-                    Verdict::Missing { .. } => 0,
+                    Verdict::Missing { .. }
+                    | Verdict::Refused(Reject::ForeignBranch | Reject::Height) => 0,
                     _ => executed,
                 })
                 .await;
@@ -302,6 +308,9 @@ impl Worker {
                     .await?;
                 let built = match built {
                     Ok(bytes) => {
+                        // The builder executes the block, then certifies it (decision 0038,
+                        // D-3). A rebuild of bytes already held certifies from the cache and
+                        // is charged the same: the sim's charge is an upper bound there.
                         #[cfg(feature = "test-utils")]
                         self.charge(2).await;
                         match Block::new(bytes.into(), &self.first_member) {
@@ -319,8 +328,10 @@ impl Worker {
                 #[cfg(feature = "test-utils")]
                 let executed = charged::executed(&store, &[], &block).await?;
                 let (store, delivered) = store.deliver(&self.chain, block.bytes()).await?;
+                // A gap is refused from the header alone, before anything executes.
                 #[cfg(feature = "test-utils")]
-                self.charge(executed).await;
+                self.charge(if delivered.is_ok() { executed } else { 0 })
+                    .await;
                 let _ = reply.send(delivered);
                 Ok(store)
             }
