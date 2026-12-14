@@ -1,6 +1,7 @@
 //! The application (execution AP1–AP5), against a store writer on a test store.
 
 use super::*;
+use crate::gate::Gate;
 use crate::pool::Checked;
 use crate::store::{StoreTask, Verdict};
 use commonware_consensus::CertifiableBlock as _;
@@ -99,6 +100,16 @@ struct Node {
 
 /// A node on a fresh store of the fixture's genesis.
 async fn node(ctx: &Ctx, f: &Fixture, name: &'static str) -> Node {
+    node_charged(ctx, f, name, None).await
+}
+
+/// A node whose store work is charged `charge` of simulated time (decision 0041, D-2).
+async fn node_charged(
+    ctx: &Ctx,
+    f: &Fixture,
+    name: &'static str,
+    charge: Option<crate::store::Charge>,
+) -> Node {
     let store = TestStore::create(ctx.child("node"), &layout(name), &f.g.encode())
         .await
         .unwrap();
@@ -107,7 +118,7 @@ async fn node(ctx: &Ctx, f: &Fixture, name: &'static str) -> Node {
         store,
         Chain::of(&f.g.encode()).unwrap(),
         first_member(&f.g),
-        None,
+        charge,
     );
     let admission = Arc::new(AsyncMutex::new(Admission::new(
         ctx.child("admission"),
@@ -356,7 +367,7 @@ fn leader_proposes_nothing_refused() {
                 .is_none()
         );
         // Marshal finalized 65 heights above the committed block.
-        let round = Round::new(Epoch::zero(), View::new(70));
+        let round = Round::new(Epoch::zero(), View::zero());
         let _ = Reporter::report(&mut n.app, Update::Tip(round, Height::new(65), b1.digest()));
         assert!(
             propose(&mut n.app, &ctx, b1, Feed::new(&[&f.genesis]))
@@ -464,4 +475,80 @@ fn proposal_time_window() {
             assert!(ctx.current() >= UNIX_EPOCH + Duration::from_millis(GENESIS_MS - 750));
         },
     );
+}
+
+/// The sim's cost of executing one block near the cap (decision 0037; `EXEC_COST`).
+const EXEC_MS: u64 = 33;
+
+/// Decision 0042's measurement. Sixteen stale verifications (views 1 to 16, sibling blocks on
+/// genesis, each executing one block at `EXEC_MS`) wait for the store when the current view's
+/// (17) arrives. Returns its latency with `slots` store slots.
+fn latency_behind_backlog(slots: usize) -> Duration {
+    const STALE: u64 = 16;
+    runner().start(|ctx| async move {
+        let g = testing_chain::genesis(4, 1);
+        let f = fixture(&ctx, g).await;
+        let chain = Chain::of(&f.g.encode()).unwrap();
+        let first = first_member(&f.g);
+        let mut reference = TestStore::create(ctx.child("siblings"), &layout("sib"), &f.g.encode())
+            .await
+            .unwrap();
+        let parent = f.genesis.header();
+        let mut siblings = Vec::new();
+        for view in 1..=STALE + 1 {
+            let bytes = context(view, &leader(&f.g, view), &parent.digest());
+            let built;
+            (reference, built) = reference
+                .build(
+                    &chain,
+                    &parent.digest(),
+                    &bytes,
+                    parent.timestamp_ms + 250,
+                    [],
+                )
+                .await
+                .unwrap();
+            siblings.push(Block::new(built.unwrap().into(), &first).unwrap());
+        }
+        let charge: crate::store::Charge = {
+            let ctx = ctx.child("charge");
+            Arc::new(move |n| {
+                let ctx = ctx.child("sleep");
+                Box::pin(async move { ctx.sleep(Duration::from_millis(EXEC_MS * n)).await })
+            })
+        };
+        let n = node_charged(&ctx, &f, "backlog", Some(charge)).await;
+        let app = n.app.with_gate(Gate::with_slots(slots));
+        let mut stale = Vec::new();
+        for b in &siblings[..STALE as usize] {
+            let (mut app, b, genesis, v) =
+                (app.clone(), b.clone(), f.genesis.clone(), ctx.child("v"));
+            stale.push(ctx.child("stale").spawn(move |_| async move {
+                verify(&mut app, &v, &b, Feed::new(&[&b, &genesis])).await
+            }));
+            ctx.sleep(Duration::from_micros(10)).await;
+        }
+        let start = ctx.current();
+        let current = &siblings[STALE as usize];
+        let mut app2 = app.clone();
+        assert!(verify(&mut app2, &ctx, current, Feed::new(&[current, &f.genesis])).await);
+        let latency = ctx.current().duration_since(start).unwrap();
+        for h in stale {
+            assert!(h.await.unwrap(), "every stale verification still certifies");
+        }
+        latency
+    })
+}
+
+/// F6: the current view's verification waits behind at most the one store call already
+/// running, never behind the stale backlog; more slots only lengthen its wait.
+#[test]
+fn current_view_never_waits_behind_stale() {
+    let one = latency_behind_backlog(1);
+    let two = latency_behind_backlog(2);
+    let four = latency_behind_backlog(4);
+    let all = latency_behind_backlog(usize::MAX);
+    println!("slots 1: {one:?}; 2: {two:?}; 4: {four:?}; unbounded (arrival order): {all:?}");
+    assert!(one <= Duration::from_millis(2 * EXEC_MS), "{one:?}");
+    assert!(two > one && four > two && all > four);
 }

@@ -18,6 +18,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
     - CW's coded marshal has already checked the context, the parent link and the height.
   - **Both** read marshal's ancestry only when the store answers `Missing`, and then down to the height it names (AP5; requirement 1). Both stop while AP4's pause holds, or while the committed block is more than `CATCH_UP_GAP` (64) below marshal's finalized tip (`Update::Tip`).
   - **Delivery:** each `Update::Block` goes to the store's `deliver`, then marshal's acknowledgement, then admission's `committed` with the block's senders (AP3, T5).
+- `gate::Gate` (execution AP7; decision 0042): the store's one slot for `verify` and `propose`, handed to the newest waiting view first. `acquire(view)` returns `None` at or below the finalized view, which `finalized(view)` raises from marshal's `Update::Tip`. Deliveries do not take it.
 - `clock::Pause` (AP4): `Pause::watch(context)` sleeps 1 s at a time and pauses the node for 60 s when the clock went backward or more than 1 s past the sleep (`jumped`). `paused()` is read by the application.
 - `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
   - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.

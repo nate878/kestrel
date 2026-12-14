@@ -15,6 +15,7 @@
 
 use crate::block::{Block, Ctx};
 use crate::clock::Pause;
+use crate::gate::Gate;
 use crate::pool::Admission;
 use crate::propose::timestamp;
 use crate::store::{Built, Fatal, StoreTask, Verdict};
@@ -68,6 +69,7 @@ where
     clock: Arc<C>,
     pause: Pause,
     finalized: Arc<AtomicU64>,
+    gate: Gate,
     deliveries: mpsc::UnboundedSender<Delivery>,
 }
 
@@ -86,6 +88,7 @@ where
             clock: self.clock.clone(),
             pause: self.pause.clone(),
             finalized: self.finalized.clone(),
+            gate: self.gate.clone(),
             deliveries: self.deliveries.clone(),
         }
     }
@@ -121,9 +124,17 @@ where
             clock: Arc::new(context),
             pause,
             finalized: Arc::new(AtomicU64::new(0)),
+            gate: Gate::default(),
             deliveries,
         };
         (app, handle)
+    }
+
+    /// The application with another gate, to measure the slot count (decision 0042).
+    #[cfg(test)]
+    pub(crate) fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = gate;
+        self
     }
 
     /// AP4's pause, or AP5's gap.
@@ -163,6 +174,7 @@ where
         block: &Block,
         ancestry: &mut impl Ancestry<Block>,
         read: &mut Vec<Block>,
+        view: u64,
     ) -> Option<bool> {
         let mut last_from = None;
         loop {
@@ -173,7 +185,12 @@ where
                 .filter(|b| b.height().get() > committed)
                 .cloned()
                 .collect();
-            match self.store.certify(block, &above).await.ok()? {
+            // The store slot (decision 0042), held for the store call alone, never while
+            // marshal's ancestry is read.
+            let permit = self.gate.acquire(view).await?;
+            let verdict = self.store.certify(block, &above).await.ok()?;
+            drop(permit);
+            match verdict {
                 Verdict::Certified => return Some(true),
                 Verdict::Refused(_) => return Some(false),
                 Verdict::Missing { from } => {
@@ -230,17 +247,21 @@ where
         let context = consensus.encode().to_vec();
         let pool = self.admission.lock().await.candidates();
         let parent_digest = parent.digest();
+        let view = consensus.round.view().get();
+        let permit = self.gate.acquire(view).await?;
         let mut built = self
             .store
             .build(parent_digest, context.clone(), at, pool.clone())
             .await
             .ok()?;
+        drop(permit);
         if let Built::Missing { .. } = built {
             // AP5: execute the parent's path first, then build again, once.
             let mut read = Vec::new();
-            if self.certify(&parent, &mut ancestry, &mut read).await != Some(true) {
+            if self.certify(&parent, &mut ancestry, &mut read, view).await != Some(true) {
                 return None;
             }
+            let _permit = self.gate.acquire(view).await?;
             built = self
                 .store
                 .build(parent_digest, context, at, pool)
@@ -256,7 +277,12 @@ where
         }
     }
 
-    async fn verify(&mut self, _: (R, Ctx), mut ancestry: impl Ancestry<Block>) -> bool {
+    async fn verify(
+        &mut self,
+        (_, consensus): (R, Ctx),
+        mut ancestry: impl Ancestry<Block>,
+    ) -> bool {
+        let view = consensus.round.view().get();
         let Some(block) = ancestry.next().await else {
             return futures::future::pending().await;
         };
@@ -267,7 +293,7 @@ where
         self.in_window(block.header().timestamp_ms).await;
         self.until_unblocked().await;
         let mut read = Vec::new();
-        match self.certify(&block, &mut ancestry, &mut read).await {
+        match self.certify(&block, &mut ancestry, &mut read, view).await {
             Some(verdict) => verdict,
             None => futures::future::pending().await,
         }
@@ -286,7 +312,9 @@ where
 
     fn report(&mut self, activity: Update<Block>) -> Feedback {
         match activity {
-            Update::Tip(_, height, _) => {
+            Update::Tip(round, height, _) => {
+                // Verifications at or below this view never reach the store (decision 0042).
+                self.gate.finalized(round.view().get());
                 self.finalized.fetch_max(height.get(), Ordering::AcqRel);
             }
             Update::Block(block, ack) => {

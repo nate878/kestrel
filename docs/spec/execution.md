@@ -163,6 +163,9 @@ AP5. When a parent's executed state is missing (evicted, lost in a restart, or c
 AP6. At every start, after G4, Simplex starts from the newer of marshal's newest finalization and the kind-1 WAL entry's (storage Y5), or from genesis with neither. While the WAL holds that entry, its finalization is also marshal's start.
 - Proved by: sim scenarios `m1_state_sync` (restarts before and after marshal installs X) and `m1_restart_after_repaired_commit` (a torn marshal sync keeps a committed block without its finalization).
 
+AP7. `verify` and `propose` reach the store through one slot, handed to the newest waiting view first; a verification at or below marshal's finalized view never reaches the store (decision 0042).
+- Proved by: unit tests `current_view_never_waits_behind_stale`, `newest_view_goes_first`, `finalized_views_never_run`; sim `m1_stall_recover` (certification latency under the certification timeout during and after the stall).
+
 ### Block production (BP)
 
 BP1. The leader builds on the parent Commonware gives it. It waits until its clock reaches the parent's `timestamp_ms` + 50, then uses its clock as `timestamp_ms`.
