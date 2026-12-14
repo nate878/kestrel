@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 5 (plan `docs/superpowers/plans/2026-12-13-m1-pr5-signer.md`, decision 0040): 5a (#82) and 5b, stacked on it, in Codex review; then PR 6, node assembly (its carried requirements include 9–12 from PR 5). S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, waiting for the owner's approval; seven stacked PRs, 6a–6g). M1 PR 5 (signer) is merged (#82, #83). S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
 
 ## Done
 
