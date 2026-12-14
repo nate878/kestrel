@@ -1,6 +1,6 @@
 # Upstream issue and offered PR: deferred verifications outlive Simplex's request
 
-For the owner to file on `commonwarexyz/monorepo`. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its four tests pass there, and so does main's marshal suite (640 tests).
+Filed by the owner as commonwarexyz/monorepo#6241 (2026-12-14); the PR below is offered there. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its four tests pass there, and so does main's marshal suite (640 tests).
 
 ---
 
@@ -34,7 +34,7 @@ Observations from a 7-validator simulation, including a 5-minute finality stall 
 
 **Body:**
 
-Closes #(the issue above).
+Closes #6241.
 
 `Gates` keeps at most `MAX_GATES` (16) unclaimed certification gates. Registering one more, through `insert` or `stage`, drops the lowest round's gate. A deferred verification behind it stops at its next wait. Certifying that round later takes marshal's existing restart path.
 

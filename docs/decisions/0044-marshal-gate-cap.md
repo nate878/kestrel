@@ -39,7 +39,7 @@ Status: accepted (owner, 2026-12-14: option (b), the root-cause fix, after 6b's 
   - **With the cap in place** (Codex round 1 asked for it): the same nine scenarios count each eviction, and each claim that finds its gate evicted. At 16: no eviction and no miss anywhere. At 4, as a check of the margin: 5 evictions in the 5-minute stall, all of gates never claimed, so no miss.
   - **Reading:** Simplex claimed every gate before verifying a later view, so in these runs any N ≥ 1 never cancels a verification that certification would use. The live count grows only with views verified but not certified (nullified ones), 9 in five minutes of stall.
   - **Why 16:** it is above every count observed. It bounds a stall's backlog to 16 unclaimed gates, whose deferred verifications each hold at most one block, instead of a number growing with the stall. Claimed certifications and staged acknowledgments are outside the registry.
-- **Upstream:** the O5 issue and an offered PR, with this patch adapted to CW main's paths, are in `docs/research/cw-dropped-verification-issue.md` for the owner to file. Kestrel drops Patch 7 when upstream merges an equivalent change.
+- **Upstream:** the owner filed the O5 issue as commonwarexyz/monorepo#6241 (2026-12-14). The offered PR, this patch adapted to CW main's paths, is in `docs/research/cw-dropped-verification-issue.md`. Kestrel drops Patch 7 when upstream merges an equivalent change.
 
 ## Alternatives considered
 - **A Kestrel-side bound on the work:** a change signal or polling bounds each walk's work, not the number of walks (6b rounds 1–4).
