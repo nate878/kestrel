@@ -2,8 +2,26 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88), 6c (#89) and 6d (#90) are merged. **6e** (branch `m1/pr6e-sim-node`, worktree `~/kestrel-wt/pr6e`): built; PR #91; its one Codex round (tests) is done: approve with fixes, no High, three Mediums fixed and two recorded as limits (`prompts/reviews/m1-pr6e-codex-findings.md`). Owner, on #91: decisions 1, 2, 3 and 5 approved. Before merge, (b) and (c) are done: T6 B2's restarted members must store the block and finalize a later block within 30 s of their restart, and `m1_stall_recover`, `t10_t11_n7` and `t10_t11_n13` are nightly only (the PR suite takes about 5.5 minutes). The owner merges #91 when CI is green. **Then (a), before 6f is done:** the slow rejoin (handoff below). **Next: 6f**, the M1 scenarios (plan Task 8), stacked on 6e. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a–6e are merged (#85–#91; Patch 7 #87, the #6241 records #88). **Slow rejoin (#91 item (a))**, branch `m1/rejoin`, worktree `~/kestrel-wt/rejoin`: investigated, waiting on the owner (below). **Next: 6f**, the M1 scenarios (plan Task 8). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
+- **Slow rejoin (2026-12-14; `docs/research/slow-rejoin-findings.md`; for the owner):**
+  - **The cause is Kestrel's Patch 3, not Commonware's.**
+    - A member that starts after its view's leader voted can't verify that view's votes, since CW's batcher waits for the leader's proposal.
+    - Stock CW recovers through peers' certificate broadcast, which L1 removed. L3 asks only on the nullify retry, about 3 s in.
+    - It then lands one view behind its peers, in a view whose leader's vote it dropped, and waits again.
+    - In the runs where a late member (0.2–10 s) missed its first view's leader vote, it first voted 3.6–6.6 s after its start (the findings' table gives the seeds). The 6e observation (silent until view 55) is probably the same cycle repeated: an inference, as its trace was not rerun.
+  - **New scenario `m1_staggered_start`:** 0–500 ms apart and one 20 ms late all join within 0.6 s; one 400 ms late votes at 3.6 s. Joins are timed from each member's actual launch. No bar was changed. Its bar is only that every member votes and finalizes.
+  - **Owner decision (consensus change):**
+    1. L3 also asks on the first timeout: about 2.2 s.
+    2. Option 1, plus a capped number of asks right after a view entered through an L3 reply: about 1.2 s. **Recommended.**
+    3. Bring back finalization broadcast: 211 KB per certificate per recipient at n = 127, so 26.6 MB sent per certificate per sender.
+
+    The times are estimates.
+
+    Fix test-first once chosen: the 400 ms member votes within 2 s.
+  - **Spec correction pending:** L3's rationale says a node a little behind assembles views up to v + 3 itself. At the pin it can't verify those votes before entering the view.
+  - **The 72 s draft:** do not file (marked). Its 3.4 s per view was one L3 cycle per view on the stand-in application.
+  - **New finding, unexplained:** with the real node, a member restarted during a stall stays at its replayed view for the whole stall: 120 s observed, at view 163 and committed height 79 while the others reached view 659. L3 delivered view 163's notarization, but the member never certified it. First suspect: BV2's indefinite wait on a block over 10 s old (Codex); then AP5's walk. `m1_stall_recover` passes, as its bar starts at the lift. This needs its own investigation before M2.
 - **6e (2026-12-14; decision 0048, for the owner's review):** the sim's coded runs drive the real node.
   - **Wiring:** each member runs `start` on its own provisioned store, in its own storage namespace (`sim/src/coded/ns.rs`, partition names prefixed `m<i>-`), then `engine` on the five channels registered with `channels::quota`. Members run without a signer record (key straight to the engine; the signer is 6g's), and `start_all` releases every member at one instant.
   - **Load:** real signed transfers (`sim/src/load.rs`, D-5): 64 accounts, 300 a second, one at a time until an account's keys commit.

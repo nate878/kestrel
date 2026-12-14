@@ -240,6 +240,40 @@ impl Coded {
         }
     }
 
+    /// Starts member `i` at `at[i]` from now, as members whose processes start at different
+    /// times: a member's channels exist only from its start. Members due together launch
+    /// together. Returns each member's actual launch time (ms), which a group's registration
+    /// can push past its offset.
+    pub async fn start_staggered(&mut self, at: &[Duration]) -> Vec<u64> {
+        let t0 = self.context.current();
+        let mut due: Vec<Duration> = at.to_vec();
+        due.sort();
+        due.dedup();
+        let mut launched = Vec::new();
+        let mut launched_at = vec![0; at.len()];
+        for offset in due {
+            if let Ok(wait) = (t0 + offset).duration_since(self.context.current()) {
+                self.context.sleep(wait).await;
+            }
+            let (go, signal) = futures::channel::oneshot::channel();
+            let signal = futures::FutureExt::shared(signal);
+            let group: Vec<usize> = (0..at.len()).filter(|&i| at[i] == offset).collect();
+            for &i in &group {
+                launched_at[i] = ms(self.context.current());
+            }
+            let starting =
+                futures::future::join_all(group.iter().map(|&i| self.launch(i, signal.clone())))
+                    .await;
+            let _ = go.send(());
+            launched.extend(group.into_iter().zip(starting));
+        }
+        for (i, starting) in launched {
+            let node = starting.ready().await;
+            self.started(i, node);
+        }
+        launched_at
+    }
+
     /// Member `i`'s store, while it runs.
     pub fn store(&self, i: usize) -> Option<node::NodeStore> {
         self.nodes[i].as_ref().map(|n| n.target.store.clone())
