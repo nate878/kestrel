@@ -8,7 +8,6 @@ use commonware_runtime::{Runner as _, deterministic};
 use commonware_storage::translator::EightCap;
 use commonware_utils::ordered::Set;
 use commonware_utils::sync::AsyncMutex;
-use futures::FutureExt as _;
 use kestrel_crypto::composite::CompositePurpose;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::store::testing::{TestStore, layout};
@@ -123,7 +122,8 @@ fn config(ctx: &Ctx) -> Config<Ctx> {
 }
 
 /// A member alone starts from genesis: Simplex opens the voter's partition for the chain and
-/// marshal stores the genesis anchor. Started again, it takes genesis from marshal's archive.
+/// marshal stores the genesis anchor. Aborting its handle stops every task it started. Started
+/// again, it takes genesis from marshal's archive.
 #[test]
 fn engine_starts_and_restarts_from_genesis() {
     deterministic::Runner::default().start(|ctx| async move {
@@ -150,9 +150,27 @@ fn engine_starts_and_restarts_from_genesis() {
             ] {
                 assert!(ctx.scan(&partition).await.is_ok(), "{run}: {partition}");
             }
+            assert!(running_tasks(&ctx, run) > 0, "{run}: nothing runs");
             handle.abort();
+            ctx.sleep(Duration::from_secs(1)).await;
+            // Aborting the handle stopped every task the engine started.
+            assert_eq!(
+                running_tasks(&ctx, run),
+                0,
+                "{run}: tasks outlive the abort"
+            );
         }
     });
+}
+
+/// The tasks running under the context labelled `run`, from the runtime's task gauge.
+fn running_tasks(ctx: &Ctx, run: &str) -> u64 {
+    let prefix = format!("runtime_tasks_running{{name=\"{run}_");
+    ctx.encode()
+        .lines()
+        .filter(|line| line.starts_with(&prefix))
+        .filter_map(|line| line.rsplit(' ').next()?.parse::<u64>().ok())
+        .sum()
 }
 
 /// A key outside the genesis committee never runs consensus.

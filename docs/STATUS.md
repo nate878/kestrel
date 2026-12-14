@@ -11,6 +11,7 @@
   - `engine_config_is_pinned` moved from the sim; the sim takes the node's elector and timeouts.
 - **Owner items from 6d (decision 0047):**
   - marshal's finalized archives are never pruned (about 345 GB a day at full load; B4 needs RT3's hour): prunable archives pruned with the store's retention, or keep immutable archives for now;
+  - after a state sync, a restart once X + 2 commits needs genesis, which neither marshal nor the store then holds: the node stops (Codex 6d round 1 High; PR 8, before state sync is wired). The fix is the owner's: keep genesis out of retention's reach, or start marshal from a finalization at or below its processed height;
   - burst 1 (C2) can drop a second own vote to a peer within 3.9 ms (CW's sender rate limit); 6e counts refusals and stops if a healthy run has any.
 - **6e–6g requirements added to the plan:** each sim member through `start` in its own storage namespace, channels registered with `channels::quota` (6e); 6c's three deferred tests (6g step 1b).
 - **For 6e and 6g:** the signer record's partition is the fixed `signer`, the voter's `voter-<chain>-0` and marshal's `marshal-*`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.

@@ -39,7 +39,8 @@ use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::{NZDuration, NZU16, NZU64, NZUsize};
 use core::num::NonZeroU64;
 use core::time::Duration;
-use futures::future::{self, Either};
+use futures::FutureExt as _;
+use futures::future;
 use kestrel_consensus::committee::MAX_ADMITTED;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_consensus::scheme::Scheme;
@@ -48,7 +49,6 @@ use kestrel_protocol::block::Block as Raw;
 use kestrel_protocol::genesis::Genesis;
 use kestrel_protocol::header::HeaderM1;
 use rand_core::CryptoRng;
-use std::pin::pin;
 use std::sync::Arc;
 
 type Rs = ReedSolomon<Sha256>;
@@ -70,8 +70,9 @@ pub const MARSHAL: &str = "marshal";
 /// Marshal's finalized archives: one section per 65,536 heights, as the store's archive (F4;
 /// decision 0047).
 pub const FINALIZED_SECTION: NonZeroU64 = NZU64!(65_536);
-/// Marshal's view-indexed cache: one section per 256 views, so F6's 1,378-view stall keeps about
-/// six sections open (decision 0047).
+/// Marshal's view-indexed cache: one section per 256 views, so a stall of F6's measured depth
+/// (1,378 blocks above the last finalization, so at least as many views) keeps about six sections
+/// per archive open (decision 0047).
 pub const CACHE_SECTION: NonZeroU64 = NZU64!(256);
 /// The freezer's value sections: 1 GiB, about a thousand maximum blocks (decision 0047).
 pub const FREEZER_VALUE_TARGET: u64 = 1 << 30;
@@ -231,13 +232,8 @@ where
     let marshal_config = marshal_config(start);
     let shard_codec = first_member.clone();
 
-    let pause = Pause::watch(context.child("pause"));
-    let (app, delivery) = App::new(
-        context.child("app"),
-        running.store.clone(),
-        config.admission,
-        pause,
-    );
+    let store = running.store.clone();
+    let admission = config.admission;
     let cell = running.cell.clone();
     let partition = kestrel_signer::journal_partition(&running.chain_id.0, 0);
     let timeouts = config.timeouts;
@@ -259,7 +255,11 @@ where
         framed(shard_net, limits.shards),
     );
 
+    // Every component is a child of this task, so aborting its handle aborts them all. Store
+    // requests already sent run to completion under the store writer's context (AP3).
     let task = context.child("engine").spawn(move |context| async move {
+        let pause = Pause::watch(context.child("pause"));
+        let (app, delivery) = App::new(context.child("app"), store, admission, pause);
         let resolver = resolver::init(
             context.child("resolver"),
             resolver::Config {
@@ -287,7 +287,7 @@ where
                 peer_provider: peers,
             },
         );
-        shard_engine.start(shard_net);
+        let shards = shard_engine.start(shard_net);
         let (actor, marshal, _) = Actor::<_, Variant, _, _, _, _, _, _>::init(
             context.child("marshal"),
             finalizations,
@@ -295,7 +295,7 @@ where
             marshal_config,
         )
         .await;
-        let _marshal = actor.start(app.clone(), shard_mailbox.clone(), resolver);
+        let marshal_task = actor.start(app.clone(), shard_mailbox.clone(), resolver);
         let marshaled = Marshaled::new(
             context.child("marshaled"),
             MarshaledConfig {
@@ -344,12 +344,24 @@ where
         let (vote_sender, vote_receiver) = votes;
         let votes = (OwnVotes::<_, Commit>::new(vote_sender, cell), vote_receiver);
         let simplex = engine.start(votes, certificates, votes_resolver);
-        match future::select(pin!(delivery), pin!(simplex)).await {
-            Either::Left((Ok(Err(fatal)), _)) => Stop::Fatal(fatal),
-            Either::Left((Ok(Ok(())), _)) => Stop::Corrupt("delivery ended".into()),
-            Either::Left((Err(e), _)) => Stop::Corrupt(format!("delivery ended: {e}")),
-            Either::Right(_) => Stop::Corrupt("consensus ended".into()),
-        }
+        // The first component to end stops the node: delivery with the store's error, or any of
+        // CW's actors, which run until aborted.
+        let delivery = delivery.map(|ended| match ended {
+            Ok(Err(fatal)) => Stop::Fatal(fatal),
+            Ok(Ok(())) => Stop::Corrupt("delivery ended".into()),
+            Err(e) => Stop::Corrupt(format!("delivery ended: {e}")),
+        });
+        let actor = |name: &'static str, handle: Handle<()>| {
+            handle.map(move |ended| Stop::Corrupt(format!("{name} ended: {ended:?}")))
+        };
+        let (stop, _, _) = future::select_all([
+            delivery.boxed(),
+            actor("marshal", marshal_task).boxed(),
+            actor("the shard engine", shards).boxed(),
+            actor("consensus", simplex).boxed(),
+        ])
+        .await;
+        stop
     });
     Ok(task)
 }

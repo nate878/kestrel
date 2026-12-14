@@ -7,8 +7,9 @@
 //!   [`Limits::max_message`], CW's one network-wide message limit (C2).
 //! - **Frame limits:** [`Framed`] drops a frame over its channel's limit before anything decodes
 //!   it (C1).
-//! - **PS1:** the engine registers only the consensus channels, for the genesis committee's
-//!   peer set. The client channels (transactions, proofs) and sync are PRs 7 and 8.
+//! - **PS1:** the engine takes only the five consensus channels, which its caller registers for
+//!   the genesis committee's peer set. The client channels (transactions, proofs) and sync are
+//!   PRs 7 and 8.
 
 use crate::block::{Block, Commit};
 use crate::engine::Variant;
