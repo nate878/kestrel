@@ -10,7 +10,7 @@ use commonware_parallel::Strategy;
 use commonware_runtime::Spawner;
 use commonware_storage::translator::OrderedTranslator;
 use kestrel_protocol::{block::Block as ProtocolBlock, header::HeaderM1};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// What V2's walk reads of a block: its digest, its parent's, and its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,8 @@ impl Link {
 pub(super) struct Index {
     first: u64,
     links: VecDeque<Link>,
+    /// Each held link's height, by digest: admission's lookup (network T2; decision 0039).
+    by_digest: BTreeMap<Digest, u64>,
 }
 
 impl Index {
@@ -58,11 +60,20 @@ impl Index {
             self.first = header.height;
         }
         self.links.push_back(Link::of(header));
+        self.by_digest.insert(header.digest, header.height);
         while self.links.len() as u64 > RECENT_HEIGHTS {
-            self.links.pop_front();
+            if let Some(oldest) = self.links.pop_front() {
+                self.by_digest.remove(&oldest.digest);
+            }
             self.first = self.first.saturating_add(1);
         }
         Ok(())
+    }
+
+    /// The time of the committed block `digest`, if the index holds it.
+    pub(super) fn time_of(&self, digest: &Digest) -> Option<u64> {
+        let height = *self.by_digest.get(digest)?;
+        self.get(height).map(|link| link.timestamp_ms)
     }
 
     /// The committed headers of the archive from `max(floor, h + 1 − RECENT_HEIGHTS)` through

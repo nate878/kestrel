@@ -12,10 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+commonware-cryptography = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
+kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
 kestrel-protocol = { path = "../protocol" }
 kestrel-wallet = { path = "../wallet" }

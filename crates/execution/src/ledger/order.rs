@@ -1,7 +1,8 @@
 //! BP2's order: the next transaction a leader tries is the sender head with the highest tip per
 //! byte, ties to the earliest arrival. Each sender's transactions are queued by nonce, then by
 //! arrival, so a sender's nonces are offered in turn. Every transaction is offered once; the
-//! builder skips those that fail V on the running state.
+//! builder skips those that fail V on the running state. [`Priority`] is the one tip-per-byte
+//! comparison: the pool evicts by it too (network T5).
 
 use kestrel_protocol::tx::Transaction;
 use std::{
@@ -9,16 +10,26 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
 };
 
-/// A sender's next transaction, ordered by tip per byte (highest first), then arrival.
-#[derive(PartialEq, Eq)]
-struct Head {
+/// A transaction's rank: the highest tip per byte first, then the earliest arrival.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Priority {
     tip: u64,
     len: u64,
-    arrival: usize,
-    sender: [u8; 32],
+    arrival: u64,
 }
 
-impl Ord for Head {
+impl Priority {
+    /// `tx`'s rank, `arrival` being its place in arrival order.
+    pub fn of(tx: &Transaction, arrival: u64) -> Self {
+        Self {
+            tip: tx.tip,
+            len: tx.encoded_len() as u64,
+            arrival,
+        }
+    }
+}
+
+impl Ord for Priority {
     fn cmp(&self, other: &Self) -> Ordering {
         // a before b when a.tip / a.len > b.tip / b.len, compared without division or floats.
         let ours = u128::from(self.tip) * u128::from(other.len);
@@ -29,26 +40,34 @@ impl Ord for Head {
             .then(self.arrival.cmp(&other.arrival))
             .then(self.tip.cmp(&other.tip))
             .then(self.len.cmp(&other.len))
-            .then(self.sender.cmp(&other.sender))
     }
 }
 
-impl PartialOrd for Head {
+impl PartialOrd for Priority {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
+/// A sender's next transaction.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Head {
+    priority: Priority,
+    sender: [u8; 32],
+}
+
 /// The pool, in arrival order, offered in BP2's order.
 pub struct Order<'a> {
-    pool: &'a [Transaction],
+    pool: Vec<&'a Transaction>,
     /// Each sender's pool indices by (nonce, arrival).
     queues: BTreeMap<[u8; 32], VecDeque<usize>>,
     heads: BTreeSet<Head>,
 }
 
 impl<'a> Order<'a> {
-    pub fn new(pool: &'a [Transaction]) -> Self {
+    /// `pool` in arrival order.
+    pub fn new(pool: impl IntoIterator<Item = &'a Transaction>) -> Self {
+        let pool: Vec<&'a Transaction> = pool.into_iter().collect();
         let mut by_sender: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
         for (arrival, tx) in pool.iter().enumerate() {
             by_sender
@@ -63,7 +82,7 @@ impl<'a> Order<'a> {
         };
         for (sender, mut arrivals) in by_sender {
             // Arrivals are already ascending, so a stable sort by nonce keeps them in order.
-            arrivals.sort_by_key(|&i| pool.get(i).map(|tx| tx.nonce));
+            arrivals.sort_by_key(|&i| order.pool.get(i).map(|tx| tx.nonce));
             let queue: VecDeque<usize> = arrivals.into();
             order.queue_head(sender, &queue);
             order.queues.insert(sender, queue);
@@ -72,15 +91,12 @@ impl<'a> Order<'a> {
     }
 
     fn queue_head(&mut self, sender: [u8; 32], queue: &VecDeque<usize>) {
-        if let Some(tx) = queue
-            .front()
-            .and_then(|&arrival| Some((arrival, self.pool.get(arrival)?)))
-        {
-            let (arrival, tx) = tx;
+        let Some(&arrival) = queue.front() else {
+            return;
+        };
+        if let Some(tx) = self.pool.get(arrival) {
             self.heads.insert(Head {
-                tip: tx.tip,
-                len: tx.encoded_len() as u64,
-                arrival,
+                priority: Priority::of(tx, arrival as u64),
                 sender,
             });
         }
@@ -93,11 +109,11 @@ impl<'a> Iterator for Order<'a> {
     fn next(&mut self) -> Option<&'a Transaction> {
         let head = self.heads.pop_first()?;
         let mut queue = self.queues.remove(&head.sender)?;
-        queue.pop_front();
+        let arrival = queue.pop_front()?;
         self.queue_head(head.sender, &queue);
         if !queue.is_empty() {
             self.queues.insert(head.sender, queue);
         }
-        self.pool.get(head.arrival)
+        self.pool.get(arrival).copied()
     }
 }

@@ -2,10 +2,22 @@
 
 Owns the validator and public-node runtime, sync and the setup wizard.
 
-**Spec:** `docs/spec/network.md` (not written yet); `docs/spec/execution.md` BP1.
+**Spec:** `docs/spec/network.md` (T2–T5); `docs/spec/execution.md` BP1.
 
 ## Public interface
 
+- `pool` (network T2–T5; decision 0039):
+  - `Admission::new(context, params)` holds the T4 caches, the T3 queue, the T5 pool and a `RateLimiter` of `CHECKS_PER_SECOND` (2,000) with a burst of `CHECK_BURST` (2): a verifier woken by the runtime's 1 ms timer keeps the rate, and no second holds more than 2,002.
+    - `receive(peer, bytes, store)` runs T2's items in the spec's order against the published tip, returning a `Dropped` naming the item: decode, chain ID, the envelope cache, the verified-ID cache or the pool, `recent` (a committed block in the index that a block on the tip can still name), the sender's leaf and keys, the nonce range (64 ahead), and the sender's 64 in the pool and queue. Then T3's caps apply: 4,096 queued, 256 per peer. The envelope enters its cache only once queued. No signature is checked.
+    - `verify_next(store)` takes one transaction under the budget, from the peer after the one served last (round robin), and checks T2's state items again. Then `authorize` checks its keys and signature, the ledger's one check. A valid one enters the verified-ID cache and the pool. It returns `(peer, id, Checked)`, where `Checked` is `Pooled`, `Refused(reason)` or `Stale(dropped)`, or `None` when the queue is empty or the second's budget is spent.
+    - `committed(senders, store)`, after each delivered block, gives the pool each sender's new nonce and the tip's time (T5).
+    - `candidates()` is the pool for `Store::build`.
+  - Store errors come back as `kestrel_execution::store::Error`, which stops the node.
+  - `Expiring<K>::new(cap, ttl)` is a T4 cache. `insert(key, now)` returns false for a held key and evicts the oldest at the cap. `contains(key, now)` first drops every entry `ttl` old. Entries are ordered by their own insertion time, so a clock that steps back neither expires an entry early nor keeps one past `ttl`, and at the cap the oldest time leaves first. The caps are `CACHE_ENTRIES` (100,000) and `CACHE_TTL` (10 minutes).
+  - `Pool::new()` is T5's pool: at most `POOL_COUNT` (10,000) verified transactions and `POOL_BYTES` (64 MiB, counted as encoded lengths).
+    - `insert(tx, recent_ms)` evicts the lowest tip per byte (`ledger::order::Priority`, BP2's comparison; the newest on ties) until both caps hold. It refuses, changing nothing, a transaction that would itself be evicted, and returns `Duplicate` for an ID already held, which stays.
+    - `committed(nonces, tip_ms)` removes each listed sender's transactions below its new nonce, and every transaction whose `recent` is out of the window of a block on the tip.
+    - `candidates()` gives the pool in arrival order, for `Store::build`.
 - `propose::timestamp(clock, parent_ms)` (execution BP1): waits on the runtime's timer until `parent_ms + 50`, then returns the clock's time, but never less than `parent_ms + 50`, even if the clock stepped back during the wait (AP4 pauses the node then). It returns `None` when `parent_ms + 50` overflows `u64` or `SystemTime`. The wait is bounded by consensus: the application runs it inside the proposal, which marshal cancels when Simplex drops it at the leader timeout (PR 6). The store and the ledger never read a clock, so this is the node's.
 - `proofs` (storage spec P1–P6; wallet-trust, Proof request and reply):
   - `Service::new(context, store, published)` returns the service and its `Ingress`; `Service::run` runs two builder tasks until every ingress is dropped, or returns the first `Halt` (a store error while reading inputs).

@@ -425,3 +425,53 @@ fn index_covers_the_archive_after_handover() {
         assert_eq!(store.recent.range(), Some((B, X + 1)));
     });
 }
+
+/// The index answers by digest with the committed block's time (network T2; decision 0039):
+/// after pushes and a trim, and, in a store, after commits and a reopen.
+#[test]
+fn committed_recent_by_digest() {
+    let mut index = Index::default();
+    let mut parent = Digest::from([0; 32]);
+    let mut digests = Vec::new();
+    for height in 1..=RECENT_HEIGHTS + 5 {
+        let header = linked(height, parent);
+        index.push(&header).unwrap();
+        parent = header.digest;
+        digests.push(header.digest);
+    }
+    assert_eq!(index.time_of(&digests[5]), Some(6 * 50));
+    assert_eq!(index.time_of(&digests[4]), None, "trimmed");
+    assert_eq!(index.time_of(&parent), Some((RECENT_HEIGHTS + 5) * 50));
+    assert_eq!(index.time_of(&Digest::from([9; 32])), None);
+
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis();
+        let chain = Chain::of(&g.encode()).unwrap();
+        let store = created(&ctx, "node", &g).await;
+        let genesis = genesis_block(&store).await;
+        let b1 = child(&store, &chain, &g, &genesis.header, 1, Vec::new()).await;
+        // Certified is not committed: the index holds b1 only once it is delivered.
+        let (store, verdict) = store.certify(&chain, &bytes(&b1), &[]).await.unwrap();
+        assert!(verdict.is_ok());
+        assert_eq!(store.committed_recent(&b1.digest()), None);
+        let (store, verdict) = store.deliver(&chain, &bytes(&b1)).await.unwrap();
+        assert!(verdict.is_ok());
+        let at = |s: &TestStore| {
+            (
+                s.committed_recent(&genesis.digest()),
+                s.committed_recent(&b1.digest()),
+            )
+        };
+        let want = (
+            Some(genesis.header.timestamp_ms),
+            Some(b1.header.timestamp_ms),
+        );
+        assert_eq!(at(&store), want);
+        drop(store);
+        let store = TestStore::open(ctx.child("open"), &layout("node"))
+            .await
+            .unwrap();
+        assert_eq!(at(&store), want);
+        assert_eq!(store.committed_recent(&Digest::from([9; 32])), None);
+    });
+}
