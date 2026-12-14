@@ -2,9 +2,9 @@
 //! its frame limit and per-peer rate at burst 1. The limits come from CW's size helpers under
 //! Kestrel's configuration, at the largest committee consensus admits (n = 127).
 //!
-//! - **Rates:** CW applies a channel's quota per peer, on both sides. At burst 1 its
-//!   authenticated transport queues at most one frame per peer per channel, each at most
-//!   [`Limits::max_message`], CW's one network-wide message limit (C2).
+//! - **Rates:** CW applies a channel's quota per peer, on both sides. Its authenticated
+//!   transport queues at most a burst of frames per peer per channel (3 for votes, 1 for the
+//!   rest), each at most [`Limits::max_message`], CW's one network-wide message limit (C2).
 //! - **Frame limits:** [`Framed`] drops a frame over its channel's limit before anything decodes
 //!   it (C1).
 //! - **PS1:** the engine takes only the five consensus channels, which its caller registers for
@@ -70,7 +70,19 @@ pub const QUEUED_MAX: usize = 320 * 1024 * 1024;
 /// M1's `max_peers`: the committee plus 4 clients, at most 23 (network, Definitions).
 pub const MAX_PEERS: usize = 23;
 
-/// `channel`'s per-peer rate (network table), at burst 1 (C2).
+/// The votes channel's burst: a member's own votes in one view to one peer (notarize, nullify,
+/// finalize), so CW's sender never drops one for its rate (owner, 2026-12-14; decision 0047).
+pub const VOTE_BURST: u32 = 3;
+
+/// `channel`'s per-peer burst (C2): `VOTE_BURST` for votes, 1 for every other channel.
+pub const fn burst(channel: Channel) -> u32 {
+    match channel {
+        VOTES => VOTE_BURST,
+        _ => 1,
+    }
+}
+
+/// `channel`'s per-peer rate (network table), at its burst (C2).
 pub fn quota(channel: Channel) -> Quota {
     let per_second: NonZeroU32 = match channel {
         VOTES => NZU32!(256),
@@ -79,7 +91,8 @@ pub fn quota(channel: Channel) -> Quota {
         // Backfill, sync and proofs (and any id outside the table: the slowest rate).
         _ => NZU32!(16),
     };
-    Quota::per_second(per_second).allow_burst(NZU32!(1))
+    let burst = NonZeroU32::new(burst(channel)).unwrap_or(NonZeroU32::MIN);
+    Quota::per_second(per_second).allow_burst(burst)
 }
 
 /// Every channel's frame limit, in bytes (network table).
@@ -135,6 +148,13 @@ impl Limits {
             TRANSACTIONS => Some(self.transactions),
             _ => None,
         }
+    }
+
+    /// C2's queued input: each channel's burst × `MAX_PEERS` × `MAX_MESSAGE`, summed.
+    pub fn queued(&self) -> usize {
+        ALL.iter()
+            .map(|&channel| burst(channel) as usize * MAX_PEERS * self.max_message())
+            .sum()
     }
 
     /// `MAX_MESSAGE`: the largest frame limit, CW's one message limit for every channel.

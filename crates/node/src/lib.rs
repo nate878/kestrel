@@ -1,6 +1,7 @@
 //! Validator and public-node runtime, sync and the setup wizard.
 
 pub mod app;
+pub mod archives;
 pub mod block;
 pub mod channels;
 pub mod clock;

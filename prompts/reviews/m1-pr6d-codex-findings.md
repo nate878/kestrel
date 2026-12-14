@@ -26,3 +26,10 @@ Finding 2 of round 1 confirmed resolved. Finding 3's fail-stop claim confirmed.
 | 2 | High | Pinned CW's marshal anchor put/sync and the voter journal's open/replay use `expect`; the root `CLAUDE.md` code rule has no vendor exception. | **Stopped for the owner** (process rule 3: a High in the same area in rounds 1 and 2). The process stops either way (`catch_panics` false), so the hard rule "corruption stops the node" holds. The open question is whether the code rule's "no `unwrap`, `expect` or `panic!`" covers pinned Commonware code. If it does, the fix is a CW patch: marshal's `init` and the voter's journal start would return errors (consensus spec, owner approval), or an upstream issue. |
 
 Missing tests named by Codex: independent exits of each component (6e), store consistency after an abort during delivery (AP3's `store_work_outlives_its_request` covers the writer; 6f's `m1_catch_up` kills between `deliver` and the acknowledgement), and injected anchor and journal failures (with finding 2's decision).
+
+## Owner decisions after round 2 (2026-12-14; decision 0047)
+
+1. Round 2's finding 2 (CW's `expect` on disk errors): accepted as "stops the node". The code rule covers Kestrel's own code (root `CLAUDE.md` now says so). Neither runtime catches task panics: `runtimes_do_not_catch_task_panics`, `tokio_task_panic_stops_the_process` and `engine_task_panic_stops_the_runtime`, which fails with `catch_panics` on. Upstream draft: `docs/research/cw-expect-on-disk-errors-issue.md`.
+2. Round 1's finding 1 (genesis after state sync): marshal starts from CW's floor start whenever it or the synced entry holds a finalization (`archives::starts`; test `marshal_starts_from_its_floor_once_it_holds_a_finalization`). This is the owner's lean, built now because item 3 prunes genesis from marshal. AP6's text is for the owner's approval.
+3. Marshal's finalized archives are bounded: CW's prunable archives, pruned every 60 s below the store's b (B4; `marshal_pruned_on_the_store_schedule`).
+4. The votes burst is 3 (network C2: 313,771,520 B of 320 MiB); 6e asserts no own vote dropped in a healthy run.

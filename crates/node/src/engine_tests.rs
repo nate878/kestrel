@@ -146,7 +146,7 @@ fn engine_starts_and_restarts_from_genesis() {
             assert!((&mut handle).now_or_never().is_none(), "{run}: stopped");
             for partition in [
                 kestrel_signer::journal_partition(&running.chain_id.0, 0),
-                format!("{MARSHAL}-finalized-blocks-ordinal"),
+                format!("{MARSHAL}-finalized-blocks-key"),
             ] {
                 assert!(ctx.scan(&partition).await.is_ok(), "{run}: {partition}");
             }
@@ -224,9 +224,61 @@ fn engine_refuses_another_genesis() {
             refused.err()
         );
         assert!(
-            ctx.scan(&format!("{MARSHAL}-finalized-blocks-ordinal"))
+            ctx.scan(&format!("{MARSHAL}-finalized-blocks-key"))
                 .await
                 .is_err()
         );
+    });
+}
+
+/// Decision 0047 (owner, 2026-12-14): a panic in any of the engine's tasks (CW's marshal or
+/// voter `expect` on a disk error) stops the whole process, never leaving a node half running.
+/// Both of CW's runtimes are built not to catch task panics.
+#[test]
+fn runtimes_do_not_catch_task_panics() {
+    assert!(!deterministic::Config::default().catch_panics());
+    assert!(!commonware_runtime::tokio::Config::default().catch_panics());
+}
+
+/// The production runtime: a panic two tasks below the root ends `Runner::start` with it.
+#[test]
+#[should_panic(expected = "a nested task panicked")]
+#[expect(clippy::panic, reason = "the panic under test")]
+fn tokio_task_panic_stops_the_process() {
+    let runner =
+        commonware_runtime::tokio::Runner::new(commonware_runtime::tokio::Config::default());
+    runner.start(|ctx| async move {
+        ctx.child("outer").spawn(|ctx| async move {
+            let _ = ctx
+                .child("inner")
+                .spawn(|_| async move { panic!("a nested task panicked") })
+                .await;
+        });
+        ctx.sleep(Duration::from_secs(60)).await;
+    });
+}
+
+/// A panic inside the engine (here CW's own check of a floor finalization that does not verify,
+/// in marshal or Simplex) ends the runtime: the test's runner panics instead of running on.
+#[test]
+#[should_panic(expected = "floor finalization must verify")]
+fn engine_task_panic_stops_the_runtime() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (mut running, oracle) = node(&ctx).await;
+        running.synced = Some(crate::start::tests::finalization(5));
+        let me = keys()[0].clone();
+        let seed = (1..=4)
+            .find(|&s| ValidatorKey::from(member_key(s).public_key()) == me)
+            .unwrap();
+        let _handle = engine(
+            ctx.child("panics"),
+            &running,
+            member_key(seed),
+            config(&ctx),
+            network(&oracle, &me).await,
+        )
+        .await
+        .unwrap();
+        ctx.sleep(Duration::from_secs(60)).await;
     });
 }

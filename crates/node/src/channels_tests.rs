@@ -39,7 +39,7 @@ fn all_signed() -> Signed {
     }
 }
 
-/// C1: eight distinct channels, each with a frame limit and a per-peer rate at burst 1; the
+/// C1: eight distinct channels, each with a frame limit and a per-peer rate at burst 1 (votes 3); the
 /// engine takes the five consensus ones (PS1); a frame over its channel's limit is dropped
 /// before decoding, and one at the limit passes.
 #[test]
@@ -61,7 +61,8 @@ fn channels_distinct_and_bounded() {
     ];
     for (channel, per_second) in rates {
         let q = quota(channel);
-        assert_eq!(q.burst_size().get(), 1, "channel {channel}");
+        let expected = if channel == VOTES { 3 } else { 1 };
+        assert_eq!(q.burst_size().get(), expected, "channel {channel}");
         assert_eq!(
             q.replenish_interval(),
             core::time::Duration::from_secs(1) / per_second,
@@ -95,7 +96,7 @@ fn channels_distinct_and_bounded() {
 }
 
 /// C2: each limit is at least its type's largest encoding (certificates at n = 127, marshal's and
-/// the resolver's framing included), and queued input at burst 1 stays within 320 MiB at
+/// the resolver's framing included), and queued input at each channel's burst stays within 320 MiB at
 /// `max_peers` = 23. The values are pinned so a CW or Kestrel change that moves them is seen.
 #[test]
 fn message_limits_cover_every_kind() {
@@ -145,8 +146,9 @@ fn message_limits_cover_every_kind() {
 
     // C2.
     assert_eq!(limits.max_message(), limits.backfill);
-    // 8 × 23 × 1,364,224 = 251,017,216 bytes, against 335,544,320.
-    assert!(ALL.len() * MAX_PEERS * limits.max_message() <= QUEUED_MAX);
+    // (3 + 7 × 1) × 23 × 1,364,224 = 313,771,520 bytes, against 335,544,320.
+    assert_eq!(limits.queued(), 313_771_520);
+    assert!(limits.queued() <= QUEUED_MAX);
 
     assert_eq!(
         limits,
