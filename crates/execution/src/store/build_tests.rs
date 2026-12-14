@@ -1,9 +1,11 @@
 //! BP2: the leader's block, built from a pool on a held parent, certified by its own store
 //! before it is returned (decision 0038, D-3).
 
+use super::EMPTY_PAST;
 use super::Reject;
 use super::real_tests::{bytes, child, created, genesis_block};
 use super::testing::TestStore;
+use super::testing::layout;
 use crate::genesis_tests;
 use crate::ledger::{
     fixtures::{FUNDS, Wallet, fresh, sign},
@@ -11,7 +13,7 @@ use crate::ledger::{
     validity_tests::{context, leader},
 };
 use commonware_cryptography::sha256::Digest;
-use commonware_runtime::{Runner as _, deterministic};
+use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use kestrel_crypto::{
     address::Address,
     composite::{CompositePurpose, CompositeSigningKey, SIGNATURE_LEN},
@@ -249,4 +251,68 @@ fn builds_on_a_cached_parent() {
         assert_eq!(block.txs, [next]);
         assert!(store.pending_blocks().contains(&(2, block.digest())));
     });
+}
+
+/// BP3: past K = 256 heights above the committed block, the leader's block is empty, whatever
+/// its pool; at K it is not. After a restart, with the path certified again from ancestry, the
+/// rule still counts from the committed height (decision 0038, D-2).
+#[test]
+fn empty_past_k() {
+    deterministic::Runner::default().start(|ctx| async move {
+        assert_eq!(EMPTY_PAST, 256);
+        let g = genesis(1);
+        let chain = Chain::of(&g.encode()).unwrap();
+        let mut store = created(&ctx, "node", &g).await;
+        let genesis = genesis_block(&store).await;
+        let pool = [transfer_from(&chain, genesis.digest())];
+        let mut path: Vec<Block> = vec![genesis];
+        for view in 1..=EMPTY_PAST {
+            let parent = path[path.len() - 1].header;
+            let b = child(&store, &chain, &g, &parent, view, Vec::new()).await;
+            let (s, verdict) = store.certify(&chain, &bytes(&b), &[]).await.unwrap();
+            assert!(verdict.is_ok());
+            store = s;
+            path.push(b);
+        }
+        let on = |store: TestStore, parent: &HeaderM1, view: u64| {
+            let ctx_bytes = context(view, &leader(&g, view), &parent.digest());
+            let (at, digest) = (parent.timestamp_ms + 250, parent.digest());
+            let (chain, pool) = (&chain, &pool);
+            async move {
+                let (store, built) = store
+                    .build(chain, &digest, &ctx_bytes, at, pool)
+                    .await
+                    .unwrap();
+                (store, Block::decode(&built.unwrap()).unwrap())
+            }
+        };
+
+        // Height K + 1: empty. Height K: the pool's transfer is included. (K + 1 first: the
+        // block at K is a sibling of block 256, and the cache then keeps its path instead.)
+        let (store, past_k) = on(store, &path[256].header, 1_001).await;
+        assert_eq!(
+            (past_k.header.height, past_k.txs.len()),
+            (EMPTY_PAST + 1, 0)
+        );
+        let (store, at_k) = on(store, &path[255].header, 1_000).await;
+        assert_eq!((at_k.header.height, at_k.txs.len()), (EMPTY_PAST, 1));
+
+        drop(store);
+        let store = TestStore::open(ctx.child("open"), &layout("node"))
+            .await
+            .unwrap();
+        let ancestry: Vec<Vec<u8>> = path[1..256].iter().map(bytes).collect();
+        let (store, verdict) = store
+            .certify(&chain, &bytes(&path[256]), &ancestry)
+            .await
+            .unwrap();
+        assert!(verdict.is_ok());
+        let (_, again) = on(store, &path[256].header, 1_001).await;
+        assert!(again.txs.is_empty());
+    });
+}
+
+/// Wallet 0's first send, naming `recent`.
+fn transfer_from(chain: &Chain, recent: Digest) -> Transaction {
+    send(chain, &wallet(0), 0, 1, 0, recent)
 }

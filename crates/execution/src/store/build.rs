@@ -1,6 +1,6 @@
-//! Block production (execution BP2): the leader's block on a held parent, from its pool in
+//! Block production (execution BP2, BP3): the leader's block on a held parent, from its pool in
 //! BP2's order, skipping every transaction that fails V on the running state, and stopping at
-//! `MAX_TXS` or `BLOCK_MAX`. The built block is then certified by this store like any other, and
+//! `MAX_TXS` or `BLOCK_MAX`; empty past K heights above the committed block (F6). The built block is then certified by this store like any other, and
 //! returned only if that passes (AP1; decision 0038, D-3). Writes nothing durable.
 
 use super::{Error, Pending, Reject, Store, input::ledger_error, recent::Link};
@@ -18,6 +18,11 @@ use kestrel_protocol::{
     header::{HEADER_M1, HeaderM1},
     tx::Transaction,
 };
+
+/// K: a leader builds its block empty when the block's height less the committed height
+/// exceeds this (execution BP3, F6; decision 0038). It binds honest leaders only, and changes no
+/// validity rule.
+pub const EMPTY_PAST: u64 = 256;
 
 /// A block's bytes before its transactions: the header's and context's lengths, the header,
 /// the context and the transaction count (protocol P1).
@@ -88,6 +93,12 @@ where
         };
         let Some(height) = parent_header.height.checked_add(1) else {
             return Ok(Err(Reject::Height));
+        };
+        // BP3: counted from the committed height, which is never above marshal's finalized one
+        // (decision 0038, D-2).
+        let pool = match height.saturating_sub(self.applied.height) > EMPTY_PAST {
+            true => &[],
+            false => pool,
         };
         let Some(epoch) = chain.epoch(height) else {
             return Ok(Err(Reject::Invalid(BlockReject::Epoch)));

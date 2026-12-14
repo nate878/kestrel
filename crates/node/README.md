@@ -2,10 +2,11 @@
 
 Owns the validator and public-node runtime, sync and the setup wizard.
 
-**Spec:** `docs/spec/network.md` (not written yet).
+**Spec:** `docs/spec/network.md` (not written yet); `docs/spec/execution.md` BP1.
 
 ## Public interface
 
+- `propose::timestamp(clock, parent_ms)` (execution BP1): waits on the runtime's timer until `parent_ms + 50`, then returns the clock's time, at least that; `None` when no time can follow the parent's. The store and the ledger never read a clock, so this is the node's.
 - `proofs` (storage spec P1–P6; wallet-trust, Proof request and reply):
   - `Service::new(context, store, published)` returns the service and its `Ingress`; `Service::run` runs two builder tasks until every ingress is dropped, or returns the first `Halt` (a store error while reading inputs).
   - `Ingress::admit_frame(len)` drops a frame over 128 bytes and holds all peers together to 200 frames a second (CW's rate limiter). `Ingress::admit(request, b)` answers `expired` for a receipt height outside [b, tip] and `busy` when the queue of 64 is full or proof serving is disabled; otherwise it queues the job and returns where its answer will arrive.

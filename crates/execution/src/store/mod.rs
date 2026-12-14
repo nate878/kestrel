@@ -93,6 +93,7 @@ pub use archive::Retained;
 pub use backfill::{BACKFILL_BATCH, Backfill, BackfillReject};
 pub(crate) use block::decode_header;
 pub use block::{Block, MAX_CHANGES, MAX_ENTRY_BYTES, MAX_RECEIPTS};
+pub use build::EMPTY_PAST;
 /// A synced entry's finalization bound, from the consensus crate that owns it (for the wallet,
 /// which depends on this crate and not on consensus).
 pub use kestrel_consensus::finalization::FINALIZATION_MAX;
