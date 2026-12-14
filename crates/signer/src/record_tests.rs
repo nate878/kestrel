@@ -42,9 +42,23 @@ pub(crate) async fn raw_blobs(ctx: &deterministic::Context) -> Vec<u8> {
     out
 }
 
-pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+/// Whether any 8-byte window of `secret` appears in `haystack`: a partial remnant counts.
+pub(crate) fn contains(haystack: &[u8], secret: &[u8]) -> bool {
+    secret
+        .windows(8)
+        .any(|needle| haystack.windows(8).any(|w| w == needle))
 }
+
+/// A test secret with no repeated byte, so a remnant of any 8 bytes is found.
+pub(crate) const SECRET: [u8; 64] = {
+    let mut s = [0u8; 64];
+    let mut i = 0;
+    while i < 64 {
+        s[i] = 0x80 + i as u8;
+        i += 1;
+    }
+    s
+};
 
 #[test]
 fn open_refuses_missing_record() {
@@ -133,4 +147,57 @@ fn malformed_record_is_corrupt() {
             );
         });
     }
+}
+
+#[test]
+fn open_refuses_stray_or_empty_blobs() {
+    // Only an unrelated blob: CW's `init` would create both copies and open empty.
+    deterministic::Runner::default().start(|ctx| async move {
+        ctx.open(PARTITION, b"stray").await.unwrap();
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Corrupt { .. })
+        ));
+    });
+    // A valid record beside an unrelated blob.
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(&ctx, &[(2, binding_value(CHAIN, 0, 0))]).await;
+        ctx.open(PARTITION, b"stray").await.unwrap();
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Corrupt { .. })
+        ));
+    });
+    // Both copies present but empty: a record that lost its contents, not a new one.
+    deterministic::Runner::default().start(|ctx| async move {
+        ctx.open(PARTITION, b"left").await.unwrap();
+        ctx.open(PARTITION, b"right").await.unwrap();
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Missing)
+        ));
+    });
+}
+
+#[test]
+fn oversized_value_stops() {
+    deterministic::Runner::default().start(|ctx| async move {
+        // A KEY value one byte over CW's bound: refused by CW's loader before decoding.
+        let mut raw = Metadata::<_, U64, Vec<u8>>::init(
+            ctx.child("raw"),
+            MetadataConfig {
+                partition: PARTITION.into(),
+                codec_config: ((0..=69usize).into(), ()),
+            },
+        )
+        .await
+        .unwrap();
+        raw.put(U64::new(1), vec![0; 69]);
+        drop(raw.sync().await.unwrap());
+        let opened = Record::open(ctx.child("open")).await;
+        assert!(
+            matches!(opened, Err(Error::Metadata { .. } | Error::Corrupt { .. })),
+            "{opened:?}"
+        );
+    });
 }

@@ -1,0 +1,16 @@
+# M1 PR 5a: Codex findings
+
+## Round 1 (reject; `m1-pr5a-codex-r1.md`, output `m1-pr5a-codex-r1-output.md`)
+
+| # | Severity | Finding | Verified | Action |
+| --- | --- | --- | --- | --- |
+| 1a | High | One damaged copy after K5 step 1 can bring the retired key back. | Yes. CW `metadata/storage.rs:232-242` resets a copy that fails its checksum and adopts the other. If a stop between K5's two syncs is followed by damage to the newer copy, the older KEY+BINDING opens. K1's own triggers are durable and retire again; `rotate-key`'s (operator) trigger is not. The same fallback can roll BINDING back after K3 (with a lost journal, K1 step 6 misses it). This is F1's class: CW cannot tell a torn sync from later damage. | **Owner decision** (stopped; see below). |
+| 1b | High (part) | A lost record can open empty: a stray blob, or two empty copies. | Yes: `holds_blob` accepted any blob, and CW loads a zero-length copy as an empty valid one. | Fixed: `open` accepts only `left` and `right` and needs one non-empty copy (`create`'s first sync writes one). Test `open_refuses_stray_or_empty_blobs`, red first. |
+| 2 | Medium | An oversized value is `Error::Metadata`, not `Corrupt`; CW's loader keeps the last of two duplicate keys. | Yes. Both errors stop the node; a checksummed copy holding a duplicate key needs damage that passes CRC32. | Test `oversized_value_stops`. Duplicate keys: CW's, noted under F1. |
+| 3 | Medium | CW panics (`checked_add(...).expect`) on a checksummed version at `u64::MAX`. | Yes (CW `storage.rs:126`, `383`). A panic stops the node (`catch_panics` false); it needs damage that passes CRC32. | No change; noted for the upstream F1 issue. |
+| 4 | Medium | Zeroization is incomplete: CW holds KEY's value as a plain `Vec` and reuses encode buffers. | Yes. Already the PR's documented residual. | No change: needs a CW codec change; README states it. |
+| 5 | Low | `new_key` draws before checking `Closed`. | Yes. | Fixed: it checks the handle first. |
+| 6 | Low | K5 step 3 order: the removed value is dropped before the first sync. | Yes; dropping earlier is stricter than the spec's order. | No change. |
+| — | Tests | Partial remnants; an interrupted rotation stopped before its own sync. | Yes: `[7; 64]` could hide a partial remnant. | Secret now has no repeated byte, and `contains` looks for any 8-byte window. New test `rotation_after_interrupted_retirement_runs_step_2_first`. |
+
+Concurrent provisioning: `devnet init` provisions each node once, in its own staging directory (network D2); no change.

@@ -3,11 +3,13 @@
 
 use super::*;
 use crate::record::decode_key;
-use crate::record::tests::{CHAIN, binding_value, contains, key_value, raw_blobs, write_raw};
+use crate::record::tests::{
+    CHAIN, SECRET, binding_value, contains, key_value, raw_blobs, write_raw,
+};
 use commonware_runtime::{Runner as _, deterministic};
 use kestrel_crypto::composite::CompositePurpose;
 
-const OLD: [u8; 64] = [7; 64];
+const OLD: [u8; 64] = SECRET;
 
 fn public(secret: &[u8; 64]) -> CompositePublicKey {
     CompositeSigningKey::from_bytes(secret, CompositePurpose::ValidatorConsensus)
@@ -205,5 +207,24 @@ fn interrupted_retirement_leaves_key_in_older_copy() {
         retired(&record, VOTED);
         drop(record);
         assert!(contains(&raw_blobs(&ctx).await, &OLD));
+    });
+}
+
+#[test]
+fn rotation_after_interrupted_retirement_runs_step_2_first() {
+    // A stop after step 1, then a reopen and a rotation stopped before its own sync: K5 step 2
+    // already rewrote the older copy, so neither copy holds the old key.
+    let checkpoint = stop_after(|mut record| async move {
+        record.retire_step1(CHAIN).await.unwrap();
+    });
+    let (_, checkpoint) =
+        deterministic::Runner::from(checkpoint).start_and_recover(|ctx| async move {
+            let mut record = Record::open(ctx.child("reopen")).await.unwrap();
+            record.stage_new_key(CHAIN).await.unwrap();
+        });
+    after(checkpoint, |ctx, record| async move {
+        retired(&record, VOTED);
+        drop(record);
+        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
     });
 }
