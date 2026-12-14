@@ -1,31 +1,48 @@
 # 0042: the store writer stays first in, first out; its throughput premise
 
 Date: 2026-12-14
-Status: accepted (owner, 2026-12-14, option (a) after 6b's Codex round 2)
+Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the premise restated after round 3)
 
 ## Context
-6a's store writer serves requests one at a time, in arrival order (execution AP3). 6a's Codex round 3 found that nothing bounds the verifications waiting on it.
-- **CW keeps dropped verifications alive.** CW's coded marshal keeps a deferred verification running after Simplex drops its receiver (`marshal/coding/marshaled.rs:1004-1013`). Its gate is dropped only when a finalization passes the round, a certification claims the round, or the epoch retires (`marshal/application/gates.rs:159-203`). That is F6's O5.
+6a's store writer serves requests one at a time, in the order they take its write lock (execution AP3). 6a's Codex round 3 found that nothing bounds the verifications waiting on it.
+- **CW keeps dropped verifications alive.** CW's coded marshal keeps a deferred verification's task running after Simplex drops its receiver, then keeps its result in a gate (`marshal/coding/marshaled.rs:1004-1013`). The gate goes only when a finalization passes the round, a certification claims the round, or the epoch retires (`marshal/application/gates.rs:159-203`). That is F6's O5.
 - **The owner's requirement:** a current-view verification must not wait behind stale ones, which could recreate F6's self-sustaining stall.
 
-6b tried a scheduling slot in front of the writer, newest view first. It took two forms: in the application, then in the writer. Each drew a routing High in review: a cancelled caller freed the slot early (round 1), and an older request could hold the slot while it queued behind a delivery (round 2). The owner asked whether the scheduling is needed at all.
+6b tried a scheduling slot in front of the writer, newest view first, in two forms. Each drew a routing High (rounds 1 and 2), and the owner chose to delete it. Round 3 then found the first statement of the premise wrong: the leader's build executed each block twice, and delivery's commits and bursts were not counted.
 
 ## Decision
-- **No scheduling.** The writer stays 6a's reviewed first-in-first-out writer. AP7, the slot, the `Stale` answer and the views on `certify` and `build` are deleted.
-- **Why it is not needed: the premise.** Executing one maximum-size block takes well under the 50 ms block spacing (BV1, BP1). It measured 33 ms near the cap on the development machine, in release (decision 0037).
-  - A deferred verification competes for the store only until it certifies. After that, CW keeps the finished task (O5's memory), but it no longer waits.
-  - Each proposal needs at most one block executed, because its path is held since O2 removed repeated rebuilds. Proposals arrive at most one a view, at least 50 ms apart.
-  - So the store's load stays at most about two-thirds, and the current view waits behind a short queue.
-- **Where a queue forms.** Only behind a long store call, such as F6's restart rebuild (about 6 s for 181 blocks). The restarted member then misses views while it drains its queue, and the other members carry the chain. It does not sustain itself unless more than f members restart while the chain runs.
-- **The proof:** 6e's `m1_stall_recover` asserts that certification latency stays under the 1.5 s certification timeout during and after the stall, the restarted member included. If it ever fails, the scheduling is reconsidered with that evidence.
-- **The premise on slower machines:** STATUS tracks it for M2 and M5. Measure maximum-block execution on the testnet friends' machines. `kestrel validator setup` warns, or refuses, above about 25 ms, a 2× margin against the spacing.
+- **No scheduling.** The writer stays 6a's reviewed first-in-first-out writer.
+- **The leader executes once** (owner; decision 0038's D-3 amended).
+  - The build fills the block through the ledger's step-by-step execution, the same path certification uses: `execute` is `Execution::new`, `push` for each transaction, then `finish`, and a refused `push` changes nothing.
+  - That executed form is handed to certification as the block's ledger run (`Store::certify_built`). Every other certification check still runs: binding, BV1 against the parent, V2, the bounds, and staging with every root checked.
+  - The block is then held as certified, so the leader never proposes a block its own store would refuse (`build_executes_once`).
+- **The premise:** the writer's full work per view stays under 50% of the real view time under load, at maximum load. That is every build, verification and delivery commit, with its syncs.
+  - **Measured** (`sim::measure::writer::writer_work_per_block`, real files; i5-13600K; dev profile with every crate at opt-level 3). Each block holds 392 minimum-size transfers, the most that fit, each with its signature checked. The average member builds one view in 7, certifies the rest, and commits one block a view. The view under load is 0.3 s (STATUS).
+
+    | Files | Block | build ms | certify ms | deliver ms | writer per view | busy at 300 ms |
+    | --- | --- | ---: | ---: | ---: | ---: | ---: |
+    | RAM (tmpfs) | full | 114.0 | 111.4 | 2.6 | 114.4 ms | 38% |
+    | RAM (tmpfs) | empty | 0.2 | 0.1 | 0.1 | 0.2 ms | 0% |
+    | one consumer QLC SSD, btrfs (an observation, not a pass bar) | full | 114.2 | 111.5 | 34.6 | 146.5 ms | 49% |
+    | the same drive | empty | 0.3 | 0.1 | 32.4 | 32.6 ms | 11% |
+
+  - The target holds on this machine, with little margin on the drive: 49% against 50%.
+  - The work is the ledger's signature checks, about 0.28 ms a transfer, and on the drive the commit's syncs, about 33 ms.
+  - **An option for the owner** if friends' machines miss the target: check a block's transfer signatures in parallel. A signature check is pure, so the result is the same; that is what the ledger needs.
+- **The sim's proof** (6e, `m1_stall_recover`, with the real node). The sim charges the measured costs: 112 ms for each block the store executes, and 35 ms for each delivery commit.
+  - The scenario counts every certification that misses its view's deadline. The deadline is Simplex's certification timeout (1.5 s), armed at view entry (`simplex/actors/voter/state.rs:393-405`). A certification cancelled before it finishes counts as a miss.
+  - **Pass bar:** no misses for the members that stay up, during the stall or after it lifts.
+  - **The restarted member** may miss only from its restart until 10 s after its first certification completes. That covers its rebuild of the path above its committed block and the queue behind it; the scenario reports the window it used.
+- **The ancestry walk does not poll.** While it waits on marshal, it waits on the writer's change signal (`StoreTask::changes`): a commit, a certification that caches the missing state at the same height, or the store's stop. After any change, it plans again.
 
 ## Alternatives considered
 - **A slot in the application, newest view first:** a cancelled caller freed it while its store work still ran (6b round 1, High).
-- **A slot in the writer:** an older request could take it, then queue behind a delivery on the lock (6b round 2, High). Fixing that means selecting the request when the store is free, which brings back the worker loop 6a deleted after its own queue Highs.
+- **A slot in the writer:** an older request could take it, then queue behind a delivery on the lock (6b round 2, High). Fixing that means picking the request when the store is free, which brings back the worker loop 6a deleted after its own queue Highs.
 - **Dropping verifications by distance below the current view:** Simplex still certifies notarized views below its current one (`simplex/actors/voter/actor.rs:1285-1303`).
+- **Judging the premise against the 50 ms minimum spacing:** too strict. The spacing bounds one branch's timestamps, not the view time under load (owner).
 
 ## Consequences
-- **Rules:** none added. A planned rule (AP7) is deleted.
+- **Rules:** a planned rule (AP7) is deleted. AP1 now names the single execution.
 - **What stays open:** the memory of CW's live deferrals during a stall is O5, upstream (`docs/research/cw-dropped-verification-issue.md`).
-- **One store read is added:** `Store::holds`, so the ancestry walk stops at the first held ancestor (AP5).
+- **Added:** `Store::holds` (memory only) and the writer's change signal, both for AP5's walk.
+- **The setup check** (STATUS; decided by Claude on the owner's instruction, 2026-12-14). The owner's earlier figure, about 25 ms for one maximum-block execution against the 50 ms spacing, was set before this measurement, and this machine takes 112 ms. The check therefore measures the writer's per-view work for a maximum block (certify plus a delivery commit) on the machine. It warns above 150 ms, half the loaded view time, and refuses above 300 ms.

@@ -29,6 +29,7 @@ use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::Acknowledgement as _;
 use commonware_utils::acknowledgement::Exact;
+use commonware_utils::channel::watch;
 use commonware_utils::sync::AsyncMutex;
 use core::time::Duration;
 use futures::StreamExt as _;
@@ -158,26 +159,29 @@ where
 
     /// Certifies `block` with the ancestry its store lacks (AP5). It reads marshal's ancestry
     /// (newest first, into `read`) only down to the first block whose parent the store holds, or
-    /// to just above the committed block, then asks the store. When the committed block moves
-    /// while it waits on marshal, or marshal's stream ends, it plans again from the new committed
-    /// block; a `Missing` with nothing moved (a held ancestor evicted) reads one block more.
-    /// `None` while the answer is not yet known for good: the store stopped.
+    /// to just above the committed block, then asks the store. Whenever the store changes while
+    /// it waits on marshal (a commit, or another certification caching the missing state), or
+    /// after marshal's stream has ended, it plans again; a `Missing` with no change (a held
+    /// ancestor evicted) reads one block more. It waits on the writer's change signal, never on
+    /// a timer. `None` while the answer is not yet known for good: the store stopped.
     async fn certify(
         &self,
         block: &Block,
         ancestry: &mut impl Ancestry<Block>,
         read: &mut Vec<Block>,
     ) -> Option<bool> {
+        // Subscribed before the first look at the store, so no change is missed.
+        let mut changes = self.store.changes();
         'plan: loop {
-            let committed = self.store.committed();
             loop {
+                let committed = self.store.committed();
                 let oldest = read.last().unwrap_or(block);
                 if oldest.height().get() <= committed.saturating_add(1)
                     || self.store.holds(&oldest.header().parent).await.ok()?
                 {
                     break;
                 }
-                match self.next_or_moved(ancestry, committed).await {
+                match self.next_or_changed(ancestry, &mut changes).await {
                     Some(next) => read.push(next),
                     None => continue 'plan,
                 }
@@ -191,45 +195,44 @@ where
                 .filter(|b| b.height().get() > committed)
                 .cloned()
                 .collect();
+            changes.mark_unchanged();
             match self.store.certify(block, &above).await.ok()? {
                 Verdict::Certified => return Some(true),
                 Verdict::Refused(_) => return Some(false),
-                Verdict::Missing { .. } if self.store.committed() == committed => {
-                    if let Some(next) = self.next_or_moved(ancestry, committed).await {
+                Verdict::Missing { .. } => {
+                    // Another request changed the store during the call: plan again;
+                    // otherwise a held ancestor was evicted: read one block more.
+                    if !changes.has_changed().unwrap_or(true)
+                        && let Some(next) = self.next_or_changed(ancestry, &mut changes).await
+                    {
                         read.push(next);
                     }
                 }
-                // The committed block moved during the call: plan again.
-                Verdict::Missing { .. } => {}
             }
         }
     }
 
-    /// Marshal's next ancestor, or `None` once the committed block has moved from `committed`:
-    /// at once if it moves while marshal fetches, and otherwise when it moves after marshal's
-    /// stream has ended. The stream's `next` is cancel-safe, so the race loses nothing.
-    async fn next_or_moved(
+    /// Marshal's next ancestor, or `None` once the store has changed (the walk plans again):
+    /// at once while marshal fetches, or after marshal's stream has ended. The stream's `next`
+    /// is cancel-safe (its fetch is the stream's), so the race loses nothing. A store that has
+    /// stopped leaves the walk pending; the node is stopping.
+    async fn next_or_changed(
         &self,
         ancestry: &mut impl Ancestry<Block>,
-        committed: u64,
+        changes: &mut watch::Receiver<u64>,
     ) -> Option<Block> {
-        let mut ended = false;
-        loop {
-            if self.store.committed() != committed {
-                return None;
-            }
-            if ended {
-                self.clock.sleep(RECHECK).await;
-                continue;
-            }
-            let next = ancestry.next();
-            let tick = self.clock.sleep(RECHECK);
-            futures::pin_mut!(next, tick);
-            match futures::future::select(next, tick).await {
-                Either::Left((Some(next), _)) => return Some(next.inner().clone()),
-                Either::Left((None, _)) => ended = true,
-                Either::Right(_) => {}
-            }
+        let next = ancestry.next();
+        let change = changes.changed();
+        futures::pin_mut!(next, change);
+        let changed = match futures::future::select(next, change).await {
+            Either::Left((Some(next), _)) => return Some(next.inner().clone()),
+            // Marshal's stream has ended: wait for the store to change.
+            Either::Left((None, change)) => change.await,
+            Either::Right((changed, _)) => changed,
+        };
+        match changed {
+            Ok(()) => None,
+            Err(_) => futures::future::pending().await,
         }
     }
 

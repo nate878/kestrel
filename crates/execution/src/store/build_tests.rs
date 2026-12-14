@@ -348,3 +348,36 @@ fn empty_past_k() {
 fn transfer_from(chain: &Chain, recent: Digest) -> Transaction {
     send(chain, &wallet(0), 0, 1, 0, recent)
 }
+
+/// D-3 as amended (decision 0038): the leader's ledger runs once, while filling. The block is
+/// certified through every other certification check and held, so certifying it again executes
+/// nothing; another store certifies the same bytes, executing them once.
+#[test]
+fn build_executes_once() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(3);
+        let chain = Chain::of(&g.encode()).unwrap();
+        let store = created(&ctx, "node", &g).await;
+        let gd = genesis_block(&store).await.digest();
+        let w: Vec<Wallet> = (0..3).map(wallet).collect();
+        let pool: Vec<Transaction> = w.iter().map(|w| send(&chain, w, 0, 1, 0, gd)).collect();
+        let before = store.executions();
+        let (store, built, _) = build_on_genesis(store, &chain, &g, &pool).await;
+        let built = built.unwrap();
+        assert_eq!(store.executions() - before, 1, "one ledger run");
+        assert_eq!(Block::decode(&built).unwrap().txs.len(), 3);
+        let digest = Block::decode(&built).unwrap().digest();
+        assert!(store.holds(&digest), "held as certified");
+        let (store, again) = store.certify(&chain, &built, &[]).await.unwrap();
+        assert_eq!(again.unwrap(), digest);
+        assert_eq!(
+            store.executions() - before,
+            1,
+            "the second certification is a cache hit"
+        );
+        let other = created(&ctx, "other", &g).await;
+        let (other, verdict) = other.certify(&chain, &built, &[]).await.unwrap();
+        assert_eq!(verdict.unwrap(), digest);
+        assert_eq!(other.executions(), 1);
+    });
+}

@@ -19,6 +19,11 @@ use kestrel_protocol::{block::Block as ProtocolBlock, header::HeaderM1};
 pub(super) enum Input<'a> {
     /// A real block's bytes, and the chain's rules it is checked under.
     Real(&'a Chain, &'a [u8]),
+    /// A real block this store just filled (BP2), with the executed form the ledger produced
+    /// while filling it, through the same step-by-step execution certification uses. Every
+    /// other check runs as for `Real`; only the ledger's second run is skipped (decision 0038,
+    /// D-3 as amended).
+    Built(&'a Chain, &'a [u8], execute::Executed),
     /// A block executed elsewhere, trusted as given (D-3).
     #[cfg(any(test, feature = "test-utils"))]
     Executed(Block),
@@ -29,7 +34,9 @@ impl Input<'_> {
     /// carries no body to bind.
     pub(super) fn bind(&self) -> Result<(), Reject> {
         match self {
-            Input::Real(chain, bytes) => decode_bound(chain, bytes).map(|_| ()),
+            Input::Real(chain, bytes) | Input::Built(chain, bytes, _) => {
+                decode_bound(chain, bytes).map(|_| ())
+            }
             #[cfg(any(test, feature = "test-utils"))]
             Input::Executed(_) => Ok(()),
         }
@@ -77,6 +84,27 @@ where
         };
         self.certify_input(first, ancestry.iter(), |b| read(chain, b))
             .await
+    }
+
+    /// Certification (G1) of the block this store just filled (BP2), with the executed form
+    /// the fill produced: every certification check, without the ledger's second run.
+    pub(super) async fn certify_built(
+        self,
+        chain: &Chain,
+        block: &[u8],
+        filled: execute::Executed,
+    ) -> Result<(Self, Result<Digest, Reject>), Error> {
+        let (header, _) = match read(chain, block) {
+            Ok(found) => found,
+            Err(r) => return Ok((self, Err(r))),
+        };
+        let none: [&[u8]; 0] = [];
+        self.certify_input(
+            (header, Input::Built(chain, block, filled)),
+            none.into_iter(),
+            |b| read(chain, b),
+        )
+        .await
     }
 
     /// Delivery (G5) of a finalized real block's bytes, under `chain`'s rules. Bytes whose
@@ -128,10 +156,21 @@ where
         lineage: &[Pending<S>],
     ) -> Result<Result<Pending<S>, Reject>, Error> {
         let block = match input {
-            Input::Real(chain, bytes) => match self.execute(chain, bytes, parent, lineage).await? {
-                Ok(executed) => executed,
-                Err(r) => return Ok(Err(r)),
-            },
+            Input::Real(chain, bytes) => {
+                match self.execute(chain, bytes, parent, lineage, None).await? {
+                    Ok(executed) => executed,
+                    Err(r) => return Ok(Err(r)),
+                }
+            }
+            Input::Built(chain, bytes, filled) => {
+                match self
+                    .execute(chain, bytes, parent, lineage, Some(filled))
+                    .await?
+                {
+                    Ok(executed) => executed,
+                    Err(r) => return Ok(Err(r)),
+                }
+            }
             #[cfg(any(test, feature = "test-utils"))]
             Input::Executed(block) => block,
         };
@@ -139,13 +178,16 @@ where
     }
 
     /// BV1, V2 and the ledger for a real block on `parent`: its executed form. It is decoded and
-    /// bound here, an ancestor for the first time.
+    /// bound here, an ancestor for the first time. `filled` is the ledger's result from this
+    /// store's own fill of the block (BP2), which the same step-by-step execution produced, so
+    /// the ledger does not run again; every other check does.
     async fn execute(
         &self,
         chain: &Chain,
         bytes: &[u8],
         parent: Option<&Pending<S>>,
         lineage: &[Pending<S>],
+        filled: Option<execute::Executed>,
     ) -> Result<Result<Block, Reject>, Error> {
         let block = match decode_bound(chain, bytes) {
             Ok(block) => block,
@@ -174,11 +216,16 @@ where
             parent: parent.map(|p| &p.state),
         };
         let height = block.header.height;
-        #[cfg(any(test, feature = "test-utils"))]
-        self.executed();
-        let executed = execute::execute(&view, chain.params(), height, &block.txs, &payout)
-            .await
-            .map_err(Error::from)?;
+        let executed = match filled {
+            Some(filled) => Ok(filled),
+            None => {
+                #[cfg(any(test, feature = "test-utils"))]
+                self.executed();
+                execute::execute(&view, chain.params(), height, &block.txs, &payout)
+                    .await
+                    .map_err(Error::from)?
+            }
+        };
         Ok(match executed {
             Ok(executed) => Ok(Block {
                 header: block.header.encode().to_vec(),

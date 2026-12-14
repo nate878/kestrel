@@ -146,6 +146,10 @@ async fn node_charged(
     }
 }
 
+fn genesis_digest(f: &Fixture) -> commonware_cryptography::sha256::Digest {
+    f.genesis.digest()
+}
+
 fn digested(b: &Block) -> Digested<Block> {
     Digested::precomputed(b.clone(), b.digest())
 }
@@ -176,6 +180,13 @@ impl Feed {
         let feed = Self::new(blocks);
         feed.open.store(open, Ordering::SeqCst);
         feed
+    }
+
+    fn open_all(&self) {
+        self.open.store(usize::MAX, Ordering::SeqCst);
+        if let Some(w) = self.waker.lock().take() {
+            w.wake();
+        }
     }
 
     fn taken(&self) -> usize {
@@ -222,7 +233,8 @@ async fn pending_after<F: Future>(ctx: &Ctx, fut: F, wait: Duration) -> bool {
     }
 }
 
-/// AP2 through the store: certified, refused, and certified after reading the ancestry; and
+/// AP2 through the store: certified, refused (a wrong state root, a context naming the wrong
+/// leader, a round its leader does not lead), and certified after reading the ancestry; and
 /// BV2: pending, never false, for a block 10 s behind the clock.
 #[test]
 fn verify_verdicts() {
@@ -234,6 +246,21 @@ fn verify_verdicts() {
         raw.header.state_root = [9; 32].into();
         let bad = Block::new(raw.encode().unwrap().into(), &first_member(&f.g)).unwrap();
         assert!(!verify(&mut n.app, &ctx, &bad, Feed::new(&[&bad, &f.genesis])).await);
+        // AP2's context items, which the store checks (BV1): a context naming another round's
+        // leader, and one naming a round its leader does not lead. Each is bound to its header,
+        // so only the store can refuse it.
+        let genesis_digest = f.genesis.digest();
+        for (view, by) in [(1, 2), (2, 1)] {
+            let mut raw = Raw::decode(b1.bytes()).unwrap();
+            raw.context = context(view, &leader(&f.g, by), &genesis_digest);
+            raw.header.context_digest = kestrel_protocol::block::context_digest(&raw.context);
+            let wrong = Block::new(raw.encode().unwrap().into(), &first_member(&f.g)).unwrap();
+            let feed = Feed::new(&[&wrong, &f.genesis]);
+            assert!(
+                !verify(&mut n.app, &ctx, &wrong, feed).await,
+                "view {view} led by {by}"
+            );
+        }
         let mut fresh = node(&ctx, &f, "fresh").await;
         assert!(verify(&mut fresh.app, &ctx, b2, Feed::new(&[b2, b1, &f.genesis])).await);
         assert!(verify(&mut n.app, &ctx, b1, Feed::new(&[b1, &f.genesis])).await);
@@ -288,10 +315,10 @@ fn spawn_verify(
     result
 }
 
-/// AP5: the committed block moves while marshal's fetch is stalled. The walk plans again from
-/// the new committed block and never needs the stalled fetch: on the same branch to the
-/// candidate's parent (with a pause during it), to the candidate itself, and after marshal's
-/// stream has ended.
+/// AP5: the store changes while marshal's fetch is stalled. The walk plans again and never
+/// needs the stalled fetch: the committed block moves to the candidate's parent (with a pause
+/// during it) or to the candidate itself, the tip moves after marshal's stream has ended, and
+/// another certification caches the missing state at the same committed height.
 #[test]
 fn tip_moves_during_ancestry_fetch() {
     runner().start(|ctx| async move {
@@ -328,6 +355,29 @@ fn tip_moves_during_ancestry_fetch() {
         n.store.deliver(b1).await.unwrap().unwrap();
         n.store.deliver(b2).await.unwrap().unwrap();
         assert!(result.await.unwrap());
+        // Another certification caches the missing state at the same committed height.
+        let n = node(&ctx, &f, "cached").await;
+        let feed = Feed::gated(&[b3, b2, b1, &f.genesis], 1);
+        let result = spawn_verify(&ctx, &n, b3, feed.clone());
+        ctx.sleep(Duration::from_millis(10)).await;
+        let verdict = n.store.certify(b2, std::slice::from_ref(b1)).await.unwrap();
+        assert!(matches!(verdict, Verdict::Certified));
+        assert_eq!(n.store.committed(), 0);
+        assert!(result.await.unwrap());
+        assert_eq!(feed.taken(), 1, "planned again from the cached block 2");
+        // The committed block moves onto a sibling of block 1: block 3's branch conflicts with
+        // it, which the store refuses for good (AP2).
+        let n = node(&ctx, &f, "sibling").await;
+        let mut raw = Raw::decode(b1.bytes()).unwrap();
+        raw.context = context(2, &leader(&f.g, 2), &genesis_digest(&f));
+        raw.header.context_digest = kestrel_protocol::block::context_digest(&raw.context);
+        let sibling = Block::new(raw.encode().unwrap().into(), &first_member(&f.g)).unwrap();
+        let feed = Feed::gated(&[b3, b2, b1, &f.genesis], 1);
+        let result = spawn_verify(&ctx, &n, b3, feed.clone());
+        ctx.sleep(Duration::from_millis(10)).await;
+        n.store.deliver(&sibling).await.unwrap().unwrap();
+        feed.open_all();
+        assert!(!result.await.unwrap());
     });
 }
 

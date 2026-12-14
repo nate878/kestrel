@@ -81,3 +81,18 @@ The redesign is approved, along with both Medium fixes and the Low. It lands in 
 | 5 | Low | Overstated coverage: AP2's negative context cases and AP5's sibling case have no unit test; STATUS lists nine tests instead of ten; AP3's FIFO starts at the lock; O5 conflates live tasks with finished gate entries. | Yes. | Wording, and the tests named. |
 
 Round 3 also confirms that both success paths require store certification, writer work survives caller cancellation, delivery is acknowledged after commit, both verdicts are rechecked, and `holds` is read-only.
+
+### Owner decisions on round 3 (2026-12-14) and the fixes
+- **Finding 2, both parts.**
+  - **One execution:** `build` hands its fill's executed form to certification (`Store::certify_built`, `Input::Built`), so every other certification check runs and the ledger runs once. Test: `build_executes_once` (one run; held; a second certification is a cache hit; another store certifies the same bytes in one run). Decision 0038's D-3 is amended in place, with a pointer to 0042.
+  - **The premise restated and measured:** `sim::measure::writer::writer_work_per_block`. The writer is 38% busy in RAM and 49% on the drive at a 300 ms loaded view, against the 50% target (table in decision 0042).
+- **Finding 1:** the walk waits on the writer's change signal (`StoreTask::changes`, a counter bumped after each request), never a timer. `until_unblocked` still checks every 50 ms, but only while the pause or the gap holds.
+- **Finding 3:** any store change, a same-height cache fill included, makes the walk plan again. There is a new case in `tip_moves_during_ancestry_fetch`. With the walk never waking on a change, the test fails.
+- **Finding 4:** decision 0042, AP3 and 6e's plan step now count certifications that miss their view's deadline (cancellations included). Members that stay up get none; the restarted member only from its restart until 10 s after its first certification.
+- **Finding 5:**
+  - `verify_verdicts` now covers a context naming the wrong leader, and a round its leader does not lead.
+  - `tip_moves_during_ancestry_fetch` covers a sibling commit during a stalled fetch (false: a conflicting branch).
+  - STATUS lists the tests correctly.
+  - AP3 says the order is the lock's.
+  - O5's draft separates the live tasks from finished gate entries.
+- **Decided by Claude on the owner's instruction:** the setup check is restated against the new premise (warn above 150 ms, refuse above 300 ms of writer work per view for a maximum block). The owner's earlier 25 ms per-block figure predates the measurement, and this machine takes 112 ms.

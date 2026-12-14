@@ -145,14 +145,14 @@ BV3. A finalized block that fails execution stops the node.
 
 The application is what Commonware's coded marshal calls. Marshal owns blocks and their durability; the application owns execution and state (decision 0034).
 
-AP1. `propose(context)` builds on the parent the context names (BP), embeds the context, and returns the block only after `Store::certify` (storage G1) has executed it and checked its roots. It writes nothing durable.
-- Proved by: unit test `propose_is_cancellation_safe`; sim scenario `m1_finalize_after_execution`.
+AP1. `propose(context)` builds on the parent the context names (BP), embeds the context, and returns the block only after the store has certified it (storage G1): every certification check, with the build's own execution as the ledger's run (decision 0042). It writes nothing durable.
+- Proved by: unit tests `propose_is_cancellation_safe`, `build_executes_once`; sim scenario `m1_finalize_after_execution`.
 
 AP2. `verify(context, block)` answers true once BV1 and BV2 hold, the embedded context equals the one Commonware passes, and `Store::certify` has executed the block and checked its roots. It answers false only for a permanently invalid block (BV1 or V fails, a root differs, or the branch conflicts with the committed block), and otherwise stays pending.
 - Proved by: unit test `verify_verdicts` (one case per verdict, including a wrong embedded round and parent view); sim scenario `m1_finalize_after_execution`, whose harness checks B3 at each certification (the block is executed and in marshal's cache or finalized archive) on the proposer's and the embedded-context paths, with marshal's store blocked or failing, a state evicted, a `verify` cancelled and a crash before commit.
 
-AP3. Every finalized block marshal delivers goes to `Store::deliver` (storage G5), and the node acknowledges it once the call succeeds. `Store` writes run one at a time in arrival order, each as a task of the node's context that takes the store's write lock, so a caller dropped or aborted never cancels one; none reads a clock.
-- Proved by: sim scenarios `m1_catch_up`, genesis delivery included, and `m1_stall_recover` (certification latency under the 1.5 s timeout during and after the stall, the restarted member included; decision 0042).
+AP3. Every finalized block marshal delivers goes to `Store::deliver` (storage G5), and the node acknowledges it once the call succeeds. `Store` writes run one at a time, in the order they take the store's write lock, each as a task of the node's context, so a caller dropped or aborted never cancels one; none reads a clock.
+- Proved by: sim scenarios `m1_catch_up`, genesis delivery included, and `m1_stall_recover` (no certification misses its view's deadline during or after the stall, except the restarted member's within its allowed window; decision 0042).
 
 AP4. A watcher sleeps 1 s at a time on the runtime's timer and reads `Clock::current` after each sleep. If the clock moved backward, or forward more than 1 s beyond the sleep (a late wake included), the node pauses for 60 s of the timer: `verify` stays pending and `propose` returns nothing, while votes on blocks already verified and coded notarize votes continue (decision 0033).
 - Proved by: unit test `clock_jump_abstains`; sim scenario `m1_committee_clock_jump` (every clock jumps 1 hour forward and finality resumes after the pause; every clock steps 1 minute back and finality resumes once the clocks pass the last block's time).
