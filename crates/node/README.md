@@ -6,7 +6,13 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 
 ## Public interface
 
-- `pool` (network T4, T5; decision 0039):
+- `pool` (network T2–T5; decision 0039):
+  - `Admission::new(context, params)` holds the T4 caches, the T3 queue, the T5 pool and a `RateLimiter` of `CHECKS_PER_SECOND` (2,000).
+    - `receive(peer, bytes, store)` runs T2's items in the spec's order against the published tip, returning a `Dropped` naming the item: decode, chain ID, the envelope cache, the verified-ID cache, `recent` (a committed block in the index that a block on the tip can still name), the sender's leaf and keys, the nonce range (64 ahead), and the sender's 64 in the pool and queue. Then T3's caps apply: 4,096 queued, 256 per peer. The envelope enters its cache only once queued. No signature is checked.
+    - `verify_next(store)` takes one transaction under the budget, from the peer after the one served last (round robin), and checks T2's state items again. Then `authorize` checks its keys and signature, the ledger's one check. A valid one enters the verified-ID cache and the pool. It returns `(peer, id, Checked)`, where `Checked` is `Pooled`, `Refused(reason)` or `Stale(dropped)`, or `None` when the queue is empty or the second's budget is spent.
+    - `committed(senders, store)`, after each delivered block, gives the pool each sender's new nonce and the tip's time (T5).
+    - `candidates()` is the pool for `Store::build`.
+  - Store errors come back as `kestrel_execution::store::Error`, which stops the node.
   - `Expiring<K>::new(cap, ttl)` is a T4 cache. `insert(key, now)` returns false for a held key and evicts the oldest at the cap. `contains(key, now)` first drops every entry `ttl` old. Entries are ordered by their own insertion time, so a clock that steps back neither expires an entry early nor keeps one past `ttl`, and at the cap the oldest time leaves first. The caps are `CACHE_ENTRIES` (100,000) and `CACHE_TTL` (10 minutes).
   - `Pool::new()` is T5's pool: at most `POOL_COUNT` (10,000) verified transactions and `POOL_BYTES` (64 MiB, counted as encoded lengths).
     - `insert(tx, recent_ms)` evicts the lowest tip per byte (`ledger::order::Priority`, BP2's comparison; the newest on ties) until both caps hold. It refuses, changing nothing, a transaction that would itself be evicted, and returns `Duplicate` for an ID already held, which stays.

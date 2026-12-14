@@ -117,6 +117,35 @@ where
     pub parent: Option<&'a Batch<S>>,
 }
 
+impl<E, T, S> View<'_, E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// `address`'s records on this view, read together so that any disagreement is caught
+    /// (A1): pool admission's read at the published tip (network T2).
+    pub async fn account(&self, address: &Address) -> Result<Option<Account>, Error> {
+        let (leaf, keys) = (leaf_key(address), key_record_key(address));
+        let leaf = self
+            .state
+            .get_at(self.parent, &leaf)
+            .await
+            .map_err(Error::State)?;
+        let keys = self
+            .state
+            .get_at(self.parent, &keys)
+            .await
+            .map_err(Error::State)?;
+        records::account(address, leaf.as_deref(), keys.as_deref()).map_err(|error| {
+            Error::Corrupt {
+                account: *address,
+                error,
+            }
+        })
+    }
+}
+
 /// The block's own writes on top of its [`View`].
 struct Overlay<'a, E, T, S>
 where
@@ -318,19 +347,8 @@ where
     let Some(next_nonce) = tx.nonce.checked_add(1) else {
         return Ok(Err(Reason::NonceExhausted));
     };
-    let key = match spending_key(&sender, tx) {
-        Ok(key) => key,
-        Err(Some(reason)) => return Ok(Err(reason)),
-        Err(None) => {
-            return Err(Error::Corrupt {
-                account: tx.sender,
-                error: RecordError::KeyInvalid,
-            });
-        }
-    };
-    let ctx = CompositeContext::new(CompositeRole::Tx, &params.chain_id);
-    if key.verify(&ctx, &tx.message(), &tx.signature).is_err() {
-        return Ok(Err(Reason::Signature));
+    if let Err(reason) = authorize(params, &sender, tx)? {
+        return Ok(Err(reason));
     }
     if tx.max_fee_per_byte < params.fee_per_byte {
         return Ok(Err(Reason::FeeCap {
@@ -406,6 +424,31 @@ where
     }
     .encode();
     Ok(Ok((receipt, tips)))
+}
+
+/// V4 and V5: `tx`'s signature verifies, both halves, under `sender`'s stored keys or the keys
+/// it supplies, which must hash to the sender. Block execution and pool admission (network T3)
+/// share it. Stored keys that no longer decode are corruption.
+pub fn authorize(
+    params: &Params,
+    sender: &Account,
+    tx: &Transaction,
+) -> Result<Result<(), Reason>, Error> {
+    let key = match spending_key(sender, tx) {
+        Ok(key) => key,
+        Err(Some(reason)) => return Ok(Err(reason)),
+        Err(None) => {
+            return Err(Error::Corrupt {
+                account: tx.sender,
+                error: RecordError::KeyInvalid,
+            });
+        }
+    };
+    let ctx = CompositeContext::new(CompositeRole::Tx, &params.chain_id);
+    if key.verify(&ctx, &tx.message(), &tx.signature).is_err() {
+        return Ok(Err(Reason::Signature));
+    }
+    Ok(Ok(()))
 }
 
 /// V4: the key the signature must verify under: the stored one, or the supplied one that

@@ -449,6 +449,12 @@ where
         self.archive.get(height).await
     }
 
+    /// The time of `digest` if it is a committed block in V2's index of the last 12,000
+    /// heights: what a transaction's `recent` may name at admission (network T2; decision 0039).
+    pub fn committed_recent(&self, digest: &Digest) -> Option<u64> {
+        self.recent.time_of(digest)
+    }
+
     /// The lowest height the retained-block archive holds.
     pub fn retained_from(&self) -> Option<u64> {
         self.archive.first()

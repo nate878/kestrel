@@ -176,7 +176,7 @@ where
         let height = block.header.height;
         let executed = execute::execute(&view, chain.params(), height, &block.txs, &payout)
             .await
-            .map_err(ledger_error)?;
+            .map_err(Error::from)?;
         Ok(match executed {
             Ok(executed) => Ok(Block {
                 header: block.header.encode().to_vec(),
@@ -200,9 +200,11 @@ where
 }
 
 /// The ledger's faults as the store's: stored records that disagree are corruption.
-pub(super) fn ledger_error(e: execute::Error) -> Error {
-    match e {
-        execute::Error::State(e) => e.into(),
-        e => Error::Corrupt(format!("execution found corrupt state: {e:?}")),
+impl From<execute::Error> for Error {
+    fn from(e: execute::Error) -> Self {
+        match e {
+            execute::Error::State(e) => e.into(),
+            e => Error::Corrupt(format!("execution found corrupt state: {e:?}")),
+        }
     }
 }
