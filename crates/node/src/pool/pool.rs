@@ -84,6 +84,10 @@ impl Pool {
             return Inserted::Duplicate;
         }
         let arrival = self.next_arrival;
+        // Unreachable in practice, but an arrival is never reused.
+        let Some(next_arrival) = arrival.checked_add(1) else {
+            return Inserted::Refused;
+        };
         let priority = Priority::of(&tx, arrival);
         let bytes = tx.encoded_len();
         // Which entries must leave, lowest first, decided before anything changes.
@@ -104,7 +108,7 @@ impl Pool {
         for gone in &evicted {
             self.remove(gone);
         }
-        self.next_arrival = arrival.saturating_add(1);
+        self.next_arrival = next_arrival;
         self.bytes = self.bytes.saturating_add(bytes);
         self.by_priority.insert((priority, id));
         self.by_arrival.insert(arrival, id);
@@ -137,11 +141,14 @@ impl Pool {
                 gone.extend(held.range(..(*nonce, [0; 32])).map(|(_, id)| *id));
             }
         }
-        let earliest = tip_ms.saturating_add(SPACING_MS);
+        // With no child time after the tip (BV1), no block can include anything.
+        let earliest = tip_ms.checked_add(SPACING_MS);
         gone.extend(
             self.by_recent
                 .iter()
-                .take_while(|((recent_ms, _), _)| !in_window(earliest, *recent_ms))
+                .take_while(|((recent_ms, _), _)| {
+                    earliest.is_none_or(|earliest| !in_window(earliest, *recent_ms))
+                })
                 .map(|(_, id)| *id),
         );
         gone.retain(|id| self.remove(id));

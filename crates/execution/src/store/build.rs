@@ -50,9 +50,8 @@ where
         timestamp_ms: u64,
         pool: impl IntoIterator<Item = &'p Transaction>,
     ) -> Result<(Self, Result<Vec<u8>, Reject>), Error> {
-        let pool: Vec<&Transaction> = pool.into_iter().collect();
         let built = match self
-            .fill(chain, parent, context, timestamp_ms, &pool)
+            .fill(chain, parent, context, timestamp_ms, pool)
             .await?
         {
             Ok(built) => built,
@@ -63,13 +62,14 @@ where
     }
 
     /// The block's bytes: the header on `parent`, then the transactions, executed one at a time.
-    async fn fill(
+    /// `pool` is read only once the parent, BV1's header items and BP3 allow transactions.
+    async fn fill<'p>(
         &self,
         chain: &Chain,
         parent: &Digest,
         context: &[u8],
         timestamp_ms: u64,
-        pool: &[&Transaction],
+        pool: impl IntoIterator<Item = &'p Transaction>,
     ) -> Result<Result<Vec<u8>, Reject>, Error> {
         let held: Option<&Pending<S>> = if *parent == self.applied.digest {
             None
@@ -97,10 +97,7 @@ where
         };
         // BP3: counted from the committed height, which is never above marshal's finalized one
         // (decision 0038, D-2).
-        let pool: &[&Transaction] = match height.saturating_sub(self.applied.height) > EMPTY_PAST {
-            true => &[],
-            false => pool,
-        };
+        let pool = (height.saturating_sub(self.applied.height) <= EMPTY_PAST).then_some(pool);
         let Some(epoch) = chain.epoch(height) else {
             return Ok(Err(Reject::Invalid(BlockReject::Epoch)));
         };
@@ -142,7 +139,7 @@ where
             .await
             .map_err(ledger_error)?;
         let mut len = base_len(context);
-        for tx in Order::new(pool.iter().copied()) {
+        for tx in Order::new(pool.into_iter().flatten()) {
             let next = len.saturating_add(4).saturating_add(tx.encoded_len());
             if block.txs.len() == MAX_TXS || next > BLOCK_MAX {
                 break;

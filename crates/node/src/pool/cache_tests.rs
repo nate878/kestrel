@@ -32,14 +32,23 @@ fn caches_bounded() {
         "an expired key can enter again"
     );
 
-    // The clock steps back 100 s between inserts.
+    // The clock steps back 100 s between inserts. Each entry lasts `ttl` from its own time:
+    // nothing expires early, and nothing outlives `ttl` (Codex 4a round 1).
     let mut cache = Expiring::new(4, CACHE_TTL);
     assert!(cache.insert(1, at(1_000_000)));
     assert!(cache.insert(2, at(900_000)));
     assert!(cache.contains(&1, at(800_000)));
-    // Key 2 is 650 s old but behind key 1, which is not yet expired: kept longer, never shorter.
-    assert!(cache.contains(&2, at(1_550_000)));
+    assert!(cache.contains(&2, at(800_000)));
+    assert!(!cache.contains(&2, at(1_550_000)), "650 s old");
+    assert!(cache.contains(&1, at(1_550_000)), "550 s old");
     assert!(!cache.contains(&1, at(1_600_000)));
-    assert!(!cache.contains(&2, at(1_600_000)));
     assert!(cache.is_empty());
+
+    // At the cap after a rollback, the entry with the oldest time leaves first.
+    let mut cache = Expiring::new(2, CACHE_TTL);
+    assert!(cache.insert(1, at(1_000_000)));
+    assert!(cache.insert(2, at(900_000)));
+    assert!(cache.insert(3, at(950_000)));
+    assert!(cache.contains(&1, at(950_000)) && cache.contains(&3, at(950_000)));
+    assert!(!cache.contains(&2, at(950_000)));
 }

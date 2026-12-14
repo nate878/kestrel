@@ -110,6 +110,46 @@ fn pool_bounds_and_eviction() {
     }
     assert!(added(roomy.insert(a0.clone(), 0)).is_empty());
     assert_eq!(roomy.count_of(sender(1).hash()), 2);
+
+    // Mixed sizes: a first send (4,040 bytes) needs two plain transfers to leave. A refusal
+    // decided after one eviction was staged changes nothing (Codex 4a round 1).
+    let mut pool = Pool::with_caps(10, 3 * 2_662);
+    let (p1, p2, p3) = (
+        tx(1, 0, 10, false, 1),
+        tx(2, 0, 20, false, 1),
+        tx(3, 0, 900, false, 1),
+    );
+    for t in [&p1, &p2, &p3] {
+        added(pool.insert(t.clone(), 0));
+    }
+    let before = (ids(&pool), pool.len(), pool.bytes());
+    // Its ratio (20 / 4,040) is above p1's (10 / 2,662) and below p2's (20 / 2,662): p1 would
+    // leave, then p2 could not.
+    assert!(matches!(
+        pool.insert(tx(4, 0, 20, true, 1), 0),
+        Inserted::Refused
+    ));
+    assert_eq!((ids(&pool), pool.len(), pool.bytes()), before);
+    let first = tx(4, 0, 10_000, true, 1);
+    let mut gone = added(pool.insert(first.clone(), 0));
+    gone.sort();
+    let mut want = vec![p1.id(), p2.id()];
+    want.sort();
+    assert_eq!(gone, want);
+    assert_eq!(ids(&pool), [p3.id(), first.id()]);
+    assert_eq!(pool.bytes(), 2_662 + 4_040);
+    for gone in [&p1, &p2] {
+        assert_eq!(pool.count_of(gone.sender.hash()), 0);
+    }
+
+    // A copy with other signature bytes has the same ID: held already, so never replaced.
+    let mut copy = (*p3).clone();
+    copy.signature[0] ^= 1;
+    assert!(matches!(
+        pool.insert(Arc::new(copy), 0),
+        Inserted::Duplicate
+    ));
+    assert_eq!(pool.candidates()[0].signature, p3.signature);
 }
 
 /// After a commit, a sender's transactions below its new nonce leave (an included one always
@@ -146,4 +186,13 @@ fn pool_leaves_on_nonce_and_window() {
     assert_eq!(ids(&pool), [b0.id(), a2.id(), a2_twin.id()]);
     assert_eq!(pool.len(), 3);
     assert_eq!(pool.bytes(), 3 * 2_662);
+
+    // A tip from which no child time can follow (BV1) leaves nothing a block could include.
+    assert_eq!(pool.committed(&BTreeMap::new(), u64::MAX - 10).len(), 3);
+    assert!(pool.is_empty());
+    assert_eq!(pool.bytes(), 0);
+
+    // A removed transaction can enter the same pool again.
+    added(pool.insert(a0.clone(), 5_000));
+    assert_eq!(ids(&pool), [a0.id()]);
 }

@@ -193,12 +193,17 @@ fn builder_needs_a_held_parent() {
         let store = created(&ctx, "node", &g).await;
         let unknown = Digest::from([0x77; 32]);
         let ctx_bytes = context(1, &leader(&g, 1), &unknown);
+        // The pool is not read for a block that cannot be built (Codex 4a round 1).
+        let read = std::cell::Cell::new(0);
+        let held = [send(&chain, &wallet(0), 0, 1, 0, unknown)];
+        let counted = held.iter().inspect(|_| read.set(read.get() + 1));
         let (store, built) = store
-            .build(&chain, &unknown, &ctx_bytes, 1_000_000, &[])
+            .build(&chain, &unknown, &ctx_bytes, 1_000_000, counted)
             .await
             .unwrap();
         assert!(matches!(built, Err(Reject::MissingAncestry { from: 1 })));
         assert!(store.pending_blocks().is_empty());
+        assert_eq!(read.get(), 0);
 
         // A committed block below the tip is not held either.
         let genesis = genesis_block(&store).await.header;
@@ -309,6 +314,23 @@ fn empty_past_k() {
         assert!(verdict.is_ok());
         let (store, again) = on(store, &path[256].header, 1_001).await;
         assert!(again.txs.is_empty());
+        // Past K the pool is not read at all (Codex 4a round 1).
+        let read = std::cell::Cell::new(0);
+        let counted = pool.iter().inspect(|_| read.set(read.get() + 1));
+        let parent = path[256].header;
+        let ctx_bytes = context(1_001, &leader(&g, 1_001), &parent.digest());
+        let (store, built) = store
+            .build(
+                &chain,
+                &parent.digest(),
+                &ctx_bytes,
+                parent.timestamp_ms + 250,
+                counted,
+            )
+            .await
+            .unwrap();
+        assert!(Block::decode(&built.unwrap()).unwrap().txs.is_empty());
+        assert_eq!(read.get(), 0);
 
         // Once block 1 commits, the same height is K above the committed block, and the
         // transfer is included again (Codex 3c round 1).

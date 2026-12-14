@@ -7,7 +7,7 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 ## Public interface
 
 - `pool` (network T4, T5; decision 0039):
-  - `Expiring<K>::new(cap, ttl)` is a T4 cache. `insert(key, now)` returns false for a held key and evicts the oldest at the cap. `contains(key, now)` drops entries `ttl` old from the oldest end first. A clock that stepped back keeps entries longer, never shorter. The caps are `CACHE_ENTRIES` (100,000) and `CACHE_TTL` (10 minutes).
+  - `Expiring<K>::new(cap, ttl)` is a T4 cache. `insert(key, now)` returns false for a held key and evicts the oldest at the cap. `contains(key, now)` first drops every entry `ttl` old. Entries are ordered by their own insertion time, so a clock that steps back neither expires an entry early nor keeps one past `ttl`, and at the cap the oldest time leaves first. The caps are `CACHE_ENTRIES` (100,000) and `CACHE_TTL` (10 minutes).
   - `Pool::new()` is T5's pool: at most `POOL_COUNT` (10,000) verified transactions and `POOL_BYTES` (64 MiB, counted as encoded lengths).
     - `insert(tx, recent_ms)` evicts the lowest tip per byte (`ledger::order::Priority`, BP2's comparison; the newest on ties) until both caps hold. It refuses, changing nothing, a transaction that would itself be evicted, and returns `Duplicate` for an ID already held, which stays.
     - `committed(nonces, tip_ms)` removes each listed sender's transactions below its new nonce, and every transaction whose `recent` is out of the window of a block on the tip.
