@@ -1204,10 +1204,7 @@ mod tests {
         marshal::{
             application::gates::Gates,
             coding::types::CodedBlock,
-            mocks::{
-                harness::{CodingB, P, S},
-                verifying::MockVerifyingApp,
-            },
+            mocks::harness::{CodingB, P},
         },
         types::{FixedEpocher, coding::Commitment},
     };
@@ -1220,10 +1217,10 @@ mod tests {
     type TestCommitment = Commitment<CodingB, ReedSolomon<Sha256>, Sha256>;
     type TestCodedBlock = CodedBlock<CodingB, ReedSolomon<Sha256>, Sha256>;
 
-    impl
+    impl<A: crate::Application<deterministic::Context>>
         Marshaled<
             deterministic::Context,
-            MockVerifyingApp<CodingB, S>,
+            A,
             CodingB,
             ReedSolomon<Sha256>,
             Sha256,
