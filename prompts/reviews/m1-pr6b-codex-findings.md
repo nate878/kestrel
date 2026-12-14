@@ -96,3 +96,32 @@ Round 3 also confirms that both success paths require store certification, write
   - AP3 says the order is the lock's.
   - O5's draft separates the live tasks from finished gate entries.
 - **Decided by Claude on the owner's instruction:** the setup check is restated against the new premise (warn above 150 ms, refuse above 300 ms of writer work per view for a maximum block). The owner's earlier 25 ms per-block figure predates the measurement, and this machine takes 112 ms.
+
+## Round 4, the owner's final round (reject; `m1-pr6b-codex-r4.md`, output `m1-pr6b-codex-r4-output.md`)
+
+**Stopped, as the owner directed:** a High. Nothing is patched. It is written up for the morning.
+
+Round 4 confirms the single execution: `Built` shares every check with `Real`, the fill runs the same `new`/`push`/`finish` sequence, and the counter is right.
+
+| # | Severity | Finding | Verified | Note for the owner |
+| --- | --- | --- | --- | --- |
+| 1 | High | The walks CW keeps alive (O5) now do work driven by the writer. Every finished request wakes every waiting walk, and each one reads the store again (`holds` under the read lock), so the work grows as waiting walks × writer requests, even with no ancestry progress. | Yes (`store.rs`, the change signal; `app.rs`, `certify` and `next_or_changed`). | This is the fourth High tied to O5's backlog (6a round 3; 6b rounds 1, 2 and 4). A Kestrel-side reduction: signal only on changes that matter to a walk (a commit, or a new cached block), and have a waiter replan only when the change touches its path. That cuts the constant, not the product. The bound itself needs CW to stop keeping abandoned deferrals (O5's upstream issue, preserving `certify_from_embedded_context`). Options: (a) file O5 upstream and accept the product until then, with the cheaper signal; (b) a Kestrel patch to the vendored marshal that cancels a deferral Simplex dropped once N newer ones exist; (c) back to the 50 ms poll, which bounds the rate per walk but not the count. |
+| 2 | Medium | A ready ancestor can win the race against a store change (`select` polls ancestry first), causing one unneeded read. `has_changed` also counts the walk's own `Missing` request. | Yes. | Recheck after a ready read; skip signalling no-op requests. |
+| 3 | Medium | The measurement is a steady-state estimate: five sequential blocks, no bursts or replays. | Yes. | Label it so; 6e validates the premise under load. |
+| 4 | Low | Stale text: the `--release` run instruction (the crypto test feature refuses release, so the optimized dev profile is used), the STATUS line still quoting 50 ms, the execution README naming `certify`, and 6e's plan still saying 33 ms. | Yes. | Wording. |
+
+Missing tests it names: eviction during dispatch; a simultaneous ready fetch and store change; a same-height fill after the stream ends (the sibling test opens its feed); the parent-view context case.
+
+**Owner, 2026-12-14 (morning):** option (b), the root-cause fix: consensus Patch 7 in its own PR (#87; decision 0044), with 3 Codex rounds. Then in 6b:
+- **Finding 1 (High):** the writer's change signal is deleted (`StoreTask::changes`, the request counter), and the walk polls every 50 ms again. Polling is now bounded, because marshal keeps at most 16 verifications alive. Before each read the walk looks at the store, so a commit or a same-height cache fill ends it early.
+- **Finding 2 (Medium):** moot, since the signal is gone. A read already in flight when the parent becomes held costs at most one extra block.
+- **Finding 3 (Medium):** decision 0042 labels the measurement a steady-state estimate.
+- **Finding 4 (Low):** fixed:
+  - the writer measurement's run line (the dev profile at opt-level 3);
+  - the execution README's build sentence (`certify_built`);
+  - the 6e plan's charge (112 ms and 35 ms);
+  - STATUS's O5 line (taken from #87).
+- **Missing test added:** a same-height cache fill after marshal's stream has ended (`tip_moves_during_ancestry_fetch`).
+- **Also recorded:** the setup check approved (decision 0042, STATUS), and the signature-cost item for PR 10 (STATUS).
+
+One more Codex round (round 5) reviews the result.

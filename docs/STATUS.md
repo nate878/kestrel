@@ -2,26 +2,22 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** see the handoff below (2026-12-14 night). 6a (#85) is merged. 6b (#86) is stopped on Codex round 4's High and waits for the owner. 6c (`m1/pr6c-start`, stacked on 6b, pushed, no PR yet) has `limits::raise_nofile` done and `OwnVotes` decided (decision 0043) but not written.
+**Next step:** see the handoff below (2026-12-14, Claude). M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85) is merged. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-**Handoff (2026-12-14 night, Claude; context nearly spent).**
-- **6b (#86): stopped, waiting on the owner.** Its 4th round (the owner's final) found a High: the walks CW keeps alive (O5) are woken, and read the store, after every writer request. Options (a)–(c) are in `prompts/reviews/m1-pr6b-codex-findings.md`, round 4. Done in 6b:
-  - the leader executes once (D-3 amended, `build_executes_once`);
-  - the premise is restated and measured (decision 0042: the writer is 38% busy in RAM and 49% on one consumer SSD at a 300 ms view);
-  - the walk waits on the writer's change signal;
-  - the deadline-miss proof plan for 6e;
-  - the context and sibling tests.
-- **6c, `m1/pr6c-start`:**
-  - **Done:** `limits.rs` with `nofile_raised_or_refused` (macOS capped at `OPEN_MAX`), and the `libc` dependency.
-  - **Decided:** decision 0043. `OwnVotes` implements `LimitedSender` and wraps the inner check's result, because CW's blanket `impl<S: LimitedSender> Sender for S` forbids overriding `send`. It still needs the owner's review.
-  - **To do:**
-    - `own_votes.rs`: `OwnVotes`, `OwnChecked` and `EpochCell` (a `watch` holding the highest epoch). Model it on `sim/src/coded/votes.rs` `Sent`.
-    - Its tests, `own_votes_seen_before_rate_limits` and `own_votes_wrapper_is_transparent`. A real signed vote needs a committee member's key: build one with `kestrel_consensus::scheme::Scheme::new(chain, admitted, key)` and `Nullify::sign`, keys as in `crates/consensus/src/tests/scheme.rs`.
-    - The replayed-vote reporter.
-    - `start.rs`, in the plan's order.
-    - The network D2 wiring, the README, then the PR (Codex, 3 rounds).
+**Handoff (2026-12-14, Claude).**
+- **Patch 7 (#87, `m1/patch7-gate-cap`, on main):**
+  - What it is: marshal keeps at most 16 certification gates (consensus E1, decision 0044), the owner's root-cause fix for F6's O5.
+  - Codex round 1 approved with fixes, applied and answered in `prompts/reviews/m1-patch7-codex-findings.md`. Round 2 is running; round 3 remains in the budget.
+  - Upstream issue and offered PR: `docs/research/cw-dropped-verification-issue.md`, with the diff beside it, for the owner to file.
+- **6b (#86, `m1/pr6b-app`, stacked on Patch 7):**
+  - Done: Patch 7 merged in; the writer's change signal deleted; the walk polls every 50 ms again (at most 16 walks); round 4's Mediums and Low fixed.
+  - Codex round 5 (the owner's one more round) is running. Its output goes to `target/codex-pr6b-r5.out`; record it in `prompts/reviews/m1-pr6b-codex-findings.md`. A High means stop and report.
+  - Patch 7's round-1 commit (`bac9834`: tests and wording only) still needs merging into 6b.
+- **6c (`m1/pr6c-start`, stacked on 6b, no PR yet):**
+  - Done: `limits::raise_nofile` (`nofile_raised_or_refused`); `own_votes.rs`, with `OwnVotes` (decision 0043, approved), `OwnReported` (replayed own votes) and `EpochCell`; and the tests `own_votes_wrapper_is_transparent`, `own_votes_seen_before_rate_limits` and `replayed_own_vote_raises_the_cell`.
+  - Remaining: `start.rs`, in the plan's order: Store open; the chain ID against genesis; `Record::open`/`start`; AP6's start; the record task following the cell (`record_follows_the_cell`); the retention task. Then the README and the PR (Codex, 3 rounds).
+  - The chain-ID check: the store keeps no chain ID. Use the committed tip's header from the archive (`HeaderM1::decode`, its `chain_id` against the genesis hash), and at height 0 the tip's digest against the genesis hash. Needs a decision line if it differs from network D2's wording.
 - **6d:** not started.
-
 
 ## Done
 
@@ -642,14 +638,16 @@
     - An honest leader proposes an empty block when its height less its committed height exceeds K (BP3, M1 PR 3c; decision 0038). No format or validity change. K = 256, approved by the owner 2026-12-13 (about 3.8 GB for 256 near-cap fixture blocks on one path from 2d1, estimated; 3.3 GB at O2; within the 16 GB target).
     - Before M5: the enforced rule (O1), specs first.
     - O3 and O4 as upstream issues now (drafts in `docs/research/cw-*-issue.md`, #65); Kestrel patches only if upstream declines. O3 is filed as CW #6228 (2026-12-14); O4 is not filed yet.
-    - O5 (owner, 2026-12-14): CW's coded marshal keeps a deferred verification alive after Simplex drops it, until a finalization passes its round, a certification claims the round or the epoch retires (`marshal/coding/marshaled.rs:1004-1013`, `marshal/application/gates.rs:159-203`), so verifications accumulate during a stall. Kestrel adds no scheduling: the store executes a block well within the 50 ms spacing, so live verifications do not queue on it for long (decision 0042); the memory stays O5's. Upstream issue draft: `docs/research/cw-dropped-verification-issue.md`, not filed yet.
+    - O5 (CW's marshal keeps a deferred verification alive after Simplex drops it, until finality): bounded by Patch 7, at most 16 certification gates (consensus E1; decision 0044; owner, 2026-12-14). The issue and offered PR are `docs/research/cw-dropped-verification-issue.md`, for the owner to file.
   - Research and options for the owner: `docs/research/f6-memory-under-non-finalization.md`.
 - **F7 (an archive index entry with a wrong size): closed as an accepted residual (owner, 2026-12-14).** Codex (3a round 1) said a Commonware archive read allocates an entry's stored size before checking it. At the pin that is not so for archive values: `Glob::get` reads through `buffer::Write`, whose `read_at` refuses a range past the blob before allocating (`runtime/src/utils/buffer/write.rs:98–107`). CW `main` at 7d15592 is the same; its new `check_range` guards only the owned `Glob::Reader`. What remains is a wrong size that still lies inside the section blob, which can allocate up to the rest of the section (at most 4 GiB, since sizes are `u32`). **Accepted because:** it needs an index entry with a valid checksum and a wrong size (a write bug, or a data directory edited outside the process); it is not reachable from the network; and the node stops either way, because the read fails as corruption or the allocation aborts. No upstream issue and no patch.
 
 - **Store throughput premise (decision 0042; owner, 2026-12-14).** The store writer has no scheduling. Its full work per view (builds, verifications and delivery commits with their syncs) must stay under 50% of the view time under load (0.3 s), at maximum load.
   - **Measured on the development machine** (i5-13600K): 38% with files in RAM, 49% on one consumer QLC SSD. The full-block certification is 111 ms, mostly signature checks; the commit is 35 ms on the drive.
-  - **M2:** measure `writer_work_per_block` on the testnet friends' machines. `kestrel validator setup` measures the same work and warns above 150 ms (half the view), refusing above 300 ms. This restates the owner's earlier 25 ms figure, which predates the measurement (decision 0042, Consequences).
-  - **M2:** if machines miss the target, the owner's option is checking a block's signatures in parallel.
+  - **M2:** measure `writer_work_per_block` on the testnet friends' machines. `kestrel validator setup` measures the same work and warns above 150 ms (half the view), refusing above 300 ms (owner approved, 2026-12-14). This restates the owner's earlier 25 ms figure, which predates the measurement (decision 0042, Consequences).
+  - **PR 10 or after M1 (owner, 2026-12-14), to cut certify's cost; measure first, no code now:**
+    - a verified-signature cache keyed by a transaction's exact bytes, with an entry added only after a successful check (as the legacy kestrel-pos invariant 5);
+    - checking a block's transaction signatures in parallel (a pure check, so the result is the same).
   - **M5:** measure again before mainnet.
   - **Proof:** 6e's `m1_stall_recover` counts certifications that miss their view's deadline. Members that stay up get none; the restarted member only from its restart until 10 s after its first certification.
 

@@ -1,23 +1,47 @@
-# Upstream issue draft: coded marshal keeps a deferred verification alive after Simplex drops it
+# Upstream issue and offered PR: deferred verifications outlive Simplex's request
 
-For the owner to file on `commonwarexyz/monorepo`. F6's O5. Found by Codex while reviewing M1 PR 6a (round 3). Kestrel keeps its store's work per view under half the view time, so live verifications do not queue on it for long (decision 0042); the memory remains.
+For the owner to file on `commonwarexyz/monorepo`. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its two tests pass there, and so does main's marshal suite (638 tests).
 
 ---
 
-**Title:** consensus/marshal (coding): deferred verifications outlive Simplex's request until finalization, so they accumulate without bound during a finality stall
+## Issue
+
+**Title:** consensus/marshal: certification gates are bounded only by finalization, so deferred verifications accumulate during a finality stall
 
 **Body:**
 
-Version: v2026.11.0 (`2a4fd93`).
+Version: v2026.11.0 (`2a4fd93`); the code is unchanged on main (`945f8921c`), where it moved under `simplex/marshal`.
 
-**What happens.** `Marshaled::verify` for a coded proposal starts `deferred_verify` and registers its receiver in the certification gates (`marshal/coding/marshaled.rs:1004-1013`). This is deliberate: nullification drops Simplex's verify receiver without cancelling the task, so that `certify` can consume the result later. The task, while it runs, and its result in the gate, once it completes, are released when a finalization passes the round (`Gates::retain_after`), when a certification claims the round for another block (`claim`), or when the epoch retires (`marshal/application/gates.rs:159-203`). During a finality stall within one epoch, only the claim applies, and only to rounds that are certified.
+**What happens.**
+- `Marshaled::verify` for a coded proposal starts `deferred_verify` and keeps its receiver in the certification gates (`marshal/coding/marshaled.rs:1004-1013`). This is deliberate: nullification drops Simplex's verify receiver without cancelling the task, so that `certify` can use the result later.
+- A gate leaves only when a certification claims its round (`Gates::claim`), a finalization passes it (`Gates::retain_after`), or its epoch retires (`marshal/application/gates.rs:159-203`).
+- During a finality stall within one epoch, only the claim applies, and only to rounds that are certified. Every other view whose proposal reached `verify` keeps its task, and the block it holds, alive until the task completes, and its gate until finality resumes. Any application work those tasks wait on stays alive too.
+- So the backlog grows with the stall's length. For an application whose verification serializes on one resource, such as a state store, the backlog also competes with the current view's verification.
 
-During a finality stall, views keep advancing through nullifications or certified notarizations. Each view whose proposal reached `verify` leaves its task, holding its block (up to the block size bound), alive until the task completes, and its gate entry until finality resumes. The task count grows linearly with the stall's length, and so does any application work those tasks wait on.
+**Expected.** A bound on the gates that does not depend on finalization. The voter's activity floor follows finalization, so it cannot serve as the bound.
 
-For an application whose verification serializes on one resource, such as a state store, the tasks also compete with the current view's verification. In arrival order, the current view waits behind the whole backlog and can miss the certification timeout. That feeds the stall that created the backlog.
+**Proposed fix** (PR offered below): keep at most `MAX_GATES` gates, and drop the lowest round's when one more is registered.
+- **The cancelled task stops:** it stops at its next wait, which selects on its sender's `closed()`. This holds for coded `deferred_verify`, the re-proposal path, and standard deferred's `await_and_validate_parent` and `run_app_verify`.
+- **The round still certifies:** if Simplex later certifies it, `certify` finds no gate and verifies from the block's embedded context (`certify_from_embedded_context`). That is the path every gate already takes after an unclean restart. Inline fetches and persists the block, as after a restart.
+- **Claimed gates are untouched:** `claim` removes a gate before driving it.
+- **A staged proposal is untouched:** its gate counts toward the cap, but its block and ack stay staged.
 
-**Expected.** A bound on deferred verifications kept alive, independent of finalization. The voter's activity floor (`min_active`) follows finalization, so it does not move during a stall and cannot serve as the bound. Possible fixes:
-- Cancel a deferred verification once Simplex has dropped its receiver and more than a configured number of newer ones are held. `certify` already handles a round with no in-progress task by verifying from the block's embedded context (`certify_from_embedded_context`, `marshal/coding/marshaled.rs:516-540`), so a cancelled one could still be certified if Simplex asks.
-- Or tell the application when Simplex has dropped a verification, so it can deprioritize the work.
+We measured the gates in a 7-validator simulation, including a 5-minute finality stall with a restarted validator. No claim ever found a gate of a later round, so Simplex claims each gate before it verifies a later view. At most 9 gates were live. We use 16.
 
-**Our position.** Our application's verification work per view is well under the view time, so the live tasks do not delay the current view for long. The memory of the tasks CW keeps during a long stall is what we ask to bound.
+## PR
+
+**Title:** consensus/marshal: keep at most 16 certification gates
+
+**Body:**
+
+Closes #(the issue above).
+
+`Gates` keeps at most `MAX_GATES` (16) certification gates. Registering one more, through `insert` or `stage`, drops the lowest round's gate. The deferred verification behind it stops at its next wait. Certifying that round later verifies from the block's embedded context, as after a restart.
+
+Tests:
+- `test_gates_past_cap_drop_the_lowest_round`: the lowest round, not the oldest insert, is dropped, whichever path registered it, and its task's sender sees the receiver gone.
+- `test_coding_gate_cap_cancels_verification`: with a verification that never resolves, the cap cancels it, and a later `certify` starts a new one from the embedded context. Making the test's `gates()` accessor generic over the application lets it use `RecordingVerifyingApp`.
+
+Both fail without the cap. The marshal suite passes.
+
+Open to a configurable bound (a `MarshaledConfig` field) if you prefer one to a constant.

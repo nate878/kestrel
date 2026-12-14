@@ -1,0 +1,272 @@
+Kestrel Patch 7: at most MAX_GATES certification gates are kept.
+Spec: docs/spec/consensus.md, rule E1; decision 0044; upstream issue draft 6 and
+docs/research/cw-dropped-verification-issue.md (F6's O5).
+
+E1. Coded marshal starts a deferred verification for every proposal Simplex asks it to verify
+    and keeps its receiver in the certification gates, so that certify can use the result after
+    Simplex drops its own verify receiver. As pinned, a gate leaves only when a certification
+    claims its round, a finalization passes it, or its epoch retires, so during a finality
+    stall every verified view that is not certified keeps its task, its block and the
+    application's work alive. Gates now keeps at most MAX_GATES (16) gates: registering one
+    past it drops the lowest round's. The task behind a dropped gate stops at its next wait,
+    which selects on its sender's closed() (marshal/coding/marshaled.rs, deferred_verify and
+    the re-proposal path). Certifying a round without a gate already verifies from the block's
+    embedded context (certify_from_embedded_context, and gates::drive on a dropped sender), the
+    path every gate takes after a restart. A staged proposal's gate counts toward the cap, and
+    its staged block and ack are untouched, so the lock-in broadcast and claim still persist it.
+    16 is above everything measured in Kestrel's simulation (decision 0044): no claim ever
+    found a gate of a later round, and at most 9 gates were live, in the 5-minute stall.
+
+New tests: marshal::application::gates::tests::test_gates_past_cap_drop_the_lowest_round,
+marshal::coding::tests::test_coding_gate_cap_cancels_verification. The coding tests' gates()
+accessor now takes any application, so the second test can record the cancellation.
+
+No upstream test is adapted or excepted.
+
+diff --git a/src/marshal/application/gates.rs b/src/marshal/application/gates.rs
+index 5c2b373..dc7e522 100644
+--- a/src/marshal/application/gates.rs
++++ b/src/marshal/application/gates.rs
+@@ -48,6 +48,22 @@ struct Inner<D: Digest, B> {
+     decided: Option<Round>,
+ }
+ 
++/// The most certification gates kept (Kestrel Patch 7). Past it, the lowest round's gate is
++/// dropped, and a verification behind it stops at its next wait, which selects on its sender's
++/// `closed`. Certification of a round without a gate verifies from the block's embedded
++/// context, as after a restart.
++pub(crate) const MAX_GATES: usize = 16;
++
++impl<D: Digest, B> Inner<D, B> {
++    /// Registers a certification gate, then drops the lowest-round gates past [`MAX_GATES`].
++    fn admit(&mut self, round: Round, digest: D, task: oneshot::Receiver<GateOutcome>) {
++        self.certifications.insert((round, digest), task);
++        while self.certifications.len() > MAX_GATES {
++            self.certifications.pop_first();
++        }
++    }
++}
++
+ /// A shared, thread-safe registry of in-flight certification gate tasks and
+ /// staged proposals.
+ ///
+@@ -69,7 +85,7 @@ struct Inner<D: Digest, B> {
+ ///
+ /// [`claim`](Self::claim) drops a gate when certification claims its round for another
+ /// block, and [`retain_after`](Self::retain_after) drops it once consensus finalizes its
+-/// round or a later one.
++/// round or a later one. Past [`MAX_GATES`] gates, the lowest round's is dropped.
+ #[derive(Clone)]
+ pub(crate) struct Gates<D: Digest, B> {
+     inner: Arc<Mutex<Inner<D, B>>>,
+@@ -96,10 +112,7 @@ impl<D: Digest, B: Clone> Gates<D, B> {
+ 
+     /// Registers a certification gate task for the block identified by `(round, digest)`.
+     pub(crate) fn insert(&self, round: Round, digest: D, task: oneshot::Receiver<GateOutcome>) {
+-        self.inner
+-            .lock()
+-            .certifications
+-            .insert((round, digest), task);
++        self.inner.lock().admit(round, digest, task);
+     }
+ 
+     /// Removes and returns the certification gate task for `(round, digest)`, if present.
+@@ -233,7 +246,7 @@ impl<D: Digest, B: Clone> Gates<D, B> {
+         let (ack, persist) = oneshot::channel();
+         {
+             let mut inner = self.inner.lock();
+-            inner.certifications.insert((round, digest), durable_rx);
++            inner.admit(round, digest, durable_rx);
+ 
+             // Pruning discarded the sent marks at or below the decided cutoff, so a block
+             // staged there is marked sent and cannot go out a second time.
+@@ -412,6 +425,51 @@ mod tests {
+         unreachable!("certification must not fall back")
+     }
+ 
++    /// Kestrel Patch 7: past `MAX_GATES`, the lowest round's gate is dropped, whichever path
++    /// registered it, and its task's sender sees the receiver gone.
++    #[test]
++    fn test_gates_past_cap_drop_the_lowest_round() {
++        deterministic::Runner::default().start(|context| async move {
++            let gates = TestGates::new();
++            let digest = Sha256::hash(&[b"block"]);
++            let max = MAX_GATES as u64;
++
++            // Inserted highest first: the cap keeps the highest rounds, not the latest inserts.
++            let mut senders = Vec::new();
++            for view in (1..=max + 1).rev() {
++                let (tx, rx) = oneshot::channel();
++                gates.insert(round(view), digest, rx);
++                senders.push((view, tx));
++            }
++            for (view, tx) in &senders {
++                assert_eq!(tx.is_closed(), *view == 1, "view {view}");
++            }
++
++            // A staged proposal's gate counts too, and drops the next lowest.
++            let (published_tx, published) = oneshot::channel();
++            let staging = gates.clone();
++            context.child("stage").spawn(move |_| async move {
++                staging
++                    .stage(
++                        round(max + 2),
++                        digest,
++                        0,
++                        |digest| {
++                            published_tx.send_lossy(digest);
++                        },
++                        "test",
++                    )
++                    .await;
++            });
++            published.await.expect("digest published");
++            for (view, tx) in &senders {
++                assert_eq!(tx.is_closed(), *view <= 2, "view {view}");
++            }
++            assert!(gates.take(round(2), digest).is_none());
++            assert!(gates.take(round(max + 2), digest).is_some());
++        });
++    }
++
+     #[test]
+     fn test_insert_and_take_returns_task() {
+         let tasks = TestGates::new();
+diff --git a/src/marshal/coding/marshaled.rs b/src/marshal/coding/marshaled.rs
+index 7d72da6..452ba2c 100644
+--- a/src/marshal/coding/marshaled.rs
++++ b/src/marshal/coding/marshaled.rs
+@@ -1204,10 +1204,7 @@ mod tests {
+         marshal::{
+             application::gates::Gates,
+             coding::types::CodedBlock,
+-            mocks::{
+-                harness::{CodingB, P, S},
+-                verifying::MockVerifyingApp,
+-            },
++            mocks::harness::{CodingB, P},
+         },
+         types::{FixedEpocher, coding::Commitment},
+     };
+@@ -1220,10 +1217,10 @@ mod tests {
+     type TestCommitment = Commitment<CodingB, ReedSolomon<Sha256>, Sha256>;
+     type TestCodedBlock = CodedBlock<CodingB, ReedSolomon<Sha256>, Sha256>;
+ 
+-    impl
++    impl<A: crate::Application<deterministic::Context>>
+         Marshaled<
+             deterministic::Context,
+-            MockVerifyingApp<CodingB, S>,
++            A,
+             CodingB,
+             ReedSolomon<Sha256>,
+             Sha256,
+diff --git a/src/marshal/coding/mod.rs b/src/marshal/coding/mod.rs
+index b9507f5..60388be 100644
+--- a/src/marshal/coding/mod.rs
++++ b/src/marshal/coding/mod.rs
+@@ -1683,6 +1683,104 @@ mod tests {
+         });
+     }
+ 
++    /// Kestrel Patch 7: past `MAX_GATES` newer gates, a verified round's gate is dropped, which
++    /// cancels its deferred verification. Certifying the round later verifies again from the
++    /// block's embedded context, as after a restart.
++    #[test_traced("WARN")]
++    fn test_coding_gate_cap_cancels_verification() {
++        let runner = deterministic::Runner::timed(Duration::from_secs(60));
++        runner.start(|mut context| async move {
++            let Fixture {
++                participants,
++                schemes,
++                ..
++            } = bls12381_threshold_vrf::fixture::<V, _>(&mut context, NAMESPACE, NUM_VALIDATORS);
++            let mut oracle = setup_network_with_participants(
++                context.child("network"),
++                NZUsize!(1),
++                participants.clone(),
++                1024 * 1024,
++            )
++            .await;
++            let me = participants[0].clone();
++            let coding_config = coding_config_for_participants(NUM_VALIDATORS as u16);
++            let setup = CodingHarness::setup_validator(
++                context.child("validator").with_attribute("index", 0),
++                &mut oracle,
++                me.clone(),
++                ConstantProvider::new(schemes[0].clone()),
++            )
++            .await;
++            let shards = setup.extra;
++
++            let genesis_ctx = CodingCtx {
++                round: Round::zero(),
++                leader: default_leader(),
++                parent: (View::zero(), genesis_commitment()),
++            };
++            let genesis = make_coding_block(genesis_ctx, Sha256::hash(&[b""]), Height::zero(), 0);
++            let round = Round::new(Epoch::zero(), View::new(1));
++            let block_ctx = CodingCtx {
++                round,
++                leader: me,
++                parent: (View::zero(), genesis_coding_commitment(&genesis)),
++            };
++            let block = make_coding_block(block_ctx.clone(), genesis.digest(), Height::new(1), 100);
++            let digest = block.digest();
++            let coded_block = encode_block(block, coding_config);
++            let commitment = coded_block.commitment();
++            shards.disperse(round, coded_block);
++            context.sleep(Duration::from_millis(10)).await;
++
++            // Verification never resolves, and the application records its start and its
++            // cancellation.
++            let application: RecordingVerifyingApp<CodingB, S> = RecordingVerifyingApp::new();
++            let cfg = MarshaledConfig {
++                application: application.clone(),
++                marshal: setup.mailbox,
++                shards,
++                scheme_provider: ConstantProvider::new(schemes[0].clone()),
++                epocher: FixedEpocher::new(BLOCKS_PER_EPOCH),
++                strategy: Sequential,
++            };
++            let mut marshaled = Marshaled::new(context.child("marshaled"), cfg);
++            let _validity = marshaled.verify(block_ctx, commitment).await;
++            context.sleep(Duration::from_millis(50)).await;
++            assert_eq!(application.observed(), vec![Verification::Started(digest)]);
++
++            // Gates of later rounds, as views past a nullified one leave them.
++            let max = crate::marshal::application::gates::MAX_GATES as u64;
++            for view in 2..=max + 1 {
++                let (_, gate) = oneshot::channel();
++                let later = Round::new(Epoch::zero(), View::new(view));
++                marshaled.gates().insert(later, commitment, gate);
++            }
++            context.sleep(Duration::from_millis(50)).await;
++            assert_eq!(
++                application.observed(),
++                vec![
++                    Verification::Started(digest),
++                    Verification::Cancelled(digest)
++                ],
++                "dropping the gate cancels the verification"
++            );
++
++            // No gate is left for the round, so certification verifies from the embedded
++            // context.
++            let certify = marshaled.certify(round, commitment).await;
++            context.sleep(Duration::from_millis(50)).await;
++            assert_eq!(
++                application.observed(),
++                vec![
++                    Verification::Started(digest),
++                    Verification::Cancelled(digest),
++                    Verification::Started(digest)
++                ]
++            );
++            drop(certify);
++        });
++    }
++
+     /// Gap repair archives a finalized block's ancestor that only the shard engine holds.
+     ///
+     /// The parent (height 1) and descendant (height 2) are cached only in the shard engine, and

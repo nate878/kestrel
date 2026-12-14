@@ -1,11 +1,12 @@
-//! Decision 0042's measurement: the store writer's work per block on real files, in release.
+//! Decision 0042's measurement: the store writer's work per block on real files, optimized.
 //! It times the leader's build (one ledger run, decision 0038's D-3 as amended), another
 //! member's certification, and delivery's commit with its syncs, for full blocks (as many
 //! minimum-size transfers as fit, each with its signature checked) and for empty ones.
 //!
 //! Run by hand, never in CI:
-//! `TMPDIR=/dev/shm cargo nextest run -p kestrel-sim --release --run-ignored only writer_work`
-//! for the in-RAM figures, then with `TMPDIR` on the drive for the commit syncs' cost on one
+//! `TMPDIR=/dev/shm CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo nextest run -p kestrel-sim --run-ignored only
+//! writer_work` for the in-RAM figures (the dev profile at opt-level 3: the crypto crate's test-only
+//! vote feature refuses `--release`), then with `TMPDIR` on the drive for the commit syncs' cost on one
 //! consumer SSD (a labelled observation, not a pass bar).
 
 use std::time::{Duration, Instant};
