@@ -2,18 +2,22 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88) and 6c (#89) are merged. 6d (#90, the engine): Codex's three rounds are spent. Round 3's Medium is fixed; its High is answered as unreachable and its other Medium is a PR 8 requirement. **Ready for the owner's merge, with AP6's new text for approval.** 6e (the sim drives the real node) is next, stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86), the #6241 records (#88), 6c (#89) and 6d (#90) are merged. **Next: 6e**, the sim drives the real node (plan Task 7; 1 Codex round, tests). Start a fresh session in worktree `~/kestrel-wt/pr6e` (branch `m1/pr6e-sim-node`, from `main` at `c795fc2`). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-- **6d (`m1/pr6d-engine`, worktree `~/kestrel-wt/pr6d`):** plan Task 6, decision 0047.
-  - `engine`: CW's coded marshal, resolver, shard engine, `Marshaled` around `App`, and Simplex, all under one task whose handle ends with a `Stop`. It adds `OwnVotes` and `OwnReported` on `Running`'s cell, the voter's partition from the signer, and the genesis chain check.
-  - `archives`: marshal's finalized archives are CW's prunable archives (4,096-height sections), pruned every 60 s below the store's b (B4). AP6's start: marshal uses CW's floor start whenever it or the synced entry holds a finalization, and genesis only when fresh.
-  - `channels`: eight ids; `quota` (burst 1, votes 3); `Limits::compute` (pinned; `MAX_MESSAGE` = 1,364,224 B; C2's bound 313,771,520 B of 320 MiB); `Framed` (C1's drop before decoding).
-  - `engine_config_is_pinned` moved from the sim; the sim takes the node's elector and timeouts.
-- **Owner decisions on 6d (2026-12-14; decision 0047):**
-  1. CW's panics on disk errors are accepted as "stops the node", since neither runtime catches task panics. The tests prove it, the root `CLAUDE.md` code rule names Kestrel's own code, and an upstream issue draft is in `docs/research/cw-expect-on-disk-errors-issue.md` (low priority, not filed).
-  2. Restart after state sync: the owner's lean, marshal's floor start, is built now because pruning needs it. **AP6's new text is for the owner's approval.** PR 8's `m1_state_sync` tests it.
-  3. Marshal's archives are bounded: prunable, on the store's schedule.
-  4. The votes burst is 3 (network C2); 6e asserts zero dropped own votes in a healthy run.
+- **6e handoff (owner, 2026-12-14):**
+  - **Line counts:** report `sim/src`'s Rust lines before and after. Before: 11,734 at `c795fc2` (the plan's 11,597 was at `fac4667`). Command: `find sim/src -name '*.rs' | xargs cat | wc -l`.
+  - **Switch and delete:**
+    - `sim/src/coded/node.rs` calls `kestrel_node::engine::engine` with the oracle's channels, registered with `kestrel_node::channels::quota` (not the sim's `QUOTA`).
+    - Each member runs `kestrel_node::start::start` on a store created from the run's genesis, in its own storage namespace. `signer`, `voter-<chain>-0` and `marshal-*` are fixed names, so sim members sharing one deterministic runtime need a prefixing storage context, or another isolation.
+    - Delete the stand-ins: `coded/app.rs`, `block.rs`, `certify.rs`, `certify_tests.rs`, `exec.rs` and `exec_tests.rs`.
+  - **The load:** `sim/src/load.rs` (decision 0041 D-5) signs real transfers from genesis-funded accounts, one at a time per new account until its keys commit, and submits them to each node's `Admission`.
+  - **The charge:** D-2's hook at decision 0042's costs, 112 ms per executed block and 35 ms per committed delivery, cached or executed (the plan's 6e note).
+  - **Checks:**
+    - every scenario keeps its checks and pass bars;
+    - `m1_stall_recover` adds the F6 checks and decision 0042's deadline-miss bars (plan Task 7 step 3);
+    - **the votes burst (decision 0047):** count own votes refused by the vote sender's rate limit, per peer; assert zero in a healthy run.
+  - **Keys:** the engine takes K1's key from `Running` (`running.key.take()`), or a member key directly for a non-voting start, as `engine_tests` does. The testing chain's member keys are `CompositeSigningKey::from_bytes(&[i + 1; 64], ValidatorConsensus)`.
+- **6d (#90, merged 2026-12-14):** `engine`, `archives` and `channels` (decision 0047). The owner approved AP6's new marshal start (`Start::Floor` at or below committed − 4; genesis only for a fresh node), accepted CW's disk-error panics as "stops the node", bounded marshal's archives (prunable, pruned on the store's schedule) and set the votes burst to 3. Codex: 3 rounds (`prompts/reviews/m1-pr6d-codex-findings.md`).
 - **6e–6g requirements added to the plan:** each sim member through `start` in its own storage namespace, channels registered with `channels::quota` (6e); 6c's three deferred tests (6g step 1b).
 - **For 6e and 6g:** the signer record's partition is the fixed `signer`, the voter's `voter-<chain>-0` and marshal's `marshal-*`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.

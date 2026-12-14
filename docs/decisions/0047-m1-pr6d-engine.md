@@ -1,7 +1,7 @@
 # 0047: the engine's marshal archives, start, channel limits and panics (M1 PR 6d)
 
 Date: 2026-12-14
-Status: accepted (owner, 2026-12-14, after 6d's Codex rounds 1–2: points 1, 5 and the votes burst; points 3 and 4's limits decided by Claude on the owner's standing instructions. Point 2 is the owner's lean for PR 8, built now because point 1 needs it: for approval)
+Status: accepted (owner, 2026-12-14, after 6d's Codex rounds 1–2: points 1, 5 and the votes burst; points 3 and 4's limits decided by Claude on the owner's standing instructions. Point 2, the owner's lean for PR 8 built now because point 1 needs it, approved by the owner with AP6's text on 2026-12-14)
 
 ## Context
 6d builds `node::engine` from the sim's coded node (plan Task 6). Codex rounds 1 and 2, and the owner's answers, settled five points:
