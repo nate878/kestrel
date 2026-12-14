@@ -4,9 +4,21 @@
 //! then killed: four finalize votes are short of the quorum, so views advance on certified
 //! notarizations and nothing finalizes. It restarts `DOWN` later, more than 10 s into the stall.
 //!
-//! Bar: finality resumes within `RESUME` of its restart, before it reaches the others' view: its
-//! finalize votes on views notarized while it was down complete their quorums. That needs it to
-//! certify blocks over 10 s old (decision 0050): with BV2's old 10 s lower bound it fails.
+//! This outage is beyond the fault model (f withholding plus one honest member down). The
+//! property is that finality resumes on its own once the member returns, with nothing growing
+//! without bound. Bar: within `RESUME` of its restart, member 0 finalizes again, after a finalize
+//! vote from member 6. Measured at seed `0xf1`: 17.4 s, so `RESUME` is about twice that (owner,
+//! 2026-12-14).
+//!
+//! Recovery comes once member 6 reaches the live view, not through finalize votes on the views
+//! notarized while it was down. It enters each old view through an L3 reply, cannot verify the
+//! view's votes (decision 0049), and nullifies at its leader timeout before L3 brings the view's
+//! notarization. A nullify in a view forbids a finalize vote there (Simplex's vote safety), so its
+//! later certification of that view never becomes a finalize vote.
+//!
+//! Its rule is L3 (Patch 3's stalled ask): with the ask disabled, member 6 stays in view 76 and
+//! finality does not resume within 30 s. BV2's old 10 s lower bound does not matter here (with it
+//! restored, finality resumed in 14.7 s).
 
 use std::time::Duration;
 
@@ -26,8 +38,8 @@ const WITHHOLDING: [usize; 2] = [1, 2];
 const RESTARTED: usize = 6;
 /// How long member 6 is down: the stall starts at its kill.
 const DOWN: Duration = Duration::from_secs(12);
-/// From its restart to a new finalization at member 0.
-const RESUME: Duration = Duration::from_secs(10);
+/// From its restart to a new finalization at member 0: about twice the 17.4 s measured.
+const RESUME: Duration = Duration::from_secs(30);
 const STEP: Duration = Duration::from_millis(100);
 
 fn ms_of(d: Duration) -> u64 {
@@ -103,15 +115,23 @@ fn withheld_finality(seed: u64) {
         let others_at = sim.probe.notarized(0).keys().next_back().copied();
         sim.start(RESTARTED).await;
 
-        // Finality resumes within `RESUME`, before member 6 reaches the others' view.
+        // Finality resumes within `RESUME`.
         let resumed = loop {
             if tip(&sim, 0) > frozen[0] {
                 break ms(sim.context.current());
             }
             sim.context.sleep(STEP).await;
             assert!(
-                ms(sim.context.current()) - restarted < 4 * ms_of(RESUME),
-                "finality never resumed"
+                ms(sim.context.current()) - restarted <= ms_of(RESUME),
+                "finality did not resume within {RESUME:?} of member {RESTARTED}'s restart; it \
+                 voted up to view {}, member 0 notarized up to view {:?}",
+                sim.votes
+                    .sent_by(RESTARTED)
+                    .iter()
+                    .map(|((v, _), _)| *v)
+                    .max()
+                    .unwrap_or(0),
+                sim.probe.notarized(0).keys().next_back(),
             );
         };
         let completing = finalizes_since(&sim, RESTARTED, own_finalized, restarted);
@@ -134,17 +154,16 @@ fn withheld_finality(seed: u64) {
             .unwrap_or(0);
         let report = format!(
             "member {RESTARTED} restarted at member 0's view {others_at:?}; finality resumed {} \
-             ms after its restart (bar {RESUME:?}), member 0 at view {current}; its first \
+             ms after its restart, member 0 at view {current}; its first \
              finalize vote after the restart: {:?} (view, ms after the restart); views it \
              nullified before that: {nullified:?}",
             resumed - restarted,
             first.map(|(v, at)| (v, at - restarted)),
         );
         println!("m1_withheld_finality: {report}");
-        assert!(resumed - restarted <= ms_of(RESUME), "too slow: {report}");
         assert!(
-            first.is_some_and(|(v, at)| at <= resumed && v < current),
-            "not through finalize votes on views notarized while it was down: {report}"
+            first.is_some_and(|(_, at)| at <= resumed),
+            "finality resumed without a finalize vote from member {RESTARTED}: {report}"
         );
 
         // Every member, the withholding ones included, keeps one chain to the end.
@@ -154,13 +173,9 @@ fn withheld_finality(seed: u64) {
     });
 }
 
-/// f members withhold finalize votes; an honest member restarted more than 10 s into the stall
-/// completes the quorums, and finality resumes within 10 s, before it reaches the current view.
-/// Fails at the pin: the member nullifies each old view at its timeout before L3's reply brings
-/// the view's notarization, and a nullify withholds its finalize vote in that view (Simplex's
-/// same-term vote safety), so finality resumes only once it reaches the others' view (STATUS).
+/// f members withhold finalize votes and an honest member is restarted 12 s into the stall:
+/// finality resumes within 30 s of its restart.
 #[test]
-#[ignore = "fails: finality resumes only at the current view; the owner's decision (STATUS)"]
 fn m1_withheld_finality_resumes() {
     withheld_finality(0xf1);
 }
