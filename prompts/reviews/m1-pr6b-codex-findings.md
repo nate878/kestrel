@@ -18,3 +18,19 @@ Put the priority in the store writer, the one place every store call already pas
 - The permit moves into the spawned store task, with the guard, and is released when the store work ends, never when the caller drops. It is checked against the finalized view at dispatch.
 - A waiter removes its entry when dropped.
 - **Rules:** none added beyond AP7, which moves from `App` to the writer. `App`'s three `acquire` calls are deleted. The current view then waits behind at most the one store call already running (a delivery included), whatever is cancelled.
+
+### Owner decision (2026-12-14) and the fixes
+The redesign is approved, along with both Medium fixes and the Low. It lands in 6b; #85 stays as reviewed. 6b gets its remaining 2 rounds. If round 2 finds another High in request routing, stop and report whether the scheduling is needed at all.
+- **High 1:** the slot is in the store writer. `certify` and `build` carry their view. The permit moves into the spawned store task with the write lock and is freed after the work. The finalized view is rechecked under the lock before spawning. `App`'s three gate calls are deleted.
+  - **Tests:** `slot_held_until_detached_work_ends` (a caller aborted mid-work; the slot is held to the end, then goes to view 9 before view 3) and `finalized_view_rechecked_at_start`.
+  - Equal views are now served in arrival order.
+- **High 2:** a dropped waiter removes its own entry (`Waiting`'s `Drop`), so the map holds live requests only, at most CW's live deferred verifications (O5). Test: `cancelled_waiters_leave_no_entry`.
+- **Medium 3:** the pause and the gap are rechecked between ancestry reads, before each store call, and before `propose` and `verify` answer, BV2's window too. Test: `verify_rechecks_before_answering` (a pause during the store wait, and a window that lapses during it).
+- **Medium 4:** `Store::holds` is new (memory only). The walk reads only down to the first block whose parent is held, or to just above the committed block, and reads one more after `Missing`. Tests: `holds_committed_and_cached` (execution), and a cached-grandparent case in `ancestry_read_only_as_deep_as_needed` (2 reads, not 3).
+- **Low 5:** O5's draft and decision 0042 now give CW's full gate lifecycle (claim and epoch retirement), drop the `min_active` suggestion, and propose `certify_from_embedded_context` as a fallback. The measurement is qualified.
+- **Mutations, each caught:**
+  - the slot freed by the caller;
+  - no recheck at start;
+  - waiters keeping their entry;
+  - the walk ignoring held ancestors;
+  - `verify` answering without the recheck.

@@ -1,7 +1,6 @@
 //! The application (execution AP1–AP5), against a store writer on a test store.
 
 use super::*;
-use crate::gate::Gate;
 use crate::pool::Checked;
 use crate::store::{StoreTask, Verdict};
 use commonware_consensus::CertifiableBlock as _;
@@ -100,7 +99,7 @@ struct Node {
 
 /// A node on a fresh store of the fixture's genesis.
 async fn node(ctx: &Ctx, f: &Fixture, name: &'static str) -> Node {
-    node_charged(ctx, f, name, None).await
+    node_charged(ctx, f, name, None, 1).await
 }
 
 /// A node whose store work is charged `charge` of simulated time (decision 0041, D-2).
@@ -109,6 +108,7 @@ async fn node_charged(
     f: &Fixture,
     name: &'static str,
     charge: Option<crate::store::Charge>,
+    slots: usize,
 ) -> Node {
     let store = TestStore::create(ctx.child("node"), &layout(name), &f.g.encode())
         .await
@@ -120,6 +120,7 @@ async fn node_charged(
         first_member(&f.g),
         charge,
     );
+    let store = store.with_slots(slots);
     let admission = Arc::new(AsyncMutex::new(Admission::new(
         ctx.child("admission"),
         *f.chain.params(),
@@ -262,6 +263,14 @@ fn ancestry_read_only_as_deep_as_needed() {
         let feed = Feed::new(&[b3, b2, b1, &f.genesis]);
         assert!(verify(&mut fresh.app, &ctx, b3, feed.clone()).await);
         assert_eq!(feed.taken(), 3, "down to height 1, never genesis");
+        // A cached grandparent: verifying block 3 reads block 2 alone.
+        let cached = node(&ctx, &f, "cached").await;
+        let verdict = cached.store.certify(b1, &[], 1).await.unwrap();
+        assert!(matches!(verdict, Verdict::Certified));
+        let mut cached = cached;
+        let feed = Feed::new(&[b3, b2, b1, &f.genesis]);
+        assert!(verify(&mut cached.app, &ctx, b3, feed.clone()).await);
+        assert_eq!(feed.taken(), 2, "stops at the held block 1");
     });
 }
 
@@ -358,7 +367,7 @@ fn leader_proposes_nothing_refused() {
         let built = propose(&mut n.app, &ctx, b1, Feed::new(&[&f.genesis]))
             .await
             .unwrap();
-        let verdict = n.store.certify(built.inner(), &[]).await.unwrap();
+        let verdict = n.store.certify(built.inner(), &[], 1).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified));
         // Block 3's view on block 2, whose own parent is out of reach.
         assert!(
@@ -517,8 +526,8 @@ fn latency_behind_backlog(slots: usize) -> Duration {
                 Box::pin(async move { ctx.sleep(Duration::from_millis(EXEC_MS * n)).await })
             })
         };
-        let n = node_charged(&ctx, &f, "backlog", Some(charge)).await;
-        let app = n.app.with_gate(Gate::with_slots(slots));
+        let n = node_charged(&ctx, &f, "backlog", Some(charge), slots).await;
+        let app = n.app.clone();
         let mut stale = Vec::new();
         for b in &siblings[..STALE as usize] {
             let (mut app, b, genesis, v) =
@@ -551,4 +560,64 @@ fn current_view_never_waits_behind_stale() {
     println!("slots 1: {one:?}; 2: {two:?}; 4: {four:?}; unbounded (arrival order): {all:?}");
     assert!(one <= Duration::from_millis(2 * EXEC_MS), "{one:?}");
     assert!(two > one && four > two && all > four);
+}
+
+/// AP4 and BV2 are checked again before `verify` answers: a pause that starts, or a window that
+/// lapses, while the store is busy holds the answer back.
+#[test]
+fn verify_rechecks_before_answering() {
+    runner().start(|ctx| async move {
+        let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+        let b1 = &f.blocks[0];
+        let n = node(&ctx, &f, "recheck").await;
+        let spawn_verify = |name: &'static str| {
+            let (mut app, v, b1, g) = (
+                n.app.clone(),
+                ctx.child(name),
+                b1.clone(),
+                f.genesis.clone(),
+            );
+            let (done, result) = futures::channel::oneshot::channel();
+            ctx.child("verifier").spawn(move |_| async move {
+                let _ = done.send(verify(&mut app, &v, &b1, Feed::new(&[&b1, &g])).await);
+            });
+            result
+        };
+        // Paused while the store is held.
+        let shared = n.store.shared();
+        let held = shared.write().await;
+        let mut paused = spawn_verify("paused");
+        ctx.sleep(Duration::from_millis(10)).await;
+        n.pause.set(true);
+        drop(held);
+        ctx.sleep(Duration::from_secs(1)).await;
+        assert!(
+            (&mut paused).now_or_never().is_none(),
+            "held back by the pause"
+        );
+        n.pause.set(false);
+        assert!(paused.await.unwrap());
+        // Ten seconds behind by the time the store is free: pending.
+        let mut late = node(&ctx, &f, "late").await;
+        let shared = late.store.shared();
+        let held = shared.write().await;
+        let (mut app, v, b, g) = (
+            late.app.clone(),
+            ctx.child("late"),
+            b1.clone(),
+            f.genesis.clone(),
+        );
+        let (done, mut result) = futures::channel::oneshot::channel();
+        ctx.child("verifier").spawn(move |_| async move {
+            let _ = done.send(verify(&mut app, &v, &b, Feed::new(&[&b, &g])).await);
+        });
+        ctx.sleep(Duration::from_secs(11)).await;
+        drop(held);
+        ctx.sleep(Duration::from_secs(2)).await;
+        assert!(
+            (&mut result).now_or_never().is_none(),
+            "BV2 lapsed during the wait"
+        );
+        let _ = &mut late;
+    });
 }

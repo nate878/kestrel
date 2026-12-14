@@ -67,3 +67,18 @@ fn cancelled_waiter_releases_the_slot() {
         );
     });
 }
+
+#[test]
+fn cancelled_waiters_leave_no_entry() {
+    futures::executor::block_on(async {
+        let gate = Gate::default();
+        let held = gate.acquire(1).await.unwrap();
+        for view in 2..100 {
+            let mut w = Box::pin(gate.acquire(view));
+            assert!(w.as_mut().now_or_never().is_none());
+        }
+        assert_eq!(gate.waiting(), 0);
+        drop(held);
+        assert!(gate.acquire(5).now_or_never().unwrap().is_some());
+    });
+}

@@ -85,11 +85,11 @@ fn store_work_outlives_its_request() {
         let blocks = reference(&ctx, &g).await;
         let (task, _) = task(&ctx, &g, None).await;
         // Block 1's certification starts, then its caller is dropped before the answer.
-        let mut first = Box::pin(task.certify(&blocks[0], &[]));
+        let mut first = Box::pin(task.certify(&blocks[0], &[], 1));
         assert!((&mut first).now_or_never().is_none());
         drop(first);
         // Block 2 certifies on block 1's state alone: the dropped request's work was done.
-        let verdict = task.certify(&blocks[1], &[]).await.unwrap();
+        let verdict = task.certify(&blocks[1], &[], 2).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified), "{verdict:?}");
     });
 }
@@ -108,7 +108,7 @@ fn worker_outlives_an_aborted_request() {
         let requester = ctx.child("verify").spawn({
             let (task, block) = (task.clone(), blocks[0].clone());
             move |_| async move {
-                let _ = task.certify(&block, &[]).await;
+                let _ = task.certify(&block, &[], 1).await;
             }
         });
         ctx.sleep(Duration::from_millis(500)).await;
@@ -119,7 +119,7 @@ fn worker_outlives_an_aborted_request() {
         assert!(task.shared().try_write().is_ok());
         assert_eq!(*log.lock(), vec![1]);
         // The store holds block 1: block 2 certifies on it alone.
-        let verdict = task.certify(&blocks[1], &[]).await.unwrap();
+        let verdict = task.certify(&blocks[1], &[], 2).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified), "{verdict:?}");
     });
 }
@@ -130,8 +130,8 @@ fn requests_served_in_arrival_order() {
         let g = genesis(4, 1);
         let blocks = reference(&ctx, &g).await;
         let (task, _) = task(&ctx, &g, None).await;
-        let second = task.certify(&blocks[1], &[]);
-        let first = task.certify(&blocks[0], &[]);
+        let second = task.certify(&blocks[1], &[], 2);
+        let first = task.certify(&blocks[0], &[], 1);
         let (second, first) = futures::join!(second, first);
         // Block 2 arrived first, before block 1's state existed.
         assert!(matches!(second.unwrap(), Verdict::Missing { from: 1 }));
@@ -164,13 +164,13 @@ fn store_error_stops_the_store() {
         let shared = task.shared();
         let held = shared.write().await;
         let deliver = task.deliver(&bad);
-        let waiting = task.certify(&blocks[0], &[]);
+        let waiting = task.certify(&blocks[0], &[], 1);
         drop(held);
         let (delivered, waited) = futures::join!(deliver, waiting);
         assert!(delivered.is_err() && waited.is_err());
         assert!(stop.await.is_ok(), "the stop signal fired");
         assert!(task.shared().read().await.is_none());
-        let later = task.certify(&blocks[0], &[]).now_or_never();
+        let later = task.certify(&blocks[0], &[], 1).now_or_never();
         assert!(matches!(later, Some(Err(Fatal(_)))), "{later:?}");
     });
 }
@@ -184,14 +184,14 @@ fn charge_counts_executed_blocks() {
         let log = Arc::new(Mutex::new(Vec::new()));
         let (task, _) = task(&ctx, &g, Some(slow(&log, &ctx))).await;
         // Refused before executing: a missing parent, and a delivery gap.
-        let verdict = task.certify(&blocks[1], &[]).await.unwrap();
+        let verdict = task.certify(&blocks[1], &[], 2).await.unwrap();
         assert!(matches!(verdict, Verdict::Missing { from: 1 }));
         assert!(task.deliver(&blocks[1]).await.unwrap().is_err());
         assert!(log.lock().is_empty());
         // Block 2 with block 1 as ancestry executes both; again, from the cache, nothing.
-        let verdict = task.certify(&blocks[1], &blocks[..1]).await.unwrap();
+        let verdict = task.certify(&blocks[1], &blocks[..1], 2).await.unwrap();
         assert!(matches!(verdict, Verdict::Certified));
-        task.certify(&blocks[1], &[]).await.unwrap();
+        task.certify(&blocks[1], &[], 2).await.unwrap();
         assert_eq!(*log.lock(), vec![2]);
         // A rebuild of block 2: the fill executes, its certification is a cache hit.
         let parent = blocks[0].header();
@@ -202,6 +202,7 @@ fn charge_counts_executed_blocks() {
                 bytes,
                 parent.timestamp_ms + 250,
                 Vec::new(),
+                2,
             )
             .await
             .unwrap();
@@ -209,7 +210,72 @@ fn charge_counts_executed_blocks() {
         assert_eq!(*log.lock(), vec![2, 1]);
         // Delivering a cached block, then certifying it with ancestry, executes nothing.
         task.deliver(&blocks[0]).await.unwrap().unwrap();
-        task.certify(&blocks[0], &blocks[..1]).await.unwrap();
+        task.certify(&blocks[0], &blocks[..1], 1).await.unwrap();
         assert_eq!(*log.lock(), vec![2, 1]);
+    });
+}
+
+/// AP7: the slot stays with a request's work until it ends, even after its caller is aborted,
+/// and then goes to the newest waiting view, not the first to arrive.
+#[test]
+fn slot_held_until_detached_work_ends() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        let blocks = reference(&ctx, &g).await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (task, _) = task(&ctx, &g, Some(slow(&log, &ctx))).await;
+        let aborted = ctx.child("a").spawn({
+            let (task, block) = (task.clone(), blocks[0].clone());
+            move |_| async move {
+                let _ = task.certify(&block, &[], 5).await;
+            }
+        });
+        ctx.sleep(Duration::from_millis(500)).await;
+        aborted.abort();
+        ctx.sleep(Duration::from_millis(100)).await;
+        let done = Arc::new(Mutex::new(Vec::new()));
+        for (name, view) in [("stale", 3), ("current", 9)] {
+            let (task, block, done) = (task.clone(), blocks[1].clone(), done.clone());
+            ctx.child("r").spawn(move |_| async move {
+                let verdict = task.certify(&block, &[], view).await.unwrap();
+                assert!(matches!(verdict, Verdict::Certified), "{verdict:?}");
+                done.lock().push(name);
+            });
+            ctx.sleep(Duration::from_millis(10)).await;
+        }
+        ctx.sleep(Duration::from_millis(250)).await;
+        assert!(
+            done.lock().is_empty(),
+            "the aborted request's work still holds the slot"
+        );
+        ctx.sleep(Duration::from_secs(2)).await;
+        assert_eq!(*done.lock(), vec!["current", "stale"]);
+    });
+}
+
+/// AP7: a request whose view is finalized while it waits for the lock never runs.
+#[test]
+fn finalized_view_rechecked_at_start() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        let blocks = reference(&ctx, &g).await;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (task, _) = task(&ctx, &g, Some(slow(&log, &ctx))).await;
+        let shared = task.shared();
+        let held = shared.write().await;
+        let mut waiting = Box::pin(task.certify(&blocks[0], &[], 4));
+        assert!(
+            waiting.as_mut().now_or_never().is_none(),
+            "has the slot, waits for the lock"
+        );
+        task.finalized(5);
+        drop(held);
+        assert!(matches!(waiting.await.unwrap(), Verdict::Stale));
+        assert!(log.lock().is_empty(), "nothing ran");
+        assert!(!task.holds(&blocks[0].header().digest()).await.unwrap());
+        assert!(matches!(
+            task.certify(&blocks[0], &[], 5).await.unwrap(),
+            Verdict::Stale
+        ));
     });
 }

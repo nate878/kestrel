@@ -16,9 +16,9 @@ Owns the validator and public-node runtime, sync and the setup wizard.
     - waits until the block is at most 1 s ahead of the clock, and stays pending for one more than 10 s behind (BV2);
     - is true once the store certifies the block, false only when the store refuses it, and otherwise pending.
     - CW's coded marshal has already checked the context, the parent link and the height.
-  - **Both** read marshal's ancestry only when the store answers `Missing`, and then down to the height it names (AP5; requirement 1). Both stop while AP4's pause holds, or while the committed block is more than `CATCH_UP_GAP` (64) below marshal's finalized tip (`Update::Tip`).
+  - **Both** read marshal's ancestry only down to the first block whose parent the store holds, or to just above the committed block, and read one more after a `Missing` (AP5; requirement 1). The pause and the gap are checked again between reads, before each store call, and before answering, BV2's window too. Both stop while AP4's pause holds, or while the committed block is more than `CATCH_UP_GAP` (64) below marshal's finalized tip (`Update::Tip`).
   - **Delivery:** each `Update::Block` goes to the store's `deliver`, then marshal's acknowledgement, then admission's `committed` with the block's senders (AP3, T5).
-- `gate::Gate` (execution AP7; decision 0042): the store's one slot for `verify` and `propose`, handed to the newest waiting view first. `acquire(view)` returns `None` at or below the finalized view, which `finalized(view)` raises from marshal's `Update::Tip`. Deliveries do not take it.
+- `gate::Gate` (execution AP7; decision 0042): the store writer's one slot for certifications and builds, handed to the newest waiting view first. `acquire(view)` returns `None` at or below the finalized view. A dropped waiter removes its entry.
 - `clock::Pause` (AP4): `Pause::watch(context)` sleeps 1 s at a time and pauses the node for 60 s when the clock went backward or more than 1 s past the sleep (`jumped`). `paused()` is read by the application.
 - `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
   - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.
@@ -27,8 +27,10 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 - `store::StoreTask` (execution AP3; PR 6 requirement 2): the store's one writer.
   - `new(context, store, chain, first_member, charge)` returns the handle and a receiver that resolves once, with the first store error (`Fatal`), which stops the node. `context` is the node's root context.
   - Each request awaits the store slot's write lock (first in, first out), then spawns its work as a child of the handle's context, never the caller's.
-  - `certify(block, ancestry)` gives `Verdict::Certified`, `Refused(reject)` or `Missing { from }` (AP5).
-  - `build(parent, context, timestamp_ms, pool)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused` or `Missing`.
+  - `certify(block, ancestry, view)` gives `Verdict::Certified`, `Refused(reject)`, `Missing { from }` (AP5) or `Stale` (AP7: the view is finalized; nothing ran).
+  - Certifications and builds take the writer's slot (`gate`) first: newest view first, held by the request's task until the work ends, rechecked against `finalized(view)` at the start. Deliveries and pruning do not take it.
+  - `holds(digest)` is `Store::holds` under the read lock.
+  - `build(parent, context, timestamp_ms, pool, view)` gives `Built::Block`, certified by this store (decision 0038, D-3), or `Refused`, `Missing` or `Stale`.
   - `deliver(block)` (G5) and `prune(b)` (R3, with `Kept::V2`).
   - `shared()` is the store behind its lock, for readers; `published()` and `committed()` give the published tip.
   - In tests and under `test-utils` only, `Charge` is the sim's execution-time charge (D-2), given the store's own count of the blocks a request executed (`Store::executions`); it is called only for a positive count, and not for a request that fails the store.

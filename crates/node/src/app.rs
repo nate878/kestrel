@@ -15,7 +15,6 @@
 
 use crate::block::{Block, Ctx};
 use crate::clock::Pause;
-use crate::gate::Gate;
 use crate::pool::Admission;
 use crate::propose::timestamp;
 use crate::store::{Built, Fatal, StoreTask, Verdict};
@@ -69,7 +68,6 @@ where
     clock: Arc<C>,
     pause: Pause,
     finalized: Arc<AtomicU64>,
-    gate: Gate,
     deliveries: mpsc::UnboundedSender<Delivery>,
 }
 
@@ -88,7 +86,6 @@ where
             clock: self.clock.clone(),
             pause: self.pause.clone(),
             finalized: self.finalized.clone(),
-            gate: self.gate.clone(),
             deliveries: self.deliveries.clone(),
         }
     }
@@ -124,17 +121,9 @@ where
             clock: Arc::new(context),
             pause,
             finalized: Arc::new(AtomicU64::new(0)),
-            gate: Gate::default(),
             deliveries,
         };
         (app, handle)
-    }
-
-    /// The application with another gate, to measure the slot count (decision 0042).
-    #[cfg(test)]
-    pub(crate) fn with_gate(mut self, gate: Gate) -> Self {
-        self.gate = gate;
-        self
     }
 
     /// AP4's pause, or AP5's gap.
@@ -166,9 +155,12 @@ where
         }
     }
 
-    /// Certifies `block` with the ancestry its store lacks (AP5): first with none, then with the
-    /// blocks from the height the store names, read from `ancestry` (newest first). `None` while
-    /// the answer is not yet known for good: the ancestry ended, or the store stopped.
+    /// Certifies `block` in round `view` with the ancestry its store lacks (AP5). It reads
+    /// marshal's ancestry (newest first, into `read`) only down to the first block whose parent
+    /// the store holds, or to just above the committed block, then asks the store; a `Missing`
+    /// answer (the held ancestor evicted, or the committed block moved, in between) reads one
+    /// block more. `None` while the answer is not yet known for good: the ancestry ended, the
+    /// view is finalized, or the store stopped.
     async fn certify(
         &self,
         block: &Block,
@@ -176,8 +168,18 @@ where
         read: &mut Vec<Block>,
         view: u64,
     ) -> Option<bool> {
-        let mut last_from = None;
         loop {
+            loop {
+                let oldest = read.last().unwrap_or(block);
+                if oldest.height().get() <= self.store.committed().saturating_add(1)
+                    || self.store.holds(&oldest.header().parent).await.ok()?
+                {
+                    break;
+                }
+                read.push(ancestry.next().await?.inner().clone());
+                self.until_unblocked().await;
+            }
+            self.until_unblocked().await;
             let committed = self.store.committed();
             let above: Vec<Block> = read
                 .iter()
@@ -185,31 +187,17 @@ where
                 .filter(|b| b.height().get() > committed)
                 .cloned()
                 .collect();
-            // The store slot (decision 0042), held for the store call alone, never while
-            // marshal's ancestry is read.
-            let permit = self.gate.acquire(view).await?;
-            let verdict = self.store.certify(block, &above).await.ok()?;
-            drop(permit);
-            match verdict {
+            match self.store.certify(block, &above, view).await.ok()? {
                 Verdict::Certified => return Some(true),
                 Verdict::Refused(_) => return Some(false),
+                Verdict::Stale => return None,
                 Verdict::Missing { from } => {
-                    // The same request again would give the same answer.
-                    if last_from == Some(from)
-                        && read.last().is_some_and(|b| b.height().get() <= from)
-                    {
+                    // Read down to the committed block and still unlinked: not this branch's
+                    // to decide here; the store answers `ForeignBranch` once it is.
+                    if read.last().unwrap_or(block).height().get() <= from {
                         return None;
                     }
-                    last_from = Some(from);
-                    while read
-                        .last()
-                        .map_or(block.height().get(), |b| b.height().get())
-                        > from
-                    {
-                        let next = ancestry.next().await?;
-                        read.push(next.inner().clone());
-                    }
-                    self.until_unblocked().await;
+                    read.push(ancestry.next().await?.inner().clone());
                 }
             }
         }
@@ -239,6 +227,7 @@ where
         if self.blocked() {
             return None;
         }
+        let view = consensus.round.view().get();
         let parent = ancestry.next().await?.inner().clone();
         let at = timestamp(self.clock.as_ref(), parent.header().timestamp_ms).await?;
         if self.blocked() {
@@ -247,33 +236,30 @@ where
         let context = consensus.encode().to_vec();
         let pool = self.admission.lock().await.candidates();
         let parent_digest = parent.digest();
-        let view = consensus.round.view().get();
-        let permit = self.gate.acquire(view).await?;
         let mut built = self
             .store
-            .build(parent_digest, context.clone(), at, pool.clone())
+            .build(parent_digest, context.clone(), at, pool.clone(), view)
             .await
             .ok()?;
-        drop(permit);
         if let Built::Missing { .. } = built {
             // AP5: execute the parent's path first, then build again, once.
             let mut read = Vec::new();
             if self.certify(&parent, &mut ancestry, &mut read, view).await != Some(true) {
                 return None;
             }
-            let _permit = self.gate.acquire(view).await?;
             built = self
                 .store
-                .build(parent_digest, context, at, pool)
+                .build(parent_digest, context, at, pool, view)
                 .await
                 .ok()?;
         }
         match built {
-            Built::Block(block) => {
+            // Rechecked before answering: the waits may have outlasted the pause or the gap.
+            Built::Block(block) if !self.blocked() => {
                 let digest = block.digest();
                 Some(Digested::precomputed(*block, digest))
             }
-            Built::Refused(_) | Built::Missing { .. } => None,
+            _ => None,
         }
     }
 
@@ -290,11 +276,23 @@ where
         // (`marshal/coding/validation.rs`, the proposal's and the reconstruction's context
         // digests), and its parent link and height (`validate_block`).
         let block = block.inner().clone();
-        self.in_window(block.header().timestamp_ms).await;
+        let timestamp_ms = block.header().timestamp_ms;
+        self.in_window(timestamp_ms).await;
         self.until_unblocked().await;
         let mut read = Vec::new();
         match self.certify(&block, &mut ancestry, &mut read, view).await {
-            Some(verdict) => verdict,
+            Some(false) => false,
+            Some(true) => {
+                // Rechecked before answering: BV2's window, AP4's pause and AP5's gap may have
+                // lapsed during the waits. A block now too far behind stays pending.
+                loop {
+                    self.until_unblocked().await;
+                    self.in_window(timestamp_ms).await;
+                    if !self.blocked() {
+                        return true;
+                    }
+                }
+            }
             None => futures::future::pending().await,
         }
     }
@@ -313,8 +311,8 @@ where
     fn report(&mut self, activity: Update<Block>) -> Feedback {
         match activity {
             Update::Tip(round, height, _) => {
-                // Verifications at or below this view never reach the store (decision 0042).
-                self.gate.finalized(round.view().get());
+                // Certifications and builds at or below this view never reach the store (AP7).
+                self.store.finalized(round.view().get());
                 self.finalized.fetch_max(height.get(), Ordering::AcqRel);
             }
             Update::Block(block, ack) => {

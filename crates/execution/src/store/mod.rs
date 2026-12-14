@@ -449,6 +449,12 @@ where
         self.synced.as_deref()
     }
 
+    /// Whether the store holds `digest`'s executed state: the committed block or a cached one
+    /// (G1). A block on it certifies without its ancestry (AP5). Reads memory only.
+    pub fn holds(&self, digest: &Digest) -> bool {
+        self.applied.digest == *digest || self.pending.keys().any(|(_, d)| d == digest)
+    }
+
     /// A handle on the published tip.
     pub fn published(&self) -> Published {
         self.published.clone()

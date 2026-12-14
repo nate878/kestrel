@@ -1,21 +1,24 @@
-//! The store's verification gate (decision 0042; F6). Verifications reach the store one at a
-//! time through a single slot, handed to the newest waiting view first, so a current-view
-//! verification waits behind at most the one store call already running, never behind a
-//! backlog of stale views. CW keeps a verification alive after Simplex drops it, until a
-//! finalization prunes its gate (`marshal/coding/marshaled.rs:1004-1013`,
-//! `marshal/application/gates.rs:194-203`; F6's O5), so during a finality stall such a backlog
-//! grows by about one a view.
+//! The store writer's slot for certifications and builds (execution AP7; decision 0042).
+//! `StoreTask::certify` and `build` carry their view and take this slot before the store's
+//! write lock. It is handed to the newest waiting view first, and the store task holds it until
+//! its work ends, so a current-view request waits behind at most the one store call already
+//! running, never behind a backlog of stale views, whatever callers are cancelled.
 //!
-//! A verification at or below the finalized view never runs: CW prunes its gate at that
-//! finalization and Simplex no longer certifies the view. Older views above it still run, when
+//! CW keeps a deferred verification alive after Simplex drops it, until a finalization, a claim
+//! of its round or the epoch's retirement drops its gate (`marshal/coding/marshaled.rs:1004-1013`,
+//! `marshal/application/gates.rs:159-203`; F6's O5), so during a finality stall such a backlog
+//! grows by about one a view. A request at or below the finalized view never runs: CW has
+//! pruned its gate and Simplex no longer certifies the view. Older views above it still run when
 //! nothing newer waits, because Simplex certifies notarized views below its current one
 //! (`simplex/actors/voter/actor.rs:1285-1303`).
 //!
-//! One slot, because the store serves one request at a time (execution AP3): a second slot would
-//! only queue a second verification in the store lock's arrival order, where the current view
-//! could wait behind it.
+//! One slot, because the store serves one request at a time (AP3): a second slot would only
+//! queue a second request in the write lock's arrival order, where the current view could wait
+//! behind it. Deliveries and pruning take the lock without the slot, in arrival order; marshal
+//! bounds deliveries (`max_pending_acks`).
 
 use commonware_utils::sync::Mutex;
+use core::cmp::Reverse;
 use futures::channel::oneshot;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,8 +29,9 @@ struct State {
     slots: usize,
     /// The highest finalized view (marshal's `Update::Tip`).
     finalized: u64,
-    /// Waiters by (view, arrival); the last is served first.
-    waiting: BTreeMap<(u64, u64), oneshot::Sender<Permit>>,
+    /// Waiters by view, then arrival reversed: the last is served first, so the newest view
+    /// goes first and equal views in arrival order.
+    waiting: BTreeMap<(u64, Reverse<u64>), oneshot::Sender<Permit>>,
     arrivals: u64,
 }
 
@@ -38,6 +42,20 @@ pub struct Gate(Arc<Mutex<State>>);
 impl Default for Gate {
     fn default() -> Self {
         Self::with_slots(1)
+    }
+}
+
+/// A waiter's entry, removed when the waiter is dropped: the map holds live waiters only. A
+/// permit already sent to it is dropped with its receiver and moves on.
+struct Waiting<'a> {
+    gate: &'a Gate,
+    key: (u64, Reverse<u64>),
+    rx: oneshot::Receiver<Permit>,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.gate.0.lock().waiting.remove(&self.key);
     }
 }
 
@@ -64,11 +82,11 @@ impl Gate {
         })))
     }
 
-    /// The slot for a verification of `view`; `None` once `view` is at or below the finalized
-    /// view, whether on arrival or while waiting. Cancel-safe: a permit handed to a dropped
-    /// waiter moves on.
+    /// The slot for a request of `view`; `None` once `view` is at or below the finalized view,
+    /// on arrival or while waiting. Cancel-safe: a dropped waiter removes its entry, and a
+    /// permit handed to it moves on.
     pub async fn acquire(&self, view: u64) -> Option<Permit> {
-        let waiter = {
+        let mut waiter = {
             let mut state = self.0.lock();
             if view <= state.finalized {
                 return None;
@@ -79,18 +97,35 @@ impl Gate {
             }
             let (tx, rx) = oneshot::channel();
             state.arrivals += 1;
-            let arrival = state.arrivals;
-            state.waiting.insert((view, arrival), tx);
-            rx
+            let key = (view, Reverse(state.arrivals));
+            state.waiting.insert(key, tx);
+            Waiting {
+                gate: self,
+                key,
+                rx,
+            }
         };
-        waiter.await.ok()
+        (&mut waiter.rx).await.ok()
+    }
+
+    /// Whether `view` is at or below the finalized view: rechecked when a request starts.
+    pub fn is_finalized(&self, view: u64) -> bool {
+        view <= self.0.lock().finalized
+    }
+
+    /// Requests waiting for the slot, for tests.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.0.lock().waiting.len()
     }
 
     /// Marshal finalized `view`: every waiter at or below it is released without the slot.
     pub fn finalized(&self, view: u64) {
         let mut state = self.0.lock();
         state.finalized = state.finalized.max(view);
-        let live = state.waiting.split_off(&(view.saturating_add(1), 0));
+        let live = state
+            .waiting
+            .split_off(&(view.saturating_add(1), Reverse(u64::MAX)));
         // Dropping the stale senders releases their waiters with `None`.
         state.waiting = live;
     }
