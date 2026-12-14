@@ -37,21 +37,22 @@ where
     S: Strategy,
 {
     /// The leader's block (BP2) at `timestamp_ms` on `parent`, under the consensus `context`
-    /// bytes, from `pool` in arrival order: the node's pool, which network T5 bounds to 10,000
-    /// transactions (PR 4). `parent` must be the committed block or a cached
+    /// bytes, from `pool` in arrival order: the node's pool (`kestrel_node::pool::Pool::candidates`),
+    /// which network T5 bounds to 10,000 transactions. `parent` must be the committed block or a cached
     /// one; otherwise it is `MissingAncestry`, and the node fetches the ancestry (AP5). The
     /// bytes are returned only once [`Store::certify`] has certified them, so the block is then
     /// held as any certified block is. The outer error is a storage fault or corruption.
-    pub async fn build(
+    pub async fn build<'p>(
         self,
         chain: &Chain,
         parent: &Digest,
         context: &[u8],
         timestamp_ms: u64,
-        pool: &[Transaction],
+        pool: impl IntoIterator<Item = &'p Transaction>,
     ) -> Result<(Self, Result<Vec<u8>, Reject>), Error> {
+        let pool: Vec<&Transaction> = pool.into_iter().collect();
         let built = match self
-            .fill(chain, parent, context, timestamp_ms, pool)
+            .fill(chain, parent, context, timestamp_ms, &pool)
             .await?
         {
             Ok(built) => built,
@@ -68,7 +69,7 @@ where
         parent: &Digest,
         context: &[u8],
         timestamp_ms: u64,
-        pool: &[Transaction],
+        pool: &[&Transaction],
     ) -> Result<Result<Vec<u8>, Reject>, Error> {
         let held: Option<&Pending<S>> = if *parent == self.applied.digest {
             None
@@ -96,7 +97,7 @@ where
         };
         // BP3: counted from the committed height, which is never above marshal's finalized one
         // (decision 0038, D-2).
-        let pool = match height.saturating_sub(self.applied.height) > EMPTY_PAST {
+        let pool: &[&Transaction] = match height.saturating_sub(self.applied.height) > EMPTY_PAST {
             true => &[],
             false => pool,
         };
@@ -141,7 +142,7 @@ where
             .await
             .map_err(ledger_error)?;
         let mut len = base_len(context);
-        for tx in Order::new(pool) {
+        for tx in Order::new(pool.iter().copied()) {
             let next = len.saturating_add(4).saturating_add(tx.encoded_len());
             if block.txs.len() == MAX_TXS || next > BLOCK_MAX {
                 break;
