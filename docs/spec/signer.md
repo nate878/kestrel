@@ -84,12 +84,12 @@ Commonware `Metadata` writes each sync to the older of two checksummed copies (C
 | 2 | BINDING | `chain_id: [u8; 32]` ‖ `voted: u8` (0 = no vote yet, 1 = voted) ‖ `last_voted_epoch: u64` (0 when `voted = 0`) | K6 (`voted = 0`), K3 (`voted = 1`) |
 
 No other keys exist.
-- **Empty record:** a node that does not vote.
+- **No record:** a node that does not vote. Whether a node votes is its configuration; a voter's record is never empty (decision 0040).
 - **KEY with BINDING:** a voting key.
 - **BINDING without KEY:** a retired key whose rotation has not yet run (K5).
 - **KEY without BINDING:** an inconsistent record (K1).
-- **Open:** a `signer` partition with no blob stops the node; only provisioning creates one (network D2). A value with another length or layout, `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
-- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`, `open_refuses_stray_or_empty_blobs`.
+- **Open:** a voter whose record is missing, lacks one of `Metadata`'s two copies, or holds neither KEY nor BINDING (which is how `Metadata` opens a lost or damaged copy) stops the node; only provisioning creates a record (network D2). Any other blob in the partition, a value with another length or layout, `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
+- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`, `open_refuses_stray_or_empty_blobs`, `open_refuses_a_lost_or_damaged_record`.
 - **Writes:** every write of the record (K3, K5, K6 step 3) syncs it twice, so both `Metadata` copies hold it and one damaged copy rolls nothing back. A stop between the two syncs followed by damage to the newer copy is part of F1 (decision 0040).
 - Proved by: `kestrel-signer` test `every_write_survives_one_damaged_copy`.
 
@@ -267,18 +267,19 @@ In M1 (one epoch), epoch 0's handoff record is the genesis body: its hash is the
 - Proved by (M1): `start_refuses_other_genesis` (network D2).
 
 K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node reads the signer record and applies, in order:
-1. KEY and BINDING both absent: run without voting.
-2. KEY absent and BINDING present: finish an interrupted retirement (K5), then exit with the retirement message.
-3. KEY present and BINDING absent: retire (inconsistent record).
-4. BINDING `chain_id ≠ c`: retire.
-5. `voted = 1` and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote).
-6. `voted = 1`, `last_voted_epoch = e`, and partition `voter-<c>-<e>` holds no blob: retire (missing journal).
-7. Otherwise start.
+1. KEY absent and BINDING present: finish an interrupted retirement (K5), then exit with the retirement message.
+2. KEY present and BINDING absent: retire (inconsistent record).
+3. BINDING `chain_id ≠ c`: retire.
+4. `voted = 1` and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote).
+5. `voted = 1`, `last_voted_epoch = e`, and partition `voter-<c>-<e>` holds no blob: retire (missing journal).
+6. Otherwise start.
+
+A record holding neither KEY nor BINDING never reaches K1: it stops the node at open (Signer record, Open).
 
 Commonware opens an absent partition as an empty journal without error (CW `storage/src/journal/segmented/manager.rs:280-300`). This check is the only thing that tells a lost journal from a new one. K1 detects a journal that is missing or older than the signer record. It cannot detect the signer record and journal rolled back together (AR3).
-- Proved by: `kestrel-signer` tests `no_record_runs_without_voting`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`.
+- Proved by: `kestrel-signer` tests `empty_record_never_votes`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`.
 
-K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 6 retires the key.
+K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 5 retires the key.
 - Proved by: `sim::signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`.
 
 K3. When the reporter delivers this node's first own vote of epoch `e` (after it is durable, CW `config.rs:191-193`) and BINDING has `voted = 0` or `last_voted_epoch < e`, the node writes BINDING = (`c`, 1, `e`) to the record (Writes). This write never delays voting. A crash before it lands leaves BINDING older and the journal non-empty, which K1 accepts (see AR4).
@@ -289,7 +290,7 @@ K4. When finalized state records double-vote evidence (D4) against this node's c
 
 K5. Retiring a key does the following, in order:
 1. remove KEY from the signer record, keeping BINDING, or writing BINDING = (`c`, 0, 0) if it is absent, and write the record (Writes). BINDING without KEY therefore always marks a retirement;
-2. drop the in-memory key;
+2. drop the in-memory key (the value removed from the record is zeroized as it is removed, before the write);
 3. return to the caller.
 
 **Callers.** On startup (K1, K2, K4), the node exits with a clear message naming the reason. `rotate-key` (K6) continues to generate the new key.
@@ -297,7 +298,7 @@ K5. Retiring a key does the following, in order:
 - **From M3:** `Consensus key retired (journal missing for epoch 41). Run kestrel validator rotate-key to register a new key with your authority key.`
 
 
-A crash during or after step 1's write leaves BINDING without KEY in at least the newer copy, and the next start (K1 step 2) or `rotate-key` (K6 step 1) writes the record again. A crash before step 1 leaves the trigger in place (K1's conditions and K4's evidence are durable), so retirement runs again. A retired key is never written back; there is no un-retire path.
+A crash before step 1's first sync completes leaves the record as it was: K1's conditions and K4's evidence are durable, so retirement runs again, and an interrupted `rotate-key` is run again by the operator. A crash after that sync leaves BINDING without KEY in at least the newer copy, and the next start (K1 step 1) or `rotate-key` (K6 step 1) writes the record again. A retired key is never written back; there is no un-retire path.
 - Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `interrupted_retirement_completes_on_retire`, `retire_key_without_binding_leaves_marker`, `startup_exits_after_retirement`, `rotate_key_continues_after_retirement`.
 
 K6. `kestrel validator rotate-key`:
@@ -362,7 +363,8 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 | Torn tail or torn interior page from an in-flight sync | Commonware truncates that section to its last valid entry (J4). Safe, because unsynced votes were never sent |
 | Damage that is detected and not repaired (decode failure, conflicting own votes for one view above the replay floor, I/O error, both signer-record copies invalid; views at or below the floor are finalized and never voted again) | Node stops (J4, K2); persistent; rotation is the way back |
 | A checksum failure in synced journal data, or in the newer signer-record copy | Detected but repaired as a torn write: open finding F1 |
-| Signer record or journal missing, older or from another chain | Retire (K1) |
+| Signer record missing, lacking a copy, or empty (a lost or damaged record) | Node stops (Signer record, Open) |
+| Journal missing, or signer record older or from another chain | Retire (K1) |
 | Retirement interrupted | Completed on the next start or by `rotate-key` (K5) |
 | Disk full | Commonware's sync fails and the voter panics (CW `actor.rs:356-360`); the node stops before publishing |
 | Malformed rotation | Rejected deterministically (R1) |
@@ -443,7 +445,7 @@ P3. **A2's flush latency on Linux.** A2's latency subcheck (64 × (append 4 KiB,
 | T2 Restore from backup | Back up a running validator's data directory, run on, then restore it: (a) through the wizard; (b) started directly in a later epoch; (c) started directly in the same epoch. | K6 (a: a new key, the old one never signs); AR3 documented (b, c: not detected) |
 | T3 Two machines, one key | Copy the signer record and journal to a second machine and start both. Before M3, record the conflicting votes and check that peers block the equivocator; from M3, expect K4 retirement. | D4, K4, AR2 |
 | T4 Whole-committee power loss | Cut power to all validators within 100 ms; restart together and in random order. | J2, J3, D1, K0, A1 |
-| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same epoch and in an earlier epoch, with and without the handoff records. | K1: a to an earlier epoch or to an empty partition (step 6 retires); b in either epoch (safe start, the journal is intact). AR3 documented: a within the same epoch to a non-empty prefix; c in every case (not detected). |
+| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same epoch and in an earlier epoch, with and without the handoff records. | K1: a to an earlier epoch or to an empty partition (step 5 retires); b in either epoch (safe start, the journal is intact). AR3 documented: a within the same epoch to a non-empty prefix; c in every case (not detected). |
 | T6 Windows host under WSL2 | Host sleep mid-view, then wake after 10 s, 10 min and across an epoch boundary; `wsl --shutdown` mid-view; host power cut. | J2, A1, K0, K1; voter clock-jump rule (design) |
 | T8 Flush test | Each A2 check fails one at a time, on Linux and in WSL2 (including a data directory under `/mnt/c`). | A2 |
 | T9 Rotation | A valid rotation, every R1 rejection, a second rotation replacing a pending one, a key reused after retirement. | R1–R4 |

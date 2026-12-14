@@ -14,3 +14,16 @@
 | — | Tests | Partial remnants; an interrupted rotation stopped before its own sync. | Yes: `[7; 64]` could hide a partial remnant. | Secret now has no repeated byte, and `contains` looks for any 8-byte window. New test `rotation_after_interrupted_retirement_runs_step_2_first`. |
 
 Concurrent provisioning: `devnet init` provisions each node once, in its own staging directory (network D2); no change.
+
+## Round 2 (reject; `m1-pr5a-codex-r2.md`, output `m1-pr5a-codex-r2-output.md`)
+
+D-4 is confirmed in CW: a replace marks both copies modified, an insert or removal sets `key_order_changed`, and a reopen sets it to `next_version`, so the second sync always rewrites the other copy.
+
+| # | Severity | Finding | Verified | Action |
+| --- | --- | --- | --- | --- |
+| 1 | High (the same spot as round 1's 1b) | A sole non-empty copy that fails its checksum, beside an empty or absent copy, opens as an empty record (K1 step 1: run without voting), not `Missing`. | Yes. CW `metadata/storage.rs:164-183` loads a zero-length copy as valid and empty, and `232-242` resets the invalid one. On a provisioned validator both copies always hold bytes (`create` writes one, and the first `new_key` write the other), so this needs one copy lost and the other damaged. The outcome is a node that does not vote, not a double vote. | Stopped under process rule 3; owner decision (2026-12-13), decision 0040 D-5: voting is decided by configuration, and K1 step 1, the empty-record state and `Startup::Observe` are deleted. A voter whose record is missing, lacks a copy, or is empty stops (`Missing`). Round 1's zero-length check is dropped; open-never-creates and the stray-blob check stay. Test `open_refuses_a_lost_or_damaged_record`, red first. |
+| 2 | Medium | K5's crash text says "during or after step 1's write", but a stop *during* the first sync leaves the old record. The removed value is zeroized before the first sync. The failure table still says a missing record retires, where D-2 stops the node. | Yes. | Fixed: K5's crash text (before and after the first sync), step 2 states when the removed value is zeroized, and the failure table splits a lost record (stops) from a lost journal (retires). |
+| 3 | Medium | `every_write_survives_one_damaged_copy` takes its expected state from the handle under test; K3 is not covered. | Yes for 5a. K3 is covered in 5b (`binding_survives_one_damaged_copy`, asserted independently). | Fixed: the expected record is stated in the test; `retired_key_absent_from_both_copies` also checks the raw copies before any reopen. |
+| 4 | Low | `Error::Rng` drops its cause; a generation failure is labelled as an invalid stored key. | Yes. Both runtime contexts' generators are infallible. | Fixed: `Error::Rng` keeps its cause, and `Error::Generate` labels a generation failure. |
+
+The version panic (round 1 #3, 5b round 1 #3) is added to the upstream issue draft (`docs/spec/consensus.md`, draft 1), per the owner.

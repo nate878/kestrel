@@ -65,10 +65,13 @@ fn journal_partition_name() {
 }
 
 #[test]
-fn no_record_runs_without_voting() {
-    let (decision, key, binding, _) = decide(Vec::new(), None, 0);
-    assert!(matches!(decision, Startup::Observe));
-    assert!(!key && binding.is_none());
+fn empty_record_never_votes() {
+    // Only provisioning's `create` leaves an empty record, and `open` refuses it; `start` on
+    // that handle refuses it too (decision 0040, D-5).
+    deterministic::Runner::default().start(|ctx| async move {
+        let mut record = Record::create(ctx.child("create")).await.unwrap();
+        assert!(matches!(record.start(CHAIN, 0).await, Err(Error::Missing)));
+    });
 }
 
 #[test]
@@ -153,7 +156,7 @@ fn start_with_no_vote_yet() {
 
 #[test]
 fn retire_reason_follows_k1_order() {
-    // Another chain and an older epoch: step 4 comes first.
+    // Another chain and an older epoch: step 3 comes first.
     let entries = vec![(1, key_value(&OLD)), (2, binding_value([1; 32], 1, 9))];
     assert_retired(decide(entries, None, 2), Reason::OtherChain);
 }

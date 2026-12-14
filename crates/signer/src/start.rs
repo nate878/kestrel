@@ -22,18 +22,15 @@ pub fn journal_partition(chain_id: &[u8; 32], epoch: u64) -> String {
 
 /// K1's decision.
 pub enum Startup {
-    /// Step 1: an empty record; run without voting.
-    Observe,
-    /// Step 7: vote with this key.
+    /// Step 6: vote with this key.
     Vote(Box<CompositeSigningKey>),
-    /// Steps 2–6: the key is retired (K5 has run); the node exits with the reason's message.
+    /// Steps 1–5: the key is retired (K5 has run); the node exits with the reason's message.
     Retired(Reason),
 }
 
 impl fmt::Debug for Startup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Observe => f.write_str("Observe"),
             Self::Vote(_) => f.write_str("Vote([redacted])"),
             Self::Retired(r) => write!(f, "Retired({r:?})"),
         }
@@ -43,15 +40,15 @@ impl fmt::Debug for Startup {
 /// Why K1 retired the key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// Step 2: BINDING without KEY, an earlier retirement interrupted.
+    /// Step 1: BINDING without KEY, an earlier retirement interrupted.
     Interrupted,
-    /// Step 3: KEY without BINDING.
+    /// Step 2: KEY without BINDING.
     Inconsistent,
-    /// Step 4: BINDING names another chain.
+    /// Step 3: BINDING names another chain.
     OtherChain,
-    /// Step 5: the key voted in a later epoch than this one.
+    /// Step 4: the key voted in a later epoch than this one.
     OlderEpoch { last_voted: u64 },
-    /// Step 6: the key voted in this epoch, and its journal holds no blob.
+    /// Step 5: the key voted in this epoch, and its journal holds no blob.
     MissingJournal { epoch: u64 },
 }
 
@@ -78,10 +75,11 @@ impl fmt::Display for Reason {
 }
 
 impl<E: Context + Supervisor> Record<E> {
-    /// K1 for epoch `epoch` on chain `chain_id`, steps 1–7 in order.
+    /// K1 for epoch `epoch` on chain `chain_id`, steps 1–6 in order. A record holding neither
+    /// KEY nor BINDING is `Missing`: a voter's record is never empty (decision 0040, D-5).
     pub async fn start(&mut self, chain_id: [u8; 32], epoch: u64) -> Result<Startup, Error> {
         let reason = match (self.has_key(), self.binding) {
-            (false, None) => return Ok(Startup::Observe),
+            (false, None) => return Err(Error::Missing),
             (false, Some(_)) => Reason::Interrupted,
             (true, None) => Reason::Inconsistent,
             (true, Some(b)) => match self.check(b, chain_id, epoch).await? {
@@ -97,7 +95,7 @@ impl<E: Context + Supervisor> Record<E> {
         Ok(Startup::Retired(reason))
     }
 
-    /// Steps 4–6 on a voting key's BINDING: the reason to retire, if any.
+    /// Steps 3–5 on a voting key's BINDING: the reason to retire, if any.
     async fn check(
         &self,
         binding: Binding,
