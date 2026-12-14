@@ -2657,6 +2657,7 @@ name = "kestrel-node"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "commonware-actor",
  "commonware-codec",
  "commonware-coding",
  "commonware-consensus",
