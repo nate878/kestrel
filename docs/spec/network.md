@@ -89,7 +89,7 @@ T4. The envelope cache and the verified-ID cache hold at most 100,000 entries ea
 - Proved by: unit tests `caches_bounded` (each cache at its cap evicts the oldest), `invalid_copy_cannot_displace_valid`.
 
 T5. The pool holds at most 10,000 transactions and 64 MiB. In M1 the count cap binds first (10,000 × 4,040 bytes is under 64 MiB); the byte cap is a ceiling for later, larger types. A new transaction evicts the lowest tip per byte until both caps hold. If it would itself be evicted, it is refused. A transaction leaves the pool when a finalized block includes it, when its sender's nonce passes it, or when its `recent` block's window ends.
-- Proved by: unit test `pool_bounds_and_eviction` (the count cap forces eviction, and the byte cap does with a lowered test cap).
+- Proved by: unit tests `pool_bounds_and_eviction` (the count cap forces eviction, and the byte cap does with a lowered test cap) and `pool_leaves_on_nonce_and_window`.
 
 T6. A peer over its rate is slowed by Commonware's rate limiter. A peer that sends a malformed frame on a consensus channel is blocked.
 - Proved by: sim scenario `m1_flooded_peer`.
@@ -154,3 +154,4 @@ Each rule names its proving tests.
 
 - 2026-12-12: first draft for M1 (decision 0033).
 - 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).
+- 2026-12-14 (M1 PR 4a): T5's tests line.
