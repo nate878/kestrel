@@ -7,6 +7,7 @@ mod error;
 mod record;
 mod retire;
 mod start;
+mod vote;
 
 pub use error::Error;
 pub use record::{Binding, PARTITION, Record};

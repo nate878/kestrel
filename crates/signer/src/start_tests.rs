@@ -76,7 +76,7 @@ fn interrupted_retirement_resumes_on_start() {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         write_raw(&ctx, &voted(3)).await;
         let mut record = Record::open(ctx.child("record")).await.unwrap();
-        record.retire_step1(CHAIN).await.unwrap();
+        record.retire_one_sync(CHAIN).await.unwrap();
     });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
         let mut record = Record::open(ctx.child("reopen")).await.unwrap();
