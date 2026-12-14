@@ -171,11 +171,6 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
         report.expected,
         report.unreported
     );
-    let refused = &report.refused_votes;
-    assert!(
-        refused.is_empty(),
-        "{name}: own votes refused at the rate limit: {refused:?}"
-    );
     let certificate = CHANNELS.iter().position(|(_, c)| *c == "certificate");
     assert!(
         report
@@ -227,7 +222,15 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             }
             // T8: progress continues on every link profile.
             assert!(report.final_blocks > 0, "{name}: nothing finalized");
-            // The bars are the design's, for its 2.6 KB transfers on healthy links.
+            // No own vote refused at the vote sender's rate limit on healthy links (0047).
+            if matches!(fault, Fault::None) {
+                let refused = &report.refused_votes;
+                assert!(
+                    refused.is_empty(),
+                    "{name}: own votes refused at the rate limit: {refused:?}"
+                );
+            }
+            // The bars are the design's, for plain transfers on healthy links.
             if matches!(fault, Fault::None) && !load.fresh {
                 assert_bars(&name, report, load);
             }

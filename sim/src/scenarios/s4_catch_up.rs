@@ -53,7 +53,8 @@ fn s4_offline_member_catches_up() {
             async |sim| sim.probe.held(),
         )
         .await;
-        assert_eq!(agreed(&sim, held).await, Some(at));
+        // Read without the store's lock, which the held commit keeps (Codex 6e round 1).
+        assert_eq!(sim.tip(held).map(|t| t.height), Some(at));
         sim.kill(held).await;
         sim.probe.hold(None);
         sim.start(held).await;
@@ -78,9 +79,10 @@ fn s4_offline_member_catches_up() {
             true
         })
         .await;
+        let redelivered = sim.probe.redelivered(held);
         assert!(
-            sim.probe.redelivered(held) >= 1,
-            "the unacknowledged block was not delivered again"
+            redelivered.contains(&at),
+            "the unacknowledged block {at} was not delivered again: {redelivered:?}"
         );
         for i in 0..n {
             assert!(

@@ -158,15 +158,16 @@ pub async fn launch(
     let key = validators.keys[index].clone();
     let control = oracle.control(key.clone());
     // Every channel is wrapped alike (the engine takes one sender type); only the vote
-    // channel's taps read what passes.
+    // channel's taps read what passes. The ledger's watcher is outermost, so it judges every
+    // own vote (B3, D4) before the stall's filter may drop it (Codex 6e round 1).
     let wrapped = async |id| {
         let (sender, receiver) = control.register(id, quota(id)).await.expect("register");
         let sender = Retransmit::new(context, profile, &validators.keys, node, sender);
         let channel = (probe.meter.wrap(node, id, gate.wrap(id, sender)), receiver);
         let vote = id == VOTES;
         probe
-            .votes
-            .tap(node, probe.ledger.watch(node, channel, vote), vote)
+            .ledger
+            .watch(node, probe.votes.tap(node, channel, vote), vote)
     };
     let (votes, certificates, resolver, backfill, shards) = (
         wrapped(VOTES).await,

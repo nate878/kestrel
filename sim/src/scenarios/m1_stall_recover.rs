@@ -244,6 +244,11 @@ fn stall_recover(seed: u64, minutes: u64) {
             }
             sim.context.sleep(STEP).await;
         }
+        // Observed past the restarted member's window, with its last views settled (Codex 6e
+        // round 1).
+        let first = first_finalize(&sim).unwrap_or(0);
+        let past = (first + REBUILD_GRACE + 2 * SETTLING).saturating_sub(ms(sim.context.current()));
+        sim.context.sleep(Duration::from_millis(past)).await;
         let end = ms(sim.context.current());
 
         // F6 against the real proposer: K bounds what a block far above its proposer's

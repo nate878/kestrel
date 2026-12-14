@@ -54,8 +54,8 @@ struct Inner {
     notarized: BTreeMap<(usize, u64), u64>,
     /// node → (when, height) of each new commit.
     commits: BTreeMap<usize, Vec<(u64, u64)>>,
-    /// node → blocks marshal delivered again at or below its committed height.
-    redelivered: BTreeMap<usize, usize>,
+    /// node → heights marshal delivered again at or below its committed height.
+    redelivered: BTreeMap<usize, Vec<u64>>,
     /// A member and a height whose commit is never acknowledged, and whether it happened.
     hold: Option<(usize, u64)>,
     held: bool,
@@ -158,7 +158,12 @@ impl Probe {
             return;
         }
         if header.height <= published.tip().header.height {
-            *self.inner.lock().redelivered.entry(node).or_default() += 1;
+            let mut inner = self.inner.lock();
+            inner
+                .redelivered
+                .entry(node)
+                .or_default()
+                .push(header.height);
         }
         let context = block.context();
         let view = context.round.view().get();
@@ -233,13 +238,14 @@ impl Probe {
         self.inner.lock().held
     }
 
-    pub fn redelivered(&self, node: usize) -> usize {
+    /// The heights marshal delivered to `node` again, at or below its committed height.
+    pub fn redelivered(&self, node: usize) -> Vec<u64> {
         self.inner
             .lock()
             .redelivered
             .get(&node)
-            .copied()
-            .unwrap_or(0)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// When `node` reported the notarization of `view`, if it did.
