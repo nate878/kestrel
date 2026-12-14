@@ -7,7 +7,7 @@ use crate::{
     state::{Key, Record, scheme1},
     store::{Error, testing::*},
 };
-use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
+use commonware_cryptography::sha256::Digest;
 use commonware_runtime::Supervisor as _;
 use kestrel_consensus::committee::CommitteeError;
 use kestrel_crypto::{
@@ -17,13 +17,15 @@ use kestrel_crypto::{
 };
 use kestrel_protocol::{
     genesis::{
-        self as body, ACCOUNTS_MAX, COMMITTEE_MAX, EPOCH_LENGTH_M1, Genesis, GenesisAccount,
-        chain_id, committee_hash,
+        self as body, ACCOUNTS_MAX, COMMITTEE_MAX, Genesis, GenesisAccount, chain_id,
+        committee_hash,
     },
     header::HeaderM1,
     tx::Keys,
 };
 use std::collections::BTreeSet;
+
+pub(crate) use crate::store::testing_chain::genesis;
 
 /// The history root over zero leaves (`vectors/history-root.json`).
 const EMPTY_HISTORY: &str = "01d448afd928065458cf670b60f5a594d735af0172c8d67f22a81680132681ca";
@@ -36,68 +38,6 @@ fn digest(hex: &str) -> Digest {
         *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap();
     }
     Digest::from(out)
-}
-
-fn addr(label: &str, i: u8) -> Address {
-    Address::from_hash(Sha256::hash(&[label.as_bytes(), &[i]]).0)
-}
-
-/// `n` validator keys, ascending, weight 100 each, with `suite` for every member.
-pub(crate) fn record(n: u8, suite: u16) -> Vec<u8> {
-    let mut keys: Vec<[u8; 1_344]> = (0..n)
-        .map(|i| {
-            let key =
-                CompositeSigningKey::from_bytes(&[i + 1; 64], CompositePurpose::ValidatorConsensus);
-            *key.unwrap().public_key().as_bytes()
-        })
-        .collect();
-    keys.sort();
-    let mut out = vec![1];
-    out.extend_from_slice(&0u64.to_be_bytes());
-    out.extend_from_slice(&1u64.to_be_bytes());
-    out.extend_from_slice(&u16::from(n).to_be_bytes());
-    for key in keys {
-        out.extend_from_slice(&suite.to_be_bytes());
-        out.extend_from_slice(&key);
-        out.extend_from_slice(&100u64.to_be_bytes());
-    }
-    out
-}
-
-/// Four members; three plain accounts and one with keys; the first payout is an account's,
-/// the rest are not.
-pub(crate) fn genesis(members: u8, suite: u16) -> Genesis {
-    let spending =
-        CompositeSigningKey::from_bytes(&[7; 64], CompositePurpose::AccountSpending).unwrap();
-    let recovery = SlhSigningKey::from_seed(&[9; 48], SlhPurpose::AccountRecovery).public_key();
-    let mut accounts: Vec<GenesisAccount> = (0..3)
-        .map(|i| GenesisAccount {
-            address: addr("account", i),
-            balance: 1_000 + u64::from(i),
-            keys: None,
-        })
-        .collect();
-    accounts.push(GenesisAccount {
-        address: Address::wallet_account(&spending.public_key(), &recovery),
-        balance: 9_000,
-        keys: Some(Keys {
-            public_key: *spending.public_key().as_bytes(),
-            recovery: fingerprint(&recovery),
-        }),
-    });
-    accounts.sort_by(|a, b| a.address.hash().cmp(b.address.hash()));
-    let mut payouts: Vec<Address> = (1..members).map(|i| addr("payout", i)).collect();
-    payouts.insert(0, accounts[0].address);
-    Genesis {
-        time_ms: 1_765_000_000_000,
-        epoch_length: EPOCH_LENGTH_M1,
-        fee_per_byte: 1_000,
-        sig_fee: 100_000,
-        creation_fee: 30_000_000,
-        committee_record: record(members, suite),
-        payouts,
-        accounts,
-    }
 }
 
 /// Every account's leaf has nonce 0 and its balance, keys where given, and a payout absent

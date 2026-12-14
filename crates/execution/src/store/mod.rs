@@ -71,6 +71,8 @@ mod sync_serve_tests;
 mod synced_entry_tests;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod testing;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod testing_chain;
 #[cfg(test)]
 mod tests;
 

@@ -2,15 +2,8 @@
 
 use super::validity::{BlockReject, Chain, bind, check};
 use crate::genesis::{self, header as genesis_header};
-use commonware_codec::Encode as _;
-use commonware_coding::Config as CodingConfig;
-use commonware_consensus::simplex::types::Context;
-use commonware_consensus::types::{Epoch, Round, View};
 use commonware_cryptography::sha256::Digest;
-use commonware_utils::NZU16;
-use kestrel_consensus::{
-    context::ContextReject, finalization::CodedCommitment, key::ValidatorKey, leader::Schedule,
-};
+use kestrel_consensus::{context::ContextReject, finalization::CodedCommitment, key::ValidatorKey};
 use kestrel_crypto::context::Suite;
 use kestrel_protocol::{
     block::{Block, context_digest, tx_root},
@@ -18,36 +11,10 @@ use kestrel_protocol::{
     header::HeaderM1,
 };
 
+pub(crate) use crate::store::testing_chain::{context, leader};
+
 fn d(b: u8) -> Digest {
     Digest::from([b; 32])
-}
-
-/// The context bytes of a block at `view` on `parent`, led by `leader`.
-pub(crate) fn context(view: u64, leader: &ValidatorKey, parent: &Digest) -> Vec<u8> {
-    let config = CodingConfig {
-        minimum_shards: NZU16!(1),
-        extra_shards: NZU16!(1),
-    };
-    Context {
-        round: Round::new(Epoch::zero(), View::new(view)),
-        leader: leader.clone(),
-        parent: (
-            View::new(view - 1),
-            CodedCommitment::from((*parent, d(0xa1), d(0xa2), config)),
-        ),
-    }
-    .encode()
-    .to_vec()
-}
-
-/// The pinned leader of `view` in epoch 0.
-pub(crate) fn leader(genesis: &Genesis, view: u64) -> ValidatorKey {
-    let committee = genesis::admit(genesis).unwrap();
-    let schedule = Schedule::new(committee.committee());
-    schedule
-        .leader(Round::new(Epoch::zero(), View::new(view)))
-        .unwrap()
-        .clone()
 }
 
 /// A block at `view` on `parent` with no transactions: every BV1 item holds except its roots,
