@@ -200,7 +200,8 @@ fn config_id_mismatch_refuses_open() {
             State::open(ctx.child("a"), &l).await,
             Err(Error::ConfigIdMissing)
         ));
-        for suffix in ["merkle", "log", "grafted"] {
+        // Nor the configuration partition: a refused open creates nothing (network D2).
+        for suffix in ["config", "merkle", "log", "grafted"] {
             let blobs = ctx
                 .scan(&format!("node-state-{suffix}"))
                 .await

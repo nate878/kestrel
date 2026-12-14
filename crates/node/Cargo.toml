@@ -31,6 +31,7 @@ kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
 kestrel-protocol = { path = "../protocol" }
+kestrel-signer = { path = "../signer" }
 kestrel-wallet = { path = "../wallet" }
 tracing = "0.1"
 

@@ -2,7 +2,7 @@
 
 Owns the validator and public-node runtime, sync and the setup wizard.
 
-**Spec:** `docs/spec/network.md` (T2–T5); `docs/spec/execution.md` AP3, BP1; decision 0041.
+**Spec:** `docs/spec/network.md` (D2, T2–T5); `docs/spec/execution.md` AP3–AP6, BP1; `docs/spec/signer.md` K1, K3; `docs/spec/storage.md` G4, R3; decisions 0041, 0043 and 0045.
 
 ## Public interface
 
@@ -18,6 +18,14 @@ Owns the validator and public-node runtime, sync and the setup wizard.
     - CW's coded marshal has already checked the context, the parent link and the height.
   - **Both** read marshal's ancestry only down to the first block whose parent the store holds, or to just above the committed block (AP5; requirement 1). Before each read, and every 50 ms while marshal fetches or after its stream ends, it looks at the store again, so a commit or another certification caching the missing state ends the walk early; a `Missing` on a walk that still looks complete reads one block more. The polling is bounded: marshal keeps at most 16 verifications alive (consensus E1). The pause and the gap are checked again before each fetch and each store call, and before `verify` answers (either verdict), BV2's window too. Both stop while AP4's pause holds, or while the committed block is more than `CATCH_UP_GAP` (64) below marshal's finalized tip (`Update::Tip`).
   - **Delivery:** each `Update::Block` goes to the store's `deliver`, then marshal's acknowledgement, then admission's `committed` with the block's senders (AP3, T5).
+- `start` (network D2; decision 0045):
+  - `start(context, Config { layout, genesis, votes, charge })`, in order: G4's `Store::open` (never creates); the committed tip's header must carry the genesis body's chain ID (`Stop::OtherChain`); for a voter, `Record::open` and K1 for epoch 0 (`Stop::Retired(reason)`, whose message is K5's); the synced entry's finalization decoded (AP6); then the store writer, the record's task and the retention task.
+  - It returns `Running { store, chain_id, key, cell, synced }`. `Running::stopped()` resolves with the first `Stop` of the store or the record's task.
+  - The record's task writes BINDING for each epoch `cell` rises to (K3).
+  - The retention task prunes every 60 s to b = tip − `RT0_HEIGHTS` (72,000: RT0's hour at 50 ms spacing), with `Kept::V2`; a capped b is R3's alarm (error log, `retention_capped` counter).
+  - `floor(marshal, synced)` is AP6's pick, the newer finalization by round, or `None` for genesis; the engine calls it.
+- `own_votes` (signer K3; decisions 0041 D-1, 0043): `OwnVotes<S, D>` wraps the vote channel's sender as a `LimitedSender` whose `check` always succeeds; its checked sender raises the `EpochCell` from each own vote's epoch, then forwards the same bytes and priority to the inner checked sender, or answers not accepted when the inner check refused every peer. `OwnReported<R>` raises the cell for this member's replayed votes. `EpochCell` keeps only the highest epoch; raising it never blocks.
+- `limits::raise_nofile()` (network D2; decision 0041, D-4): raises the soft `RLIMIT_NOFILE` to the hard limit (on macOS at most `OPEN_MAX`), refusing a hard limit below `NOFILE_MIN` (4,096). The binary calls it first (PR 9).
 - `clock::Pause` (AP4): `Pause::watch(context)` sleeps 1 s at a time and pauses the node for 60 s when the clock went backward or more than 1 s past the sleep (`jumped`). `paused()` is read by the application.
 - `block::Block` (decision 0041, D-3): the block CW's coded marshal, shards and Simplex carry, over a Kestrel block's exact bytes.
   - It implements CW's `Block`, `Heightable`, `CertifiableBlock` (context `Ctx`) and `BoundedBlock`, and its codec is CW's length-prefixed bytes up to `BLOCK_MAX`.
@@ -55,6 +63,8 @@ Owns the validator and public-node runtime, sync and the setup wizard.
 ## Invariants
 
 - Store writes run one at a time, in arrival order, and never read a clock. Work runs as a task of the node's context: a caller that is dropped or aborted never cancels it, and a caller dropped while waiting for the lock started nothing. A store error leaves the slot empty and fires the stop signal once; every later request is `Fatal` as soon as it takes the lock, without running.
+- Start never creates or removes anything: missing stores or a voter's missing record stop it, every time. A node that does not vote opens no record.
+- K3's write is off the voting path: raising the cell never blocks, and a failed record write stops the node.
 - Proof serving: ingress never touches the store. A job reads its inputs once, under the store's read lock, at the published tip; it builds and checks the proof after releasing it. Every proof is verified with the wallet's own verifier against the header it is sent with before it is sent. A failure, or a response over B1's bound, sends nothing and disables proof serving on the node (a loud alarm; every later request is `busy` until a restart); the node keeps validating. The disabled flag is re-checked immediately before each reply is sent. A store error while reading inputs stops both builders before `run` returns it (the ingress then answers `busy`), and stops the node. A job's 2 s deadline is checked when a builder takes it; a clock that went backwards counts as late. A builder panic stops the process.
 - Validator links are always encrypted and authenticated with the hybrid X25519 + ML-KEM-768 handshake, binding chain ID and version.
 - Network input never causes unbounded queues, retries or allocations.

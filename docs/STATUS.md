@@ -2,26 +2,18 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86) and the #6241 records (#88) are merged. Next: 6c, then 6d stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86) and the #6241 records (#88) are merged. 6c (startup and the signer) is in Codex review; 6d (the engine) is stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-**Handoff (2026-12-14, Claude; context spent, start a fresh session).** Owner's instruction: finish 6c's `start.rs`, open 6c's PR and run its 3 Codex rounds, then stack 6d after it. Same process rules and budgets.
-- **6c (`m1/pr6c-start`, worktree `~/kestrel-wt/pr6c`, main merged in, no PR yet):**
-  - **Done:**
-    - `limits::raise_nofile` (`nofile_raised_or_refused`; macOS capped at `OPEN_MAX`).
-    - `own_votes.rs`: `OwnVotes` (decision 0043, approved), `OwnReported` (replayed own votes) and `EpochCell`.
-    - The tests `own_votes_wrapper_is_transparent`, `own_votes_seen_before_rate_limits` and `replayed_own_vote_raises_the_cell`.
-    - The `commonware-p2p` dependency in `kestrel-node`.
-  - **To do, `start.rs`, in the plan's order (Task 5):**
-    1. `Store::open` (G4).
-    2. The chain ID against genesis (network D2). The store keeps no chain ID, so read the committed tip's block from the archive (`Store::retained(tip)`) and compare its `HeaderM1::decode(..).chain_id` with the genesis hash. At height 0, compare the tip's digest with the genesis hash. Record a decision line if this differs from D2's wording.
-    3. If the node votes: `Record::open`, then `start(chain_id, 0)` (requirement 9; `Startup::Retired` exits with its message).
-    4. AP6's start: the newer of marshal's newest finalization and `Store::synced_finalization()`, else genesis.
-    5. The record task: it waits on `EpochCell::subscribe` and calls `record_vote` (`record_follows_the_cell`: BINDING moves to the cell's epoch, once).
-    6. The retention task: `prune_retained(retention(b, tip, Kept::V2))`, with the alarm metric on `Retention::capped` (requirement 4).
-
-    Its tests: `start_refuses_other_genesis`, `start_never_creates` and `retired_key_exits_with_its_message`. Then the node README, and the PR (Codex, 3 rounds).
-  - **Before any push,** check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by launching it with `run_in_background`, or wait on its PID.
-- **6d (`m1/pr6d-engine`):** not started; plan Task 6. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter.
+- **6c (`m1/pr6c-start`, worktree `~/kestrel-wt/pr6c`):** `limits::raise_nofile`, `own_votes` (decision 0043) and `start` (decision 0045, for the owner's review):
+  - G4's open, which now creates nothing when refused: Q1's ID check lists the configuration partition before CW's `Metadata::init`, as the signer record's open does;
+  - D2's chain ID, read from the committed tip's header in the archive;
+  - K1 for a voter (`Stop::Retired` carries K5's message);
+  - AP6's inputs: the synced finalization is decoded at start, and `start::floor` picks the newer one. The engine (6d) reads marshal's newest from the archive it opens;
+  - K3's record task;
+  - R3's retention task: b = tip − 72,000 (RT0's hour at 50 ms spacing), every 60 s, with the `retention_capped` alarm.
+- **6d (`m1/pr6d-engine`):** plan Task 6. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter, takes `Running`'s key and cell, opens marshal's archives, and calls `start::floor` (Simplex's floor) with marshal starting from `Running::synced` while it is present.
+- **For 6e and 6g:** the signer record's partition is the fixed `signer`. Sim members that share one deterministic runtime's storage need their own namespace before the sim runs voters through `start`.
+- **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.
 
 ## Done
 

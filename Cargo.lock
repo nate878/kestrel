@@ -2672,6 +2672,7 @@ dependencies = [
  "kestrel-crypto",
  "kestrel-execution",
  "kestrel-protocol",
+ "kestrel-signer",
  "kestrel-wallet",
  "libc",
  "tracing",

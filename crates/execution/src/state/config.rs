@@ -299,6 +299,18 @@ pub(super) async fn check_id<E: commonware_storage::Context>(
     partition: String,
     id: [u8; 32],
 ) -> Result<(), Error> {
+    // CW's `init` creates a missing partition's copies, so a directory without one is refused
+    // before it: a refused open creates nothing (network D2), as the signer record's open.
+    match context.scan(&partition).await {
+        Err(commonware_runtime::Error::PartitionMissing(_)) => return Err(Error::ConfigIdMissing),
+        Err(e) => {
+            return Err(Error::Metadata {
+                op: "list the storage configuration ID's copies",
+                source: commonware_storage::metadata::Error::Runtime(e),
+            });
+        }
+        Ok(_) => {}
+    }
     let store = id_store(context, partition).await?;
     match store.get(&CONFIG_ID_KEY).map(bytes) {
         None => Err(Error::ConfigIdMissing),
