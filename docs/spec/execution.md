@@ -166,10 +166,13 @@ AP6. At every start, after G4, Simplex starts from the newer of marshal's newest
 ### Block production (BP)
 
 BP1. The leader builds on the parent Commonware gives it. It waits until its clock reaches the parent's `timestamp_ms` + 50, then uses its clock as `timestamp_ms`.
-- Proved by: unit test `proposal_timestamp`.
+- Proved by: unit test `proposal_timestamp` (`kestrel-node`).
 
 BP2. It takes transactions from its pool by tip per byte, highest first, then by arrival. It keeps each sender's nonces consecutive, skips any transaction that fails V on the running state, and stops at `MAX_TXS` or `BLOCK_MAX`. An empty block is valid.
 - Proved by: unit tests `builds_valid_blocks` (every built block passes BV1 and certifies, and invalid candidates are skipped), `order_by_tip_per_byte`, `order_keeps_nonces_consecutive` and `builder_stops_at_block_limits`; sim scenario `m1_transfers_finalize`.
+
+BP3. A leader builds its block empty when the block's height less the store's committed height exceeds K = 256 (F6; decision 0038). Validity is unchanged.
+- Proved by: unit test `empty_past_k` (heights K and K + 1 above the committed block, and again after a restart).
 
 ### Determinism (D)
 
@@ -222,3 +225,4 @@ Each rule names its proving tests.
 - 2026-12-12: A2, tagged state keys; the balance leaf moves off the raw account hash (Codex, M1 PR 2a; decision 0035).
 - 2026-12-13 (M1 PR 2c2; owner): the WAL entry format. Kind 0 keeps the header, not the block bytes; kind 1 carries X's finalization, which must name X (decision 0036).
 - 2026-12-13 (M1 PR 3a; owner): V2's lookup reads an in-memory index of the last 12,000 committed headers, replacing D-5's archive walk (decision 0038).
+- 2026-12-13 (M1 PR 3c; owner): BP3, F6's empty-block rule with K = 256 (decision 0038).
