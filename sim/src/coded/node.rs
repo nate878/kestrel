@@ -83,6 +83,8 @@ pub struct Spec<'a> {
     pub profile: &'a Home,
     /// The member starts once this resolves: members launched together start at one instant.
     pub go: Go,
+    /// The member's clock offset (`ns::Skew`), kept across restarts.
+    pub skew: ns::Skew,
 }
 
 /// A start signal shared by the members launched together.
@@ -153,6 +155,7 @@ pub async fn launch(
         gate,
         profile,
         go,
+        skew,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -212,7 +215,7 @@ pub async fn launch(
         let stopped = stopped.clone();
         move |context| async move {
             let _ = go.await;
-            let root = Ns::new(context, ns::prefix(index));
+            let root = Ns::skewed(context, ns::prefix(index), skew);
             let running = start::start(
                 root.child("node"),
                 start::Config {

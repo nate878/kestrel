@@ -71,6 +71,8 @@ pub struct Coded {
     pub reporters: Vec<Vec<CodedReporter>>,
     /// Each member's send filter, kept across restarts.
     pub gates: Vec<Gate>,
+    /// Each member's clock offset in ms (`ns::Skew`), kept across restarts.
+    pub skews: Vec<crate::coded::ns::Skew>,
     /// Each running member's store and admission, for the load.
     targets: Targets,
     _load: Handle<()>,
@@ -167,6 +169,7 @@ impl Coded {
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
+            skews: (0..n).map(|_| Default::default()).collect(),
             targets,
             _load: load_task,
             tasks,
@@ -200,6 +203,7 @@ impl Coded {
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
                 go,
+                skew: self.skews[i].clone(),
             },
         )
         .await
@@ -296,6 +300,13 @@ impl Coded {
     pub async fn submit(&self, tx: &Transaction) {
         let live: Vec<load::Target> = self.targets.lock().iter().flatten().cloned().collect();
         load::submit(&live, &outsider(0), tx).await;
+    }
+
+    /// Steps every member's clock by `ms` (forward when positive), as a wall clock is stepped.
+    pub fn step_clocks(&self, ms: i64) {
+        for skew in &self.skews {
+            skew.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Member `i`'s store, while it runs.

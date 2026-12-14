@@ -5,6 +5,7 @@ mod coded_recovery;
 mod coded_smoke;
 mod harness_selftest;
 mod healthy;
+mod m1_committee_clock_jump;
 mod m1_rebuild_depth;
 mod m1_staggered_start;
 mod m1_stall_recover;
