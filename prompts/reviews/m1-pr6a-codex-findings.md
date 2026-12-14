@@ -49,3 +49,8 @@ The redesign is approved, with both Medium fixes. The owner adds that each reque
 | 3 | Low | The README and D-2 overstate things: a later request still takes the lock before it sees `Fatal`, and `Charge` runs only for a positive count. | Yes. | Wording; with #1. |
 
 Analysis for the owner: the growth is one task per view during a stall, set by Simplex's view rate rather than by message volume. It is CW's own retention: the same gates also hold the tasks under the old queue design, where they would wait on `reserve` instead. A bound therefore belongs either at the application's `verify` (6b), for example a fixed number of verifications allowed to wait on the store, the rest waiting on a permit, or upstream in CW's gate retention.
+
+### Owner decision on round 3 (2026-12-14)
+- **High:** option 1. The bound goes in 6b's `verify`, and current-view verification must never wait behind stale ones (F6). CW keeping dropped verifications alive becomes F6's O5, with an upstream issue draft.
+- **Medium and Low:** fixed as wording, without another round. AP3 now describes writes as one at a time, in arrival order, each a task of the node's context under the write lock. The README says a later request is `Fatal` once it takes the lock. The README and D-2 say the charge runs only for a positive count on a successful request.
+- **6a is done.**
