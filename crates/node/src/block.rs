@@ -45,7 +45,8 @@ pub enum BlockError {
     /// The body is not the one the header commits to: `tx_root` or `context_digest` (BV1's
     /// binding items, which the store checks again).
     Bind(BlockReject),
-    /// Genesis carries context bytes, or a block other than genesis was given as genesis.
+    /// Genesis carries transactions or a non-zero `context_digest`, or a block other than
+    /// genesis was given as genesis.
     Genesis,
 }
 
@@ -58,7 +59,9 @@ impl Block {
         // marshal could carry other bytes under the same digest.
         bind_body(&raw).map_err(BlockError::Bind)?;
         let context = if raw.header.height == 0 {
-            if !raw.context.is_empty() {
+            // Protocol: genesis has no transactions and a zero `context_digest`; `bind_body`
+            // already holds its context bytes empty and `tx_root` to its (empty) list.
+            if !raw.txs.is_empty() || raw.header.context_digest != Digest::from([0; 32]) {
                 return Err(BlockError::Genesis);
             }
             genesis_context::<Self>(first_member)

@@ -174,6 +174,8 @@ where
             parent: parent.map(|p| &p.state),
         };
         let height = block.header.height;
+        #[cfg(any(test, feature = "test-utils"))]
+        self.executed();
         let executed = execute::execute(&view, chain.params(), height, &block.txs, &payout)
             .await
             .map_err(Error::from)?;

@@ -353,6 +353,8 @@ where
             recent,
             rebuilds: super::rebuild::Rebuilds::register(context),
             synced: None,
+            #[cfg(any(test, feature = "test-utils"))]
+            executions: Default::default(),
             #[cfg(test)]
             hooks: Default::default(),
         }

@@ -121,9 +121,39 @@ fn body_bound_to_its_header() {
         raw.context = context(2, &leader(&g, 2), &parent);
         let swapped = raw.encode().unwrap();
         assert!(matches!(
-            Block::new(swapped.into(), &first),
+            Block::new(swapped.clone().into(), &first),
             Err(BlockError::Bind(_))
         ));
+        // The same through CW's framed decode, the path fetched and archived blocks take.
+        let framed = Block::frame(&swapped);
+        assert!(Block::decode_cfg(Copying(framed.as_slice()), &first).is_err());
+    });
+}
+
+/// Genesis's body is protocol's: no transactions and a zero `context_digest`, through
+/// `Block::new` (marshal's archive, decoded at restart) and `Block::genesis` alike.
+#[test]
+fn genesis_body_is_protocols() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let (_, chain, genesis_raw, _) = chain_of_two(&ctx).await;
+        let first = first_member();
+        let mut digest = genesis_raw.clone();
+        digest.header.context_digest = [7; 32].into();
+        let mut txs = genesis_raw.clone();
+        txs.txs.push(unsigned_tx(&chain));
+        txs.header.tx_root = kestrel_protocol::block::tx_root(&txs.txs);
+        for bad in [digest, txs] {
+            let bytes = bad.encode().unwrap();
+            assert!(matches!(
+                Block::new(bytes.clone().into(), &first),
+                Err(BlockError::Genesis)
+            ));
+            assert!(matches!(
+                Block::genesis(&bytes, &first),
+                Err(BlockError::Genesis)
+            ));
+        }
+        assert!(Block::genesis(&genesis_raw.encode().unwrap(), &first).is_ok());
     });
 }
 
