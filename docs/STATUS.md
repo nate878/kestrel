@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a–6e are merged (#85–#91; Patch 7 #87, the #6241 records #88). **Slow rejoin (#91 item (a))**: findings #92 merged; the fix, L3 asking from the first timeout (owner's option 1, decision 0049), #93 (branch `m1/l3-first-timeout`, now on main): Codex round 1 approve with fixes, fixed; the voter tests Codex asked for added (each nullify paired with one `Stalled`; no `Stalled` when no nullify is constructed); round 2: approve with fixes, Lows only, applied. **Ready for the owner's merge.** **BV2 hang** (owner, 2026-12-14: BV2's clock window applies only to a fresh proposal; certifying a notarized block skips it): its own PR, before 6f. **Next: 6f**, the M1 scenarios (plan Task 8). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a–6e are merged (#85–#91; Patch 7 #87, the #6241 records #88). **Slow rejoin (#91 item (a))**: findings #92 merged; the fix, L3 asking from the first timeout (owner's option 1, decision 0049), #93, merged (Codex: 2 rounds, `prompts/reviews/m1-l3-first-timeout-codex-findings.md`). **BV2 hang** (owner, 2026-12-14): confirmed by run; fixed by dropping BV2's 10 s-behind bound (decision 0050), #95 (branch `m1/bv2-lower-bound`; Codex: 2 rounds, no High, `prompts/reviews/m1-bv2-lower-bound-codex-findings.md`), **ready for the owner's merge**. Patch 8 (#94) proved unnecessary: #94 closed unmerged, upstream draft 7 not needed. For the owner: the transaction-expiry consequence in decision 0050. **Next: 6f**, the M1 scenarios (plan Task 8). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
 - **Slow rejoin (2026-12-14; `docs/research/slow-rejoin-findings.md`; for the owner):**
   - **The cause is Kestrel's Patch 3, not Commonware's.**
@@ -14,7 +14,19 @@
   - **Decided (owner, 2026-12-14): option 1, L3 asks from the first timeout** (decision 0049, #93). The 400 ms-late member now votes at 1.52 s; the bar is 3 s.
   - **L3's rationale is corrected** in #93.
   - **The 72 s draft:** do not file (marked). Its 3.4 s per view was one L3 cycle per view on the stand-in application.
-  - **New finding, unexplained:** with the real node, a member restarted during a stall stays at its replayed view for the whole stall: 120 s observed, at view 163 and committed height 79 while the others reached view 659. L3 delivered view 163's notarization, but the member never certified it. First suspect: BV2's indefinite wait on a block over 10 s old (Codex); then AP5's walk. `m1_stall_recover` passes, as its bar starts at the lift. This needs its own investigation before M2.
+  - **Restart during a stall, explained (decision 0050):** BV2's 10 s-behind bound kept the restarted member's certification of its replayed view pending forever (confirmed by run); the bound is dropped. The member then moves one view per L3 cycle (about 1.3 s), slower than the others (about 2.2 views a second), so it catches up only when the stall ends: accepted for M1 (owner), with a 6f scenario for the case that matters.
+- **6f handoff (next session; plan Task 8, stacked on main once #95 merges):**
+  - **The plan's seven scenarios** (`docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, Task 8): `m1_transfers_finalize`, `m1_catch_up`, `m1_finalize_after_execution`, `m1_committee_clock_jump`, `m1_restart_with_empty_cache`, `m1_restart_after_repaired_commit`, `m1_kill_and_committee_restart`. Each must fail with its rule disabled, and that failure is recorded in the PR.
+  - **Added by the owner (2026-12-14):**
+    - Setup: f members withhold finalize votes, and one honest member is restarted more than 10 s into the stall.
+    - Bar: finality resumes after it returns, within a stated bound, without it first reaching the current view. Its finalize votes on old notarized views complete the quorums.
+    - The slow catch-up itself is accepted for M1.
+    - **If this fails, stop and report:** option 2 (an ask right after a view entered through an L3 reply) is then the owner's next step.
+  - **Tooling:**
+    - `sim/src/scenarios/m1_stall_restart.rs` (kill and restart in a stall; `Probe::certified`, `Probe::executed`).
+    - `Votes::drop_finalizes` drops every member's finalize votes. Withholding by only f members needs a per-member filter.
+  - **Disk:** /home filled up on 2026-12-14. Merged PRs' target dirs under `~/kestrel/target` were deleted (80 GB free after). Delete a worktree's target dir once its PR merges.
+  - **Owner, to file:** upstream draft 7 is not needed (Patch 8 dropped). The rest of the BV2 work is in #95.
 - **6e (2026-12-14; decision 0048, for the owner's review):** the sim's coded runs drive the real node.
   - **Wiring:** each member runs `start` on its own provisioned store, in its own storage namespace (`sim/src/coded/ns.rs`, partition names prefixed `m<i>-`), then `engine` on the five channels registered with `channels::quota`. Members run without a signer record (key straight to the engine; the signer is 6g's), and `start_all` releases every member at one instant.
   - **Load:** real signed transfers (`sim/src/load.rs`, D-5): 64 accounts, 300 a second, one at a time until an account's keys commit.

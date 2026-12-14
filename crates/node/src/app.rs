@@ -45,8 +45,6 @@ use std::time::UNIX_EPOCH;
 pub const CATCH_UP_GAP: u64 = 64;
 /// BV2: how far ahead of the clock a block's time may be, in ms.
 pub const AHEAD_MS: u64 = 1_000;
-/// BV2: how far behind the clock a block's time may be, in ms.
-pub const BEHIND_MS: u64 = 10_000;
 /// How often a waiting `verify` looks again at the pause and the gap.
 const RECHECK: Duration = Duration::from_millis(50);
 
@@ -140,19 +138,12 @@ where
         }
     }
 
-    /// BV2: waits until `timestamp_ms` is at most 1 s ahead of the clock. A block more than 10 s
-    /// behind never resolves: Commonware's timeout ends the verification.
+    /// BV2: waits until `timestamp_ms` is at most 1 s ahead of the clock. There is no lower bound
+    /// (decision 0050).
     async fn in_window(&self, timestamp_ms: u64) {
-        loop {
-            let now = now_ms(self.clock.as_ref());
-            if timestamp_ms > now.saturating_add(AHEAD_MS) {
-                let at = UNIX_EPOCH + Duration::from_millis(timestamp_ms - AHEAD_MS);
-                self.clock.sleep_until(at).await;
-            } else if timestamp_ms.saturating_add(BEHIND_MS) < now {
-                futures::future::pending::<()>().await;
-            } else {
-                return;
-            }
+        while timestamp_ms > now_ms(self.clock.as_ref()).saturating_add(AHEAD_MS) {
+            let at = UNIX_EPOCH + Duration::from_millis(timestamp_ms - AHEAD_MS);
+            self.clock.sleep_until(at).await;
         }
     }
 
@@ -233,8 +224,8 @@ where
         }
     }
 
-    /// AP4, AP5 and BV2 again before an answer: the waits may have outlasted them. A block now
-    /// too far behind the clock stays pending.
+    /// AP4, AP5 and BV2's upper bound again before an answer: the store's wait may have
+    /// outlasted the pause or the gap, and the wall clock can step back (AP4).
     async fn before_answering(&self, timestamp_ms: u64) {
         loop {
             self.until_unblocked().await;
