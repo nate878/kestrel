@@ -49,9 +49,10 @@ struct Inner<D: Digest, B> {
 }
 
 /// The most certification gates kept (Kestrel Patch 7). Past it, the lowest round's gate is
-/// dropped, and a verification behind it stops at its next wait, which selects on its sender's
-/// `closed`. Certification of a round without a gate verifies from the block's embedded
-/// context, as after a restart.
+/// dropped, and a deferred verification behind it stops at its next wait, which selects on its
+/// sender's `closed`; work it already started, such as a candidate store, completes.
+/// Certification of a round without a gate verifies from the block's embedded context, as after
+/// a restart.
 pub(crate) const MAX_GATES: usize = 16;
 
 impl<D: Digest, B> Inner<D, B> {

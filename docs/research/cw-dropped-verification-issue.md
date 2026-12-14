@@ -1,6 +1,6 @@
 # Upstream issue and offered PR: deferred verifications outlive Simplex's request
 
-For the owner to file on `commonwarexyz/monorepo`. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its two tests pass there, and so does main's marshal suite (638 tests).
+For the owner to file on `commonwarexyz/monorepo`. This is F6's O5, found by Codex in M1 PR 6a's round 3. Kestrel carries the fix as Patch 7 (consensus spec E1; decision 0044) and drops it when upstream merges an equivalent change. The PR's diff, against CW main `945f8921c`, is `cw-dropped-verification-pr.patch` beside this file. It applies with `git apply`, its two tests pass there, and so does main's marshal suite (639 tests).
 
 ---
 
@@ -21,7 +21,7 @@ Version: v2026.11.0 (`2a4fd93`); the code is unchanged on main (`945f8921c`), wh
 **Expected.** A bound on the gates that does not depend on finalization. The voter's activity floor follows finalization, so it cannot serve as the bound.
 
 **Proposed fix** (PR offered below): keep at most `MAX_GATES` gates, and drop the lowest round's when one more is registered.
-- **The cancelled task stops:** it stops at its next wait, which selects on its sender's `closed()`. This holds for coded `deferred_verify`, the re-proposal path, and standard deferred's `await_and_validate_parent` and `run_app_verify`.
+- **The cancelled verification stops:** a deferred verification behind a dropped gate stops at its next wait, which selects on its sender's `closed()`. This holds for coded `deferred_verify`, the re-proposal path, and standard deferred's `await_and_validate_parent` and `run_app_verify`. A candidate store or resolver fetch already started completes; a staged proposal still waits for its ack.
 - **The round still certifies:** if Simplex later certifies it, `certify` finds no gate and verifies from the block's embedded context (`certify_from_embedded_context`). That is the path every gate already takes after an unclean restart. Inline fetches and persists the block, as after a restart.
 - **Claimed gates are untouched:** `claim` removes a gate before driving it.
 - **A staged proposal is untouched:** its gate counts toward the cap, but its block and ack stay staged.
@@ -41,7 +41,8 @@ Closes #(the issue above).
 Tests:
 - `test_gates_past_cap_drop_the_lowest_round`: the lowest round, not the oldest insert, is dropped, whichever path registered it, and its task's sender sees the receiver gone.
 - `test_coding_gate_cap_cancels_verification`: with a verification that never resolves, the cap cancels it, and a later `certify` starts a new one from the embedded context. Making the test's `gates()` accessor generic over the application lets it use `RecordingVerifyingApp`.
+- `test_coding_gate_cap_round_still_certifies`: a round whose gate was dropped still certifies.
 
-Both fail without the cap. The marshal suite passes.
+All three fail without the cap. The marshal suite passes.
 
 Open to a configurable bound (a `MarshaledConfig` field) if you prefer one to a constant.

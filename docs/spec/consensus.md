@@ -340,8 +340,8 @@ D1. When marshal's cache stores nothing for a verified or notarized block, becau
 
 ### Patch 7: at most 16 certification gates (E)
 
-E1. Marshal keeps at most 16 certification gates; registering one more drops the lowest round's, which cancels its verification. Certifying that round later verifies from the block's embedded context, as after a restart (F6's O5; decision 0044).
-- Evidence (test): `test_gates_past_cap_drop_the_lowest_round`, `test_coding_gate_cap_cancels_verification`; CW's marshal suite; `kestrel-sim`'s coded scenarios.
+E1. Marshal keeps at most 16 certification gates; registering one more drops the lowest round's, and a deferred verification behind it stops at its next wait. Certifying that round later verifies from the block's embedded context, as after a restart (F6's O5; decision 0044).
+- Evidence (test): `test_gates_past_cap_drop_the_lowest_round`, `test_coding_gate_cap_cancels_verification`, `test_coding_gate_cap_round_still_certifies`; CW's marshal suite; `kestrel-sim`'s coded scenarios.
 - **Upstream:** issue draft 6 below. Kestrel drops the patch when upstream merges an equivalent change.
 
 ### Block path under weights (B)
