@@ -644,4 +644,4 @@ The issue and the offered PR are `docs/research/cw-dropped-verification-issue.md
 - 2026-12-10: V8 and O-C4 point to the handshake spec's I1, which defines what `ValidatorKey`'s verifier checks once S3's code lands.
 - 2026-12-14: Patch 7, at most 16 certification gates (E1; decision 0044), and upstream issue draft 6.
 - 2026-12-14 (M1 PR 6d; owner, decision 0047): B4 prunes marshal's finalized archives on the store's schedule.
-- 2026-12-14: L3 asks from the first timeout in a view, not only from the nullify retry (owner, option 1 of `docs/research/slow-rejoin-findings.md`; decision 0049). L3's rationale corrected: a node a little behind cannot assemble a view's certificates without that view's leader vote.
+- 2026-12-14: L3 asks from the first timeout that constructs a nullify in a view, not only from the nullify retry (owner, option 1 of `docs/research/slow-rejoin-findings.md`; decision 0049).

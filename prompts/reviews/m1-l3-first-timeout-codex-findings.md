@@ -27,3 +27,29 @@ The voter test checks for an early `Stalled` and allows one to four later messag
 ## 4. Anything to simplify
 
 Keep the one-call move. Replace the retry-only mailbox comment and crate guidance, and condense the superseded options in `STATUS.md` to the accepted decision and current bar. [Mailbox comment](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/resolver/ingress.rs:313) · [Crate guidance](/home/nate/kestrel-wt/l3first/crates/consensus/CLAUDE.md:9) · [Status](/home/nate/kestrel-wt/l3first/docs/STATUS.md:7)
+---
+
+# Round 2 of 3
+
+Verbatim. Disposition: approve with fixes, no High, no Medium; Lows applied without another round (process rules). Comment and spec-history wording qualified (a timeout that constructs a nullify). The pairing test's doc now claims only what it checks: each `Stalled` received after the previous nullify and no later than its own; L3 states no send order. The positive observation that a verifier-only voter reaches the `None` branch is answered, not added: at the pin Codex traced it (the 500 ms deadline is polled without a signer check, and the round enters `Decision::Nullify` before signing returns `None`), the voter emits no event or metric on that path, and adding one would put new production lines in Patch 3; the vendored crate changes only through reviewed patches. T3's `Proposal` simplification not taken (cosmetic).
+
+## 1. Verdict
+
+**Approve with fixes.** The production change implements decision 0049. The voter sends one `Stalled` after successful nullify construction, including on the first attempt. The signed vote still reaches journal sync before publication, and the resolver’s one-ask bound holds. T3 now checks the owner-approved set of distinct finalizations across all members before healing the cut. [Voter timeout](vendor/commonware-consensus/src/simplex/actors/voter/actor.rs#L606) · [T3 assertion](sim/src/scenarios/t03_cut.rs#L65)
+
+## 2. Findings
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [Voter pairing test](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/mod.rs:14968) | The test checks receive order and counts within the observation window. Its ordering assertion can pass when the voter sends `Stalled` after publishing the nullify. | The pinned `select!` polls the resolver branch first when both mailboxes are ready. Both receives can also share a simulated timestamp, satisfying `asked <= nullified`. The test does catch a missing first ask, skipped retries, and extra delivered asks in the exercised schedule. | Use one sender-side event sequence if the test is meant to assert send order. |
+| Low | [Voter comment](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:604) · [Resolver mailbox comment](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/resolver/ingress.rs:313) · [Spec history](/home/nate/kestrel-wt/l3first/docs/spec/consensus.md:647) | The round 1 wording fixes are incomplete. | The normative L3 text and patch header correctly qualify the trigger, but the comments describe timeout alone. The spec history still presents the leader vote as universally required, although a verified certificate can supply the proposal. | Qualify both comments with successful construction and shorten the history entry to the trigger change. |
+
+**Patch verification.** I checked the cached crate’s SHA-256 against the source manifest and Cargo index, confirmed its pinned VCS commit, and applied patches 0003–0007 in memory. All 130 files matched the vendored tree byte for byte. Patch 3’s header matches the trigger, repeat handling, and test names. Locked Cargo metadata resolves to the vendored crate. Fresh test runs, mutation results, and a fresh invocation of `vendor-check.sh` are **unverified**.
+
+## 3. Missing tests
+
+The verifier-only setup reaches `None` in the current code. Entering view 1 arms the 500 ms leader deadline, and the voter polls it without a signer check. The round enters `Decision::Nullify` before Ed25519 signing returns `None`, so it schedules retries too. Add one positive observation that the timeout reached the `None` branch. The existing silence assertions would also pass if a future change stopped polling timeouts for verifier-only voters. [Deadline setup](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/state.rs:384) · [Timeout dispatch](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:1338) · [Retry state](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/actors/voter/round.rs:587)
+
+## 4. Anything to simplify
+
+Keep the one-call move. T3 can store `Proposal` directly in its `BTreeSet`. Commonware’s `Proposal` already implements `Ord` and includes the round, parent, and payload. [Proposal definition](/home/nate/kestrel-wt/l3first/vendor/commonware-consensus/src/simplex/types.rs:709)

@@ -14934,8 +14934,9 @@ mod tests {
     }
 
     /// L2 and L3: every nullify in the current view, the first and each retry,
-    /// comes with exactly one stalled ask for that view, sent before it; each
-    /// retry still broadcasts its entry certificate.
+    /// comes with exactly one stalled ask for that view, received after the
+    /// previous nullify and no later than its own; each retry still broadcasts
+    /// its entry certificate.
     #[test_traced]
     fn stalled_view_requests_current_view() {
         let n = 5;
