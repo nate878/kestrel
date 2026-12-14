@@ -52,8 +52,11 @@ impl Costs {
 struct Inner {
     /// (node, view) → when the node reported the view's notarization (ms).
     notarized: BTreeMap<(usize, u64), u64>,
-    /// node → (view, when) of each certification it reported, in order, restarts included.
-    certified: BTreeMap<usize, Vec<(u64, u64)>>,
+    /// node → (view, block, when) of each certification it reported, in order, restarts
+    /// included.
+    certified: BTreeMap<usize, Vec<(u64, crate::ledger::D, u64)>>,
+    /// node → when its store executed blocks (ms), once per charge that executed any.
+    executed: BTreeMap<usize, Vec<u64>>,
     /// node → (when, height) of each new commit.
     commits: BTreeMap<usize, Vec<(u64, u64)>>,
     /// node → heights marshal delivered again at or below its committed height.
@@ -141,10 +144,15 @@ impl Probe {
                     .entry((node, view))
                     .or_insert(now);
             }
-            Activity::Certification(_) => {
+            Activity::Certification(n) => {
                 let now = self.now();
+                let block = n.proposal.payload.block();
                 let mut inner = self.inner.lock();
-                inner.certified.entry(node).or_default().push((view, now));
+                inner
+                    .certified
+                    .entry(node)
+                    .or_default()
+                    .push((view, block, now));
             }
             Activity::Nullification(_) => self.votes.ended(node, view),
             Activity::Finalization(f) => {
@@ -216,6 +224,16 @@ impl Probe {
                 }
             }
             let mut hold = false;
+            if work.executed > 0 {
+                let now = probe.now();
+                probe
+                    .inner
+                    .lock()
+                    .executed
+                    .entry(node)
+                    .or_default()
+                    .push(now);
+            }
             if let Some(height) = work.committed {
                 let now = probe.now();
                 let mut inner = probe.inner.lock();
@@ -266,11 +284,21 @@ impl Probe {
             .collect()
     }
 
-    /// Each certification `node` reported: (view, when), in order.
-    pub fn certified(&self, node: usize) -> Vec<(u64, u64)> {
+    /// Each certification `node` reported: (view, block, when), in order.
+    pub fn certified(&self, node: usize) -> Vec<(u64, crate::ledger::D, u64)> {
         self.inner
             .lock()
             .certified
+            .get(&node)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// When `node`'s store executed blocks (ms): once per store request that executed any.
+    pub fn executed(&self, node: usize) -> Vec<u64> {
+        self.inner
+            .lock()
+            .executed
             .get(&node)
             .cloned()
             .unwrap_or_default()

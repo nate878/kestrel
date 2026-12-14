@@ -11,11 +11,11 @@ Status: accepted (owner, 2026-12-14: BV2's clock window applies only to a fresh 
 ## Decision
 - **Patch 8:** `Application` gains `verify_notarized`, whose default calls `verify`; coded marshal's `Stage::Certified` path calls it. That is about 20 lines of code, plus a test and two adapted upstream test expectations. Upstream draft: `docs/research/cw-verify-notarized-issue.md`.
 - **Kestrel's `App`** implements it as `verify` without BV2's window, at entry and before answering. AP4's pause, AP5's walk and gap, and every certification check still apply.
-- **Measured** (`m1_stall_restart_leaves_its_view`, seed `0xb2`): the member votes in view 92 6.2 s after its restart. That time is AP5's rebuild of 31 blocks at 112 ms each, plus the fetches.
+- **Measured** (`m1_stall_restart_leaves_its_view`, seed `0xb2`): the member certifies view 91 5.2 s after its restart, live, executing in its store; the block is 15.3 s old. It votes in view 92 at 6.2 s. That time is AP5's rebuild of 31 blocks at 112 ms each, plus the fetches. Without Patch 8 the run fails.
 
 ## Alternatives considered
 - **A Kestrel wrapper:** CW passes no distinction, so it would have to track notarizations itself.
-- **Dropping BV2's lower bound:** BV2 still matters for a fresh proposal's application verification. That verification gates this node's certification and finalize vote through marshal's gate. It does not gate the coded notarize vote, which marshal releases once the node's own shard validates (execution B1).
+- **Dropping BV2's lower bound:** BV2 still matters for a fresh proposal's application verification. That verification gates this node's certification and finalize vote through marshal's gate. It does not gate the coded notarize vote, which marshal releases once the node's own shard validates (consensus B1).
 
 ## Consequences
 - **Rules:** BV2 now covers only `verify`; consensus N1 is added (a new CW diff, under F3).

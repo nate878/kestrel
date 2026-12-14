@@ -2,9 +2,9 @@
 //! BV2 hang, STATUS). n = 7, idle, paying decision 0042's costs. After 20 healthy seconds every
 //! finalize vote is dropped, so views advance on certified notarizations and nothing finalizes.
 //! 10 s into the stall member 6 is killed and restarted 10 s later. Within `LEAVE` of its restart
-//! it must report a new certification (above every view it certified before the kill) of a view
-//! whose block was built more than 10 s before. That takes marshal's `verify_notarized` (Patch 8),
-//! which skips BV2's window. It must then vote in a later view. The run reports its pace through the
+//! it must report a live certification (`certified_live`) of a block built more than 10 s before
+//! the restart. That takes marshal's `verify_notarized` (Patch 8), which skips BV2's window:
+//! without it the run fails at seed `0xb2`. It must then vote in a later view. The run reports its pace through the
 //! stall against member 0's, lifts the stall and checks every member.
 
 use std::collections::BTreeMap;
@@ -41,22 +41,27 @@ fn notarized(sim: &Coded, i: usize) -> Option<u64> {
 /// BV2's lower bound (ms): a fresh proposal's block further behind the clock waits forever.
 const BEHIND_MS: u64 = 10_000;
 
-/// Member `i`'s first certification at or after `since` of a view above `above` whose block was
-/// built more than `BEHIND_MS` before it: (view, when, the block's age).
-fn certified_old(sim: &Coded, i: usize, above: u64, since: u64) -> Option<(u64, u64, u64)> {
-    let built: BTreeMap<u64, u64> = sim
+/// Member `i`'s first live certification after its restart at `restarted`: a report of a view
+/// above `above`, of a block (by digest) built more than `BEHIND_MS` before the restart, with
+/// its store having executed blocks between the restart and the report. A certification its
+/// journal replays executes nothing, so it cannot pass. (view, when, the block's age then).
+fn certified_live(sim: &Coded, i: usize, above: u64, restarted: u64) -> Option<(u64, u64, u64)> {
+    let built: BTreeMap<_, u64> = sim
         .meter
         .built_between(0, u64::MAX)
         .into_iter()
-        .map(|(_, b)| (b.view, b.at))
+        .map(|(digest, b)| (digest, b.at))
         .collect();
+    let executed = sim.probe.executed(i);
     sim.probe
         .certified(i)
         .into_iter()
-        .filter(|&(view, at)| at >= since && view > above)
-        .find_map(|(view, at)| {
-            let age = at.saturating_sub(*built.get(&view)?);
-            (age > BEHIND_MS).then_some((view, at, age))
+        .filter(|&(view, _, at)| at >= restarted && view > above)
+        .find_map(|(view, block, at)| {
+            let built_at = *built.get(&block)?;
+            let old = built_at + BEHIND_MS < restarted;
+            let live = executed.iter().any(|&e| e >= restarted && e <= at);
+            (old && live).then_some((view, at, at - built_at))
         })
 }
 
@@ -100,7 +105,7 @@ fn stall_restart(seed: u64) {
             .probe
             .certified(RESTARTED)
             .into_iter()
-            .map(|(view, _)| view)
+            .map(|(view, _, _)| view)
             .max()
             .unwrap_or(0);
         sim.kill(RESTARTED).await;
@@ -111,7 +116,7 @@ fn stall_restart(seed: u64) {
 
         // It certifies a view whose block is over 10 s old, within `LEAVE`.
         let (replayed, certified_at, age) = loop {
-            let found = certified_old(&sim, RESTARTED, own_certified, restarted);
+            let found = certified_live(&sim, RESTARTED, own_certified, restarted);
             if let Some(found) = found
                 && found.1 - restarted <= ms_of(LEAVE)
             {
@@ -119,8 +124,8 @@ fn stall_restart(seed: u64) {
             }
             assert!(
                 found.is_none() && ms(sim.context.current()) - restarted < ms_of(LEAVE),
-                "member {RESTARTED} certified no view above {own_certified} with a block over \
-                 10 s old within {LEAVE:?} of its restart (first: {found:?}); tip {:?}",
+                "member {RESTARTED} reported no live certification above view {own_certified} of \
+                 a block over 10 s old within {LEAVE:?} of its restart (first: {found:?}); tip {:?}",
                 sim.tip(RESTARTED).map(|t| t.height),
             );
             sim.context.sleep(STEP).await;

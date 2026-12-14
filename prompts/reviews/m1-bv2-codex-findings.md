@@ -26,3 +26,36 @@ Both application methods share AP4, AP5, and the store verdict, including BV1, V
 **Simplify.** Fold the gate-eviction dispatch assertion into the existing gate-cap regression if it can retain both cancellation and successful-certification assertions.
 
 **Verification.** Patches 0003–0008 applied in memory to the pinned source and reproduced all 124 vendored source files byte for byte. Patch 8 exactly matches the vendored diff, formatting passed, and the pinned draft citations check out. Cargo compilation and test results are **unverified** because the checkout is read-only. The published archive checksum, the `2e8d90c01` comparison, and the absence of an upstream issue or PR are also **unverified**.
+---
+
+# Round 2 of 3
+
+Verbatim below. Disposition: approve with fixes, no High.
+- Both Mediums (a replayed certification could pass; age and identity loose): fixed by `certified_live`. The probe records each Certification report with its block digest, and each store request that executed blocks. The scenario accepts only a report of a block (matched by digest) built more than 10 s before the restart, with member 6's store having executed blocks between the restart and the report. A replayed certification executes nothing. Negative control: without Patch 8 the run still fails at seed `0xb2`.
+- Low: the failure table says a failed certification times out the view and names BV2's two checks; decision 0050 cites consensus B1.
+- Missing test (crash after the journal sync): not added; the execution requirement above excludes a replay regardless of where the kill falls.
+- Simplify (fold into the gate-cap test): not taken, as in round 1.
+
+Suite: `cargo nextest run -p kestrel-sim -p kestrel-node -p kestrel-consensus`: 193 passed; Clippy clean.
+
+## 1. Verdict
+
+**Approve with fixes.** Patch 8 preserves the hard rules. Both application paths retain AP4, AP5, execution and root validation. Coded marshal still requires a valid, durable block before certification succeeds, and finalized delivery still writes the WAL before publishing state. Round 1’s wording and patch-index fixes are in place, along with the wrong-root test. The restart assertion still needs tightening. [App](/home/nate/kestrel-wt/bv2/crates/node/src/app.rs:238) · [Marshal](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:442) · [WAL](/home/nate/kestrel-wt/bv2/crates/execution/src/store/commit.rs:414)
+
+## 2. Findings
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [Restart snapshot](/home/nate/kestrel-wt/bv2/sim/src/scenarios/m1_stall_restart.rs:99) | A replayed certification can satisfy the assertion if it was durable but unreported at the kill. | The voter syncs `Artifact::Certification` before `notify`. The existing `journal-sync-after` hook exposes that gap. Replay emits the same `Activity::Certification` and can advance the voter, so the higher-view vote cannot disambiguate it. The cutoff excludes reports already observed before the kill. Whether seed `0xb2` hits the gap is **unverified**. [Sync hook](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:362) · [Replay](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/simplex/actors/voter/actor.rs:1181) | Exclude successful certifications already in the stopped voter’s durable journal, or record live success separately in the test tap. |
+| Medium | [Age and identity check](/home/nate/kestrel-wt/bv2/sim/src/scenarios/m1_stall_restart.rs:46) | The check can accept a block that aged past 10 s after application verification, and it accepts any matching higher view. | BV2’s last check precedes marshal’s durability barrier and the voter’s journal sync. `Probe::certified` also drops the commitment. [Probe](/home/nate/kestrel-wt/bv2/sim/src/coded/probe.rs:144) | Match the replayed notarization’s view and commitment. Require its block to be over 10 s old at restart, then require live success by the deadline and a later vote. |
+| Low | [Failure table](/home/nate/kestrel-wt/bv2/docs/spec/execution.md:187) · [Decision 0050](/home/nate/kestrel-wt/bv2/docs/decisions/0050-certify-skips-bv2.md:23) | Two timing details remain imprecise. | The revised BV2 row correctly describes gate reuse. Assigned-shard validation releases the coded notarize vote independently. The adjacent invalid-block row skips the certification step, and an already-stale block waits at the entry check. [Shard path](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:1017) | Say that a failed certification triggers timeout. Name entry and `before_answering` as the two BV2 checks, and cite **consensus** B1. |
+
+## 3. Missing tests
+
+Use the existing post-sync crash hook to show that replaying an unreported success cannot satisfy the regression. Rerun `0xb2` with Patch 8 dispatch disabled as a negative control.
+
+## 4. Anything to simplify
+
+Fold the new dispatch assertion into `test_coding_gate_cap_cancels_verification`. Both already use the same never-resolving `RecordingVerifyingApp`. Await successful certification in place of the second sleep. [Tests](/home/nate/kestrel-wt/bv2/vendor/commonware-consensus/src/marshal/coding/mod.rs:1784)
+
+Patches 0003–0008 reproduced all 124 vendored source files from the local pinned crate. Test execution, published archive checksum, and upstream-main claims are **unverified**.

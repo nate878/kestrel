@@ -184,8 +184,8 @@ D1. Execution uses no floating point, no clock and no hash-map iteration order. 
 
 | Event | Behaviour |
 | --- | --- |
-| Proposal fails BV1, V or a root | `verify` answers false; the voter times out the view |
-| A fresh proposal outside BV2's window, ancestry still being fetched | `verify` stays pending (AP2). A certification that claims marshal's gate for that `verify` waits on it; one without a gate (`verify_notarized`) skips BV2 |
+| Proposal fails BV1, V or a root | `verify` answers false; certification fails and the voter times out the view |
+| A fresh proposal outside BV2's window (checked on entry and again before answering), ancestry still being fetched | `verify` stays pending (AP2). A certification that claims marshal's gate for that `verify` waits on it; one without a gate (`verify_notarized`) skips BV2 |
 | A storage error | Stops the node (storage spec, Failure handling) |
 | Clock jump | The node abstains for 60 s (AP4) |
 | Finalized block fails execution | Corruption: the node stops (BV3) |
