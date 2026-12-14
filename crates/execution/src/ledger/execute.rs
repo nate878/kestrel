@@ -190,59 +190,114 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    let mut overlay = Overlay {
-        view,
-        writes: Changes::new(),
-    };
-    // Genesis creates every payout's leaf and M1 never deletes one. It is checked first, so
-    // that no transfer to it can recreate a missing one and hide the corruption.
-    if overlay.account(payout).await?.is_none() {
-        return Err(Error::PayoutMissing(*payout));
-    }
-    let mut receipts = Vec::with_capacity(txs.len() + 1);
-    let mut tips = 0u64;
+    let mut execution = Execution::new(view, params, height, payout).await?;
     for (index, tx) in txs.iter().enumerate() {
-        let invalid = |reason| Ok(Err(Invalid { index, reason }));
-        let receipt = match apply(&mut overlay, params, tx).await? {
-            Ok(receipt) => receipt,
-            Err(reason) => return invalid(reason),
-        };
-        tips = match tips.checked_add(tx.tip) {
-            Some(tips) => tips,
-            None => return invalid(Reason::Overflow),
-        };
-        receipts.push(receipt);
+        if let Err(reason) = execution.push(tx).await? {
+            return Ok(Err(Invalid { index, reason }));
+        }
     }
-    if tips > 0 {
-        let mut leaf = match overlay.account(payout).await? {
-            Some(account) => account.leaf,
-            None => return Err(Error::PayoutMissing(*payout)),
+    execution.finish().await
+}
+
+/// A block's execution one transaction at a time, on the running state: [`execute`] refuses
+/// the block at the first invalid transaction, and the builder skips it (BP2).
+pub struct Execution<'a, E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    overlay: Overlay<'a, E, T, S>,
+    params: &'a Params,
+    height: u64,
+    payout: &'a Address,
+    receipts: Vec<Receipt>,
+    tips: u64,
+}
+
+impl<'a, E, T, S> Execution<'a, E, T, S>
+where
+    E: commonware_storage::Context + Spawner,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// Starts a block at `height` on `view`, whose tips go to `payout`.
+    pub async fn new(
+        view: &'a View<'a, E, T, S>,
+        params: &'a Params,
+        height: u64,
+        payout: &'a Address,
+    ) -> Result<Self, Error> {
+        let overlay = Overlay {
+            view,
+            writes: Changes::new(),
         };
-        leaf.balance = match leaf.balance.checked_add(tips) {
-            Some(balance) => balance,
-            None => {
-                return Ok(Err(Invalid {
-                    index: txs.len(),
-                    reason: Reason::Overflow,
-                }));
+        // Genesis creates every payout's leaf and M1 never deletes one. It is checked first, so
+        // that no transfer to it can recreate a missing one and hide the corruption.
+        if overlay.account(payout).await?.is_none() {
+            return Err(Error::PayoutMissing(*payout));
+        }
+        Ok(Self {
+            overlay,
+            params,
+            height,
+            payout,
+            receipts: Vec::new(),
+            tips: 0,
+        })
+    }
+
+    /// Runs `tx` on the running state. On `Err` nothing changes. A tip that would overflow
+    /// the block's tip sum is `Overflow`, after the transfer's own reads and checks.
+    pub async fn push(&mut self, tx: &Transaction) -> Result<Result<(), Reason>, Error> {
+        match apply(&mut self.overlay, self.params, tx, self.tips).await? {
+            Ok((receipt, tips)) => {
+                self.receipts.push(receipt);
+                self.tips = tips;
+                Ok(Ok(()))
             }
-        };
-        overlay.put_leaf(payout, leaf);
-        receipts.push(tip_receipt(height, payout, tips));
+            Err(reason) => Ok(Err(reason)),
+        }
     }
-    Ok(Ok(Executed {
-        changes: overlay.writes,
-        receipts,
-    }))
+
+    /// Credits the tips to the payout once, after the last transaction (E3), and ends with the
+    /// tip receipt when any was paid (E4). An overflow there is `Invalid` at the transaction
+    /// count.
+    pub async fn finish(mut self) -> Result<Result<Executed, Invalid>, Error> {
+        if self.tips > 0 {
+            let mut leaf = match self.overlay.account(self.payout).await? {
+                Some(account) => account.leaf,
+                None => return Err(Error::PayoutMissing(*self.payout)),
+            };
+            leaf.balance = match leaf.balance.checked_add(self.tips) {
+                Some(balance) => balance,
+                None => {
+                    return Ok(Err(Invalid {
+                        index: self.receipts.len(),
+                        reason: Reason::Overflow,
+                    }));
+                }
+            };
+            self.overlay.put_leaf(self.payout, leaf);
+            self.receipts
+                .push(tip_receipt(self.height, self.payout, self.tips));
+        }
+        Ok(Ok(Executed {
+            changes: self.overlay.writes,
+            receipts: self.receipts,
+        }))
+    }
 }
 
 /// One transfer's checks (V1, V3–V6) and effects (E1, E2) on the running state, and its
-/// receipt (E4). Writes nothing unless every check passes.
+/// receipt (E4), with the block's tip sum after it. Writes nothing unless every check passes,
+/// the tip sum's included: a tip that overflows `tips` is `Overflow` (E3).
 async fn apply<E, T, S>(
     overlay: &mut Overlay<'_, E, T, S>,
     params: &Params,
     tx: &Transaction,
-) -> Result<Result<Receipt, Reason>, Error>
+    tips: u64,
+) -> Result<Result<(Receipt, u64), Reason>, Error>
 where
     E: commonware_storage::Context + Spawner,
     T: OrderedTranslator,
@@ -324,6 +379,9 @@ where
         return Ok(Err(Reason::Overflow));
     };
     credited.balance = credit;
+    let Some(tips) = tips.checked_add(tx.tip) else {
+        return Ok(Err(Reason::Overflow));
+    };
     overlay.put_leaf(&tx.sender, sender_leaf);
     if let Some(keys) = &tx.keys {
         let record = KeyRecord {
@@ -335,7 +393,7 @@ where
             .insert(key_record_key(&tx.sender), Some(record.encode()));
     }
     overlay.put_leaf(&recipient, credited);
-    Ok(Ok(Fields {
+    let receipt = Fields {
         tx_id: tx.id(),
         status: 0,
         tx_type: TRANSFER,
@@ -346,7 +404,8 @@ where
         amount: tx.transfer.amount,
         reference: tx.transfer.reference,
     }
-    .encode()))
+    .encode();
+    Ok(Ok((receipt, tips)))
 }
 
 /// V4: the key the signature must verify under: the stored one, or the supplied one that

@@ -188,7 +188,7 @@ where
     }
 
     /// The committed block's header, from the retained-block archive, which keeps it (R3).
-    async fn committed_header(&self) -> Result<Vec<u8>, Error> {
+    pub(super) async fn committed_header(&self) -> Result<Vec<u8>, Error> {
         let h = self.applied.height;
         match self.archive.get(h).await? {
             Some(retained) => Ok(retained.header),
@@ -200,7 +200,7 @@ where
 }
 
 /// The ledger's faults as the store's: stored records that disagree are corruption.
-fn ledger_error(e: execute::Error) -> Error {
+pub(super) fn ledger_error(e: execute::Error) -> Error {
     match e {
         execute::Error::State(e) => e.into(),
         e => Error::Corrupt(format!("execution found corrupt state: {e:?}")),

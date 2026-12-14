@@ -60,6 +60,11 @@ impl Chain {
     pub fn params(&self) -> &Params {
         &self.params
     }
+
+    /// The epoch of a block at `height`: ⌊height / L⌋ (BV1).
+    pub fn epoch(&self, height: u64) -> Option<u64> {
+        height.checked_div(self.epoch_length)
+    }
 }
 
 /// Why a block is invalid (BV1), or which transaction is (V, V2).
@@ -116,7 +121,7 @@ pub fn check(chain: &Chain, block: &Block, parent: &HeaderM1) -> Result<Address,
     if parent.height.checked_add(1) != Some(header.height) {
         return Err(BlockReject::Height);
     }
-    if header.height.checked_div(chain.epoch_length) != Some(header.epoch) {
+    if chain.epoch(header.height) != Some(header.epoch) {
         return Err(BlockReject::Epoch);
     }
     if parent

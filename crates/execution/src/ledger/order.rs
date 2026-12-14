@@ -1,0 +1,103 @@
+//! BP2's order: the next transaction a leader tries is the sender head with the highest tip per
+//! byte, ties to the earliest arrival. Each sender's transactions are queued by nonce, then by
+//! arrival, so a sender's nonces are offered in turn. Every transaction is offered once; the
+//! builder skips those that fail V on the running state.
+
+use kestrel_protocol::tx::Transaction;
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, VecDeque},
+};
+
+/// A sender's next transaction, ordered by tip per byte (highest first), then arrival.
+#[derive(PartialEq, Eq)]
+struct Head {
+    tip: u64,
+    len: u64,
+    arrival: usize,
+    sender: [u8; 32],
+}
+
+impl Ord for Head {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // a before b when a.tip / a.len > b.tip / b.len, compared without division or floats.
+        let ours = u128::from(self.tip) * u128::from(other.len);
+        let theirs = u128::from(other.tip) * u128::from(self.len);
+        // The fields after arrival, unique within one pool, keep `Ord` consistent with `Eq`.
+        theirs
+            .cmp(&ours)
+            .then(self.arrival.cmp(&other.arrival))
+            .then(self.tip.cmp(&other.tip))
+            .then(self.len.cmp(&other.len))
+            .then(self.sender.cmp(&other.sender))
+    }
+}
+
+impl PartialOrd for Head {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The pool, in arrival order, offered in BP2's order.
+pub struct Order<'a> {
+    pool: &'a [Transaction],
+    /// Each sender's pool indices by (nonce, arrival).
+    queues: BTreeMap<[u8; 32], VecDeque<usize>>,
+    heads: BTreeSet<Head>,
+}
+
+impl<'a> Order<'a> {
+    pub fn new(pool: &'a [Transaction]) -> Self {
+        let mut by_sender: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
+        for (arrival, tx) in pool.iter().enumerate() {
+            by_sender
+                .entry(*tx.sender.hash())
+                .or_default()
+                .push(arrival);
+        }
+        let mut order = Self {
+            pool,
+            queues: BTreeMap::new(),
+            heads: BTreeSet::new(),
+        };
+        for (sender, mut arrivals) in by_sender {
+            // Arrivals are already ascending, so a stable sort by nonce keeps them in order.
+            arrivals.sort_by_key(|&i| pool.get(i).map(|tx| tx.nonce));
+            let queue: VecDeque<usize> = arrivals.into();
+            order.queue_head(sender, &queue);
+            order.queues.insert(sender, queue);
+        }
+        order
+    }
+
+    fn queue_head(&mut self, sender: [u8; 32], queue: &VecDeque<usize>) {
+        if let Some(tx) = queue
+            .front()
+            .and_then(|&arrival| Some((arrival, self.pool.get(arrival)?)))
+        {
+            let (arrival, tx) = tx;
+            self.heads.insert(Head {
+                tip: tx.tip,
+                len: tx.encoded_len() as u64,
+                arrival,
+                sender,
+            });
+        }
+    }
+}
+
+impl<'a> Iterator for Order<'a> {
+    type Item = &'a Transaction;
+
+    fn next(&mut self) -> Option<&'a Transaction> {
+        let head = self.heads.pop_first()?;
+        let mut queue = self.queues.remove(&head.sender)?;
+        queue.pop_front();
+        self.queue_head(head.sender, &queue);
+        if !queue.is_empty() {
+            self.queues.insert(head.sender, queue);
+        }
+        self.pool.get(head.arrival)
+    }
+}
