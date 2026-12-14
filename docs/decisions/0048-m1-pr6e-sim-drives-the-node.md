@@ -36,7 +36,7 @@ Status: accepted (decided by Claude on the owner's standing instructions, 2026-1
   - Where transfers go: each transfer goes to every running member's `Admission::receive`. A per-member task runs `verify_next` under T3's budget, which is PR 7's channel's job.
   - `recent` names the lowest committed tip among running members; nonces come from the highest.
   - Signing is hedged, with randomness from the run's seed (`sign_hedged_for_test`), so runs stay reproducible.
-  - "Keys every transfer" (T10's extra run) gives every transfer a fresh account.
+  - T10's extra run that had every transfer carry its sender's keys cannot be built on the real chain: genesis admits at most 512 accounts (`ACCOUNTS_MAX`), and an account carries its keys only in its first send. It becomes "half first sends": the genesis accounts fund new accounts, and each new account, once funded, sends its first transfer, carrying its keys (for the owner's review).
 - **What the sim records from a block.** A block is first seen when its leader's notarize vote leaves, which is the leader's proposal: its view, leader and time. It is filled in from the finalized block marshal delivers: its height, its transfers, and when each was submitted. The payment proxy runs from submission to delivery.
 - **Decision 0042's deadline miss, as observed.** A member misses view v when it reported v's notarization and released no finalize vote for v.
   - CW's voter votes finalize only after certification succeeds. It nullifies instead at the certification timeout or on a refusal, and a cancelled certification sends neither.

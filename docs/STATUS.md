@@ -7,7 +7,7 @@
 - **6e (2026-12-14; decision 0048, for the owner's review):** the sim's coded runs drive the real node.
   - **Wiring:** each member runs `start` on its own provisioned store, in its own storage namespace (`sim/src/coded/ns.rs`, partition names prefixed `m<i>-`), then `engine` on the five channels registered with `channels::quota`. Members run without a signer record (key straight to the engine; the signer is 6g's), and `start_all` releases every member at one instant.
   - **Load:** real signed transfers (`sim/src/load.rs`, D-5): 64 accounts, 300 a second, one at a time until an account's keys commit.
-  - **Deleted:** the six stand-in files (`app`, `block`, `certify`, `certify_tests`, `exec`, `exec_tests`) and the sim's marshal archives (`store.rs`). `sim/src` went from 11,734 lines of Rust at `c795fc2` to about 11,400.
+  - **Deleted:** the six stand-in files (`app`, `block`, `certify`, `certify_tests`, `exec`, `exec_tests`) and the sim's marshal archives (`store.rs`). `sim/src` went from 11,734 lines of Rust at `c795fc2` to 11,558.
   - **Node hooks (`test-utils` only):** the store's `Charge` now takes `Work { executed, committed }`, so a commit from the cache is charged too (35 ms). A new engine `tap` gives the sim Simplex's reports and marshal's deliveries.
   - **Checks:**
     - `m1_stall_recover` pays decision 0042's costs and adds F6 against the real proposer (K = 256) and the deadline-miss bars. The members that stayed up had no miss in the first full run.
@@ -15,6 +15,10 @@
   - **First figures (n = 7, loaded healthy, 20 s):** finality p50 269 ms, p99 304 ms; payment proxy p50 386 ms; upload max 13.9 Mbps.
   - **For the owner:**
     - `governor` (already in the lock) becomes a sim dev-dependency.
+    - T10's "keys every transfer" run is now "half first sends": genesis admits at most 512 accounts, and only an account's first send carries its keys.
+    - Two scenario bars were adjusted for the real node:
+      - T6 B2: a member killed while its view finalized need only store the block, not report the finalization.
+      - `m1_stall_recover`: the restarted member's window also covers certifications in flight within 1.5 s of its kill.
     - **An observation:** a member that misses the first view's shards (started about 20 ms late) took about 11 s to vote again in the idle run. T5's member joining 30 s late finalizes within about 3 s.
 - **Process:** before any push, check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by its PID.
 - **6d (#90, merged 2026-12-14):** `engine`, `archives` and `channels` (decision 0047). The owner approved AP6's new marshal start (`Start::Floor` at or below committed − 4; genesis only for a fresh node), accepted CW's disk-error panics as "stops the node", bounded marshal's archives (prunable, pruned on the store's schedule) and set the votes burst to 3. Codex: 3 rounds (`prompts/reviews/m1-pr6d-codex-findings.md`).

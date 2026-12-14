@@ -274,7 +274,11 @@ fn b2(seed: u64, holders: Holders) {
             )
         } else {
             for i in 0..n {
-                assert!(finalized(&sim, i), "member {i} never finalized view {view}");
+                // A member down when the view finalized never reports it; marshal stores it.
+                assert!(
+                    finalized(&sim, i) || killed.contains(&i),
+                    "member {i} never finalized view {view}"
+                );
                 assert!(
                     sim.meter.delivered_at(i, &block).is_some(),
                     "member {i} never stored it"

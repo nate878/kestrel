@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use commonware_runtime::{Clock as _, Metrics as _, Runner as _};
 use kestrel_execution::store::EMPTY_PAST;
+use kestrel_node::engine::Timeouts;
 
 use crate::coded::probe::Costs;
 use crate::coded::run::Coded;
@@ -284,10 +285,13 @@ fn stall_recover(seed: u64, minutes: u64) {
         // and the certifications its kill cut short.
         let first_certification = first_finalize(&sim).unwrap_or(end);
         let window_end = first_certification + REBUILD_GRACE;
+        // A view notarized within one certification timeout of the kill was certifying then.
+        let timeout = Timeouts::HOME.certification.as_millis() as u64;
+        let cut_short = killed.saturating_sub(timeout);
         let restarted_misses = misses(&sim, RESTARTED, stalled_at, end);
         let outside: Vec<_> = restarted_misses
             .iter()
-            .filter(|&&(_, at)| at < killed || at > window_end)
+            .filter(|&&(_, at)| at < cut_short || at > window_end)
             .collect();
         assert!(
             outside.is_empty(),

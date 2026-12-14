@@ -68,12 +68,12 @@ const CORE: &[Run] = &[
     ("loaded 1/3 cut", Load::LOADED, Fault::Cut),
 ];
 
-/// Upload with every payment carrying its sender's keys, and finality with one validator
+/// Upload with half the transfers first sends carrying keys, and finality with one validator
 /// powered off, skip policy on and off (owner request for PR 5c).
 const EXTRA: &[Run] = &[
     (
-        "loaded healthy, keys every tx",
-        Load::with_keys(0),
+        "loaded healthy, half first sends",
+        Load::FIRST_SENDS,
         Fault::None,
     ),
     (
@@ -106,11 +106,6 @@ struct Measured {
 
 fn measure(seed: u64, n: usize, load: Load, fault: Fault, window: Duration) -> Measured {
     let limit = WARM_UP + window + TAIL + Duration::from_secs(120);
-    // Fresh accounts for every transfer of the run.
-    let load = match load.fresh {
-        Some(_) => Load::with_keys((WARM_UP + window + TAIL).as_secs()),
-        None => load,
-    };
     runner(seed, limit).start(|context| async move {
         let profile = match fault {
             Fault::Lossy => Home::lossy(seed),
@@ -218,8 +213,8 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             let measured = measure(seed, n, load, fault, window);
             let report = &measured.report;
             let name = format!("n={n} {name}");
-            let keys = if load.fresh.is_some() {
-                ", keys every transfer"
+            let keys = if load.fresh {
+                ", half of them first sends carrying keys"
             } else {
                 ""
             };
@@ -233,7 +228,7 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             // T8: progress continues on every link profile.
             assert!(report.final_blocks > 0, "{name}: nothing finalized");
             // The bars are the design's, for its 2.6 KB transfers on healthy links.
-            if matches!(fault, Fault::None) && load.fresh.is_none() {
+            if matches!(fault, Fault::None) && !load.fresh {
                 assert_bars(&name, report, load);
             }
             if let Fault::Cut = fault {

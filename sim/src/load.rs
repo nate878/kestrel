@@ -13,6 +13,10 @@
 //!   holds; nonces are read from the highest.
 //! - **Arrival:** each transfer's submission time is kept by ID, for the payment proxy
 //!   (`meter.rs`).
+//! - **First sends** (`fresh`): genesis allows at most 512 accounts, so a run cannot fund a
+//!   fresh account per transfer at genesis. Instead the genesis accounts fund new accounts, and
+//!   each new account, once its funding commits, sends its first transfer, carrying its keys.
+//!   About half the transfers then carry keys.
 //!
 //! Signing is hedged, as a wallet signs, with randomness from the run's seed so the run stays
 //! reproducible (`sign_hedged_for_test`).
@@ -59,39 +63,45 @@ const RECOVERY: [u8; 32] = [0x9a; 32];
 pub struct Load {
     /// Transfers a second.
     pub rate: u64,
-    /// Fresh accounts only: every transfer is an account's first, carrying its keys. The run
-    /// gets `rate` × `fresh` accounts, `fresh` seconds' worth.
-    pub fresh: Option<u64>,
+    /// First sends: the genesis accounts fund new accounts, each of which sends one transfer
+    /// carrying its keys.
+    pub fresh: bool,
 }
 
 impl Load {
     /// T10 "idle": no transfers; the leaders build empty blocks.
     pub const IDLE: Self = Self {
         rate: 0,
-        fresh: None,
+        fresh: false,
     };
     /// T10 "loaded": 300 transfers a second.
     pub const LOADED: Self = Self {
         rate: 300,
-        fresh: None,
+        fresh: false,
+    };
+    /// As `LOADED`, half the transfers new accounts' first sends, carrying their keys.
+    pub const FIRST_SENDS: Self = Self {
+        rate: 300,
+        fresh: true,
     };
 
-    /// As `LOADED`, every transfer carrying its sender's keys, for a run of `seconds`.
-    pub const fn with_keys(seconds: u64) -> Self {
-        Self {
-            fresh: Some(seconds),
-            ..Self::LOADED
-        }
-    }
-
     fn accounts(&self) -> usize {
-        match self.fresh {
-            Some(seconds) => usize::try_from(self.rate * seconds).unwrap_or(usize::MAX),
-            None if self.rate > 0 => ACCOUNTS,
-            None => 1,
-        }
+        if self.rate > 0 { ACCOUNTS } else { 1 }
     }
 }
+
+/// New account `j`'s spending key and address (first sends).
+fn fresh(j: usize) -> (CompositeSigningKey, Address) {
+    let mut seed = [0x5f; 64];
+    seed[..8].copy_from_slice(&(j as u64).to_be_bytes());
+    let key = CompositeSigningKey::from_bytes(&seed, CompositePurpose::AccountSpending)
+        .expect("an account seed");
+    let address = Address::wallet_account_from_fingerprint(&key.public_key(), &RECOVERY);
+    (key, address)
+}
+
+/// What a new account is funded with: its first send's fees, with room.
+const FUNDING: u64 = 10_000_000;
 
 /// The load's accounts: spending keys from their index, funded at genesis without keys.
 pub struct Wallets {
@@ -161,6 +171,9 @@ struct Generator {
     rng: StdRng,
     sending: Vec<Sending>,
     cursor: usize,
+    /// First sends: the next new account to fund, and those funded, oldest first.
+    funded_next: usize,
+    funded: std::collections::VecDeque<usize>,
 }
 
 /// Starts the load: `rate` transfers a second to every running member, from now on.
@@ -192,6 +205,8 @@ pub fn spawn(
             rng: StdRng::seed_from_u64(seed),
             sending: vec![Sending::default(); n],
             cursor: 0,
+            funded_next: 0,
+            funded: std::collections::VecDeque::new(),
         };
         let start = ms(generator.context.current());
         let mut sent = 0u64;
@@ -251,17 +266,24 @@ impl Generator {
             state: store.state(),
             parent: None,
         };
-        let tries = if self.load.fresh.is_some() { 1 } else { n };
-        for _ in 0..tries {
-            let i = self.cursor;
-            if self.load.fresh.is_some() && i >= n {
-                return None;
+        // First sends: the oldest new account whose funding committed sends first.
+        if self.load.fresh
+            && let Some(&j) = self.funded.front()
+        {
+            let (key, address) = fresh(j);
+            if view.account(&address).await.ok().flatten().is_some() {
+                self.funded.pop_front();
+                let to = self.wallets.addresses[j % n];
+                let keys = Some(Keys {
+                    public_key: *key.public_key().as_bytes(),
+                    recovery: RECOVERY,
+                });
+                return Some(self.sign_with(&key, address, 0, recent, keys, to, 1));
             }
-            self.cursor = if self.load.fresh.is_some() {
-                i + 1
-            } else {
-                (i + 1) % n
-            };
+        }
+        for _ in 0..n {
+            let i = self.cursor;
+            self.cursor = (i + 1) % n;
             let address = self.wallets.addresses[i];
             let account = view.account(&address).await.ok()??;
             let committed = account.leaf.nonce;
@@ -281,27 +303,40 @@ impl Generator {
             }
             let nonce = sending.next;
             sending.next += 1;
-            let to = self.wallets.addresses[(i + 1) % n];
             let keys = (!account.leaf.has_keys).then(|| Keys {
                 public_key: *self.wallets.keys[i].public_key().as_bytes(),
                 recovery: RECOVERY,
             });
-            return Some(self.sign(i, nonce, recent, keys, to));
+            let (to, amount) = if self.load.fresh {
+                // Fund the next new account.
+                let j = self.funded_next;
+                self.funded_next += 1;
+                self.funded.push_back(j);
+                (fresh(j).1, FUNDING)
+            } else {
+                (self.wallets.addresses[(i + 1) % n], 1)
+            };
+            let wallets = self.wallets.clone();
+            let sender = wallets.addresses[i];
+            return Some(self.sign_with(&wallets.keys[i], sender, nonce, recent, keys, to, amount));
         }
         None
     }
 
-    fn sign(
+    #[allow(clippy::too_many_arguments)]
+    fn sign_with(
         &mut self,
-        i: usize,
+        key: &CompositeSigningKey,
+        sender: Address,
         nonce: u64,
         recent: Digest,
         keys: Option<Keys>,
         to: Address,
+        amount: u64,
     ) -> Transaction {
         let mut tx = Transaction {
             chain_id: self.chain_id,
-            sender: self.wallets.addresses[i],
+            sender,
             nonce,
             recent,
             max_fee_per_byte: self.params.fee_per_byte,
@@ -309,13 +344,13 @@ impl Generator {
             keys,
             transfer: Transfer {
                 recipient: to,
-                amount: 1,
+                amount,
                 reference: nonce,
             },
             signature: [0; SIGNATURE_LEN],
         };
         let context = CompositeContext::new(CompositeRole::Tx, &tx.chain_id);
-        tx.signature = self.wallets.keys[i]
+        tx.signature = key
             .sign_hedged_for_test(&context, &tx.message(), &mut self.rng)
             .expect("an account key signs transfers");
         tx
