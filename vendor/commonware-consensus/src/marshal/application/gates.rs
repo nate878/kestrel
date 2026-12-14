@@ -49,9 +49,10 @@ struct Inner<D: Digest, B> {
 }
 
 /// The most certification gates kept (Kestrel Patch 7). Past it, the lowest round's gate is
-/// dropped, and a verification behind it stops at its next wait, which selects on its sender's
-/// `closed`. Certification of a round without a gate verifies from the block's embedded
-/// context, as after a restart.
+/// dropped, and a deferred verification behind it stops at its next wait, which selects on its
+/// sender's `closed`; work it already started, such as a candidate store, completes.
+/// Certification of a round without a gate verifies from the block's embedded context, as after
+/// a restart.
 pub(crate) const MAX_GATES: usize = 16;
 
 impl<D: Digest, B> Inner<D, B> {
@@ -467,6 +468,39 @@ mod tests {
             }
             assert!(gates.take(round(2), digest).is_none());
             assert!(gates.take(round(max + 2), digest).is_some());
+        });
+    }
+
+    /// Kestrel Patch 7: the cap drops a staged proposal's gate but not its staged block, so a
+    /// later claim still persists the block, and certification takes its recovery path.
+    #[test]
+    fn test_gate_cap_keeps_staged_block() {
+        deterministic::Runner::default().start(|context| async move {
+            let gates = TestGates::new();
+            let digest = Sha256::hash(&[b"block"]);
+            let (published_tx, published) = oneshot::channel();
+            let staging = gates.clone();
+            context.child("stage").spawn(move |_| async move {
+                staging
+                    .stage(
+                        round(1),
+                        digest,
+                        7,
+                        |digest| {
+                            published_tx.send_lossy(digest);
+                        },
+                        "test",
+                    )
+                    .await;
+            });
+            published.await.expect("digest published");
+            for view in 2..=MAX_GATES as u64 + 1 {
+                gates.insert(round(view), digest, pending_task());
+            }
+            let mut persisted = None;
+            let gate = gates.claim(round(1), digest, |block, _| persisted = Some(block));
+            assert!(gate.is_none(), "the staged proposal's gate was dropped");
+            assert_eq!(persisted, Some(7), "the staged block is still persisted");
         });
     }
 

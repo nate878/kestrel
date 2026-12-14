@@ -1,0 +1,19 @@
+**Verdict: approve with fixes.** Keep the cap at 16. The remaining fixes are documentation.
+
+| Severity | File and line | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Low | [Decision 0044](/home/nate/kestrel-wt/patch7/docs/decisions/0044-marshal-gate-cap.md:39) | The measurement summary overstates coverage and the task bound. | The capped logs each ran nine scenarios and omitted `t9_votes_keep_flowing`. They show zero evictions at 16 and five at 4, with no logged eviction-related claim miss. Claimed work and staged acknowledgments can outlive registry entries. | Say “nine scenarios” and describe the bound as 16 unclaimed gates. |
+| Low | [E1](/home/nate/kestrel-wt/patch7/docs/spec/consensus.md:343), [upstream PR draft](/home/nate/kestrel-wt/patch7/docs/research/cw-dropped-verification-issue.md:39), [stage](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/marshal/application/gates.rs:223) | The recovery and staging descriptions still promise too much. | Boundary recovery reuses prior validation, inline recovery fetches and persists, and `stage` can evict its own gate on admission. The staged block and ack survive. | Say certification uses the existing restart path and clarify which staged entries remain available. |
+
+**Safety and liveness.** The round‑1 Medium’s answer holds. An isolated marshal call can turn the evicted rejection into success. In Simplex, honest verifiers reject non-boundary re-proposals, the ordinary proposal path binds the commitment to the later round’s context, and an honest leader only reuses a boundary block. Less than one-third Byzantine stake therefore cannot form the required notarization. A finalize vote requires both notarization and successful local certification. Coded and standard deferred recovery validate and await durability. Boundary recovery reuses prior validation and awaits durability. Inline relies on notarizers’ verification and awaits persistence. [Coded verification](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/marshal/coding/marshaled.rs:854) · [Finalize vote](/home/nate/kestrel-wt/patch7/vendor/commonware-consensus/src/simplex/actors/voter/round.rs:783)
+
+**Bound.** `insert` and `stage` share the locked `admit`. `claim` removes the gate before `drive`, which forwards `Ready` and recovers on `Recover` or sender closure. `claim` and `relay::broadcast` can still persist the separately staged block. A delayed notarization or uncertified parent can let 16 higher keys accumulate before claim, forcing restart recovery and potentially another fetch. The logs support 16 as an empirical choice. The cancellation selects are coded `marshaled.rs:399,426,489,937` and standard `deferred.rs:670` through `gates.rs:298` and `standard/validation.rs:144,245`. Started stores and resolver work can continue. Inline verification watches the voter’s receiver, and staging still awaits its ack.
+
+**Verification.** All four regressions failed in the available cap-disabled binary and passed in the upstream offer’s prebuilt binary, along with all 640 default-profile marshal tests. The staged test checks the handoff to persistence. The two coded tests check cancellation and successful fallback. In-memory replay from the pinned crate archive reproduced all 130 vendored files, and locked Cargo metadata resolves to the vendored crate. The offered diff matches Patch 7 with upstream adaptations. A full `vendor-check.sh` run, a fresh vendored build, and the temporary measurement instrumentation remain **unverified**. The script stopped at read-only `mktemp`.
+
+**Missing tests**
+
+- Evict a staged leader gate and hold the store acknowledgment in both broadcast-first and claim-first order.
+- Evict a valid boundary re-proposal’s gate and verify certification.
+- Overflow while a claimed certification is pending and verify it still completes.
+- Exercise eviction end to end through standard deferred and inline recovery.
