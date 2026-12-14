@@ -88,6 +88,8 @@ No other keys exist.
 - **KEY with BINDING:** a voting key.
 - **BINDING without KEY:** a retired key whose rotation has not yet run (K5).
 - **KEY without BINDING:** an inconsistent record (K1).
+- **Open:** a `signer` partition with no blob stops the node; only provisioning creates one (network D2). A value with another length or layout, `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
+- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`.
 
 ### Journal partition name
 
@@ -257,7 +259,10 @@ Software cannot prove that a drive, or a WSL2 host's virtual disk, honours flush
 ### Signer record and key retirement
 
 K0. Before the engine for epoch `e` starts, the handoff record that establishes `e`'s committee is durable in node storage. After a restart, the node's current epoch is the highest epoch whose handoff record is durable. A node therefore never starts an epoch's engine on handoff state it could lose.
-- Proved by: `sim::signer::crash_between_handoff_and_engine_start`, `sim::signer::restart_resumes_durable_epoch`.
+- Proved by: `sim::signer::crash_between_handoff_and_engine_start`, `sim::signer::restart_resumes_durable_epoch` (from M3).
+
+In M1 (one epoch), epoch 0's handoff record is the genesis body: its hash is the chain ID the store holds and checks at open (network D2). There is no separate record (decision 0040).
+- Proved by (M1): `start_refuses_other_genesis` (network D2).
 
 K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node reads the signer record and applies, in order:
 1. KEY and BINDING both absent: run without voting.
@@ -301,7 +306,7 @@ K6. `kestrel validator rotate-key`:
 4. only then writes the rotation authorization for the operator to sign offline.
 
 The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
-- Proved by: CLI tests `rotate_key_never_reuses_existing_key`, `setup_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_after_interrupted_retirement`.
+- Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_after_interrupted_retirement`, which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
 
 ### Rotation
 

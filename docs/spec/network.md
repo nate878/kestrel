@@ -107,7 +107,7 @@ It writes into a temporary directory and renames it into place last, so an inter
 - Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_leaves_nothing`.
 
 D2. A node is provisioned once, then started any number of times.
-- **Provisioning** happens only inside `kestrel devnet init`'s staging directory (D1), before it is renamed into place. There, init creates each node's stores from genesis (`Store::create`), its signer record and its epoch-0 handoff (signer K0). An interrupted init leaves only the staging directory, which the next init removes. No node has run from it, so nothing has voted.
+- **Provisioning** happens only inside `kestrel devnet init`'s staging directory (D1), before it is renamed into place. There, init creates each node's stores from genesis (`Store::create`), its signer record (signer K6); epoch 0's handoff is the genesis (signer K0). An interrupted init leaves only the staging directory, which the next init removes. No node has run from it, so nothing has voted.
 - **`kestrel node start`** never creates or removes anything. It opens the stores, checks their chain ID against genesis, and applies signer K1 before the engine starts. Missing or damaged stores or metadata stop it, so a lost record can never look like a fresh start. A lost signer record or journal retires the key (K1). A damaged journal stops it (signer K2), and a retired key never votes.
 - Proved by: unit tests `start_refuses_other_genesis`, `start_never_creates` (an installed directory with any store or record missing stops the node), `interrupted_init_leaves_nothing`; sim scenarios `retire_on_lost_signer_record_after_voting`, `sim::signer::damaged_journal_stays_stopped`, `retire_on_missing_partition`.
 
