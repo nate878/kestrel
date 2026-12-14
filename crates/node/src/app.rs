@@ -29,7 +29,6 @@ use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::Acknowledgement as _;
 use commonware_utils::acknowledgement::Exact;
-use commonware_utils::channel::watch;
 use commonware_utils::sync::AsyncMutex;
 use core::time::Duration;
 use futures::StreamExt as _;
@@ -170,20 +169,12 @@ where
         ancestry: &mut impl Ancestry<Block>,
         read: &mut Vec<Block>,
     ) -> Option<bool> {
-        // Subscribed before the first look at the store, so no change is missed.
-        let mut changes = self.store.changes();
-        'plan: loop {
-            loop {
-                let committed = self.store.committed();
-                let oldest = read.last().unwrap_or(block);
-                if oldest.height().get() <= committed.saturating_add(1)
-                    || self.store.holds(&oldest.header().parent).await.ok()?
-                {
-                    break;
-                }
-                match self.next_or_changed(ancestry, &mut changes).await {
-                    Some(next) => read.push(next),
-                    None => continue 'plan,
+        loop {
+            // Read down to a held ancestor or the committed block's child, looking at the store
+            // again before each read: a commit or another certification can end the walk early.
+            while !self.read_enough(block, read).await? {
+                if let Some(next) = self.next_or_recheck(ancestry).await {
+                    read.push(next);
                 }
                 self.until_unblocked().await;
             }
@@ -195,15 +186,14 @@ where
                 .filter(|b| b.height().get() > committed)
                 .cloned()
                 .collect();
-            changes.mark_unchanged();
             match self.store.certify(block, &above).await.ok()? {
                 Verdict::Certified => return Some(true),
                 Verdict::Refused(_) => return Some(false),
+                // A held ancestor was evicted, or the store changed during the call. If the
+                // walk still looks complete, the missing block is below it: read one more.
                 Verdict::Missing { .. } => {
-                    // Another request changed the store during the call: plan again;
-                    // otherwise a held ancestor was evicted: read one block more.
-                    if !changes.has_changed().unwrap_or(true)
-                        && let Some(next) = self.next_or_changed(ancestry, &mut changes).await
+                    if self.read_enough(block, read).await?
+                        && let Some(next) = self.next_or_recheck(ancestry).await
                     {
                         read.push(next);
                     }
@@ -212,27 +202,31 @@ where
         }
     }
 
-    /// Marshal's next ancestor, or `None` once the store has changed (the walk plans again):
-    /// at once while marshal fetches, or after marshal's stream has ended. The stream's `next`
-    /// is cancel-safe (its fetch is the stream's), so the race loses nothing. A store that has
-    /// stopped leaves the walk pending; the node is stopping.
-    async fn next_or_changed(
-        &self,
-        ancestry: &mut impl Ancestry<Block>,
-        changes: &mut watch::Receiver<u64>,
-    ) -> Option<Block> {
+    /// Whether the walk has read down to the committed block's child, or to a block whose
+    /// parent the store holds (AP5). `None` once the store has stopped.
+    async fn read_enough(&self, block: &Block, read: &[Block]) -> Option<bool> {
+        let oldest = read.last().unwrap_or(block);
+        if oldest.height().get() <= self.store.committed().saturating_add(1) {
+            return Some(true);
+        }
+        self.store.holds(&oldest.header().parent).await.ok()
+    }
+
+    /// Marshal's next ancestor, or `None` after `RECHECK` so the walk looks at the store again.
+    /// The stream's `next` is cancel-safe (its fetch is the stream's), so the race loses
+    /// nothing. Polling is bounded: marshal keeps at most 16 verifications alive (consensus E1).
+    async fn next_or_recheck(&self, ancestry: &mut impl Ancestry<Block>) -> Option<Block> {
         let next = ancestry.next();
-        let change = changes.changed();
-        futures::pin_mut!(next, change);
-        let changed = match futures::future::select(next, change).await {
-            Either::Left((Some(next), _)) => return Some(next.inner().clone()),
-            // Marshal's stream has ended: wait for the store to change.
-            Either::Left((None, change)) => change.await,
-            Either::Right((changed, _)) => changed,
-        };
-        match changed {
-            Ok(()) => None,
-            Err(_) => futures::future::pending().await,
+        let tick = self.clock.sleep(RECHECK);
+        futures::pin_mut!(next, tick);
+        match futures::future::select(next, tick).await {
+            Either::Left((Some(next), _)) => Some(next.inner().clone()),
+            // Marshal's stream has ended: wait out the tick, then look at the store again.
+            Either::Left((None, tick)) => {
+                tick.await;
+                None
+            }
+            Either::Right(_) => None,
         }
     }
 

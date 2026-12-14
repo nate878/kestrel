@@ -2,7 +2,7 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, approved with decision 0041; seven stacked PRs). 6a (block type and store writer, #85) stopped after its last Codex round on a High (the verification backlog during a finality stall) and waits for the owner; 6b (the application) is pushed, stacked, and its Codex review waits on that decision. Owner, 2026-12-14: 6a is done (round 3's Medium and Low fixed as wording). Its High was answered in 6b first with a scheduling slot; after two routing Highs the owner chose option (a): no scheduling, the store's throughput premise instead (decision 0042; F6's O5). After round 3 the owner restated the premise (the writer's full work per view, under 50% of the loaded view time) and had the leader execute once; one final round (4) reviews the result. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, approved with decision 0041; seven stacked PRs). 6a (#85) is merged. Owner, 2026-12-14, after 6b's round 4: the root-cause fix for F6's O5, consensus Patch 7 (#87: marshal keeps at most 16 certification gates; decision 0044), in its own PR with 3 Codex rounds. 6b (#86) merges it, deletes the writer's change signal, returns the walk to polling (bounded by 16 live verifications), fixes round 4's Mediums and Low, and gets one more Codex round. 6c (`m1/pr6c-start`) follows: `OwnVotes` (decision 0043, approved), then `start.rs`. S3 stays parked until a Commonware release contains #6030 and #6031 (latest still v2026.11.0 on 2026-12-12); the devnet script (PR 9) waits for it.
 
 ## Done
 
@@ -629,8 +629,10 @@
 
 - **Store throughput premise (decision 0042; owner, 2026-12-14).** The store writer has no scheduling. Its full work per view (builds, verifications and delivery commits with their syncs) must stay under 50% of the view time under load (0.3 s), at maximum load.
   - **Measured on the development machine** (i5-13600K): 38% with files in RAM, 49% on one consumer QLC SSD. The full-block certification is 111 ms, mostly signature checks; the commit is 35 ms on the drive.
-  - **M2:** measure `writer_work_per_block` on the testnet friends' machines. `kestrel validator setup` measures the same work and warns above 150 ms (half the view), refusing above 300 ms. This restates the owner's earlier 25 ms figure, which predates the measurement (decision 0042, Consequences).
-  - **M2:** if machines miss the target, the owner's option is checking a block's signatures in parallel.
+  - **M2:** measure `writer_work_per_block` on the testnet friends' machines. `kestrel validator setup` measures the same work and warns above 150 ms (half the view), refusing above 300 ms (owner approved, 2026-12-14). This restates the owner's earlier 25 ms figure, which predates the measurement (decision 0042, Consequences).
+  - **PR 10 or after M1 (owner, 2026-12-14), to cut certify's cost; measure first, no code now:**
+    - a verified-signature cache keyed by a transaction's exact bytes, with an entry added only after a successful check (as the legacy kestrel-pos invariant 5);
+    - checking a block's transaction signatures in parallel (a pure check, so the result is the same).
   - **M5:** measure again before mainnet.
   - **Proof:** 6e's `m1_stall_recover` counts certifications that miss their view's deadline. Members that stay up get none; the restarted member only from its restart until 10 s after its first certification.
 

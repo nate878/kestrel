@@ -111,3 +111,17 @@ Round 4 confirms the single execution: `Built` shares every check with `Real`, t
 | 4 | Low | Stale text: the `--release` run instruction (the crypto test feature refuses release, so the optimized dev profile is used), the STATUS line still quoting 50 ms, the execution README naming `certify`, and 6e's plan still saying 33 ms. | Yes. | Wording. |
 
 Missing tests it names: eviction during dispatch; a simultaneous ready fetch and store change; a same-height fill after the stream ends (the sibling test opens its feed); the parent-view context case.
+
+**Owner, 2026-12-14 (morning):** option (b), the root-cause fix: consensus Patch 7 in its own PR (#87; decision 0044), with 3 Codex rounds. Then in 6b:
+- **Finding 1 (High):** the writer's change signal is deleted (`StoreTask::changes`, the request counter), and the walk polls every 50 ms again. Polling is now bounded, because marshal keeps at most 16 verifications alive. Before each read the walk looks at the store, so a commit or a same-height cache fill ends it early.
+- **Finding 2 (Medium):** moot, since the signal is gone. A read already in flight when the parent becomes held costs at most one extra block.
+- **Finding 3 (Medium):** decision 0042 labels the measurement a steady-state estimate.
+- **Finding 4 (Low):** fixed:
+  - the writer measurement's run line (the dev profile at opt-level 3);
+  - the execution README's build sentence (`certify_built`);
+  - the 6e plan's charge (112 ms and 35 ms);
+  - STATUS's O5 line (taken from #87).
+- **Missing test added:** a same-height cache fill after marshal's stream has ended (`tip_moves_during_ancestry_fetch`).
+- **Also recorded:** the setup check approved (decision 0042, STATUS), and the signature-cost item for PR 10 (STATUS).
+
+One more Codex round (round 5) reviews the result.

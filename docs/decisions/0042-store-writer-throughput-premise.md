@@ -1,7 +1,7 @@
 # 0042: the store writer stays first in, first out; its throughput premise
 
 Date: 2026-12-14
-Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the premise restated after round 3)
+Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the premise restated after round 3; the setup check approved and the walk back to polling after round 4, with decision 0044)
 
 ## Context
 6a's store writer serves requests one at a time, in the order they take its write lock (execution AP3). 6a's Codex round 3 found that nothing bounds the verifications waiting on it.
@@ -17,7 +17,7 @@ Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the pr
   - That executed form is handed to certification as the block's ledger run (`Store::certify_built`). Every other certification check still runs: binding, BV1 against the parent, V2, the bounds, and staging with every root checked.
   - The block is then held as certified, so the leader never proposes a block its own store would refuse (`build_executes_once`).
 - **The premise:** the writer's full work per view stays under 50% of the real view time under load, at maximum load. That is every build, verification and delivery commit, with its syncs.
-  - **Measured** (`sim::measure::writer::writer_work_per_block`, real files; i5-13600K; dev profile with every crate at opt-level 3). Each block holds 392 minimum-size transfers, the most that fit, each with its signature checked. The average member builds one view in 7, certifies the rest, and commits one block a view. The view under load is 0.3 s (STATUS).
+  - **Measured** (`sim::measure::writer::writer_work_per_block`, real files; i5-13600K; dev profile with every crate at opt-level 3). Each block holds 392 minimum-size transfers, the most that fit, each with its signature checked. The average member builds one view in 7, certifies the rest, and commits one block a view. The view under load is 0.3 s (STATUS). This is a steady-state estimate: five blocks in sequence, with no bursts and no replays after a restart. 6e's run checks the premise under load.
 
     | Files | Block | build ms | certify ms | deliver ms | writer per view | busy at 300 ms |
     | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -33,7 +33,7 @@ Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the pr
   - The scenario counts every certification that misses its view's deadline. The deadline is Simplex's certification timeout (1.5 s), armed at view entry (`simplex/actors/voter/state.rs:393-405`). A certification cancelled before it finishes counts as a miss.
   - **Pass bar:** no misses for the members that stay up, during the stall or after it lifts.
   - **The restarted member** may miss only from its restart until 10 s after its first certification completes. That covers its rebuild of the path above its committed block and the queue behind it; the scenario reports the window it used.
-- **The ancestry walk does not poll.** While it waits on marshal, it waits on the writer's change signal (`StoreTask::changes`): a commit, a certification that caches the missing state at the same height, or the store's stop. After any change, it plans again.
+- **The ancestry walk polls, bounded.** While it waits on marshal it looks at the store every 50 ms: a commit, or a certification that caches the missing state at the same height, ends the walk early. Marshal keeps at most 16 verifications alive (decision 0044), so at most 16 walks poll. A change signal from the writer was tried and dropped: it woke every walk on every request (6b round 4).
 
 ## Alternatives considered
 - **A slot in the application, newest view first:** a cancelled caller freed it while its store work still ran (6b round 1, High).
@@ -43,6 +43,6 @@ Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the pr
 
 ## Consequences
 - **Rules:** a planned rule (AP7) is deleted. AP1 now names the single execution.
-- **What stays open:** the memory of CW's live deferrals during a stall is O5, upstream (`docs/research/cw-dropped-verification-issue.md`).
-- **Added:** `Store::holds` (memory only) and the writer's change signal, both for AP5's walk.
-- **The setup check** (STATUS; decided by Claude on the owner's instruction, 2026-12-14). The owner's earlier figure, about 25 ms for one maximum-block execution against the 50 ms spacing, was set before this measurement, and this machine takes 112 ms. The check therefore measures the writer's per-view work for a maximum block (certify plus a delivery commit) on the machine. It warns above 150 ms, half the loaded view time, and refuses above 300 ms.
+- **O5 is bounded** by Patch 7: at most 16 live verifications (decision 0044); the upstream issue is still to file.
+- **Added:** `Store::holds` (memory only), for AP5's walk.
+- **The setup check** (STATUS; decided by Claude on the owner's instruction, 2026-12-14). The owner's earlier figure, about 25 ms for one maximum-block execution against the 50 ms spacing, was set before this measurement, and this machine takes 112 ms. The check therefore measures the writer's per-view work for a maximum block (certify plus a delivery commit) on the machine. It warns above 150 ms, half the loaded view time, and refuses above 300 ms (approved by the owner, 2026-12-14).

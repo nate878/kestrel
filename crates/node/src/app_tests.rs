@@ -315,10 +315,11 @@ fn spawn_verify(
     result
 }
 
-/// AP5: the store changes while marshal's fetch is stalled. The walk plans again and never
-/// needs the stalled fetch: the committed block moves to the candidate's parent (with a pause
-/// during it) or to the candidate itself, the tip moves after marshal's stream has ended, and
-/// another certification caches the missing state at the same committed height.
+/// AP5: the store changes while marshal's fetch is stalled. The walk looks at the store again
+/// every 50 ms and never needs the stalled fetch: the committed block moves to the candidate's
+/// parent (with a pause during it) or to the candidate itself, the tip moves after marshal's
+/// stream has ended, and another certification caches the missing state at the same committed
+/// height, while the fetch stalls or after the stream has ended.
 #[test]
 fn tip_moves_during_ancestry_fetch() {
     runner().start(|ctx| async move {
@@ -365,6 +366,17 @@ fn tip_moves_during_ancestry_fetch() {
         assert_eq!(n.store.committed(), 0);
         assert!(result.await.unwrap());
         assert_eq!(feed.taken(), 1, "planned again from the cached block 2");
+        // The same, after marshal's stream has ended.
+        let n = node(&ctx, &f, "cached-ended").await;
+        let mut result = spawn_verify(&ctx, &n, b3, Feed::new(&[b3]));
+        ctx.sleep(Duration::from_secs(1)).await;
+        assert!(
+            (&mut result).now_or_never().is_none(),
+            "waits for the store"
+        );
+        let verdict = n.store.certify(b2, std::slice::from_ref(b1)).await.unwrap();
+        assert!(matches!(verdict, Verdict::Certified));
+        assert!(result.await.unwrap());
         // The committed block moves onto a sibling of block 1: block 3's branch conflicts with
         // it, which the store refuses for good (AP2).
         let n = node(&ctx, &f, "sibling").await;

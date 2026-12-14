@@ -18,7 +18,7 @@ use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
 use commonware_runtime::{Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
-use commonware_utils::channel::{oneshot, watch};
+use commonware_utils::channel::oneshot;
 use commonware_utils::sync::{AsyncRwLock, Mutex};
 use core::fmt;
 use kestrel_consensus::key::ValidatorKey;
@@ -112,8 +112,6 @@ where
     published: Published,
     worker: Arc<Worker>,
     stop: Arc<Mutex<Option<oneshot::Sender<Fatal>>>>,
-    /// Counts finished requests: a waiter learns the store changed without polling.
-    changed: watch::Sender<u64>,
 }
 
 impl<E, T, S> Clone for StoreTask<E, T, S>
@@ -129,7 +127,6 @@ where
             published: self.published.clone(),
             worker: self.worker.clone(),
             stop: self.stop.clone(),
-            changed: self.changed.clone(),
         }
     }
 }
@@ -164,7 +161,6 @@ where
                 charge,
             }),
             stop: Arc::new(Mutex::new(Some(stop))),
-            changed: watch::channel(0).0,
         };
         (task, stopped)
     }
@@ -177,8 +173,7 @@ where
         };
         let (reply, answer) = oneshot::channel();
         let request = make(reply);
-        let (worker, stop, changed) =
-            (self.worker.clone(), self.stop.clone(), self.changed.clone());
+        let (worker, stop) = (self.worker.clone(), self.stop.clone());
         // No await between taking the lock and spawning: the work is the node's from here.
         self.context
             .child("store_request")
@@ -192,9 +187,6 @@ where
                         }
                     }
                 }
-                // After the lock is released, so a waiter that wakes can read the store.
-                drop(guard);
-                changed.send_modify(|n| *n = n.wrapping_add(1));
             });
         answer.await.map_err(|_| stopped())
     }
@@ -247,12 +239,6 @@ where
     pub async fn holds(&self, digest: &Digest) -> Result<bool, Fatal> {
         let slot = self.shared.read().await;
         slot.as_ref().map(|s| s.holds(digest)).ok_or_else(stopped)
-    }
-
-    /// A receiver that wakes after each finished request: certification, build, delivery,
-    /// pruning or the store's stop. The ancestry walk waits on it instead of polling (AP5).
-    pub fn changes(&self) -> watch::Receiver<u64> {
-        self.changed.subscribe()
     }
 
     /// The store, for readers: borrow it under the read lock, never across a request. The slot
