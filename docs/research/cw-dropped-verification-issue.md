@@ -24,7 +24,7 @@ Version: v2026.11.0 (`2a4fd93`); the code is unchanged on main (`945f8921c`), wh
 - **The cancelled verification stops:** a deferred verification behind a dropped gate stops at its next wait, which selects on its sender's `closed()`. This holds for coded `deferred_verify`, the re-proposal path, and standard deferred's `await_and_validate_parent` and `run_app_verify`. A candidate store or resolver fetch already started completes; a staged proposal still waits for its ack.
 - **The round still certifies:** if Simplex later certifies it, `certify` finds no gate and verifies from the block's embedded context (`certify_from_embedded_context`). That is the path every gate already takes after an unclean restart. Inline fetches and persists the block, as after a restart.
 - **Claimed gates are untouched:** `claim` removes a gate before driving it.
-- **A staged proposal is untouched:** its gate counts toward the cap, but its block and ack stay staged.
+- **A staged proposal keeps its block:** its gate counts toward the cap, and `stage` may drop it on admission, but its block and ack stay staged, so the lock-in broadcast or `claim` still persists it.
 
 Observations from a 7-validator simulation, including a 5-minute finality stall with a restarted validator: with the cap at 16, no gate was evicted. With it at 4, 5 gates were evicted in the stall, none of them later claimed. These are measurements, not a bound: a delayed notarization or an uncertified parent can postpone a claim while later gates arrive, and the cap then costs a re-verification. We use 16.
 
@@ -36,7 +36,7 @@ Observations from a 7-validator simulation, including a 5-minute finality stall 
 
 Closes #(the issue above).
 
-`Gates` keeps at most `MAX_GATES` (16) certification gates. Registering one more, through `insert` or `stage`, drops the lowest round's gate. The deferred verification behind it stops at its next wait. Certifying that round later verifies from the block's embedded context, as after a restart.
+`Gates` keeps at most `MAX_GATES` (16) unclaimed certification gates. Registering one more, through `insert` or `stage`, drops the lowest round's gate. A deferred verification behind it stops at its next wait. Certifying that round later takes marshal's existing restart path.
 
 Tests:
 - `test_gates_past_cap_drop_the_lowest_round`: the lowest round, not the oldest insert, is dropped, whichever path registered it, and its task's sender sees the receiver gone.

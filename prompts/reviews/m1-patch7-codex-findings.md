@@ -36,3 +36,13 @@ It confirms round 1's Medium answer: honest verifiers reject a non-boundary re-p
   - a held store acknowledgment in the fallback.
 
 The offered PR is regenerated: four tests, and main's marshal suite passes (640 tests).
+
+## Round 3, the last in the budget: approve with fixes (`m1-patch7-codex-r3.md`, output `m1-patch7-codex-r3-output.md`)
+
+It confirms the safety answer again. It found no High; two Lows, both wording, are applied with no further round:
+1. Decision 0044 says "nine scenarios", and the bound is 16 unclaimed gates.
+2. E1 and the upstream offer say certification takes marshal's existing restart path, and that `stage` may drop its own gate while the staged block and ack stay.
+
+Its missing tests are unchanged upstream paths that eviction reaches as a restart does: boundary re-proposal, a claimed certification pending, standard deferred and inline end to end. They are not added.
+
+**Done:** three rounds, no High. Ready for the owner's merge.
