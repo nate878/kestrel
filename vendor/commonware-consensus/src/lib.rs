@@ -543,7 +543,7 @@ stability_scope!(BETA, cfg(not(target_arch = "wasm32")) {
 
         /// Verify a notarized block for certification, relative to its ancestry.
         ///
-        /// The marshal calls this in place of [`Self::verify`] when it certifies a notarized
+        /// Coded marshal calls this in place of [`Self::verify`] when it certifies a notarized
         /// block without a local verification to reuse, such as after a restart. A quorum has
         /// already voted for the block, so checks that only decide whether to vote for a fresh
         /// proposal, such as its timestamp against the local clock, can be skipped here. The

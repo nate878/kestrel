@@ -25,7 +25,7 @@ Adapted upstream tests (none is excepted under F2):
   certification after its gate was dropped records Notarized instead of Started.
 
 diff --git a/src/lib.rs b/src/lib.rs
-index 310b300..1a966fd 100644
+index 310b300..93535d0 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -540,6 +540,23 @@ stability_scope!(BETA, cfg(not(target_arch = "wasm32")) {
@@ -35,7 +35,7 @@ index 310b300..1a966fd 100644
 +
 +        /// Verify a notarized block for certification, relative to its ancestry.
 +        ///
-+        /// The marshal calls this in place of [`Self::verify`] when it certifies a notarized
++        /// Coded marshal calls this in place of [`Self::verify`] when it certifies a notarized
 +        /// block without a local verification to reuse, such as after a restart. A quorum has
 +        /// already voted for the block, so checks that only decide whether to vote for a fresh
 +        /// proposal, such as its timestamp against the local clock, can be skipped here. The

@@ -1,12 +1,13 @@
 //! A member restarted more than 10 s into a finality stall leaves the view it replays to (the
 //! BV2 hang, STATUS). n = 7, idle, paying decision 0042's costs. After 20 healthy seconds every
 //! finalize vote is dropped, so views advance on certified notarizations and nothing finalizes.
-//! 10 s into the stall member 6 is killed and restarted 10 s later, so the block of the view it
-//! replays to is more than 10 s old. It must certify that view, through marshal's
-//! `verify_notarized` (Patch 8), which skips BV2's window, and vote in a later view within
-//! `LEAVE` of its restart. The run then reports its pace through the stall against member 0's,
-//! lifts the stall and checks every member.
+//! 10 s into the stall member 6 is killed and restarted 10 s later. Within `LEAVE` of its restart
+//! it must report a new certification (above every view it certified before the kill) of a view
+//! whose block was built more than 10 s before. That takes marshal's `verify_notarized` (Patch 8),
+//! which skips BV2's window. It must then vote in a later view. The run reports its pace through the
+//! stall against member 0's, lifts the stall and checks every member.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use commonware_runtime::{Clock as _, Runner as _};
@@ -22,8 +23,8 @@ use crate::network::Home;
 const N: usize = 7;
 const RESTARTED: usize = 6;
 const STEP: Duration = Duration::from_millis(100);
-/// How long after its restart the member may take to vote in a view above its replayed one: it
-/// first executes the path above its committed block again (AP5).
+/// How long after its restart the member may take to certify a view whose block is over 10 s old:
+/// it first executes the path above its committed block again (AP5).
 const LEAVE: Duration = Duration::from_secs(10);
 /// How long the run follows the member through the stall after its restart.
 const FOLLOW: Duration = Duration::from_secs(30);
@@ -37,15 +38,26 @@ fn notarized(sim: &Coded, i: usize) -> Option<u64> {
     sim.probe.notarized(i).keys().next_back().copied()
 }
 
-/// Member `i`'s first view reported notarized at or after `since`: after a restart, the view
-/// its journal replays to.
-fn first_notarized(sim: &Coded, i: usize, since: u64) -> Option<u64> {
-    sim.probe
-        .notarized(i)
+/// BV2's lower bound (ms): a fresh proposal's block further behind the clock waits forever.
+const BEHIND_MS: u64 = 10_000;
+
+/// Member `i`'s first certification at or after `since` of a view above `above` whose block was
+/// built more than `BEHIND_MS` before it: (view, when, the block's age).
+fn certified_old(sim: &Coded, i: usize, above: u64, since: u64) -> Option<(u64, u64, u64)> {
+    let built: BTreeMap<u64, u64> = sim
+        .meter
+        .built_between(0, u64::MAX)
         .into_iter()
-        .filter(|&(_, at)| at >= since)
-        .min_by_key(|&(_, at)| at)
-        .map(|(view, _)| view)
+        .map(|(_, b)| (b.view, b.at))
+        .collect();
+    sim.probe
+        .certified(i)
+        .into_iter()
+        .filter(|&(view, at)| at >= since && view > above)
+        .find_map(|(view, at)| {
+            let age = at.saturating_sub(*built.get(&view)?);
+            (age > BEHIND_MS).then_some((view, at, age))
+        })
 }
 
 /// Member `i`'s first vote, of any kind, in a view above `view` at or after `since`: (view, ms).
@@ -84,25 +96,43 @@ fn stall_restart(seed: u64) {
         sim.context.sleep(Duration::from_secs(2)).await;
         let frozen = sim.agreed_tips().await;
         sim.context.sleep(Duration::from_secs(8)).await;
+        let own_certified = sim
+            .probe
+            .certified(RESTARTED)
+            .into_iter()
+            .map(|(view, _)| view)
+            .max()
+            .unwrap_or(0);
         sim.kill(RESTARTED).await;
         sim.context.sleep(Duration::from_secs(10)).await;
         let restarted = ms(sim.context.current());
         let others_at = notarized(&sim, 0).expect("member 0 notarized views");
         sim.start(RESTARTED).await;
 
-        // It leaves the view it replays to.
-        let (replayed, left) = loop {
-            let replayed = first_notarized(&sim, RESTARTED, restarted);
-            if let Some(replayed) = replayed
-                && let Some(left) = voted_above(&sim, RESTARTED, replayed, restarted)
+        // It certifies a view whose block is over 10 s old, within `LEAVE`.
+        let (replayed, certified_at, age) = loop {
+            let found = certified_old(&sim, RESTARTED, own_certified, restarted);
+            if let Some(found) = found
+                && found.1 - restarted <= ms_of(LEAVE)
             {
-                break (replayed, left);
+                break found;
             }
             assert!(
-                ms(sim.context.current()) - restarted < ms_of(LEAVE),
-                "member {RESTARTED} voted in no view above the one it replayed to \
-                 ({replayed:?}) within {LEAVE:?} of its restart; tip {:?}",
+                found.is_none() && ms(sim.context.current()) - restarted < ms_of(LEAVE),
+                "member {RESTARTED} certified no view above {own_certified} with a block over \
+                 10 s old within {LEAVE:?} of its restart (first: {found:?}); tip {:?}",
                 sim.tip(RESTARTED).map(|t| t.height),
+            );
+            sim.context.sleep(STEP).await;
+        };
+        // Then it votes in a later view.
+        let left = loop {
+            if let Some(left) = voted_above(&sim, RESTARTED, replayed, restarted) {
+                break left;
+            }
+            assert!(
+                ms(sim.context.current()) - restarted < ms_of(LEAVE) + 5_000,
+                "member {RESTARTED} voted in no view above {replayed}"
             );
             sim.context.sleep(STEP).await;
         };
@@ -124,9 +154,11 @@ fn stall_restart(seed: u64) {
             "finalized during the stall"
         );
         println!(
-            "m1_stall_restart: member {RESTARTED} replayed to view {replayed} and voted in view \
-             {} {} ms after its restart; {} s after it, it had voted up to view {own} and member \
-             0 had notarized up to view {others} (view {others_at} at the restart)",
+            "m1_stall_restart: member {RESTARTED} certified view {replayed} (its block {age} ms \
+             old) {} ms after its restart and voted in view {} {} ms after it; {} s after it, it \
+             had voted up to view {own} and member 0 had notarized up to view {others} (view \
+             {others_at} at the restart)",
+            certified_at - restarted,
             left.0,
             left.1 - restarted,
             FOLLOW.as_secs(),
@@ -138,7 +170,8 @@ fn stall_restart(seed: u64) {
     });
 }
 
-/// A member restarted more than 10 s into a finality stall leaves the view it replays to.
+/// A member restarted more than 10 s into a finality stall certifies a view whose block is over
+/// 10 s old, then leaves it.
 #[test]
 fn m1_stall_restart_leaves_its_view() {
     stall_restart(0xb2);

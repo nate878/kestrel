@@ -52,6 +52,8 @@ impl Costs {
 struct Inner {
     /// (node, view) → when the node reported the view's notarization (ms).
     notarized: BTreeMap<(usize, u64), u64>,
+    /// node → (view, when) of each certification it reported, in order, restarts included.
+    certified: BTreeMap<usize, Vec<(u64, u64)>>,
     /// node → (when, height) of each new commit.
     commits: BTreeMap<usize, Vec<(u64, u64)>>,
     /// node → heights marshal delivered again at or below its committed height.
@@ -138,6 +140,11 @@ impl Probe {
                     .notarized
                     .entry((node, view))
                     .or_insert(now);
+            }
+            Activity::Certification(_) => {
+                let now = self.now();
+                let mut inner = self.inner.lock();
+                inner.certified.entry(node).or_default().push((view, now));
             }
             Activity::Nullification(_) => self.votes.ended(node, view),
             Activity::Finalization(f) => {
@@ -257,6 +264,16 @@ impl Probe {
             .filter(|((n, _), _)| *n == node)
             .map(|(&(_, view), &at)| (view, at))
             .collect()
+    }
+
+    /// Each certification `node` reported: (view, when), in order.
+    pub fn certified(&self, node: usize) -> Vec<(u64, u64)> {
+        self.inner
+            .lock()
+            .certified
+            .get(&node)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// `node`'s committed height at `at` (ms), from its commits.

@@ -656,7 +656,7 @@ fn proposal_time_window() {
 
 /// BV2 judges only a fresh proposal: certifying a notarized block (`verify_notarized`, Patch 8)
 /// answers at once for a block 20 s behind the clock, which `verify` keeps pending, and for one
-/// 2.25 s ahead.
+/// 2.25 s ahead. Every other check still applies: a wrong state root is refused.
 #[test]
 fn certifying_skips_the_window() {
     for (start, name) in [
@@ -676,6 +676,12 @@ fn certifying_skips_the_window() {
             assert!(Application::<Ctx>::verify_notarized(&mut n.app, context, feed).await);
             let took = ctx.current().duration_since(at).unwrap();
             assert!(took < Duration::from_millis(100), "{name}: waited {took:?}");
+            let mut raw = Raw::decode(b1.bytes()).unwrap();
+            raw.header.state_root = [9; 32].into();
+            let bad = Block::new(raw.encode().unwrap().into(), &first_member(&f.g)).unwrap();
+            let feed = Feed::new(&[&bad, &f.genesis]);
+            let context = (ctx.child("refuse"), bad.context());
+            assert!(!Application::<Ctx>::verify_notarized(&mut n.app, context, feed).await);
         });
     }
 }
