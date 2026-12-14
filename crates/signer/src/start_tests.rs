@@ -1,11 +1,13 @@
 //! K1's startup decision, each step in the spec's order (signer spec K1, K5).
 
 use super::*;
-use crate::record::tests::{CHAIN, binding_value, contains, key_value, raw_blobs, write_raw};
+use crate::record::tests::{
+    CHAIN, SECRET, binding_value, contains, key_value, raw_blobs, write_raw,
+};
 use commonware_runtime::{Runner as _, Storage as _, deterministic};
 use kestrel_crypto::composite::CompositePurpose;
 
-const OLD: [u8; 64] = [7; 64];
+const OLD: [u8; 64] = SECRET;
 
 /// Runs K1 at `epoch` on a record holding `entries`, with the journal partition of
 /// (`CHAIN`, `journal_epoch`) holding a blob when given. Returns the decision and what the
@@ -46,7 +48,7 @@ fn assert_retired(out: (Startup, bool, Option<Binding>, bool), reason: Reason) {
 fn assert_votes(out: (Startup, bool, Option<Binding>, bool)) {
     let (decision, key, _, _) = out;
     let Startup::Vote(signing) = decision else {
-        panic!("{decision:?}")
+        unreachable!("{decision:?}")
     };
     let expected = CompositeSigningKey::from_bytes(&OLD, CompositePurpose::ValidatorConsensus)
         .unwrap()

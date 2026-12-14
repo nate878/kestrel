@@ -25,7 +25,7 @@ pub enum Startup {
     /// Step 1: an empty record; run without voting.
     Observe,
     /// Step 7: vote with this key.
-    Vote(CompositeSigningKey),
+    Vote(Box<CompositeSigningKey>),
     /// Steps 2–6: the key is retired (K5 has run); the node exits with the reason's message.
     Retired(Reason),
 }
@@ -86,7 +86,7 @@ impl<E: Context + Supervisor> Record<E> {
             (true, None) => Reason::Inconsistent,
             (true, Some(b)) => match self.check(b, chain_id, epoch).await? {
                 Some(reason) => reason,
-                None => return self.key().map(Startup::Vote),
+                None => return self.key().map(|key| Startup::Vote(Box::new(key))),
             },
         };
         self.retire(chain_id).await?;
