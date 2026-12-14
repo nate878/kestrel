@@ -4,7 +4,7 @@
 //! node's reporter, whose first certificate for a view (notarization, nullification or
 //! finalization) is the member leaving that view. Times are ms of simulated time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -39,8 +39,9 @@ struct Inner {
     received: BTreeMap<(usize, usize, u64, Kind), u64>,
     /// (node, view) → when the node first reported a certificate for the view.
     ended: BTreeMap<(usize, u64), u64>,
-    /// While set, every finalize vote any node sends is dropped (`drop_finalizes`).
-    no_finalizes: bool,
+    /// Members whose finalize votes are dropped as they are sent (`drop_finalizes`,
+    /// `withhold_finalizes`).
+    withheld: BTreeSet<usize>,
     /// (node, peer) → own votes the vote sender's rate limit refused for the peer (decision
     /// 0047's burst).
     refused: BTreeMap<(usize, usize), u64>,
@@ -84,7 +85,14 @@ impl Votes {
     /// While `on`, every finalize vote any node sends is dropped, as if lost (T17's filter,
     /// on the coded stack): views advance on certified notarizations, and nothing finalizes.
     pub fn drop_finalizes(&self, on: bool) {
-        self.inner.lock().no_finalizes = on;
+        let all = if on { 0..self.keys.len() } else { 0..0 };
+        self.withhold_finalizes(all);
+    }
+
+    /// From now on, only `members`' finalize votes are dropped as they are sent: faulty members
+    /// that withhold them and vote otherwise.
+    pub fn withhold_finalizes(&self, members: impl IntoIterator<Item = usize>) {
+        self.inner.lock().withheld = members.into_iter().collect();
     }
 
     fn now(&self) -> u64 {
@@ -259,7 +267,7 @@ impl<S: LimitedSender> CheckedSender for SentChecked<'_, S> {
                 .entry((self.node, view, kind))
                 .or_insert((0, now));
             entry.0 += 1;
-            if kind == Kind::Finalize && inner.no_finalizes {
+            if kind == Kind::Finalize && inner.withheld.contains(&self.node) {
                 return Unreliable::rejected();
             }
         }
