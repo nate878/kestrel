@@ -2681,6 +2681,15 @@ dependencies = [
 [[package]]
 name = "kestrel-signer"
 version = "0.1.0"
+dependencies = [
+ "commonware-codec",
+ "commonware-runtime",
+ "commonware-storage",
+ "commonware-utils",
+ "kestrel-crypto",
+ "rand_core 0.10.1",
+ "zeroize",
+]
 
 [[package]]
 name = "kestrel-sim"

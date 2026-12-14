@@ -1,1 +1,11 @@
 //! Signing rules on top of Commonware's vote journal, and key rotation. Spec: `docs/spec/signer.md`.
+//!
+//! The signer record ([`Record`]) holds the consensus key and its binding. It is retired
+//! durably (K5) and replaced by a new key, never a reused one (K6 steps 1–3).
+
+mod error;
+mod record;
+mod retire;
+
+pub use error::Error;
+pub use record::{Binding, PARTITION, Record};

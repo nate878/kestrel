@@ -10,3 +10,17 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+# The signer record is a Commonware `Metadata` partition (signer spec, Signer record).
+[dependencies]
+commonware-codec = "=2026.11.0"
+commonware-runtime = "=2026.11.0"
+commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
+commonware-utils = "=2026.11.0"
+kestrel-crypto = { path = "../crypto" }
+# K6 draws a new key from the runtime context, Commonware's `TryCryptoRng`.
+rand_core = { version = "0.10.1", default-features = false }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+commonware-runtime = { version = "=2026.11.0", features = ["test-utils"] }
