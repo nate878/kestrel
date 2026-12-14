@@ -74,13 +74,14 @@ T1. In M1, the client sends each transaction to every validator. Validators neve
 T2. Before any signature check, a validator checks a transaction against its published tip's state and drops one that:
 - fails to decode;
 - has another `chain_id`;
-- repeats an envelope hash in its cache (an envelope enters the cache only once its transaction enters the verification queue, so a drop at capacity never blocks a retry);
-- names a `recent` block that the validator does not know or that is past its window (execution V2);
+- repeats an envelope hash or a verified ID in its caches (T4). An envelope enters the cache only once its transaction enters the verification queue, so a drop at capacity never blocks a retry;
+- names a `recent` that is not a committed block in the store's index, or whose window ends before a block on the published tip could include it (execution V2; decision 0039);
+- comes from a sender with no balance leaf, or with no keys to check its signature against: none stored and none supplied (decision 0039);
 - has a nonce outside [account nonce, account nonce + 64), computed with saturating arithmetic;
 - would give its sender more than 64 transactions in the pool and the verification queue together.
 
 A queued transaction is checked again against the published tip's state when it leaves the verification queue.
-- Proved by: unit test `admission_before_verification` (one case per item, with no signature check run).
+- Proved by: unit tests `admission_before_verification` (one case per item, with no signature check run) and `recheck_on_leaving_the_queue`.
 
 T3. Up to 4,096 transactions wait for a signature check, at most 256 of them from any one peer, served fairly across peers. An arrival beyond either cap is dropped. Checks run under one budget for all peers, 2,000 a second.
 - Proved by: unit test `verification_budget` (one peer saturating the queue cannot stop another peer's transactions from entering).
@@ -155,3 +156,4 @@ Each rule names its proving tests.
 - 2026-12-12: first draft for M1 (decision 0033).
 - 2026-12-12: revised after Codex's spec review (`prompts/reviews/m1-specs-codex-findings.md`).
 - 2026-12-14 (M1 PR 4a): T5's tests line.
+- 2026-12-14 (M1 PR 4b; owner): T2 names the verified-ID check, the index as what a `recent` may name, and the no-keys drop (decision 0039).

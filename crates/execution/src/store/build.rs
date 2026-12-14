@@ -3,7 +3,7 @@
 //! `MAX_TXS` or `BLOCK_MAX`; empty past K heights above the committed block (F6). The built block is then certified by this store like any other, and
 //! returned only if that passes (AP1; decision 0038, D-3). Writes nothing durable.
 
-use super::{Error, Pending, Reject, Store, input::ledger_error, recent::Link};
+use super::{Error, Pending, Reject, Store, recent::Link};
 use crate::ledger::{
     execute::{Execution, View},
     order::Order,
@@ -137,7 +137,7 @@ where
         let params = chain.params();
         let mut execution = Execution::new(&view, params, height, &payout)
             .await
-            .map_err(ledger_error)?;
+            .map_err(Error::from)?;
         let mut len = base_len(context);
         for tx in Order::new(pool.into_iter().flatten()) {
             let next = len.saturating_add(4).saturating_add(tx.encoded_len());
@@ -147,12 +147,12 @@ where
             if !window.contains(&tx.recent) {
                 continue;
             }
-            if execution.push(tx).await.map_err(ledger_error)?.is_ok() {
+            if execution.push(tx).await.map_err(Error::from)?.is_ok() {
                 block.txs.push(tx.clone());
                 len = next;
             }
         }
-        let executed = match execution.finish().await.map_err(ledger_error)? {
+        let executed = match execution.finish().await.map_err(Error::from)? {
             Ok(executed) => executed,
             Err(invalid) => return Ok(Err(Reject::Invalid(BlockReject::Tx(invalid)))),
         };
