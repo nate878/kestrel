@@ -22,14 +22,21 @@ async fn voting(
         ],
     )
     .await;
-    ctx.open(&journal_partition(&CHAIN, at), b"0")
-        .await
-        .unwrap();
+    // The voter writes its journal after K1, except one K1 step 5 already requires (BINDING
+    // names this epoch); K1 step 6 would otherwise record the vote at start.
+    let journal = journal_partition(&CHAIN, at);
+    let required = voted == 1 && epoch == at;
+    if required {
+        ctx.open(&journal, b"0").await.unwrap();
+    }
     let mut record = Record::open(ctx.child("record")).await.unwrap();
     assert!(matches!(
         record.start(CHAIN, at).await.unwrap(),
         Startup::Vote(_)
     ));
+    if !required {
+        ctx.open(&journal, b"0").await.unwrap();
+    }
     record
 }
 
@@ -226,11 +233,36 @@ fn record_vote_refused_after_retired_or_replaced() {
             record.record_vote(0).await,
             Err(Error::Corrupt { .. })
         ));
+        // A fresh epoch, with no journal yet, so K1 step 6 writes nothing and K3's write is
+        // the one that records the vote.
         assert!(matches!(
-            record.start(CHAIN, 0).await.unwrap(),
+            record.start(CHAIN, 1).await.unwrap(),
             Startup::Vote(_)
         ));
-        record.record_vote(0).await.unwrap();
-        assert_eq!(record.binding(), voted_in(0));
+        assert!(record.binding().is_some_and(|b| !b.voted));
+        record.record_vote(1).await.unwrap();
+        assert_eq!(record.binding(), voted_in(1));
+    });
+}
+
+/// K1 step 6's journal listing fails: `start` returns the error, and the handle stays
+/// unauthorized, so it records no vote.
+#[test]
+fn failed_journal_listing_leaves_the_key_unauthorized() {
+    deterministic::Runner::default().start(|ctx| async move {
+        write_raw(
+            &ctx,
+            &[(1, key_value(&SECRET)), (2, binding_value(CHAIN, 0, 0))],
+        )
+        .await;
+        let mut record = Record::open(ctx.child("record")).await.unwrap();
+        ctx.storage_fault_config().write().scan_rate =
+            Some(commonware_utils::Probability::new(1, 1).unwrap());
+        assert!(record.start(CHAIN, 0).await.is_err());
+        *ctx.storage_fault_config().write() = Default::default();
+        assert!(matches!(
+            record.record_vote(0).await,
+            Err(Error::Corrupt { .. })
+        ));
     });
 }

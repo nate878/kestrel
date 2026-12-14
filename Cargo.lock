@@ -2662,6 +2662,7 @@ dependencies = [
  "commonware-coding",
  "commonware-consensus",
  "commonware-cryptography",
+ "commonware-p2p",
  "commonware-parallel",
  "commonware-runtime",
  "commonware-storage",
@@ -2671,7 +2672,9 @@ dependencies = [
  "kestrel-crypto",
  "kestrel-execution",
  "kestrel-protocol",
+ "kestrel-signer",
  "kestrel-wallet",
+ "libc",
  "tracing",
 ]
 

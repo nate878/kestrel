@@ -181,3 +181,71 @@ fn unvoted_key_starts_at_a_later_epoch_without_journal() {
     let entries = vec![(1, key_value(&OLD)), (2, binding_value(CHAIN, 0, 0))];
     assert_votes(decide(entries, None, 5));
 }
+
+/// K1 step 6: a non-empty journal for this epoch with an older BINDING means a vote may be
+/// durable without its K3 write (a crash before it, and CW replays no vote at or below its
+/// floor). BINDING records the epoch, with both syncs, before the key is returned.
+#[test]
+fn journal_with_older_binding_records_the_vote_at_start() {
+    let unvoted = vec![(1, key_value(&OLD)), (2, binding_value(CHAIN, 0, 0))];
+    let out = decide(unvoted, Some(0), 0);
+    assert_eq!(out.2, Some(bound(1, 0)));
+    assert_votes(out);
+    let out = decide(voted(1), Some(2), 2);
+    assert_eq!(out.2, Some(bound(1, 2)));
+    assert_votes(out);
+    // Without a journal for the epoch, nothing is written.
+    let out = decide(voted(1), None, 2);
+    assert_eq!(out.2, Some(bound(1, 1)));
+}
+
+/// The sequence the rule closes: the node votes (the journal is durable) and crashes before
+/// K3's write; it restarts with a floor above that vote, so replay reports nothing, and stops
+/// again before voting; then its journal is lost. Without the rule K1 would see `voted = 0`
+/// and start the key, which could sign again in the views it voted in. With it, K1 retires.
+#[test]
+fn crash_stop_and_lost_journal_never_restart_the_key() {
+    let journal = journal_partition(&CHAIN, 0);
+    // The vote is durable in the journal; K3's write never landed.
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover({
+        let journal = journal.clone();
+        |ctx| async move {
+            write_raw(
+                &ctx,
+                &[(1, key_value(&OLD)), (2, binding_value(CHAIN, 0, 0))],
+            )
+            .await;
+            ctx.open(&journal, b"0").await.unwrap();
+        }
+    });
+    // Restart: K1 starts the key, then the node stops before its next vote.
+    let (_, checkpoint) =
+        deterministic::Runner::from(checkpoint).start_and_recover(|ctx| async move {
+            let mut record = Record::open(ctx.child("record")).await.unwrap();
+            assert!(matches!(
+                record.start(CHAIN, 0).await.unwrap(),
+                Startup::Vote(_)
+            ));
+        });
+    // The journal is lost, and the node starts again: the key never votes.
+    deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        ctx.remove(&journal, None).await.unwrap();
+        let mut record = Record::open(ctx.child("record")).await.unwrap();
+        let decision = record.start(CHAIN, 0).await.unwrap();
+        assert!(
+            matches!(
+                decision,
+                Startup::Retired(Reason::MissingJournal { epoch: 0 })
+            ),
+            "{decision:?}"
+        );
+    });
+}
+
+fn bound(voted: u8, epoch: u64) -> Binding {
+    Binding {
+        chain_id: CHAIN,
+        voted: voted == 1,
+        last_voted_epoch: epoch,
+    }
+}
