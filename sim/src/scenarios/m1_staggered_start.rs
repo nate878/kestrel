@@ -17,22 +17,28 @@ use crate::committee::Validators;
 use crate::harness::runner;
 use crate::load::Load;
 use crate::meter::ms;
+
+fn ms_of(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).expect("a short run")
+}
 use crate::network::Home;
 
 const N: usize = 7;
 const RUN: Duration = Duration::from_secs(20);
 
-/// One member's join, in ms after its own start.
+/// One member's join, in ms after its launch (the moment its channels register).
 #[derive(Debug)]
 struct Joined {
+    /// When it launched, in ms after the first member's offset.
+    launched: u64,
     /// Its first notarize or finalize: (ms, view).
     voted: Option<(u64, u64)>,
     /// Its first finalization reported.
     finalized: Option<u64>,
 }
 
-/// Starts member `i` `at[i]` ms after the first, runs `RUN` idle, checks and returns each
-/// member's join.
+/// Starts member `i` `at[i]` ms after the first, runs every member to `RUN` after the first
+/// offset, idle, checks and returns each member's join.
 fn run(seed: u64, at: [u64; N]) -> Vec<Joined> {
     runner(seed, RUN + Duration::from_secs(60)).start(|context| async move {
         let mut sim = Coded::new(
@@ -44,12 +50,16 @@ fn run(seed: u64, at: [u64; N]) -> Vec<Joined> {
         .await;
         let t0 = ms(sim.context.current());
         let offsets: Vec<Duration> = at.iter().map(|&a| Duration::from_millis(a)).collect();
-        sim.start_staggered(&offsets).await;
-        sim.context.sleep(RUN).await;
+        let launched = sim.start_staggered(&offsets).await;
+        let end = t0 + ms_of(RUN);
+        let now = ms(sim.context.current());
+        sim.context
+            .sleep(Duration::from_millis(end.saturating_sub(now)))
+            .await;
         let built = sim.meter.built_between(0, u64::MAX);
         let joined = (0..N)
             .map(|i| {
-                let since = |t: u64| t.saturating_sub(t0 + at[i]);
+                let since = |t: u64| t.saturating_sub(launched[i]);
                 let voted = sim
                     .votes
                     .sent_by(i)
@@ -62,11 +72,16 @@ fn run(seed: u64, at: [u64; N]) -> Vec<Joined> {
                     .filter_map(|(block, _)| sim.meter.finalized_at(i, block))
                     .min()
                     .map(since);
-                Joined { voted, finalized }
+                Joined {
+                    launched: launched[i] - t0,
+                    voted,
+                    finalized,
+                }
             })
             .collect();
-        // Nothing finalizes from here, so marshal delivers every finalized block (M3 reads a
-        // block's parent at its delivery) before the checks.
+        // A bounded drain: no new finalize vote leaves from here, so marshal can deliver the
+        // finalized blocks (M3 reads a block's parent at its delivery). Every report, from the
+        // run and the drain, stays in the checks.
         sim.votes.drop_finalizes(true);
         sim.context.sleep(Duration::from_secs(3)).await;
         sim.check();
@@ -78,8 +93,9 @@ fn report(name: &str, at: [u64; N], joined: &[Joined]) {
     println!("{name}");
     for (i, j) in joined.iter().enumerate() {
         println!(
-            "  member {i}: started at {} ms; first vote {:?} (ms, view); first finalization {:?} ms",
-            at[i], j.voted, j.finalized
+            "  member {i}: due at {} ms, launched at {} ms; first vote {:?} (ms, view); first \
+             finalization {:?} ms",
+            at[i], j.launched, j.voted, j.finalized
         );
         assert!(j.voted.is_some(), "{name}: member {i} never voted");
         assert!(j.finalized.is_some(), "{name}: member {i} never finalized");
