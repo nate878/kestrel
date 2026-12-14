@@ -449,10 +449,12 @@ where
         self.synced.as_deref()
     }
 
-    /// Whether the store holds `digest`'s executed state: the committed block or a cached one
-    /// (G1). A block on it certifies without its ancestry (AP5). Reads memory only.
-    pub fn holds(&self, digest: &Digest) -> bool {
-        self.applied.digest == *digest || self.pending.keys().any(|(_, d)| d == digest)
+    /// Whether the store holds the executed state of block `digest` at `height`: the committed
+    /// block or a cached one (G1). A block on it certifies without its ancestry (AP5). One
+    /// lookup by the cache's own key, in memory, so a poll costs the same at any stall depth.
+    pub fn holds(&self, height: u64, digest: &Digest) -> bool {
+        (self.applied.height == height && self.applied.digest == *digest)
+            || self.pending.contains_key(&(height, *digest))
     }
 
     /// A handle on the published tip.

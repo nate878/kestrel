@@ -161,6 +161,8 @@ struct Feed {
     blocks: Vec<Digested<Block>>,
     at: usize,
     taken: Arc<AtomicUsize>,
+    /// Every poll, including those after the stream has ended.
+    polled: Arc<AtomicUsize>,
     open: Arc<AtomicUsize>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
@@ -171,6 +173,7 @@ impl Feed {
             blocks: blocks.iter().map(|b| digested(b)).collect(),
             at: 0,
             taken: Arc::default(),
+            polled: Arc::default(),
             open: Arc::new(AtomicUsize::new(usize::MAX)),
             waker: Arc::default(),
         }
@@ -192,12 +195,17 @@ impl Feed {
     fn taken(&self) -> usize {
         self.taken.load(Ordering::SeqCst)
     }
+
+    fn polled(&self) -> usize {
+        self.polled.load(Ordering::SeqCst)
+    }
 }
 
 impl Stream for Feed {
     type Item = Digested<Block>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        self.polled.fetch_add(1, Ordering::SeqCst);
         if self.at >= self.open.load(Ordering::SeqCst) {
             *self.waker.lock() = Some(cx.waker().clone());
             return Poll::Pending;
@@ -390,6 +398,82 @@ fn tip_moves_during_ancestry_fetch() {
         n.store.deliver(&sibling).await.unwrap().unwrap();
         feed.open_all();
         assert!(!result.await.unwrap());
+    });
+}
+
+/// AP4 and AP5 before every fetch: a pause that starts while the walk waits on the store (here
+/// behind a delivery charged 2 s) stops the next fetch until it lifts.
+#[test]
+fn pause_during_store_wait_stops_fetches() {
+    runner().start(|ctx| async move {
+        let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+        let [b1, b2, b3] = [&f.blocks[0], &f.blocks[1], &f.blocks[2]];
+        let clock = Arc::new(ctx.child("charge"));
+        let charge: crate::store::Charge = Arc::new(move |n| {
+            let clock = clock.clone();
+            Box::pin(async move { clock.sleep(Duration::from_secs(2 * n)).await })
+        });
+        let n = node_charged(&ctx, &f, "pause-wait", Some(charge)).await;
+        let store = n.store.clone();
+        let b1c = b1.clone();
+        ctx.child("deliver").spawn(move |_| async move {
+            store.deliver(&b1c).await.unwrap().unwrap();
+        });
+        ctx.sleep(Duration::from_millis(10)).await;
+        let feed = Feed::new(&[b3, b2, b1, &f.genesis]);
+        let mut result = spawn_verify(&ctx, &n, b3, feed.clone());
+        ctx.sleep(Duration::from_millis(100)).await;
+        n.pause.set(true);
+        ctx.sleep(Duration::from_secs(3)).await;
+        assert_eq!(
+            n.store.committed(),
+            1,
+            "the delivery finished during the pause"
+        );
+        assert_eq!(feed.taken(), 1, "no fetch while paused");
+        assert!((&mut result).now_or_never().is_none());
+        n.pause.set(false);
+        assert!(result.await.unwrap());
+    });
+}
+
+/// After marshal's stream ends, the walk asks again only once per `RECHECK` (50 ms), not in a
+/// loop.
+#[test]
+fn retries_respect_the_timer_after_the_stream_ends() {
+    runner().start(|ctx| async move {
+        let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+        let b3 = &f.blocks[2];
+        let n = node(&ctx, &f, "timer").await;
+        let feed = Feed::new(&[b3]);
+        let mut result = spawn_verify(&ctx, &n, b3, feed.clone());
+        ctx.sleep(Duration::from_millis(100)).await;
+        let before = feed.polled();
+        ctx.sleep(Duration::from_secs(1)).await;
+        let polls = feed.polled() - before;
+        assert!((18..=22).contains(&polls), "{polls} polls in 1 s");
+        assert!((&mut result).now_or_never().is_none());
+    });
+}
+
+/// A store that stops during a stalled walk ends it: no verdict, and no further polling.
+#[test]
+fn store_stop_ends_a_stalled_walk() {
+    runner().start(|ctx| async move {
+        let f = fixture(&ctx, testing_chain::genesis(4, 1)).await;
+        let b3 = &f.blocks[2];
+        let n = node(&ctx, &f, "stop").await;
+        let feed = Feed::new(&[b3]);
+        let mut result = spawn_verify(&ctx, &n, b3, feed.clone());
+        ctx.sleep(Duration::from_millis(100)).await;
+        // An empty slot is a stopped store.
+        let shared = n.store.shared();
+        let _store = shared.write().await.take();
+        ctx.sleep(Duration::from_millis(100)).await;
+        let before = feed.polled();
+        ctx.sleep(Duration::from_secs(5)).await;
+        assert_eq!(feed.polled(), before, "no polling after the stop");
+        assert!((&mut result).now_or_never().is_none(), "no verdict");
     });
 }
 

@@ -5,9 +5,11 @@
 //!
 //! Run by hand, never in CI:
 //! `TMPDIR=/dev/shm CARGO_PROFILE_DEV_OPT_LEVEL=3 cargo nextest run -p kestrel-sim --run-ignored only
-//! writer_work` for the in-RAM figures (the dev profile at opt-level 3: the crypto crate's test-only
-//! vote feature refuses `--release`), then with `TMPDIR` on the drive for the commit syncs' cost on one
-//! consumer SSD (a labelled observation, not a pass bar).
+//! --no-capture writer_work` for the in-RAM figures, then with `TMPDIR` on the drive for the commit
+//! syncs' cost on one consumer SSD (a labelled observation, not a pass bar). That is the dev profile
+//! with the workspace's crates at opt-level 3 and, through the root `Cargo.toml`'s package
+//! overrides, the dependencies and `kestrel-crypto` at opt-level 2. Not `--release`: the crypto
+//! crate's test-only vote feature refuses it.
 
 use std::time::{Duration, Instant};
 
@@ -151,7 +153,7 @@ fn run_case(empty: bool) -> Times {
 }
 
 #[test]
-#[ignore = "a measurement: run by hand, in release (decision 0042)"]
+#[ignore = "a measurement: run by hand, optimized as the module says (decision 0042)"]
 fn writer_work_per_block() {
     let dir = std::env::temp_dir();
     println!("files under {}", dir.display());

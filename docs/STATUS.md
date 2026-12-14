@@ -2,22 +2,26 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** see the handoff below (2026-12-14, Claude). M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85) is merged. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
+**Next step:** M1 PR 6, the node (plan `docs/superpowers/plans/2026-12-14-m1-pr6-node.md`, decision 0041; seven stacked PRs). 6a (#85), Patch 7 (#87; upstream CW #6241), 6b (#86) and the #6241 records (#88) are merged. Next: 6c, then 6d stacked on it. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it.
 
-**Handoff (2026-12-14, Claude).**
-- **Patch 7 (#87, `m1/patch7-gate-cap`, on main):**
-  - What it is: marshal keeps at most 16 certification gates (consensus E1, decision 0044), the owner's root-cause fix for F6's O5.
-  - Codex round 1 approved with fixes, applied and answered in `prompts/reviews/m1-patch7-codex-findings.md`. Round 2 is running; round 3 remains in the budget.
-  - Upstream issue and offered PR: `docs/research/cw-dropped-verification-issue.md`, with the diff beside it, for the owner to file.
-- **6b (#86, `m1/pr6b-app`, stacked on Patch 7):**
-  - Done: Patch 7 merged in; the writer's change signal deleted; the walk polls every 50 ms again (at most 16 walks); round 4's Mediums and Low fixed.
-  - Codex round 5 (the owner's one more round) is running. Its output goes to `target/codex-pr6b-r5.out`; record it in `prompts/reviews/m1-pr6b-codex-findings.md`. A High means stop and report.
-  - Patch 7's round-1 commit (`bac9834`: tests and wording only) still needs merging into 6b.
-- **6c (`m1/pr6c-start`, stacked on 6b, no PR yet):**
-  - Done: `limits::raise_nofile` (`nofile_raised_or_refused`); `own_votes.rs`, with `OwnVotes` (decision 0043, approved), `OwnReported` (replayed own votes) and `EpochCell`; and the tests `own_votes_wrapper_is_transparent`, `own_votes_seen_before_rate_limits` and `replayed_own_vote_raises_the_cell`.
-  - Remaining: `start.rs`, in the plan's order: Store open; the chain ID against genesis; `Record::open`/`start`; AP6's start; the record task following the cell (`record_follows_the_cell`); the retention task. Then the README and the PR (Codex, 3 rounds).
-  - The chain-ID check: the store keeps no chain ID. Use the committed tip's header from the archive (`HeaderM1::decode`, its `chain_id` against the genesis hash), and at height 0 the tip's digest against the genesis hash. Needs a decision line if it differs from network D2's wording.
-- **6d:** not started.
+**Handoff (2026-12-14, Claude; context spent, start a fresh session).** Owner's instruction: finish 6c's `start.rs`, open 6c's PR and run its 3 Codex rounds, then stack 6d after it. Same process rules and budgets.
+- **6c (`m1/pr6c-start`, worktree `~/kestrel-wt/pr6c`, main merged in, no PR yet):**
+  - **Done:**
+    - `limits::raise_nofile` (`nofile_raised_or_refused`; macOS capped at `OPEN_MAX`).
+    - `own_votes.rs`: `OwnVotes` (decision 0043, approved), `OwnReported` (replayed own votes) and `EpochCell`.
+    - The tests `own_votes_wrapper_is_transparent`, `own_votes_seen_before_rate_limits` and `replayed_own_vote_raises_the_cell`.
+    - The `commonware-p2p` dependency in `kestrel-node`.
+  - **To do, `start.rs`, in the plan's order (Task 5):**
+    1. `Store::open` (G4).
+    2. The chain ID against genesis (network D2). The store keeps no chain ID, so read the committed tip's block from the archive (`Store::retained(tip)`) and compare its `HeaderM1::decode(..).chain_id` with the genesis hash. At height 0, compare the tip's digest with the genesis hash. Record a decision line if this differs from D2's wording.
+    3. If the node votes: `Record::open`, then `start(chain_id, 0)` (requirement 9; `Startup::Retired` exits with its message).
+    4. AP6's start: the newer of marshal's newest finalization and `Store::synced_finalization()`, else genesis.
+    5. The record task: it waits on `EpochCell::subscribe` and calls `record_vote` (`record_follows_the_cell`: BINDING moves to the cell's epoch, once).
+    6. The retention task: `prune_retained(retention(b, tip, Kept::V2))`, with the alarm metric on `Retention::capped` (requirement 4).
+
+    Its tests: `start_refuses_other_genesis`, `start_never_creates` and `retired_key_exits_with_its_message`. Then the node README, and the PR (Codex, 3 rounds).
+  - **Before any push,** check the PR's state (`gh pr view`); never push to a merged PR's branch. Watch Codex by launching it with `run_in_background`, or wait on its PID.
+- **6d (`m1/pr6d-engine`):** not started; plan Task 6. `engine.rs` wires `OwnVotes` on the vote sender and `OwnReported` on the reporter.
 
 ## Done
 
@@ -638,7 +642,7 @@
     - An honest leader proposes an empty block when its height less its committed height exceeds K (BP3, M1 PR 3c; decision 0038). No format or validity change. K = 256, approved by the owner 2026-12-13 (about 3.8 GB for 256 near-cap fixture blocks on one path from 2d1, estimated; 3.3 GB at O2; within the 16 GB target).
     - Before M5: the enforced rule (O1), specs first.
     - O3 and O4 as upstream issues now (drafts in `docs/research/cw-*-issue.md`, #65); Kestrel patches only if upstream declines. O3 is filed as CW #6228 (2026-12-14); O4 is not filed yet.
-    - O5 (CW's marshal keeps a deferred verification alive after Simplex drops it, until finality): bounded by Patch 7, at most 16 certification gates (consensus E1; decision 0044; owner, 2026-12-14). The issue and offered PR are `docs/research/cw-dropped-verification-issue.md`, for the owner to file.
+    - O5 (CW's marshal keeps a deferred verification alive after Simplex drops it, until finality): bounded by Patch 7, at most 16 certification gates (consensus E1; decision 0044; owner, 2026-12-14). Upstream issue CW #6241 (filed by the owner, 2026-12-14); the offered PR is in `docs/research/cw-dropped-verification-issue.md`.
   - Research and options for the owner: `docs/research/f6-memory-under-non-finalization.md`.
 - **F7 (an archive index entry with a wrong size): closed as an accepted residual (owner, 2026-12-14).** Codex (3a round 1) said a Commonware archive read allocates an entry's stored size before checking it. At the pin that is not so for archive values: `Glob::get` reads through `buffer::Write`, whose `read_at` refuses a range past the blob before allocating (`runtime/src/utils/buffer/write.rs:98–107`). CW `main` at 7d15592 is the same; its new `check_range` guards only the owned `Glob::Reader`. What remains is a wrong size that still lies inside the section blob, which can allocate up to the rest of the section (at most 4 GiB, since sizes are `u32`). **Accepted because:** it needs an index entry with a valid checksum and a wrong size (a write bug, or a data directory edited outside the process); it is not reachable from the network; and the node stops either way, because the read fails as corruption or the allocation aborts. No upstream issue and no patch.
 
@@ -659,7 +663,7 @@
 - Consensus spec (S1): equivocation judged by message, not encoding (V10). Implement Patch 4 with Patches 1–3.
 - Wallet-trust E3 accepts committees of 1–128 members without the cap; consensus accepts only W1 committees. The wallet's weighted verifier (V5) stays correct either way.
 - Protocol spec: every chain's ID is `SHA-256("KESTREL-CHAIN-ID" ‖ genesis_body)`; validators are identified by their 32-byte account hash.
-- Commonware upstream issues filed by the owner (2026-12-14): #6225 (marshal: a block write below the prune floor reports durable; consensus D1, Patch 6), #6226 (persisted Merkle prune keeps obsolete pins; F3), #6227 (replay of conflicting own votes; drop Patch 4 when upstream merges an equivalent check), #6228 (QMDB batches copy their ancestor lists; F6's O3). Still to file once the owner approves: journal recovery, Windows storage and QMDB proof verification without the runtime (`docs/spec/consensus.md`), and F6's O4 (`docs/research/cw-simplex-unfinalized-view-memory-issue.md`).
+- Commonware upstream issues filed by the owner (2026-12-14): #6225 (marshal: a block write below the prune floor reports durable; consensus D1, Patch 6), #6226 (persisted Merkle prune keeps obsolete pins; F3), #6227 (replay of conflicting own votes; drop Patch 4 when upstream merges an equivalent check), #6228 (QMDB batches copy their ancestor lists; F6's O3), #6241 (marshal's certification gates bounded only by finalization; F6's O5, Patch 7). Still to file once the owner approves: journal recovery, Windows storage and QMDB proof verification without the runtime (`docs/spec/consensus.md`), and F6's O4 (`docs/research/cw-simplex-unfinalized-view-memory-issue.md`).
 - M1 (node crate): test that the runtime keeps `catch_panics = false` and that the process exits on a voter panic, so Patch 4's replay stop really stops the node (Codex, PR #19).
 - M1 (CI): a check that a release build of the node binary contains no Commonware mocks and no test-only switch (`test-hedged-vote`; Patch 5's hooks come with `mocks`), for example by building it alone with `--release` and inspecting its resolved features and symbols. Extend it to joint debug builds: once the node depends on Commonware and `kestrel-consensus`, a workspace build with `kestrel-sim` unifies `mocks` and `test-hedged-vote` into the node's dependencies, and a release profile with debug assertions accepts `test-hedged-vote` (owner, after Codex on PR #20). `mocks` unified into a node's debug build would also bring Patch 5's hooks; they are inert outside `kestrel_test::capture` and their logs are capped (spec H1), but the check must still keep them out.
 - M4: specify coordinated restart, starting from the inputs listed in decision 0007.
