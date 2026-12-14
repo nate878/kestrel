@@ -17,6 +17,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 - stopping on conflicting own votes at replay (Patch 4, R1–R3);
 - the simulation's test-only hooks (Patch 5, H1–H5);
 - a skipped block write in marshal reports failure (Patch 6, D1);
+- marshal keeps at most 16 certification gates (Patch 7, E1);
 - how a block travels from proposal to finalization under weights (B1–B4);
 - the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T17);
 - requirements carried from the signer spec, and upstream issue drafts.
@@ -61,6 +62,7 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | `0004-replay-conflicting-own-votes.patch` | Patch 4 | `simplex/actors/voter/round.rs` |
 | `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/voter/actor.rs`, `simplex/actors/voter/ingress.rs`, `simplex/actors/voter/state.rs`; new `simplex/kestrel_test.rs` |
 | `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs`; comments and a log line in `marshal/core/durability.rs` and `marshal/application/gates.rs`; its test in `marshal/standard/mod.rs` |
+| `0007-gate-cap.patch` | Patch 7 | `marshal/application/gates.rs`; its tests there and in `marshal/coding/mod.rs`, with the coding tests' `gates()` accessor in `marshal/coding/marshaled.rs` |
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 
@@ -336,6 +338,12 @@ D1. When marshal's cache stores nothing for a verified or notarized block, becau
 - Evidence (test): `test_put_verified_below_floor_not_durable` (both writes: below the floor, at the floor, in a pruned epoch, and before any prune); CW's marshal suite; `kestrel-sim`'s scenarios show no liveness change.
 - **Upstream:** issue draft 5 below. Kestrel drops the patch when upstream merges an equivalent change.
 
+### Patch 7: at most 16 certification gates (E)
+
+E1. Marshal keeps at most 16 certification gates; registering one more drops the lowest round's, which cancels its verification. Certifying that round later verifies from the block's embedded context, as after a restart (F6's O5; decision 0044).
+- Evidence (test): `test_gates_past_cap_drop_the_lowest_round`, `test_coding_gate_cap_cancels_verification`; CW's marshal suite; `kestrel-sim`'s coded scenarios.
+- **Upstream:** issue draft 6 below. Kestrel drops the patch when upstream merges an equivalent change.
+
 ### Block path under weights (B)
 
 B1. **Notarize.** A member votes notarize only after CW's coded checks: the commitment's context matches, and its own assigned shard is valid, after which it relays that shard to all (CW `marshal/coding/marshaled.rs:18-30`). Kestrel keeps this as shipped.
@@ -585,6 +593,10 @@ At `v2026.11.0` (`2a4fd93`), `put_verified` and `put_notarized` in the cache man
 
 Would you accept a change in which both writes report not durable when the round is below the round marshal last asked the view-indexed archives to prune to, or its epoch is pruned? That round is at or above the archives' section-aligned floor, and marshal needs no view below it. The gate and `Durable` comments would name both causes of a failed durability. The handle resolves to `Error::Aborted`, which `Durable::durable` maps to false, so the gate stays unresolved and nothing panics. We carry it as a small local patch with a test and would be glad to upstream it.
 
+### 6. Certification gates bounded only by finalization
+
+The issue and the offered PR are `docs/research/cw-dropped-verification-issue.md`, with the diff against CW main beside it (E1).
+
 ## Open questions
 
 - **O-C1 (decided 2026-12-09):** approved by the owner. Committees are n = 3f + 1, with the f heaviest holding less than one-third of the stake, and CW's batcher stays unpatched (W1, W3 with its proof, decision 0022).
@@ -630,3 +642,4 @@ Would you accept a change in which both writes report not durable when the round
 - 2026-12-10: Codex review of S1 PR 5c (`prompts/reviews/s1-pr5c-sim-coded-codex-findings.md`) and owner decisions. Part 1 fixes: B3 is checked at every coded finalize release against the runtime's durable bytes, with a kill-at-release test, replacing the reliance on `Marshaled`'s gate; archive repair is checked apart from B3, waiting up to 120 s for lagging members; reports count missing samples and healthy runs must be complete; upload is reported per validator and channel; T8 gains a TCP-like row; dummy-block checks use `checked_add`, with tests for truncated, oversized and overflowing blocks. Owner decisions: the speed bars apply to healthy runs only; T7 has no simulation-only epoch driver and waits for the node's (M1/M3); leader skip stays on by default; the idle 3 s leader timeout stays under O-C6. Still pending: T10's unpatched control and T11's L3 recovery latency.
 - 2026-12-10: Codex review of S1 PR 5c, part 2 fixes. T9 is checked view by view and vote by vote, from a tap on each node's vote channel and reporter: every slow-led view costs at most one timeout, but "votes keep flowing" is missed. At 300 payments/s the 5 Mbps member's shard relays need about 7.6 Mbps of its uplink, and its votes queue behind them, 5–14 s late and later not before the run ends, flood or not; its test is ignored as a known miss until S1 part 2 paces block and shard traffic. Owner: T6's late certification of a nullified view is accepted as allowed by B2. T6's dropped-relay run is now named the availability proxy and is checked after the leader returns: no finalize vote but the leader's own, the block never finalized; certification of the nullified view does complete late at two members once the leader serves the block, which B2 allows ("certification stays pending"). New T6 runs: the control with relays and backfill (rebuilt, finalized) and holder loss within f (leader and one unrelayed holder killed; rebuilt from the five remaining holders, finalized and stored everywhere after the restarts). Holder loss beyond f is not run. T5 targets every block any member finalized before the join and states the overlap; its sync took 8.0 s (the 11.25 s reported before was wrong).
 - 2026-12-10: V8 and O-C4 point to the handshake spec's I1, which defines what `ValidatorKey`'s verifier checks once S3's code lands.
+- 2026-12-14: Patch 7, at most 16 certification gates (E1; decision 0044), and upstream issue draft 6.
