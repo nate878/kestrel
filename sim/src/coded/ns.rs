@@ -94,6 +94,10 @@ pub struct Member {
     /// Bytes the next random draws return, then the runtime's: provisioning draws the
     /// member's committee key through the signer's own K6 path (`node::provision`).
     pub draw: Draw,
+    /// How many times the member lost its stores (decision 0053, D-5): every partition but the
+    /// signer record and the vote journal is read under this generation, so a member that lost
+    /// them starts with none.
+    pub lost: Arc<core::sync::atomic::AtomicU32>,
 }
 
 /// Bytes queued for a member's next random draws.
@@ -133,7 +137,12 @@ impl<E> Ns<E> {
     }
 
     fn partition(&self, partition: &str) -> String {
-        format!("{}{partition}", self.prefix)
+        let kept = partition == kestrel_signer::PARTITION || partition.starts_with("voter-");
+        match self.member.lost.load(Ordering::Relaxed) {
+            0 => format!("{}{partition}", self.prefix),
+            _ if kept => format!("{}{partition}", self.prefix),
+            n => format!("{}g{n}-{partition}", self.prefix),
+        }
     }
 }
 

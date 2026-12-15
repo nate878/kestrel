@@ -277,6 +277,15 @@ impl Coded {
         self.nodes[i] = Some(node);
     }
 
+    /// Member `i`, stopped, loses its store and marshal's data but keeps its signer record and
+    /// vote journal (decision 0053, D-5): its next starts sync from its peers.
+    pub fn lose_stores(&mut self, i: usize) {
+        assert!(self.nodes[i].is_none(), "a stopped member loses its stores");
+        self.members[i]
+            .lost
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Kills member `i` as `Sim::kill` does: every task under it has ended before this returns,
     /// and only its synced storage remains. `start` restarts it from that storage.
     pub async fn kill(&mut self, i: usize) {
