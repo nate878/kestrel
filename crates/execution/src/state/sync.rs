@@ -338,15 +338,13 @@ where
     })
 }
 
-/// Y1.5: a CW engine error is the offer's fault only where the engine judged peer data: no
-/// response satisfied a request, or the offer's range is not a valid target. Its own invariant
-/// failures (CW `qmdb/sync/engine.rs:559-569, 735-759`), a rebuilt root other than o among
-/// them, are local: every operation it applied was verified against o.
+/// Y1.5: a CW engine error is the offer's fault only where the engine judged the offer: its
+/// range is not a valid target. Everything else is local. Its invariant failures (CW
+/// `qmdb/sync/engine.rs:559-569, 735-759`) and a rebuilt root other than o: every operation it
+/// applied was verified against o. `InvalidResponse`: the window ran CW's own check on that
+/// response first (`window.rs`, `verified`), so the two disagreeing is a local fault.
 pub(crate) fn engine_failure(e: sync::EngineError<Family, Digest>) -> Failure {
     match e {
-        sync::EngineError::InvalidResponse => {
-            Failure::Peer(Reject::Response("no response satisfied a request"))
-        }
         sync::EngineError::InvalidTarget { .. } => Failure::Peer(Reject::BadRange),
         e => Failure::Local(Error::SyncEngine(e.to_string())),
     }

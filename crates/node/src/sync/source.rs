@@ -2,21 +2,18 @@
 //! `Key::State` fetch. A reply that does not decode is refused at once; the first that does is
 //! handed to CW's sync engine with feedback, and the engine's verdict goes back to the resolver:
 //! accepted credits the peer, rejected blocks it and the key is asked of another, whose reply is
-//! the next candidate. Progress (D-1) counts accepted replies only. Tests: `engine_sync_tests.rs`,
+//! the next candidate. Each accepted reply is progress (D-1, D-9). Tests: `engine_sync_tests.rs`,
 //! which runs a serving engine.
 
 use super::fetch::{Fetch, Reply, Request as Asked};
 use super::key::Key;
+pub use super::progress::Progress;
 use commonware_cryptography::sha256::Digest;
-use commonware_runtime::telemetry::metrics::{Counter, Gauge, raw};
-use commonware_runtime::{Clock, Metrics, Spawner, Supervisor};
+use commonware_runtime::{Clock, Spawner, Supervisor};
 use commonware_storage::qmdb::sync::{Feedback, Request, Response, Source, source};
 use commonware_utils::channel::{mpsc, oneshot};
-use commonware_utils::sync::Mutex;
 use futures::future::{Either, select};
 use kestrel_execution::state::{Family, Op, read_response};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 type Served = Response<Family, Op, Digest>;
 
@@ -39,71 +36,6 @@ impl core::fmt::Display for Unanswered {
 }
 
 impl std::error::Error for Unanswered {}
-
-/// Sync progress (D-1): what accepted replies carried, and when the last one arrived, so an
-/// operator sees a stalled sync. The peer count is CW's p2p `connected` metric.
-#[derive(Clone)]
-pub struct Progress {
-    operations: Counter,
-    bytes: Counter,
-    last_valid_ms: Gauge,
-    /// When the syncing start last saw a valid reply of any kind, or began (D-9).
-    progressed: Arc<Mutex<SystemTime>>,
-}
-
-impl Progress {
-    /// Registers the metrics under `context`'s label.
-    pub fn new(context: &impl Metrics) -> Self {
-        Self {
-            operations: context.register(
-                "operations",
-                "state operations in accepted sync replies",
-                raw::Counter::default(),
-            ),
-            bytes: context.register(
-                "bytes",
-                "bytes of accepted sync replies",
-                raw::Counter::default(),
-            ),
-            last_valid_ms: context.register(
-                "last_valid_reply_ms",
-                "when the last accepted sync reply arrived, in ms since the Unix epoch",
-                raw::Gauge::default(),
-            ),
-            progressed: Arc::new(Mutex::new(UNIX_EPOCH)),
-        }
-    }
-
-    /// A valid reply that carried no state (an offer, blocks, pins), or the start itself:
-    /// progress for D-9's deadline.
-    pub fn touch(&self, now: SystemTime) {
-        *self.progressed.lock() = now;
-    }
-
-    /// When the syncing start last progressed.
-    pub fn progressed(&self) -> SystemTime {
-        *self.progressed.lock()
-    }
-
-    fn valid(&self, now: SystemTime, operations: u64, bytes: u64) {
-        self.touch(now);
-        self.operations.inc_by(operations);
-        self.bytes.inc_by(bytes);
-        let ms = now
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        self.last_valid_ms.set(ms);
-    }
-
-    /// The operations, bytes and last valid reply time so far.
-    pub fn read(&self) -> (u64, u64, i64) {
-        (
-            self.operations.get(),
-            self.bytes.get(),
-            self.last_valid_ms.get(),
-        )
-    }
-}
 
 /// The state sync's source over the node's resolver.
 pub struct StateSource<E> {
@@ -200,7 +132,7 @@ async fn relay<E: Clock>(context: E, mut relay: Relay) {
         match relay.judged.await {
             Ok(true) => {
                 let (operations, bytes) = relay.size;
-                relay.progress.valid(context.current(), operations, bytes);
+                relay.progress.state(context.current(), operations, bytes);
                 relay.reply.accept();
                 return;
             }

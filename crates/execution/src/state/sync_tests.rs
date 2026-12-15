@@ -487,9 +487,9 @@ fn always() -> Probability {
     Probability::new(1, 1).unwrap()
 }
 
-/// Y1.5: a CW engine error is the offer's fault only where it judged peer data (no response
-/// satisfied a request, or the offer's range is not a valid target); its own invariant
-/// failures, a rebuilt root that is not o among them, stop the sync locally.
+/// Y1.5: a CW engine error is the offer's fault only where it judged the offer (its range is
+/// not a valid target); every other failure, a rebuilt root that is not o and a response the
+/// source passed but the engine refused among them, stops the sync locally.
 #[test]
 fn engine_invariant_failures_are_local() {
     use commonware_storage::qmdb::sync::EngineError;
@@ -507,8 +507,17 @@ fn engine_invariant_failures_are_local() {
     for e in local {
         assert!(matches!(sync::engine_failure(e), sync::Failure::Local(_)));
     }
+    // The source ran CW's own check before the engine saw the response, so a disagreement is
+    // local (D-9's refinement).
     assert!(matches!(
         sync::engine_failure(EngineError::InvalidResponse),
-        sync::Failure::Peer(Reject::Response(_))
+        sync::Failure::Local(_)
+    ));
+    assert!(matches!(
+        sync::engine_failure(EngineError::InvalidTarget {
+            bounds: commonware_utils::range::NonEmptyRange::new(Location::new(0)..Location::new(1))
+                .unwrap(),
+        }),
+        sync::Failure::Peer(Reject::BadRange)
     ));
 }

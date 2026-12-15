@@ -4,7 +4,8 @@
 use super::tests::{Ctx, clients, config, keys, member_key, network, node};
 use super::*;
 use crate::channels::{SYNC, quota};
-use crate::sync::source::{Progress, StateSource, Unanswered};
+use crate::sync::progress::Progress;
+use crate::sync::source::{StateSource, Unanswered};
 use bytes::Bytes;
 use commonware_codec::EncodeSize as _;
 use commonware_p2p::simulated::{Link, Oracle};
@@ -474,5 +475,72 @@ fn sync_start_without_answers_stops() {
         assert!(why.contains("10 minutes"), "{why}");
         let waited = ctx.current().duration_since(started).unwrap();
         assert!(waited >= SYNC_STALL, "{waited:?}");
+    });
+}
+
+/// D-9: only real progress restarts the deadline. A peer that keeps resending the same valid
+/// offer and pins (each accepted once) still lets it expire, 10 minutes after the first.
+#[test]
+fn repeated_offers_and_pins_do_not_reset_the_deadline() {
+    use crate::sync::begin::{SYNC_STALL, stalled};
+    deterministic::Runner::default().start(|ctx| async move {
+        let progress = Progress::new(&ctx.child("progress"));
+        let resend = progress.clone();
+        let _peer = ctx.child("peer").spawn(move |ctx| async move {
+            loop {
+                ctx.sleep(Duration::from_secs(30)).await;
+                resend.offer(ctx.current());
+                resend.pins(ctx.current());
+            }
+        });
+        let started = ctx.current();
+        let watched = futures::future::select(
+            Box::pin(stalled(&ctx, progress.subscribe())),
+            Box::pin(ctx.sleep(SYNC_STALL * 2)),
+        );
+        assert!(
+            matches!(watched.await, futures::future::Either::Left(_)),
+            "the deadline never expired"
+        );
+        let waited = ctx.current().duration_since(started).unwrap();
+        let due = SYNC_STALL + Duration::from_secs(30);
+        assert!(
+            waited >= due && waited < due + Duration::from_secs(1),
+            "{waited:?}"
+        );
+    });
+}
+
+/// D-9: new state operations and newly written blocks each restart the deadline, and the
+/// metrics count every kind of progress.
+#[test]
+fn real_progress_resets_the_deadline() {
+    use crate::sync::begin::{SYNC_STALL, stalled};
+    deterministic::Runner::default().start(|ctx| async move {
+        let progress = Progress::new(&ctx.child("progress"));
+        let feed = progress.clone();
+        let _peer = ctx.child("peer").spawn(move |ctx| async move {
+            for n in 0..6 {
+                ctx.sleep(SYNC_STALL / 2).await;
+                if n % 2 == 0 {
+                    feed.state(ctx.current(), 129, 1_000);
+                } else {
+                    feed.blocks(ctx.current(), 256, 2_000);
+                }
+            }
+        });
+        let started = ctx.current();
+        stalled(&ctx, progress.subscribe()).await;
+        let waited = ctx.current().duration_since(started).unwrap();
+        // Progress every 5 minutes for 30 minutes, then 10 quiet minutes.
+        let due = SYNC_STALL * 4;
+        assert!(
+            waited >= due && waited < due + Duration::from_secs(1),
+            "{waited:?}"
+        );
+        let (operations, bytes, last) = progress.read();
+        assert_eq!((operations, bytes), (3 * 129, 3 * 1_000 + 3 * 2_000));
+        assert_eq!(progress.blocks_written(), 3 * 256);
+        assert!(last > 0);
     });
 }

@@ -10,6 +10,7 @@ pub mod fetch;
 pub mod key;
 #[cfg(test)]
 mod key_tests;
+pub mod progress;
 pub mod serve;
 #[cfg(test)]
 mod serve_tests;
