@@ -88,26 +88,42 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    match Store::open(context.child("store"), layout).await {
-        Err(store::Error::State(state::Error::ConfigIdMissing)) => {}
-        opened => return opened.map_err(Stop::Store),
-    }
-    // Data that no handover of this binary left are refused before any peer is asked.
-    Handover::<E, T, S>::may_begin(&context, layout)
-        .await
-        .map_err(Stop::Store)?;
-    let progress = Progress::new(&context.child("progress"));
-    let syncing = pin!(sync(&context, layout, chain_id, genesis, fetch, &progress));
-    // CW's sleep is monotonic: in the tokio runtime it is `tokio::time::sleep`
-    // (`commonware-runtime tokio/runtime.rs:711-713`). No clock is read.
+    // The limit runs from entry. CW's sleep is monotonic: in the tokio runtime it is
+    // `tokio::time::sleep` (`commonware-runtime tokio/runtime.rs:711-713`). No clock is read.
     let limit = pin!(context.sleep(SYNC_LIMIT));
-    match select(syncing, limit).await {
-        Either::Left((synced, _)) => synced,
+    let joining = pin!(opened_or_synced(&context, layout, chain_id, genesis, fetch));
+    match select(joining, limit).await {
+        Either::Left((joined, _)) => joined,
         Either::Right(((), _)) => Err(Stop::Sync(format!(
             "the sync did not finish within {} minutes; restart the node to resume it",
             SYNC_LIMIT.as_secs() / 60
         ))),
     }
+}
+
+/// Stores that already open, or a sync into a directory no other handover left.
+async fn opened_or_synced<E, T, S>(
+    context: &E,
+    layout: &Layout<T, S>,
+    chain_id: &ChainId,
+    genesis: &[u8],
+    fetch: &Fetch,
+) -> Result<Store<E, T, S>, Stop>
+where
+    E: commonware_storage::Context + Spawner + Supervisor + Clock + Metrics + CryptoRng,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    match Store::open(context.child("store"), layout).await {
+        Err(store::Error::State(state::Error::ConfigIdMissing)) => {}
+        opened => return opened.map_err(Stop::Store),
+    }
+    // Data that no handover of this binary left are refused before any peer is asked.
+    Handover::<E, T, S>::may_begin(context, layout)
+        .await
+        .map_err(Stop::Store)?;
+    let progress = Progress::new(&context.child("progress"));
+    sync(context, layout, chain_id, genesis, fetch, &progress).await
 }
 
 /// The handover over the resolver, from the first verified offer.

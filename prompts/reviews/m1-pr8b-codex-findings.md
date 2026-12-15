@@ -107,3 +107,6 @@ The watchdog races CW's monotonic `sleep(SYNC_STALL)` against that signal and ne
   - Removed: the progress deadline, its signal, and the first-time-only rule for offers and pins.
   - Added: one 30-minute limit.
 - 8b's three rounds are used, so a narrow Codex check covers only the deletion and the limit (`m1-pr8b-codex-fixcheck.md`).
+- **Narrow check (`m1-pr8b-codex-fixcheck-output.md`):** the deletion and the test are verified; the limit was partly verified.
+  - Gap: `Store::open` and `may_begin` ran before the timer. Fixed: the limit now starts at `join`'s entry and races the whole body (`opened_or_synced`).
+  - Relay tasks and in-flight storage flushes can briefly outlive the drop. Relays exit once their feedback closes. Neither is the peer's work.
