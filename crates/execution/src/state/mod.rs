@@ -418,8 +418,8 @@ where
             .map_err(qmdb("build an absence proof"))
     }
 
-    /// The operations the log holds: from the oldest retained up to the tip (tests only).
-    #[cfg(test)]
+    /// The operations the log holds: from the oldest retained up to the tip, whose end is the
+    /// state's size (Y6.2).
     pub(crate) fn retained(&self) -> core::ops::Range<u64> {
         let bounds = self.db.bounds();
         *bounds.start..*bounds.end

@@ -6,7 +6,7 @@ use crate::proofs::Shared;
 use commonware_codec::{DecodeExt as _, Encode as _};
 use commonware_parallel::Sequential;
 use commonware_resolver::p2p::Producer as _;
-use commonware_runtime::{Clock as _, Supervisor as _};
+use commonware_runtime::{Clock as _, Spawner as _, Supervisor as _};
 use commonware_storage::{merkle::Location, qmdb::sync::Request, translator::EightCap};
 use commonware_utils::{NZU64, sync::AsyncRwLock};
 use core::time::Duration;
@@ -171,6 +171,12 @@ fn no_store_no_reply() {
             max_ops: NZU64!(1),
         };
         assert!(serving.produce(Key::State(short)).await.is_err());
+        let backwards = Request::Operations {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.end),
+            max_ops: NZU64!(1),
+        };
+        assert!(serving.produce(Key::State(backwards)).await.is_err());
         assert!(
             serving
                 .produce(Key::Blocks { top: 4, count: 1 })
@@ -188,30 +194,47 @@ fn no_store_no_reply() {
     });
 }
 
-/// Only the errors a peer's state request can cause on a sound database are "not held"; a
-/// corrupt or unreadable database stops the node (hard rule).
+/// Y6.2: the state check and the serve read the store under one read lock. A writer (a commit
+/// or a prune) that asks for the store after the check waits until the serve has answered, so a
+/// prune can never turn a checked request into a failed read that stops the node.
 #[test]
-fn serve_errors_split_peer_from_local() {
-    use commonware_storage::{journal, merkle};
-    use kestrel_execution::state::QmdbError;
-    let at = Location::new(5);
-    for refused in [
-        QmdbError::Merkle(merkle::Error::RangeOutOfBounds(at)),
-        QmdbError::Merkle(merkle::Error::ElementPruned(merkle::Position::new(5))),
-        QmdbError::Journal(journal::Error::ItemPruned(5)),
-        QmdbError::HistoricalFloorPruned(at),
-        QmdbError::OperationPruned(at),
-        QmdbError::NotCommitBoundary(at),
-        QmdbError::BelowInactivityFloor(at),
-    ] {
-        assert!(super::serve::not_held(&refused), "{refused}");
-    }
-    for local in [
-        QmdbError::DataCorrupted("a floor past its commit"),
-        QmdbError::Journal(journal::Error::Corruption("checksum".into())),
-        QmdbError::Journal(journal::Error::ChecksumMismatch(1, 2)),
-        QmdbError::Merkle(merkle::Error::Journal(journal::Error::ItemPruned(5))),
-    ] {
-        assert!(!super::serve::not_held(&local), "{local}");
-    }
+fn prune_waits_for_a_checked_serve() {
+    use commonware_utils::sync::AsyncMutex;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    run(|ctx| async move {
+        let blocks = build(&ctx, "interleaved", &linear(3)).await;
+        let store = shared(&ctx, &blocks).await;
+        let mut serving = Serving::new(ctx.child("sync"));
+        let gate: super::serve::Gate = Arc::new(AsyncMutex::new(()));
+        serving.gate = Some(gate.clone());
+        let mut halted = serving.publish(store.clone(), lookup(None));
+        let (_, offer) = store.read().await.as_ref().unwrap().sync_offer();
+        let request = Request::Operations {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.start),
+            max_ops: NZU64!(1),
+        };
+
+        let held = gate.lock().await;
+        let reply = serving.produce(Key::State(request));
+        ctx.sleep(Duration::from_millis(10)).await;
+        let wrote = Arc::new(AtomicBool::new(false));
+        let writer = ctx.child("prune").spawn({
+            let (store, wrote) = (store.clone(), wrote.clone());
+            move |_| async move {
+                let _exclusive = store.write().await;
+                wrote.store(true, Ordering::Release);
+            }
+        });
+        ctx.sleep(Duration::from_millis(10)).await;
+        assert!(
+            !wrote.load(Ordering::Acquire),
+            "the writer came between check and serve"
+        );
+        drop(held);
+        assert!(reply.await.is_ok());
+        writer.await.unwrap();
+        assert!(wrote.load(Ordering::Acquire));
+        assert!(halted.try_recv().is_err());
+    });
 }

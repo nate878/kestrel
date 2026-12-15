@@ -306,6 +306,9 @@ where
                 "the retained-block archive has a hole between its floor {floor} and block {h}"
             )));
         }
+        // h's state size, written after its archive entry: checked, or appended if a stop came
+        // before (Y6.2).
+        let archive = archive.record_size(h, state.retained().end).await?;
 
         // V2's index of committed headers, from the archive just checked (decision 0038).
         let recent = Index::rebuild(&archive, floor, h).await?;

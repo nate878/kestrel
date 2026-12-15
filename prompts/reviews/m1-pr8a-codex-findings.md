@@ -23,3 +23,17 @@
   - `current::Db` exposes no read of one operation, so Kestrel cannot check a size's commit before calling `serve`.
 - **Medium, the blocks reply's floor:** valid. `retained_from()` is CW's first indexed height, not the archive's durable floor. Planned fix: expose the durable floor (`BlockArchive::floor`) and check against it. Held until the owner rules.
 - **Medium, `accept` leaves the route open:** valid. Planned fix: `accept` closes its own route by subscriber ID. Held until the owner rules.
+
+### Owner's ruling (2026-12-15) and the fixes
+
+- **State serving, option B, changed by the owner:** the servable sizes come from what the store holds, and survive a restart. Headers carry no operation count, PR 3's recent-block index holds only digests and timestamps, and CW cannot read the operation at size − 1 without the same ambiguous check (`any/db.rs:510-552`; `ops_historical_proof` defers to it). So, with the owner's choice of a new height journal, the store keeps the **state sizes record**: a CW fixed journal at `-state-sizes`, one u64 per committed height.
+  - G2 step 4 appends each block's size after its archive entry, behind a new crash point, `AfterSize`.
+  - G4 step 3 checks the tip's size, or appends it if a stop came before.
+  - The handover starts the record at X (`init_at_size`).
+  - It is pruned with the archive. The storage format version becomes 4.
+- **How a request is checked:** `Store::holds_request` requires a size in the record at or above the archive's durable floor (binary search: sizes strictly increase), and a start below the size and at or above the log's oldest operation. Otherwise there is no reply. After the check, every `serve` error stops the node; `not_held` and its error sorting are deleted. The check and the serve run under one read lock, and a prune needs the write lock (`prune_waits_for_a_checked_serve`; `state_requests_held_at_committed_sizes`).
+- **Round-2 Mediums fixed:**
+  - `Store::backfill_block` uses the archive's durable floor (`missing_retained_block_is_corrupt` at the floor);
+  - `Reply::accept` closes its route by subscriber ID (`routes_hand_each_reply_to_its_request`).
+- **CW issue draft (not filed):** `docs/research/cw-qmdb-serve-not-held-issue.md`.
+- **Rules:** +1 (the state sizes record, G2 step 4); −1 (`not_held`'s error sorting).

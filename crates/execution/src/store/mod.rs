@@ -65,6 +65,7 @@ mod restart_tests;
 mod serve;
 #[cfg(test)]
 mod serve_tests;
+mod sizes;
 #[cfg(test)]
 mod sync_serve_tests;
 #[cfg(test)]
@@ -370,6 +371,7 @@ pub enum Point {
     AfterHistory,
     AfterState,
     AfterArchive,
+    AfterSize,
     AfterPublish,
 }
 

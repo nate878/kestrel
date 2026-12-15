@@ -212,3 +212,61 @@ fn served_batches_are_capped() {
         assert_eq!(operations.len() as u64, FETCH_BATCH);
     });
 }
+
+/// Y6.2: a peer's state request is held only at a size some retained committed block's state
+/// had, with a start below it and at or above the oldest operation kept. Every held request
+/// serves; after a prune, a request below the archive's floor or the log's start is no longer
+/// held, which is never an error (the prune needs the store exclusively, so it cannot come
+/// between the check and the serve).
+#[test]
+fn state_requests_held_at_committed_sizes() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "held", &linear(LAST)).await;
+        let store =
+            TestStore::create_executed(ctx.child("member"), &layout("member"), blocks[0].clone())
+                .await
+                .unwrap();
+        let store = extend(store, &blocks[1..=LAST as usize]).await;
+        let request = |size: u64, start: u64| Request::Operations {
+            size: Location::new(size),
+            start: Location::new(start),
+            max_ops: NZU64!(1),
+        };
+        let first = store.state.retained().start;
+        let mut sizes = Vec::new();
+        for h in 0..=LAST {
+            let size = store.archive.size_at(h).await.unwrap().unwrap();
+            assert!(store.holds_request(&request(size, first)).await.unwrap());
+            assert!(
+                store.serve(request(size, first)).await.is_ok(),
+                "height {h}"
+            );
+            sizes.push(size);
+        }
+        assert_eq!(sizes.last(), Some(&store.state.retained().end));
+        assert!(sizes.windows(2).all(|w| w[0] < w[1]));
+        let tip = *sizes.last().unwrap();
+        for (size, start) in [
+            (tip - 1, first),
+            (tip + 1, first),
+            (sizes[3], sizes[3]),
+            (sizes[3] + 1, first),
+        ] {
+            assert!(!store.holds_request(&request(size, start)).await.unwrap());
+        }
+
+        let (store, _) = store
+            .prune_retained(LAST, Kept::for_tests(4))
+            .await
+            .unwrap();
+        let floor = store.archive.floor().unwrap();
+        assert!(floor > 3, "the prune passed height 3");
+        let kept = store.state.retained().start;
+        assert!(!store.holds_request(&request(sizes[3], kept)).await.unwrap());
+        assert!(store.holds_request(&request(tip, kept)).await.unwrap());
+        if kept > first {
+            assert!(!store.holds_request(&request(tip, first)).await.unwrap());
+        }
+        assert!(store.serve(request(tip, kept)).await.is_ok());
+    });
+}
