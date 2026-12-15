@@ -130,15 +130,40 @@ async fn register(
 /// Serves `node`'s client channels, with marshal's finalization for every height naming the
 /// published tip (the store stays at genesis here).
 async fn serving(ctx: &Ctx, node: &Node) -> commonware_runtime::Handle<Stop> {
+    serving_until(ctx, node, usize::MAX).await
+}
+
+/// As [`serving`], but marshal's `bad`-th lookup (from 0) names another block, which disables
+/// proof serving (P5).
+async fn serving_until(ctx: &Ctx, node: &Node, bad: usize) -> commonware_runtime::Handle<Stop> {
     let channels = register(&node.oracle, &node.me).await;
     let store = node.running.store.clone();
     let admission = node.admission.clone();
     let tip = store.published().tip().header.digest;
+    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     ctx.child("clients").spawn(move |context| async move {
         let limits = Limits::compute(&peers(0).0);
-        let finalization = move |_| async move { Some(naming(&tip)) };
+        let finalization = move |_| {
+            let n = lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let named = if n == bad { [0xbb; 32].into() } else { tip };
+            async move { Some(naming(&named)) }
+        };
         serve(context, store, admission, channels, &limits, finalization).await
     })
+}
+
+/// A state request for the genesis account with stored keys, naming no anchor.
+fn state_request(id: u32) -> Vec<u8> {
+    let chain = Chain::of(&genesis(4, 1).encode()).unwrap();
+    let account = transfer(&chain, 0, [0; 32].into()).sender;
+    frame::Request {
+        id,
+        held: frame::Digest::from([0; 32]),
+        query: Query::State {
+            account: Key::new(*account.hash()),
+        },
+    }
+    .encode()
 }
 
 /// The genesis account with stored keys (`testing_chain::genesis`), and a signed transfer of
@@ -333,5 +358,86 @@ fn client_tasks_stop_on_store_failure() {
             matches!(&stop, Stop::Fatal(Fatal(why)) if why.contains("the store is gone")),
             "{stop}"
         );
+    });
+}
+
+/// D-4: replies over one client's quota are held while the task serves others. With 20 of one
+/// client's answers released together, which its quota sends over about 1.2 s, another
+/// client's answer still leaves at once.
+#[test]
+fn one_clients_backlog_does_not_delay_another() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let node = node(&ctx, 2).await;
+        let _serving = serving(&ctx, &node).await;
+        let mut a = register(&node.oracle, &node.clients[0]).await;
+        let mut b = register(&node.oracle, &node.clients[1]).await;
+        let shared = node.running.store.shared();
+        let held = shared.write().await;
+        for id in 0..20 {
+            a.proofs
+                .0
+                .send(Recipients::One(node.me.clone()), state_request(id), false);
+            ctx.sleep(Duration::from_millis(63)).await;
+        }
+        b.proofs
+            .0
+            .send(Recipients::One(node.me.clone()), state_request(99), false);
+        ctx.sleep(Duration::from_millis(50)).await;
+        let released = ctx.current();
+        drop(held);
+        let (_, reply) = b.proofs.1.recv().await.unwrap();
+        let waited = ctx.current().duration_since(released).unwrap();
+        assert!(waited < Duration::from_millis(100), "{waited:?}");
+        assert_eq!(frame::Reply::id(reply.as_ref()), Some(99));
+        let mut from_a = 0;
+        while from_a < 20 {
+            a.proofs.1.recv().await.unwrap();
+            from_a += 1;
+        }
+        let drained = ctx.current().duration_since(released).unwrap();
+        assert!(drained > Duration::from_secs(1), "{drained:?}");
+    });
+}
+
+/// P5 after a held reply: proof serving disabled while replies wait for their client's quota
+/// turns every one of them into `busy`. Ten answers are released together; the first leaves at
+/// once, the fifth's finalization names another block (nothing sent, serving disabled), and
+/// the other eight leave as `busy`.
+#[test]
+fn disabled_while_held_answers_busy() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let node = node(&ctx, 1).await;
+        let _serving = serving_until(&ctx, &node, 4).await;
+        let mut client = register(&node.oracle, &node.clients[0]).await;
+        let shared = node.running.store.shared();
+        let held = shared.write().await;
+        for id in 0..10 {
+            client
+                .proofs
+                .0
+                .send(Recipients::One(node.me.clone()), state_request(id), false);
+            ctx.sleep(Duration::from_millis(63)).await;
+        }
+        drop(held);
+        let mut statuses = Vec::new();
+        for _ in 0..9 {
+            let (_, reply) = client.proofs.1.recv().await.unwrap();
+            statuses.push(
+                frame::Reply::decode(reply.as_ref(), frame::Kind::State)
+                    .unwrap()
+                    .status,
+            );
+        }
+        assert!(
+            matches!(statuses[0], Status::Proof { .. }),
+            "{:?}",
+            statuses[0]
+        );
+        assert!(
+            statuses[1..].iter().all(|s| *s == Status::Busy),
+            "{statuses:?}"
+        );
+        ctx.sleep(Duration::from_secs(1)).await;
+        assert!(client.proofs.1.recv().now_or_never().is_none());
     });
 }

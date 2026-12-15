@@ -302,9 +302,9 @@ fn committee_record_only_for_terminal_anchor() {
     });
 }
 
-/// A reply over B1's bound is not sent, and disables proof serving with an alarm (P5). A
-/// finalization over its bound is caught first: it decodes to no block, so it cannot name the
-/// anchor.
+/// A reply over B1's bound is not sent, and disables proof serving with an alarm (P5). The
+/// bundle is otherwise consistent: a terminal anchor, its finalization naming it, and a
+/// committee record over its bound.
 #[test]
 fn oversized_reply_disables_proof_service() {
     run(|ctx| async move {
@@ -313,17 +313,14 @@ fn oversized_reply_disables_proof_service() {
         let (service, ingress) = service(&ctx, &store).await;
         let _running = ctx.child("service").spawn(|_| service.run());
         let bytes = request(1, Digest::from([0; 32]), receipt(6, 0)).encode();
-        let Received::Queued(mut pending) = ingress.receive(&bytes, 0) else {
-            unreachable!("queued")
-        };
-        let reply = pending.answer().await.unwrap();
+        let (pending, reply) = terminal_reply(&ingress, &bytes).await;
         let Received::Queued(mut next) = ingress.receive(&bytes, 0) else {
             unreachable!("queued")
         };
-        let oversized = async |_: &Header| {
+        let oversized = async |header: &Header| {
             Some(Certified {
-                finalization: vec![0; frame::FINALIZATION_MAX + 1],
-                committee: None,
+                committee: Some(vec![0; frame::COMMITTEE_RECORD_MAX + 1]),
+                ..certified(header)
             })
         };
         assert_eq!(ingress.reply_frame(pending, reply, oversized).await, None);

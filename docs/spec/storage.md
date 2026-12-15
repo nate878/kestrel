@@ -229,8 +229,8 @@ P1. **One state, one header.** A state proof is built against the published tip,
 - Proved by: unit test `inputs_at_published_tip_across_commit` (inputs taken while the next block is certified but not finalized are at the tip, and still verify after it commits); `kestrel-node` test `state_proof_matches_served_header` (wallet-trust S2), run while blocks are applied concurrently.
 
 P2. **Ingress bounded before decoding; requests checked before any lookup.** In this order:
-1. The transport drops any proof request frame over 128 bytes, undecoded.
-2. Frames wait in CW's channel queue for the proof channel (one frame per peer, network C2). An aggregate token bucket admits at most 200 per second across all peers, on top of the per-peer rate. Frames beyond either are dropped undecoded.
+1. Frames wait in CW's bounded mailbox for the proof channel, which all peers share (network C2). A frame over 128 bytes is dropped undecoded when Kestrel takes it from the mailbox.
+2. An aggregate token bucket admits at most 200 per second across all peers, on top of the per-peer rate. Frames beyond either are dropped undecoded.
 3. An admitted frame is decoded exactly (wallet-trust, Proof request and reply; B1). It is checked only against values held in memory: the retention boundary b and the published tip's height. A frame shorter than 5 bytes or of another version is dropped unanswered (it has no `id` to answer). Any other malformed frame is answered `invalid`, and a height outside [b, tip] `expired`.
 4. Only then is it queued as a job (P3).
 

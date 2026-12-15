@@ -140,6 +140,18 @@ impl<E: Clock + Supervisor> Ingress<E> {
         Some(bytes)
     }
 
+    /// P5's flag, checked once more just before a reply leaves the node, since it may wait for
+    /// its client's quota after `reply_frame`: once proof serving is disabled, any reply
+    /// becomes `busy` with its own `id`. `None` sends nothing (no `id` to answer).
+    pub fn last_check(&self, reply: Vec<u8>) -> Option<Vec<u8>> {
+        if !self.disabled.load(Ordering::Acquire) {
+            return Some(reply);
+        }
+        let id = frame::Reply::id(&reply)?;
+        let status = Status::Busy;
+        self.encode(frame::Reply { id, status }, Kind::State)
+    }
+
     /// The reply's bytes, refused if it is over a bound of B1.
     fn encode(&self, reply: frame::Reply, kind: Kind) -> Option<Vec<u8>> {
         match reply.encode(kind) {

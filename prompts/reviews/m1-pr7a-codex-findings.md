@@ -1,0 +1,21 @@
+# M1 PR 7a: Codex findings
+
+Review budget: up to 3 rounds (network input bounds, a hard rule). Prompts and outputs: `m1-pr7a-codex-r1.md`, `m1-pr7a-codex-r1-output.md` (`codex exec -s read-only`, run locally; tests not run).
+
+## Round 1: approve with fixes, no High
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Medium | D-4's pacing ran inline, so one client's reply quota held back every other client's replies. | **Fixed.** A reply over its client's quota goes into a set of held replies (`clients::pace`), due when `check` says, and the task keeps serving others. Held replies count within `WAITING` (67). Test `one_clients_backlog_does_not_delay_another`: another client's answer leaves within 100 ms while one client's 20 drain over more than 1 s. Control: with inline pacing, it fails. |
+| 2 | Medium | Proof serving disabled while a reply waited for its quota could still send a proof (P5). | **Fixed.** `Ingress::last_check` re-reads the flag just before any reply leaves, turning it into `busy` with its own `id`. Test `disabled_while_held_answers_busy`: of ten answers released together, the first leaves as a proof, the fifth disables serving, and the other eight leave `busy`. Control: without the check, it fails. |
+| 3 | Low | Storage P2 said the transport drops frames over 128 bytes and implied per-peer queue slots. | **Fixed.** P2 step 1: frames wait in CW's shared mailbox for the channel; the 128-byte check runs when Kestrel takes a frame from it. C2's byte total holds (Codex agrees); its per-peer wording predates this PR. |
+| 4 | Low | `oversized_reply_disables_proof_service` passed with B1's encoding guard broken: its oversized finalization failed `finalized_block` first. | **Fixed.** The bundle is now consistent (a terminal anchor, a finalization naming it) with a committee record over `COMMITTEE_RECORD_MAX`, so only B1's bound refuses it. |
+
+Missing tests Codex listed:
+- Another client's reply latency under a backlog: added (finding 1).
+- Disabled during a quota wait: added (finding 2).
+- Real post-genesis marshal evidence for state and receipt replies: 7b's `m1_proof_round_trip` (the engine test has a fresh member, which marshal never gives a finalization).
+- Each client task's failure isolated: the transaction task is the one `client_tasks_stop_on_store_failure` reaches first; the verifier and builders take the same empty-slot path (`published_store!`; `serve`'s builder refuses an empty slot with `Halt`). Not split further.
+- The budget exhausted through the channel, and unequal-size same-nonce candidates: T3's budget is `verification_budget`'s (admission), unchanged here; `same_nonce_highest_tip_first` ranks by `Priority`, the tip-per-byte comparison `order_by_tip_per_byte` already covers at unequal sizes.
+
+Round 1 changed behaviour (findings 1 and 2), so round 2 runs.
