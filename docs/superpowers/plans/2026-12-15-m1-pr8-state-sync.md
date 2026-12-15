@@ -91,9 +91,9 @@ Pinned v2026.11.0; resolver and storage under `~/.cargo/registry/src/*/commonwar
   - At most 4 serves run at once across all peers: a counter in the producer. Beyond that, CW sends its error reply and the requester asks another peer.
   - This replaces C3. Per peer, CW's rate (16/s, burst 1, C1) still applies.
   - Each serve holds at most one reply of at most 1 MiB, so serving holds at most 4 MiB.
-  - **Numbers (owner):** one peer's requests arrive at least 62.5 ms apart (16/s, burst 1), so it holds all 4 slots only while a serve lasts over 187.5 ms; the largest serve, about 315 disk reads and 1 MiB, takes about 37 ms on the minimum SSD. PR 10 measures it.
+  - **Numbers (owner):** one peer's requests arrive at least 62.5 ms apart (16/s, burst 1), so it holds all 4 slots only while a serve lasts over 187.5 ms; the largest serve, about 330 disk reads and 1 MiB, takes about 38 ms on the minimum SSD. PR 10 measures it.
 - **D-3: one constant fits every state reply in the 1 MiB frame.**
-  - `FETCH_BATCH` becomes the largest n with CW's `max_response_size(n, OP_MAX)` plus the resolver's framing at most `SYNC_REPLY_MAX`. CW's bound is 122 proof digests and `OP_MAX` = 4,166 bytes per operation, about 8,070 bytes, so n ≈ 129, down from 1,024.
+  - `FETCH_BATCH` becomes the largest n with CW's `max_response_size(n, OP_MAX)` plus the resolver's framing at most `SYNC_REPLY_MAX`. CW's bound is 122 proof digests per operation (32 bytes each) plus `OP_MAX` = 4,166 bytes, about 8,070 bytes per operation, so n ≈ 129, down from 1,024.
   - The value is a compile-time assertion, and both sides use it: the requester's CW `fetch_batch_size` and the server's cut. Y1's window limits follow from it (`BUFFERED_OPS_MAX`).
   - **Cost:** about 8 times more requests than real operations need.
   - **Rejected for now:** cutting by each reply's actual size, which needs a re-read loop in the server. Revisit if T13 or the characterization (PR 10) shows sync too slow.
