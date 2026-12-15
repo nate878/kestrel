@@ -191,6 +191,20 @@ where
         })
     }
 
+    /// Y5 step 0's refusal, read-only, before any peer is asked (D-5): data without this
+    /// binary's staging marker were never a handover's (`NotFresh`). An empty directory, or one
+    /// under a marker, may begin; `begin` handles a stale marker.
+    pub async fn may_begin(context: &E, layout: &Layout<T, S>) -> Result<(), Error>
+    where
+        E: Supervisor,
+    {
+        let staging = State::<E, T, S>::staging(context.child("config"), layout).await?;
+        if staging == Staging::Missing && holds_data(context, &layout.prefix).await? {
+            return Err(Error::NotFresh);
+        }
+        Ok(())
+    }
+
     /// Y5 step 1: syncs the state to X's `state_root` (Y1) into this handover's directory,
     /// from `peer`'s offer and source; a refused offer is `SyncError::Refused`, and this is
     /// called again with another. The state is never passed in, so the ID can only stamp a

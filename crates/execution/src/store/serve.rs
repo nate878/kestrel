@@ -188,8 +188,8 @@ where
     S: Strategy,
 {
     /// Y6.1: the published tip's header and the sync offer at it, read together.
-    pub fn sync_offer(&self) -> (Header, Offer) {
-        (self.applied, self.state.offer())
+    pub async fn sync_offer(&self) -> Result<(Header, Offer), Error> {
+        Ok((self.applied, self.state.offer().await?))
     }
 }
 

@@ -15,6 +15,9 @@ use commonware_codec::{Copying, Decode as _, DecodeExt as _};
 use commonware_parallel::{Sequential, Strategy};
 use commonware_runtime::{Clock, Metrics, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
+use core::pin::pin;
+use core::time::Duration;
+use futures::future::{Either, select};
 use kestrel_consensus::committee::MAX_ADMITTED;
 use kestrel_consensus::finalization::finalized_block;
 use kestrel_consensus::scheme::CommitteeVerifier;
@@ -27,6 +30,11 @@ use kestrel_protocol::genesis::Genesis;
 use kestrel_protocol::header::Header;
 use rand_core::CryptoRng;
 use std::sync::Arc;
+
+/// D-9: a syncing start that sees no valid reply for this long stops with `Stop::Sync`; the
+/// operator restarts it, perhaps toward a newer X. CW's resolver retries without limit
+/// (`p2p/fetcher.rs:530-535`), so this is the sync's one bound.
+pub const SYNC_STALL: Duration = Duration::from_secs(600);
 
 /// How the node's stores come to be opened (decision 0053, D-5).
 pub enum Begin {
@@ -83,11 +91,52 @@ where
         Err(store::Error::State(state::Error::ConfigIdMissing)) => {}
         opened => return opened.map_err(Stop::Store),
     }
+    // Data that no handover of this binary left are refused before any peer is asked.
+    Handover::<E, T, S>::may_begin(&context, layout)
+        .await
+        .map_err(Stop::Store)?;
+    let progress = Progress::new(&context.child("progress"));
+    progress.touch(context.current());
+    let syncing = pin!(sync(&context, layout, chain_id, genesis, fetch, &progress));
+    let stalled = pin!(stalled(&context, &progress));
+    match select(syncing, stalled).await {
+        Either::Left((synced, _)) => synced,
+        Either::Right(((), _)) => Err(Stop::Sync(format!(
+            "no valid sync reply for {} minutes; restart the node to try again",
+            SYNC_STALL.as_secs() / 60
+        ))),
+    }
+}
+
+/// Resolves once [`SYNC_STALL`] passes with no progress.
+async fn stalled<E: Clock>(context: &E, progress: &Progress) {
+    loop {
+        let due = progress.progressed() + SYNC_STALL;
+        match due.duration_since(context.current()) {
+            Ok(left) if !left.is_zero() => context.sleep(left).await,
+            _ => return,
+        }
+    }
+}
+
+/// The handover over the resolver, from the first verified offer.
+async fn sync<E, T, S>(
+    context: &E,
+    layout: &Layout<T, S>,
+    chain_id: &ChainId,
+    genesis: &[u8],
+    fetch: &Fetch,
+    progress: &Progress,
+) -> Result<Store<E, T, S>, Stop>
+where
+    E: commonware_storage::Context + Spawner + Supervisor + Clock + Metrics + CryptoRng,
+    T: OrderedTranslator,
+    S: Strategy,
+{
     let genesis = Genesis::decode(genesis).map_err(|e| Stop::Genesis(format!("{e:?}")))?;
     let committee =
         kestrel_execution::genesis::admit(&genesis).map_err(|e| Stop::Genesis(format!("{e:?}")))?;
     let verifier = CommitteeVerifier::new(chain_id, committee.committee());
-    let progress = Progress::new(&context.child("progress"));
     let mut rng = context.child("rng");
 
     let mut offers = ask(fetch, Key::Offer)?;
@@ -109,7 +158,10 @@ where
         };
         // The offer stays unjudged until the state it led to is synced.
         match handover.sync_state(peer).await {
-            Ok(()) => reply.accept(),
+            Ok(()) => {
+                progress.touch(context.current());
+                reply.accept();
+            }
             // The resolver, not the offer, failed: the offer is left unjudged.
             Err(SyncError::Refused(Reject::Source(_))) => continue,
             Err(SyncError::Refused(_)) => {
@@ -118,19 +170,21 @@ where
             }
             Err(SyncError::State(e)) => return Err(Stop::Store(e.into())),
         }
-        let handover = backfill(handover, fetch, b).await?;
+        let handover = backfill(context, handover, fetch, b, progress).await?;
         return finish(handover, fetch, b, tip.finalization).await;
     }
 }
 
 /// Y3 and Y5 step 2: blocks from X down to b, newest first, a batch per request.
 async fn backfill<E, T, S>(
+    context: &E,
     mut handover: Handover<E, T, S>,
     fetch: &Fetch,
     b: u64,
+    progress: &Progress,
 ) -> Result<Handover<E, T, S>, Stop>
 where
-    E: commonware_storage::Context + Spawner + Supervisor,
+    E: commonware_storage::Context + Spawner + Supervisor + Clock,
     T: OrderedTranslator,
     S: Strategy,
 {
@@ -147,6 +201,7 @@ where
             match handover.backfill(blocks.0).await.map_err(Stop::Store)? {
                 Backfilled::Accepted(next) => {
                     handover = next;
+                    progress.touch(context.current());
                     reply.accept();
                     break;
                 }

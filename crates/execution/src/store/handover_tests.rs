@@ -85,7 +85,7 @@ pub(super) async fn sync_state(
     handover: &mut TestHandover,
     attempt: &str,
 ) {
-    let (peer, root) = honest(peer_state(ctx, chain, x, attempt).await);
+    let (peer, root) = honest(peer_state(ctx, chain, x, attempt).await).await;
     assert_eq!(root, header(&chain.blocks[x as usize]).state_root);
     handover.sync_state(peer).await.unwrap();
 }
@@ -435,7 +435,7 @@ fn handover_refuses_steps_out_of_order() {
             .await
             .unwrap();
         let mut handover = backfill_all(&chain, handover).await;
-        let (behind, _) = honest(peer_state(&ctx, &chain, X - 1, "behind").await);
+        let (behind, _) = honest(peer_state(&ctx, &chain, X - 1, "behind").await).await;
         let synced = handover.sync_state(behind).await;
         assert!(
             matches!(
@@ -616,7 +616,7 @@ fn young_chain_sync_does_not_need_pruned_data() {
     run(|ctx| async move {
         let chain = chain(&ctx, "young", true).await;
         let pruned = peer_state(&ctx, &chain, X, "probe").await;
-        assert!(offer_of(&pruned).range.start > 0);
+        assert!(offer_of(&pruned).await.range.start > 0);
         assert!(chain.peer.history().pins(0).await.unwrap().is_empty());
         let (store, responses) = hand_over(&ctx, &chain, X, 0, None, "a").await.unwrap();
         assert_eq!(responses, responses_for(X, 0));

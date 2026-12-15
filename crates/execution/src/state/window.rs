@@ -1,15 +1,18 @@
 //! Y1.3: the sync source in front of the offer's source. It holds a request that starts more
 //! than [`WINDOW`] operations past the contiguous prefix already returned to CW's engine until
 //! that prefix catches up, so answers to far-ahead requests (or short batches) cannot grow the
-//! fetched-but-unapplied buffer past the Limits table's caps. It refuses a response of the wrong
-//! kind, longer than asked or over its bound through the source's CW feedback, and takes the
-//! next one; the engine's own verdicts go back through the same feedback. Timeouts, retries and
-//! the choice of peer are the node's resolver's (decision 0053, D-1).
+//! fetched-but-unapplied buffer past the Limits table's caps. It checks every candidate itself:
+//! its kind, length and bound, and its proof against o exactly as CW's engine does
+//! (`qmdb/sync/engine.rs:67-102`). A candidate that fails is rejected through the source's CW
+//! feedback and the next taken; the one that passes is accepted, recorded, and handed to the
+//! engine without feedback, so no candidate reaches the engine unrecorded. Timeouts, retries
+//! and the choice of peer are the node's resolver's (decision 0053, D-1).
 
 use super::Family;
 use super::sync::{FETCH_BATCH, OP_MAX, Op, Reject, WINDOW};
 use commonware_codec::EncodeSize as _;
 use commonware_cryptography::sha256::Digest;
+use commonware_storage::qmdb::ProofExt as _;
 use commonware_storage::qmdb::sync::{Feedback, Request, Response, Source, source};
 use commonware_utils::channel::watch;
 use std::{
@@ -18,8 +21,6 @@ use std::{
 };
 
 type Served = Response<Family, Op, Digest>;
-/// A response and the feedback that judges it, if the source takes one.
-pub(crate) type Candidate = (Served, Option<Feedback<Served>>);
 
 /// What the source has returned to the engine, as merged ranges `start -> (end, bytes)`; the
 /// lowest operations request the engine has made; and the boundary request, while it is
@@ -70,6 +71,8 @@ impl Returned {
 /// The offer's source behind the fetch window.
 pub(crate) struct Window<S> {
     peer: Arc<S>,
+    /// o, the offer's ops root, against which every proof is checked.
+    ops_root: Digest,
     returned: Mutex<Returned>,
     prefix: watch::Sender<u64>,
 }
@@ -79,10 +82,11 @@ where
     S: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
     /// A window over `peer` for a sync whose range starts at `start`.
-    pub(crate) fn new(peer: Arc<S>, start: u64) -> Self {
+    pub(crate) fn new(peer: Arc<S>, start: u64, ops_root: Digest) -> Self {
         let (prefix, _) = watch::channel(start);
         Self {
             peer,
+            ops_root,
             returned: Mutex::new(Returned {
                 start,
                 base: None,
@@ -100,25 +104,39 @@ where
 
     /// Asks the source; a response the window refuses is rejected through its feedback and
     /// the next one taken. A source with no feedback, or no other answer, ends the attempt.
-    pub(crate) async fn fetch(&self, request: Request<Family>) -> Result<Candidate, Reject> {
+    /// Asks the source for the first candidate that passes the window's checks; each that
+    /// fails is rejected through its feedback. Without feedback, or with no other answer, the
+    /// attempt ends.
+    pub(crate) async fn fetch(&self, request: Request<Family>) -> Result<Served, Reject> {
         let (mut response, mut feedback) = self
             .peer
             .serve(request)
             .await
             .map_err(|e| Reject::Source(format!("the source failed a request: {e}")))?;
         loop {
-            match checked(&request, &response) {
-                Ok(()) => return Ok((response, feedback)),
-                Err(reject) => match next(feedback.take()).await {
-                    Some((candidate, judged)) => (response, feedback) = (candidate, Some(judged)),
-                    None => return Err(reject),
-                },
+            let reject = match checked(&request, &response) {
+                Ok(()) if verified(&request, &self.ops_root, &response) => {
+                    if let Some(feedback) = feedback {
+                        feedback.accept();
+                    }
+                    return Ok(response);
+                }
+                Ok(()) => Reject::Response("the proof does not verify against o"),
+                Err(reject) => reject,
+            };
+            match next(feedback.take()).await {
+                Some((candidate, judged)) => (response, feedback) = (candidate, Some(judged)),
+                None => return Err(reject),
             }
         }
     }
 
-    /// Notes a request: the engine's tip is at or below an operations request, and nothing is
-    /// applied while the boundary request is outstanding.
+    /// The contiguous prefix returned to the engine.
+    #[cfg(test)]
+    pub(crate) fn prefix(&self) -> u64 {
+        *self.prefix.borrow()
+    }
+
     fn requested(&self, request: &Request<Family>) {
         let mut returned = self.lock();
         match request {
@@ -158,6 +176,34 @@ pub(crate) async fn next(feedback: Option<Feedback<Served>>) -> Option<(Served, 
     match feedback {
         Some(feedback) => feedback.reject().await,
         None => None,
+    }
+}
+
+/// CW's own check of a response against the request and o (`qmdb/sync/engine.rs:67-102`).
+fn verified(request: &Request<Family>, ops_root: &Digest, response: &Served) -> bool {
+    use commonware_cryptography::Sha256;
+    if response.proof().leaves != request.size() {
+        return false;
+    }
+    match (request, response) {
+        (
+            Request::Operations { start, max_ops, .. },
+            Response::Operations { proof, operations },
+        ) => {
+            let len = operations.len() as u64;
+            len > 0
+                && len <= max_ops.get()
+                && proof.verify::<Sha256, _>(*start, operations, ops_root)
+        }
+        (
+            Request::Boundary { start, .. },
+            Response::Boundary {
+                proof,
+                op,
+                pinned_nodes,
+            },
+        ) => proof.verify_with_pinned_nodes::<Sha256, _>(*start, [op], pinned_nodes, ops_root),
+        _ => false,
     }
 }
 
@@ -213,10 +259,8 @@ where
                 return Err(Dropped(Reject::Source("the window closed".into())));
             }
         }
-        let (response, feedback) = self.fetch(request).await.map_err(Dropped)?;
+        let response = self.fetch(request).await.map_err(Dropped)?;
         self.record(start, &response);
-        // The engine's verdict, and any later answer it asks for, go through the source's own
-        // feedback: the source checks every later answer's kind and length itself.
-        Ok((response, feedback))
+        Ok((response, None))
     }
 }

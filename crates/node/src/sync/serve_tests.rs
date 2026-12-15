@@ -83,7 +83,7 @@ fn offer_needs_the_tips_finalization() {
         let _halted = serving.publish(store.clone(), lookup(Some(finalization.clone())));
         let tip = Tip::decode(serving.produce(Key::Offer).await.unwrap()).unwrap();
         let slot = store.read().await;
-        let (header, offer) = slot.as_ref().unwrap().sync_offer();
+        let (header, offer) = slot.as_ref().unwrap().sync_offer().await.unwrap();
         assert_eq!(header.height, 3);
         assert_eq!(tip.header, blocks[3].header);
         assert_eq!(tip.offer.root, offer.root);
@@ -164,7 +164,14 @@ fn no_store_no_reply() {
         };
         assert!(serving.produce(Key::State(past)).await.is_err());
         // A size whose last operation is not a commit: no reply.
-        let (_, offer) = store.read().await.as_ref().unwrap().sync_offer();
+        let (_, offer) = store
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .sync_offer()
+            .await
+            .unwrap();
         let short = Request::Operations {
             size: Location::new(offer.range.end - 1),
             start: Location::new(offer.range.start),
@@ -208,7 +215,14 @@ fn prune_waits_for_a_checked_serve() {
         let gate: super::serve::Gate = Arc::new(AsyncMutex::new(()));
         serving.gate = Some(gate.clone());
         let mut halted = serving.publish(store.clone(), lookup(None));
-        let (_, offer) = store.read().await.as_ref().unwrap().sync_offer();
+        let (_, offer) = store
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .sync_offer()
+            .await
+            .unwrap();
         let request = Request::Operations {
             size: Location::new(offer.range.end),
             start: Location::new(offer.range.start),

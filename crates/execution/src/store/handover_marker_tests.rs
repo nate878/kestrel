@@ -270,6 +270,22 @@ fn handover_refuses_unmarked_data() {
     }
 }
 
+/// D-5: the syncing start classifies its directory before it asks any peer. Data without a
+/// marker (a complete store whose ID copies are both gone among them) are refused at once; an
+/// empty directory, or one under this binary's marker, may begin.
+#[test]
+fn unmarked_data_refused_before_any_peer() {
+    run(|ctx| async move {
+        assert!(TestHandover::may_begin(&ctx, &layout("node")).await.is_ok());
+        let chain = chain(&ctx, "unmarked", false).await;
+        stopped(&ctx, &chain).await;
+        assert!(TestHandover::may_begin(&ctx, &layout("node")).await.is_ok());
+        set_marker(&ctx, None).await;
+        let checked = TestHandover::may_begin(&ctx, &layout("node")).await;
+        assert!(matches!(checked, Err(Error::NotFresh)), "{checked:?}");
+    });
+}
+
 /// Every write to the configuration partition is in both CW copies: one damaged copy hides
 /// neither the ID nor the marker, and both damaged is corruption, never a missing ID.
 #[test]
@@ -354,7 +370,7 @@ fn create_and_sync_refuse_a_staged_directory() {
     run(|ctx| async move {
         let chain = chain(&ctx, "sync", false).await;
         set_marker(&ctx, Some(another_format())).await;
-        let (peer, root) = honest(peer_state(&ctx, &chain, X, "a").await);
+        let (peer, root) = honest(peer_state(&ctx, &chain, X, "a").await).await;
         let synced = TestState::sync(ctx.child("sync"), &layout("node"), &root, peer).await;
         assert!(matches!(
             synced,
