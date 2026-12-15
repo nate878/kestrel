@@ -43,6 +43,7 @@ const REVOTE: Duration = Duration::from_secs(10);
 /// storage before its sync.
 const WRITE_BUFFER: NonZeroUsize = NZUsize!(64);
 
+mod record;
 mod storage;
 
 use storage::{
@@ -348,6 +349,13 @@ fn s5_power_loss_at_every_flush_point() {
             );
         }
     }
+}
+
+/// P1 at the signer record's flush points (M1 PR 6g): both syncs of K3, K5 and K6, on the real
+/// node (`record.rs`).
+#[test]
+fn s5_power_loss_at_record_flush_points() {
+    record::record_flush_points();
 }
 
 /// How the committee comes back after P2's loss.

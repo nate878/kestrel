@@ -1,8 +1,9 @@
 //! One coded member: `kestrel_node`'s validator (M1 PR 6e). Its store is provisioned once from
 //! the run's genesis, as `kestrel devnet init` will; each start runs `start::start` on it, in
 //! the member's own storage namespace (`ns.rs`), then `engine::engine` on the oracle's five
-//! consensus channels, registered with the node's own quotas (`channels::quota`). The member
-//! does not vote through a signer record (6g's): its key goes to the engine directly.
+//! consensus channels, registered with the node's own quotas (`channels::quota`). Each member
+//! votes through its signer record (M1 PR 6g): provisioning writes the member's committee key
+//! with K6's own write, and the engine gets the key K1 returns.
 //!
 //! Every sender is metered (`meter.rs`) and gated (`gate.rs`), and the vote channel is watched
 //! (`observer.rs`, `votes.rs`). The engine's tap and the store's charge feed the run's probes
@@ -29,6 +30,7 @@ use kestrel_node::engine::{self, Network, Timeouts};
 use kestrel_node::pool::Admission;
 use kestrel_node::start::{self, Stop};
 use kestrel_node::store::StoreTask;
+use kestrel_signer::Record;
 
 use crate::coded::Commit;
 use crate::coded::gate::Gate;
@@ -53,21 +55,47 @@ pub fn layout() -> Layout<EightCap, Sequential> {
     }
 }
 
-/// Creates member `index`'s store from the run's genesis (provisioning, before its first start).
-/// Returns the genesis block's digest.
+/// Creates member `index`'s store from the run's genesis and its signer record (provisioning,
+/// before its first start). Returns the genesis block's digest.
 pub async fn provision(
     context: &deterministic::Context,
+    validators: &Validators,
     index: usize,
     genesis: &[u8],
+    member: &ns::Member,
 ) -> crate::ledger::D {
-    let store = Store::create(
-        Ns::new(context.child("provision"), ns::prefix(index)),
-        &layout(),
-        genesis,
-    )
-    .await
-    .expect("provision the member's store");
+    let ns = Ns::member(
+        context.child("provision"),
+        ns::prefix(index),
+        member.clone(),
+    );
+    let store = Store::create(ns.child("store"), &layout(), genesis)
+        .await
+        .expect("provision the member's store");
+    provision_record(&ns, validators, index, genesis)
+        .await
+        .expect("provision the member's signer record");
     store.published().tip().header.digest
+}
+
+/// Creates member `index`'s signer record holding its committee key, as provisioning does
+/// (network D2): `Record::create`, then K6's new key, which draws the key's bytes from the
+/// member's `draw`.
+pub async fn provision_record(
+    ns: &Ns,
+    validators: &Validators,
+    index: usize,
+    genesis: &[u8],
+) -> Result<(), kestrel_signer::Error> {
+    let key = validators.signing_key(index);
+    *ns.draw().lock() = key.to_bytes().to_vec();
+    let mut record = Record::create(ns.child("signer")).await?;
+    let public = record
+        .new_key(kestrel_protocol::genesis::chain_id(genesis).0)
+        .await?;
+    assert!(ns.draw().lock().is_empty(), "K6 drew other bytes");
+    assert_eq!(public, key.public_key(), "the record holds another key");
+    Ok(())
 }
 
 /// How one coded node is built.
@@ -83,10 +111,9 @@ pub struct Spec<'a> {
     pub profile: &'a Home,
     /// The member starts once this resolves: members launched together start at one instant.
     pub go: Go,
-    /// The member's clock offset (`ns::Skew`), kept across restarts.
-    pub skew: ns::Skew,
-    /// The member's marshal hold (`ns::Hold`), kept across restarts.
-    pub hold: ns::Hold,
+    /// What the member's contexts share (`ns::Member`): its clock offset, marshal hold and
+    /// record crash point, kept across restarts.
+    pub member: ns::Member,
 }
 
 /// A start signal shared by the members launched together.
@@ -130,14 +157,42 @@ pub struct Starting {
 }
 
 impl Starting {
-    pub async fn ready(self) -> CodedNode {
-        let target = self.started.await.expect("the member started");
-        CodedNode {
-            reporter: self.reporter,
-            task: Arc::new(Mutex::new(Some(self.task))),
-            target,
-            stopped: self.stopped,
+    /// The running member, or why its start stopped.
+    pub async fn ready(mut self) -> Result<CodedNode, String> {
+        let started = (&mut self.started).await.ok();
+        self.into_node(started)
+    }
+
+    /// As `ready`, without waiting: the member back while it is still starting.
+    pub fn try_ready(mut self) -> Result<Result<CodedNode, String>, Box<Self>> {
+        use commonware_utils::channel::oneshot::error::TryRecvError;
+        match self.started.try_recv() {
+            Ok(target) => Ok(self.into_node(Some(target))),
+            Err(TryRecvError::Closed) => Ok(self.into_node(None)),
+            Err(TryRecvError::Empty) => Err(Box::new(self)),
         }
+    }
+
+    fn into_node(self, started: Option<Target>) -> Result<CodedNode, String> {
+        match started {
+            Some(target) => Ok(CodedNode {
+                reporter: self.reporter,
+                task: Arc::new(Mutex::new(Some(self.task))),
+                target,
+                stopped: self.stopped,
+            }),
+            None => Err(self
+                .stopped
+                .lock()
+                .clone()
+                .unwrap_or_else(|| "the member's task ended".into())),
+        }
+    }
+
+    /// Aborts the member before its engine runs.
+    pub async fn abort(self) {
+        self.task.abort();
+        let _ = self.task.await;
     }
 }
 
@@ -157,8 +212,7 @@ pub async fn launch(
         gate,
         profile,
         go,
-        skew,
-        hold,
+        member,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -210,7 +264,6 @@ pub async fn launch(
     };
     let params = *Chain::of(genesis).expect("the run's genesis").params();
     let genesis = genesis.to_vec();
-    let signing = Box::new(validators.signing_key(index));
     let stopped: Arc<Mutex<Option<String>>> = Arc::default();
     let (ready, started) = oneshot::channel::<Target>();
     // Every task the member runs is under this one, so aborting it stops them all.
@@ -218,18 +271,29 @@ pub async fn launch(
         let stopped = stopped.clone();
         move |context| async move {
             let _ = go.await;
-            let root = Ns::skewed(context, ns::prefix(index), skew, hold);
-            let running = start::start(
+            let root = Ns::member(context, ns::prefix(index), member);
+            let started = start::start(
                 root.child("node"),
                 start::Config {
                     layout: layout(),
                     genesis: genesis.clone(),
-                    votes: false,
+                    votes: true,
                     charge: Some(probe.charge(node)),
                 },
             )
-            .await
-            .unwrap_or_else(|stop| unreachable!("member {node} does not start: {stop}"));
+            .await;
+            // A start that stops (a retired key, a missing record) ends the member; `ready`
+            // reports why.
+            let mut running = match started {
+                Ok(running) => running,
+                Err(stop) => {
+                    *stopped.lock() = Some(stop.to_string());
+                    return;
+                }
+            };
+            let Some(signing) = running.key.take() else {
+                unreachable!("K1 returned no key for voter {node}");
+            };
             let admission = Arc::new(AsyncMutex::new(Admission::new(
                 root.child("admission"),
                 params,

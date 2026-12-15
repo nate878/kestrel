@@ -12,6 +12,7 @@ mod m1_kill_and_committee_restart;
 mod m1_rebuild_depth;
 mod m1_restart_after_repaired_commit;
 mod m1_restart_with_empty_cache;
+mod m1_signer;
 mod m1_staggered_start;
 mod m1_stall_recover;
 mod m1_stall_restart;

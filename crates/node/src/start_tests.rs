@@ -243,3 +243,57 @@ fn ap6_starts_from_the_newer_finalization() {
 fn synced_finalization_that_does_not_decode_is_corrupt() {
     assert!(matches!(decode_synced(&[1, 2, 3]), Err(Stop::Corrupt(_))));
 }
+
+/// Every storage write and sync fails from now on, as on a disk that fails.
+fn fail_storage(ctx: &Ctx) {
+    use commonware_runtime::deterministic::{FaultConfig, WriteConfig};
+    use commonware_utils::probability;
+    *ctx.storage_fault_config().write() = FaultConfig {
+        write_rate: Some(WriteConfig {
+            failure_rate: probability!(1.0),
+            retention_rate: probability!(0.0),
+            mode: commonware_runtime::deterministic::PartialWriteMode::Prefix,
+        }),
+        sync_rate: Some(probability!(1.0)),
+        remove_rate: Some(probability!(1.0)),
+        resize_rate: None,
+        ..FaultConfig::default()
+    };
+}
+
+/// A failed K3 write resolves `stopped()` with the record's error, and the node stops (deferred
+/// from 6c's Codex rounds).
+#[test]
+fn record_write_failure_stops_the_node() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        create_store(&ctx, &g).await;
+        create_record(&ctx, chain_of(&g)).await;
+        let running = start(ctx.child("start"), config(&g, true)).await.unwrap();
+        fail_storage(&ctx);
+        running.cell.raise(0);
+        let stop = running.stopped().await;
+        assert!(
+            matches!(stop, Stop::Signer(kestrel_signer::Error::Metadata { .. })),
+            "{stop:?}"
+        );
+    });
+}
+
+/// A failed store request stops the store, which resolves `stopped()` (deferred from 6c's
+/// Codex rounds). The retention task's prune is such a request and fails the same way (the
+/// worker's error fires the store's stop signal; `retain` then ends), but its first storage
+/// write comes only past `PRUNE_PERIOD` (2^18) committed heights, so a delivery fails here.
+#[test]
+fn store_failure_stops_the_node() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        let blocks = crate::store::tests::reference(&ctx, &g).await;
+        create_store(&ctx, &g).await;
+        let running = start(ctx.child("start"), config(&g, false)).await.unwrap();
+        fail_storage(&ctx);
+        assert!(running.store.deliver(&blocks[0]).await.is_err());
+        let stop = running.stopped().await;
+        assert!(matches!(stop, Stop::Fatal(_)), "{stop:?}");
+    });
+}

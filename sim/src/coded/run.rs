@@ -20,6 +20,7 @@ use kestrel_protocol::tx::Transaction;
 
 use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
+use crate::coded::ns::Member;
 use crate::coded::probe::{Costs, Probe};
 use crate::coded::votes::Votes;
 use crate::coded::{Commit, chain, durable};
@@ -50,6 +51,13 @@ pub struct Trip {
     pub fired: Option<(View, D, bool)>,
 }
 
+/// How `Coded::start_or_halt` ended.
+#[derive(Debug)]
+pub enum Began {
+    Running,
+    Halted,
+}
+
 pub struct Coded {
     pub context: deterministic::Context,
     pub oracle: Oracle<ValidatorKey, deterministic::Context>,
@@ -71,10 +79,9 @@ pub struct Coded {
     pub reporters: Vec<Vec<CodedReporter>>,
     /// Each member's send filter, kept across restarts.
     pub gates: Vec<Gate>,
-    /// Each member's clock offset in ms (`ns::Skew`), kept across restarts.
-    pub skews: Vec<crate::coded::ns::Skew>,
-    /// Each member's marshal hold (`ns::Hold`), kept across restarts.
-    pub holds: Vec<crate::coded::ns::Hold>,
+    /// What each member's contexts share (`ns::Member`): its clock offset, marshal hold and
+    /// record crash point, kept across restarts.
+    pub members: Vec<Member>,
     /// Each running member's store and admission, for the load.
     targets: Targets,
     _load: Handle<()>,
@@ -138,9 +145,11 @@ impl Coded {
             votes.clone(),
             arrivals.clone(),
         );
+        let members: Vec<Member> = (0..n).map(|_| Member::default()).collect();
         let mut genesis_digest = None;
-        for i in 0..n {
-            genesis_digest = Some(node::provision(&context, i, &genesis).await);
+        for (i, member) in members.iter().enumerate() {
+            genesis_digest =
+                Some(node::provision(&context, &validators, i, &genesis, member).await);
         }
         let targets: Targets = Arc::new(Mutex::new(vec![None; n]));
         let params = *Chain::of(&genesis).expect("the run's genesis").params();
@@ -171,8 +180,7 @@ impl Coded {
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
-            skews: (0..n).map(|_| Default::default()).collect(),
-            holds: (0..n).map(|_| Default::default()).collect(),
+            members,
             targets,
             _load: load_task,
             tasks,
@@ -186,11 +194,43 @@ impl Coded {
     }
 
     pub async fn start(&mut self, i: usize) {
+        if let Err(stop) = self.try_start(i).await {
+            unreachable!("member {i} does not start: {stop}");
+        }
+    }
+
+    /// Starts member `i`; its start's stop if it does not start.
+    pub async fn try_start(&mut self, i: usize) -> Result<(), String> {
         let (go, signal) = futures::channel::oneshot::channel();
         let starting = self.launch(i, futures::FutureExt::shared(signal)).await;
         let _ = go.send(());
-        let node = starting.ready().await;
+        let node = starting.ready().await?;
         self.started(i, node);
+        Ok(())
+    }
+
+    /// Starts member `i` with its crash point armed: returns once it runs or halts at the
+    /// point; a start that stops fails the run. A member halted before its engine runs is aborted here; one halted later
+    /// runs on, and `kill` collects it.
+    pub async fn start_or_halt(&mut self, i: usize) -> Began {
+        let (go, signal) = futures::channel::oneshot::channel();
+        let mut starting = self.launch(i, futures::FutureExt::shared(signal)).await;
+        let _ = go.send(());
+        loop {
+            starting = match starting.try_ready() {
+                Ok(Ok(node)) => {
+                    self.started(i, node);
+                    return Began::Running;
+                }
+                Ok(Err(stop)) => unreachable!("member {i} stopped before its crash point: {stop}"),
+                Err(starting) => *starting,
+            };
+            if self.members[i].crash.halted().is_some() {
+                starting.abort().await;
+                return Began::Halted;
+            }
+            self.context.sleep(Duration::from_millis(1)).await;
+        }
     }
 
     async fn launch(&self, i: usize, go: node::Go) -> node::Starting {
@@ -206,8 +246,7 @@ impl Coded {
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
                 go,
-                skew: self.skews[i].clone(),
-                hold: self.holds[i].clone(),
+                member: self.members[i].clone(),
             },
         )
         .await
@@ -240,15 +279,26 @@ impl Coded {
     /// member's start takes simulated time (its stores open), and one started late misses the
     /// first view's shards.
     pub async fn start_all(&mut self) {
+        self.start_together(&(0..self.validators.n()).collect::<Vec<_>>())
+            .await;
+    }
+
+    /// Starts every member but `skip` at the same instant, as `start_all`.
+    pub async fn start_all_but(&mut self, skip: usize) {
+        let members: Vec<usize> = (0..self.validators.n()).filter(|&i| i != skip).collect();
+        self.start_together(&members).await;
+    }
+
+    async fn start_together(&mut self, members: &[usize]) {
         let (go, signal) = futures::channel::oneshot::channel();
         let signal = futures::FutureExt::shared(signal);
         let mut launched = Vec::new();
-        for i in 0..self.validators.n() {
-            launched.push(self.launch(i, signal.clone()).await);
+        for &i in members {
+            launched.push((i, self.launch(i, signal.clone()).await));
         }
         let _ = go.send(());
-        for (i, starting) in launched.into_iter().enumerate() {
-            let node = starting.ready().await;
+        for (i, starting) in launched {
+            let node = starting.ready().await.expect("the member started");
             self.started(i, node);
         }
     }
@@ -281,7 +331,7 @@ impl Coded {
             launched.extend(group.into_iter().zip(starting));
         }
         for (i, starting) in launched {
-            let node = starting.ready().await;
+            let node = starting.ready().await.expect("the member started");
             self.started(i, node);
         }
         launched_at
@@ -308,8 +358,10 @@ impl Coded {
 
     /// Steps every member's clock by `ms` (forward when positive), as a wall clock is stepped.
     pub fn step_clocks(&self, ms: i64) {
-        for skew in &self.skews {
-            skew.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+        for member in &self.members {
+            member
+                .skew
+                .fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
         }
     }
 

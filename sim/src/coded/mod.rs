@@ -5,6 +5,7 @@
 //! (`node.rs`) stay for the safety tests.
 
 pub mod chain;
+pub mod crash;
 pub mod durable;
 pub mod gate;
 pub mod node;

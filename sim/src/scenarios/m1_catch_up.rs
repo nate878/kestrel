@@ -235,7 +235,9 @@ fn catch_up(seed: u64) {
         assert_eq!(sim.tip(HELD).map(|t| t.height), Some(at));
         sim.kill(HELD).await;
         sim.probe.hold(None);
-        sim.skews[HELD].store(DAY_MS, std::sync::atomic::Ordering::Relaxed);
+        sim.members[HELD]
+            .skew
+            .store(DAY_MS, std::sync::atomic::Ordering::Relaxed);
         let restarted = ms(sim.context.current());
         sim.start(HELD).await;
         wait(

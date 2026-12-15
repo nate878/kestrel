@@ -382,4 +382,4 @@ impl Worker {
 
 #[cfg(test)]
 #[path = "store_tests.rs"]
-mod tests;
+pub(crate) mod tests;

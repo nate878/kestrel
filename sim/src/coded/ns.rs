@@ -16,6 +16,11 @@
 //! `WriteOptions::SYNC` (CW's metadata flushes, such as marshal's floor): the hold covers the
 //! `sync` and `start_sync` barriers that marshal's block durability waits on, not every durable
 //! byte (Codex 6f, Medium 3).
+//!
+//! And its record `Crash` point (`crash.rs`): every durable operation on the signer record's
+//! partition, a `WriteOptions::SYNC` write or a `sync`, passes it. The record syncs with CW
+//! `Metadata::sync`, which never uses `start_sync`. Provisioning also draws the member's key
+//! from `Member::draw` (`node::provision`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -31,6 +36,8 @@ use futures::channel::oneshot;
 use governor::clock::{Clock as GovernorClock, ReasonablyRealtime};
 use kestrel_node::archives::MARSHAL;
 use rand::{TryCryptoRng, TryRng};
+
+use crate::coded::crash::{At, Crash, Write};
 
 /// A member's clock offset from the runtime's, in ms, shared by its contexts.
 pub type Skew = Arc<AtomicI64>;
@@ -78,32 +85,49 @@ impl Hold {
     }
 }
 
+/// What a member's contexts share, kept across its restarts.
+#[derive(Clone, Default)]
+pub struct Member {
+    pub skew: Skew,
+    pub hold: Hold,
+    pub crash: Crash,
+    /// Bytes the next random draws return, then the runtime's: provisioning draws the
+    /// member's committee key through the signer's own K6 path (`node::provision`).
+    pub draw: Draw,
+}
+
+/// Bytes queued for a member's next random draws.
+pub type Draw = Arc<Mutex<Vec<u8>>>;
+
 /// A member's context: the runtime's, with its storage under `prefix`.
 #[derive(Clone)]
 pub struct Ns<E = deterministic::Context> {
     inner: E,
     prefix: String,
-    skew: Skew,
-    hold: Hold,
+    member: Member,
 }
 
 impl<E> Ns<E> {
     pub fn new(inner: E, prefix: String) -> Self {
-        Self::skewed(inner, prefix, Skew::default(), Hold::default())
+        Self::member(inner, prefix, Member::default())
     }
 
-    /// As `new`, with the member's clock offset and marshal hold.
-    pub fn skewed(inner: E, prefix: String, skew: Skew, hold: Hold) -> Self {
+    /// As `new`, with what the member's contexts share.
+    pub fn member(inner: E, prefix: String, member: Member) -> Self {
         Self {
             inner,
             prefix,
-            skew,
-            hold,
+            member,
         }
     }
 
+    /// The member's queued draws (`Member::draw`).
+    pub fn draw(&self) -> &Draw {
+        &self.member.draw
+    }
+
     fn shift(&self, at: SystemTime, sign: i64) -> SystemTime {
-        let skew = self.skew.load(Ordering::Relaxed) * sign;
+        let skew = self.member.skew.load(Ordering::Relaxed) * sign;
         let by = Duration::from_millis(skew.unsigned_abs());
         if skew >= 0 { at + by } else { at - by }
     }
@@ -124,20 +148,18 @@ impl<E: Supervisor> Supervisor for Ns<E> {
     }
 
     fn child(&self, label: &'static str) -> Self {
-        Self::skewed(
+        Self::member(
             self.inner.child(label),
             self.prefix.clone(),
-            self.skew.clone(),
-            self.hold.clone(),
+            self.member.clone(),
         )
     }
 
     fn with_attribute(self, key: &'static str, value: impl std::fmt::Display) -> Self {
-        Self::skewed(
+        Self::member(
             self.inner.with_attribute(key, value),
             self.prefix,
-            self.skew,
-            self.hold,
+            self.member,
         )
     }
 }
@@ -159,13 +181,12 @@ impl<E: Spawner> Spawner for Ns<E> {
         Fut: Future<Output = T> + Send + 'static,
         T: Send + 'static,
     {
-        let (prefix, skew, hold) = (self.prefix, self.skew, self.hold);
+        let (prefix, member) = (self.prefix, self.member);
         self.inner.spawn(move |inner| {
             f(Self {
                 inner,
                 prefix,
-                skew,
-                hold,
+                member,
             })
         })
     }
@@ -190,14 +211,16 @@ impl<E: Storage + Spawner + Supervisor> Storage for Ns<E> {
     ) -> Result<(Self::Blob, u64, BlobVersion), Error> {
         let held = partition
             .starts_with(MARSHAL)
-            .then(|| (self.hold.clone(), self.inner.child("held_sync")));
+            .then(|| (self.member.hold.clone(), self.inner.child("held_sync")));
+        let crash = (partition == kestrel_signer::PARTITION)
+            .then(|| (self.member.crash.clone(), name.to_vec()));
         let partition = self.partition(partition);
         let (inner, len, version) = self
             .inner
             .open_versioned(&partition, name, versions)
             .await?;
         let inner = Arc::new(inner);
-        Ok((HeldBlob { inner, held }, len, version))
+        Ok((HeldBlob { inner, held, crash }, len, version))
     }
 
     async fn remove(&self, partition: &str, name: Option<&[u8]>) -> Result<(), Error> {
@@ -209,10 +232,12 @@ impl<E: Storage + Spawner + Supervisor> Storage for Ns<E> {
     }
 }
 
-/// A member's blob; one of marshal's carries the member's hold and a spawner for its syncs.
+/// A member's blob; one of marshal's carries the member's hold and a spawner for its syncs,
+/// and one of the signer record's its crash point and the copy's name.
 pub struct HeldBlob<B, E> {
     inner: Arc<B>,
     held: Option<(Hold, E)>,
+    crash: Option<(Crash, Vec<u8>)>,
 }
 
 impl<B: Blob, E: Spawner + Supervisor> HeldBlob<B, E> {
@@ -258,24 +283,47 @@ impl<B: Blob, E: Spawner + Supervisor> Blob for HeldBlob<B, E> {
         self.inner.start_read_many(ranges, options)
     }
 
-    fn write_at(
+    async fn write_at(
         &self,
         offset: u64,
         bufs: impl Into<IoBufs> + Send,
         options: WriteOptions,
-    ) -> impl Future<Output = Result<(), Error>> + Send {
-        self.inner.write_at(offset, bufs, options)
+    ) -> Result<(), Error> {
+        let Some((crash, copy)) = &self.crash else {
+            return self.inner.write_at(offset, bufs, options).await;
+        };
+        let buf = bufs.into().coalesce();
+        let write = Write::At(offset, buf.as_ref().to_vec());
+        if !options.contains(WriteOptions::SYNC) {
+            crash.wrote(copy, write);
+            return self.inner.write_at(offset, buf, options).await;
+        }
+        let at = crash.durable(copy, Some(write));
+        halt_if(at, At::Before).await;
+        self.inner.write_at(offset, buf, options).await?;
+        halt_if(at, At::After).await;
+        Ok(())
     }
 
-    fn resize(&self, len: u64) -> impl Future<Output = Result<(), Error>> + Send {
-        self.inner.resize(len)
+    async fn resize(&self, len: u64) -> Result<(), Error> {
+        if let Some((crash, copy)) = &self.crash {
+            crash.wrote(copy, Write::Resize(len));
+        }
+        self.inner.resize(len).await
     }
 
     async fn sync(&self) -> Result<(), Error> {
         if let Some((lifted, _)) = self.park() {
             let _ = lifted.await;
         }
-        self.inner.sync().await
+        let at = self
+            .crash
+            .as_ref()
+            .and_then(|(crash, copy)| crash.durable(copy, None));
+        halt_if(at, At::Before).await;
+        self.inner.sync().await?;
+        halt_if(at, At::After).await;
+        Ok(())
     }
 
     async fn start_sync(&self) -> Handle<()> {
@@ -287,6 +335,13 @@ impl<B: Blob, E: Spawner + Supervisor> Blob for HeldBlob<B, E> {
             let _ = lifted.await;
             inner.sync().await.expect("a held marshal sync");
         })
+    }
+}
+
+/// Halts the caller for good when its crash point is `here`.
+async fn halt_if(at: Option<At>, here: At) {
+    if at == Some(here) {
+        futures::future::pending::<()>().await;
     }
 }
 
@@ -344,7 +399,14 @@ impl<E: TryRng> TryRng for Ns<E> {
     }
 
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-        self.inner.try_fill_bytes(dest)
+        let mut draw = self.member.draw.lock();
+        if draw.len() < dest.len() {
+            return self.inner.try_fill_bytes(dest);
+        }
+        let rest = draw.split_off(dest.len());
+        dest.copy_from_slice(&draw);
+        *draw = rest;
+        Ok(())
     }
 }
 

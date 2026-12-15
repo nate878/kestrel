@@ -186,10 +186,14 @@ fn b2(seed: u64, holders: Holders) {
                 .any(|(c, _)| matches!(c, Certificate::Nullification(c) if c.round.view() == view))
         };
         let finalized = |sim: &Coded, i: usize| sim.meter.finalized_at(i, &block).is_some();
-        wait(&sim, Duration::from_secs(5), "the notarization", |sim| {
-            (0..n).any(|i| notarized(sim, i))
-        })
-        .await;
+        // Polled every millisecond, so the kill lands before the view can finalize: a 100 ms
+        // step let the leader store the finalized block first (6g, seed 0x5c06).
+        let mut waited = 0;
+        while !(0..n).any(|i| notarized(&sim, i)) {
+            assert!(waited < 5_000, "the notarization: not within 5 s");
+            sim.context.sleep(Duration::from_millis(1)).await;
+            waited += 1;
+        }
         for &i in &killed {
             sim.kill(i).await;
         }
