@@ -27,3 +27,15 @@ Each finding was checked against the code and the pinned CW source.
   - a valid certificate naming another header;
   - lost ID;
   - retry exhaustion.
+
+### Owner's ruling (2026-12-15) and the fixes
+
+- **High 2: option A (D-8).** `Offer.last` carries the operation at e − 1 proved at e leaves; it is in `Tip` on the wire and checked before any request. The last-commit fetch and its feedback loop are deleted.
+- **High 3: option A, kept minimal (D-9).** `SYNC_STALL`: a syncing start with no valid reply for 10 minutes stops with `Stop::Sync`. There are no per-request counters.
+- **High 1:** the window checks every candidate's proof as CW's engine does. Only the accepted candidate is recorded, and it goes to the engine without feedback.
+- **Mediums:**
+  - `Handover::may_begin` refuses unmarked data before any peer is asked.
+  - CW engine invariant failures are local (`engine_failure`).
+- **Rules:**
+  - Added: the offer's own proof (D-8), the deadline (D-9), and the window's proof check (CW's own check, run earlier).
+  - Removed: the last-commit fetch, `Reject::Engine`, and two test-only faults.
