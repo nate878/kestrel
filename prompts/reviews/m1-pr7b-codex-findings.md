@@ -1,0 +1,15 @@
+# M1 PR 7b: Codex findings
+
+Review budget: 1 round (tests and sim tooling). Prompt and output: `m1-pr7b-codex-r1.md`, `m1-pr7b-codex-r1-output.md` (`codex exec -s read-only`, run locally; tests not run).
+
+## Round 1: reject (one High)
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | The load's new path changed throughput: in the first T10 run on 7b, committed payments fell from 5,790 to 2,133 and payment p50 rose from 389 ms to 6,422 ms, against T10's 500 ms bar. | **Found the cause and fixed it** (systematic debugging, temporary counters not committed): the generator sent 300 transfers a second on schedule, but each member received only about 175 a second; the rest waited in CW's simulated link. Lifting the client's 50 Mbps cap alone did not help (p50 5,832 ms); with no bandwidth modelled on the ingress network, every member received every frame and `coded_smoke`'s payment p50 was 367 ms. The members need about 6.5 Mbps of their 300 Mbps down for the load, so the throttle is CW's simulated bandwidth model with many small frames, not the node. The ingress network now models the profile's latency, jitter and loss but no bandwidth (`coded/ingress.rs`); bandwidth stays modelled on the consensus network. T10 after the fix: see the PR. |
+| 2 | Medium | `m1_client_cannot_vote`: only the control installed consensus-network links, so "no block" could come from a missing link rather than the peer set. | **Fixed.** Both arms link the client to every running member; only the peer set differs. Per-channel receive counts are not observable without a hook in the members' receivers; not added. |
+| 3 | Medium | `m1_flooded_peer` could pass with nothing delivered. | **Fixed in part.** It now asserts that both floods' sends were accepted and that the members blocked the flooding member, which needs its frames to arrive. Each round adds a small malformed vote, which Simplex blocks for (T6): frames of `MAX_MESSAGE` pass only the backfill channel's limit, and marshal's resolver drops an undecodable frame without blocking, so a block could not show delivery on its own. Quota refusal is CW's own (C1), not exercised here. |
+| 4 | Medium | `m1_replace_by_nonce` never established `NoKeys` or that both candidates were pooled; a missing original would pass the cleanup check. | **Fixed in part.** It now watches, every millisecond from the send until the nonce moves, that the original is pooled on some member. `NoKeys` is observed as the nonce stopping at 1 for 2 s (admission's own `NoKeys` drop is unit-tested); gating proposals until both are pooled is not done: a proposal in between would fail the test (the original would commit), not pass it falsely. |
+| 5 | Medium | `m1_proof_round_trip` is idle and never requires `busy`; the 5 ms poll may not name the receipt's height. | **Answered.** A wrong height fails the test (the receipt's `tx_id` must be the first send's), so it cannot pass falsely. `busy` without a finalization is `busy_without_finalization` and `engine_serves_clients` (7a). A loaded variant is not added. |
+
+The budget (1 round) is used. No further round.

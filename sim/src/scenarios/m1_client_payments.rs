@@ -141,6 +141,16 @@ fn m1_replace_by_nonce() {
         assert_ne!(original.id(), replacement.id());
         sim.submit(&original).await;
         sim.submit(&replacement).await;
+        // The original was really pooled, so the cleanup check below is not vacuous: watched
+        // every millisecond from the send until the nonce moves.
+        let mut pooled_somewhere = false;
+        while !pooled_somewhere && spare_nonce(sim, 0).await < 3 {
+            for node in sim.nodes.iter().flatten() {
+                let pooled = node.target.admission.lock().await.candidates();
+                pooled_somewhere |= pooled.iter().any(|tx| tx.id() == original.id());
+            }
+            sim.context.sleep(Duration::from_millis(1)).await;
+        }
         until_spare_nonce(sim, 3, Duration::from_secs(10)).await;
         let (_, after) = spare(sim, 0).await;
         let paid = before - after;
@@ -149,6 +159,7 @@ fn m1_replace_by_nonce() {
             paid > TIP,
             "the original committed, not its replacement ({paid} paid)"
         );
+        assert!(pooled_somewhere, "the original was never pooled");
         sim.context.sleep(Duration::from_millis(500)).await;
         for (i, node) in sim.nodes.iter().enumerate() {
             let node = node.as_ref().expect("every member runs");

@@ -1,11 +1,11 @@
 //! The run's ingress network (network PS1; decision 0052): a second simulated network, beside
 //! the consensus one, that carries only the transaction and proof channels. It tracks the
 //! members and the run's clients (`CLIENT_PEERS`, listed as the devnet's configuration lists
-//! them), with the run's link profile; the consensus network tracks only the members, so a
-//! client reaches no consensus channel.
+//! them), with the run's link profile's latency, jitter and loss; the consensus
+//! network tracks only the members, so a client reaches no consensus channel.
 //!
-//! The simulated network models bandwidth per network: a member's ingress traffic does not
-//! compete with its consensus traffic for the profile's 50 Mbps up.
+//! Bandwidth is modelled on the consensus network only: ingress traffic is latency, jitter and
+//! loss from the profile (`start`).
 
 use commonware_p2p::simulated::{self, Oracle};
 use commonware_p2p::{CheckedSender as _, LimitedSender as _, Recipients};
@@ -44,8 +44,26 @@ pub async fn start(
         max_size,
     )
     .await;
-    let everyone: Vec<ValidatorKey> = validators.keys.iter().cloned().chain(clients).collect();
-    profile.apply(&oracle, &everyone).await;
+    // Links between each client and each member, with the profile's latency, jitter and loss
+    // at the client's index. No bandwidth is modelled on this network: client 0 stands in for
+    // every wallet sending the load (300 transfers a second to 7 members is about 45 Mbps,
+    // more than one home uplink), and with the members' caps CW's simulated bandwidth model
+    // delivered only about 175 of the load's 300 frames a second to each member (measured,
+    // n = 4, PR 7b), though they need about 6.5 Mbps of its 300 Mbps down.
+    let n = validators.keys.len();
+    for (k, client) in clients.iter().enumerate() {
+        for (i, member) in validators.keys.iter().enumerate() {
+            for (from, to, link) in [
+                (client, member, profile.link(n + k, i)),
+                (member, client, profile.link(i, n + k)),
+            ] {
+                oracle
+                    .add_link(from.clone(), to.clone(), link)
+                    .await
+                    .expect("link");
+            }
+        }
+    }
     oracle
 }
 

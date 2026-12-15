@@ -85,6 +85,21 @@ fn cannot_vote(seed: u64, tracked: bool) -> (usize, usize) {
         sim.meter.open(sim.context.current());
         let client = ingress::clients()[2].clone();
         let members = sim.validators.keys[..3].to_vec();
+        // Both arms link the client to every running member on the consensus network; only
+        // the peer set differs (Codex 7b round 1).
+        let link = Link {
+            latency: Duration::from_millis(20),
+            jitter: Duration::ZERO,
+            success_rate: Probability::new(1, 1).expect("one"),
+        };
+        for member in &members {
+            for (a, b) in [(&client, member), (member, &client)] {
+                sim.oracle
+                    .add_link(a.clone(), b.clone(), link.clone())
+                    .await
+                    .expect("link");
+            }
+        }
         if tracked {
             let primary: Set<ValidatorKey> = members.clone().try_into().expect("members");
             let secondary: Set<ValidatorKey> = vec![client.clone()].try_into().expect("client");
@@ -92,21 +107,8 @@ fn cannot_vote(seed: u64, tracked: bool) -> (usize, usize) {
                 .oracle
                 .manager()
                 .track(1, TrackedPeers::new(primary, secondary));
-            let link = Link {
-                latency: Duration::from_millis(20),
-                jitter: Duration::ZERO,
-                success_rate: Probability::new(1, 1).expect("one"),
-            };
-            for member in &members {
-                for (a, b) in [(&client, member), (member, &client)] {
-                    sim.oracle
-                        .add_link(a.clone(), b.clone(), link.clone())
-                        .await
-                        .expect("link");
-                }
-            }
-            sim.context.sleep(Duration::from_millis(100)).await;
         }
+        sim.context.sleep(Duration::from_millis(100)).await;
         let mut consensus = consensus_senders(&sim.oracle, &client).await;
         let mut clients = ingress::register(&sim.ingress, &client).await;
         // A frame no consensus component decodes, under every consensus channel's limit.
@@ -183,6 +185,17 @@ fn m1_flooded_peer() {
                 let mut sent = (0usize, 0usize);
                 for round in 0..40u32 {
                     if round % 4 == 0 {
+                        // A small malformed vote, which Simplex decodes and blocks the sender
+                        // for (T6): it shows the flooder's frames reach the members. Frames of
+                        // `MAX_MESSAGE` pass only the backfill channel's limit, and marshal's
+                        // resolver drops a frame it cannot decode without blocking.
+                        if let Some((_, (votes, _))) =
+                            flooder.iter_mut().find(|(id, _)| *id == VOTES)
+                        {
+                            let to = Recipients::Some(honest.clone());
+                            sent.0 +=
+                                usize::from(!votes.send(to, vec![0xee; 64], false).is_empty());
+                        }
                         for (id, (sender, _)) in &mut flooder {
                             assert!([VOTES, CERTIFICATES, RESOLVER, BACKFILL, SHARDS].contains(id));
                             let frame = vec![0xee; consensus_max];
@@ -227,6 +240,9 @@ fn m1_flooded_peer() {
             sent.0 > 0 && sent.1 > 0,
             "the floods sent nothing: {sent:?}"
         );
+        // Its consensus frames arrived: the members block member 3 for its malformed vote (T6).
+        let blocked = blockers(&sim.oracle, &sim.validators.keys[3]).await.len();
+        assert!(blocked > 0, "no member blocked the flooding member");
         let report = sim.finish(from, Duration::from_secs(2)).await;
         println!(
             "m1_flooded_peer: frames sent (consensus, ingress) {sent:?}; spare nonce {}; {proofs} \
