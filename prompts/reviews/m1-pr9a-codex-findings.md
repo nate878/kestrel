@@ -17,3 +17,12 @@
 | M: K8's caller restriction is unenforced by the planned API. | **Fixed:** `bind` exists only on the `Provisioned` handle that `provision` returns, so `Record::open` cannot bind. It is proved by the `compile_fail` doctest `reopened_record_cannot_bind`. The plan's D-1 and Task 2 interfaces are updated. |
 | M: the proofs miss K7's crash cuts, and the sim's K6 fixture uses the queued draw. | **Fixed:** new test `provision_crash_at_each_sync`, and `every_write_survives_one_damaged_copy` is extended to K7 and K8. The plan's Task 3 adapts `s5_power_loss/record.rs`'s K6 case. |
 | L: the table, the API wording and the rollback test lag the rules. | **Fixed:** UNBOUND is removed by K8 or K5. K7 scopes the secret to the in-process signing key K1 step 6 hands the engine. AR3 now says "Three cases". T5 (b) adds the unbound restore, which stops at step 0. |
+
+## Code round 1 (of 3): approve with fixes, with 3 Mediums and 1 Low
+
+| Finding | Ruling |
+|---|---|
+| M: secret copies lack zeroization (`.to_vec()` into `Metadata`, K6 alike; CW's encode buffers; the sim's draw queue). | **No change.** The `Vec` handed to `Metadata` is the map's own copy, not a transient one. The zeroizing original is dropped zeroized. The README invariant already states that CW's `Metadata` keeps KEY's value in its map and encode buffers while the record is open. Zeroizing CW's buffers would need a Commonware patch for no gain on this threat model: an attacker who can read the process's memory can read the open record. The sim's queue is test-only. |
+| M: the one-sync checks can pass without proving the first write landed. | **Fixed:** `stopped` asserts exact states at 0, 1 and 2 syncs, that the key held is the one exported, and whether K1 returns `Vote`. Provision: missing, then unbound, then unbound. Bind: unbound, then bound and votes, then bound and votes. |
+| M: the sim skips the approved pre-genesis ordering. | **Partly fixed:** each member's record is now provisioned and bound before its store is created. The run's genesis is still built from the committee's seed keys, and `provision_record` asserts that K7 drew exactly those keys. That K7's exported keys are what genesis is built from is init's property, proved in 9b-2 (`init_provisions_then_binds`). Building the sim's genesis from handles would mean reordering `Coded::new` around the network setup, for no extra coverage. |
+| L: the unknown-key test exercises a malformed UNBOUND. | **Fixed:** it uses key 4. |

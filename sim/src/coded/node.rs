@@ -55,8 +55,10 @@ pub fn layout() -> Layout<EightCap, Sequential> {
     }
 }
 
-/// Creates member `index`'s store from the run's genesis and its signer record (provisioning,
-/// before its first start). Returns the genesis block's digest.
+/// Provisions member `index` as init does (network D2): its signer record first (K7, then K8's
+/// bind), then its store from the run's genesis, before its first start. The run's genesis is
+/// built from the committee's seed keys, which `provision_record` checks K7 drew (decision
+/// 0054, 9a rulings). Returns the genesis block's digest.
 pub async fn provision(
     context: &deterministic::Context,
     validators: &Validators,
@@ -69,12 +71,12 @@ pub async fn provision(
         ns::prefix(index),
         member.clone(),
     );
-    let store = Store::create(ns.child("store"), &layout(), genesis)
-        .await
-        .expect("provision the member's store");
     provision_record(&ns, validators, index, genesis)
         .await
         .expect("provision the member's signer record");
+    let store = Store::create(ns.child("store"), &layout(), genesis)
+        .await
+        .expect("provision the member's store");
     store.published().tip().header.digest
 }
 

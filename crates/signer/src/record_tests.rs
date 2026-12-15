@@ -117,7 +117,7 @@ fn malformed_record_is_corrupt() {
             "voted = 0 with epoch 5",
             vec![(2, binding_value(CHAIN, 0, 5))],
         ),
-        ("an unknown key 3", vec![(3, vec![0])]),
+        ("an unknown key 4", vec![(4, vec![0])]),
     ];
     for (name, entries) in rows {
         deterministic::Runner::default().start(|ctx| async move {

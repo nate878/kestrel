@@ -122,25 +122,36 @@ fn start_on_a_lone_key_still_retires() {
     });
 }
 
-/// Stops after `syncs` of provisioning's syncs (0, 1 or 2) and the bind's (when `bind`), and
-/// returns what a restart finds: `None` for a missing record.
-fn stopped(syncs: usize, bind: bool) -> Option<(bool, bool, Option<Binding>)> {
-    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
-        if bind {
-            let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
-            provisioned.bind_syncs(CHAIN, syncs).await.unwrap();
-        } else {
-            drop(
-                Record::provision_syncs(ctx.child("provision"), syncs)
+/// What a restart finds: the record's state, or `None` for a missing record.
+type Found = Option<(bool, bool, Option<Binding>)>;
+
+/// Stops after `syncs` of provisioning's syncs (0, 1 or 2), or of the bind's (when `bind`).
+/// Returns what a restart finds, whether K1 then lets the key vote, and whether the key held is
+/// the one provisioning exported.
+fn stopped(syncs: usize, bind: bool) -> (Found, bool, bool) {
+    let (public, checkpoint) =
+        deterministic::Runner::default().start_and_recover(|ctx| async move {
+            if bind {
+                let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
+                let public = provisioned.public_key().clone();
+                provisioned.bind_syncs(CHAIN, syncs).await.unwrap();
+                public
+            } else {
+                let provisioned = Record::provision_syncs(ctx.child("provision"), syncs)
                     .await
-                    .unwrap(),
-            );
-        }
-    });
+                    .unwrap();
+                provisioned.public_key().clone()
+            }
+        });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
         match Record::open(ctx.child("reopen")).await {
-            Ok(record) => Some(read(&record)),
-            Err(Error::Missing) => None,
+            Ok(mut record) => {
+                let found = Some(read(&record));
+                let same = record.stored_public().unwrap() == public;
+                let votes = matches!(record.start(CHAIN, 0).await.unwrap(), Startup::Vote(_));
+                (found, votes, same)
+            }
+            Err(Error::Missing) => (None, false, false),
             Err(e) => unreachable!("{e}"),
         }
     })
@@ -148,29 +159,21 @@ fn stopped(syncs: usize, bind: bool) -> Option<(bool, bool, Option<Binding>)> {
 
 #[test]
 fn provision_crash_at_each_sync() {
-    for syncs in 0..=2 {
-        let found = stopped(syncs, false);
-        assert!(
-            found.is_none() || found == Some((true, true, None)),
-            "{syncs} syncs: {found:?}"
-        );
-    }
-    assert_eq!(stopped(2, false), Some((true, true, None)));
+    // CW's init opens both copies; the first sync writes one, which then opens as the newer.
+    let unbound = Some((true, true, None));
+    assert_eq!(stopped(0, false), (None, false, false));
+    assert_eq!(stopped(1, false), (unbound, false, true));
+    assert_eq!(stopped(2, false), (unbound, false, true));
 }
 
 #[test]
 fn bind_crash_at_each_sync() {
+    // Unbound or bound, never mixed; only bound votes, and with the exported key.
     let unbound = Some((true, true, None));
     let bound = Some((true, false, Some(Binding::unvoted(CHAIN))));
-    for syncs in 0..=2 {
-        let found = stopped(syncs, true);
-        assert!(
-            found == unbound || found == bound,
-            "{syncs} syncs: {found:?}"
-        );
-    }
-    assert_eq!(stopped(0, true), unbound);
-    assert_eq!(stopped(2, true), bound);
+    assert_eq!(stopped(0, true), (unbound, false, true));
+    assert_eq!(stopped(1, true), (bound, true, true));
+    assert_eq!(stopped(2, true), (bound, true, true));
 }
 
 #[test]
