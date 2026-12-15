@@ -23,9 +23,10 @@ use std::time::Duration;
 
 use commonware_runtime::{Clock as _, Runner as _, Supervisor as _};
 use kestrel_execution::ledger::validity::{BlockReject, Chain, RECENT_MS, SPACING_MS};
-use kestrel_execution::store::testing_chain::context;
+use kestrel_execution::store::testing_chain::{context, leader};
 use kestrel_execution::store::{RECENT_HEIGHTS, Reject, Store};
 use kestrel_protocol::block::{Block, tx_root};
+use kestrel_protocol::genesis::Genesis;
 use kestrel_protocol::header::Header;
 
 use crate::coded::node;
@@ -98,7 +99,8 @@ async fn edge(sim: &Coded, store: MemberStore, seed: u64) -> (MemberStore, Edge)
     };
     let (tx_in, tx_out) = (transfer(inside.digest, 1), transfer(outside.digest, 2));
     let view = 1 << 40;
-    let ctx = context(view, &sim.validators.keys[0], &tip.digest);
+    let genesis = Genesis::decode(&sim.genesis).expect("the run's genesis");
+    let ctx = context(view, &leader(&genesis, view), &tip.digest);
     let build = async |store: MemberStore, tx| {
         let (store, built) = store
             .build(&chain, &tip.digest, &ctx, timestamp, [tx])
