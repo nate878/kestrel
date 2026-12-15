@@ -116,7 +116,7 @@ async fn edge(sim: &Coded, store: MemberStore, seed: u64) -> (MemberStore, Edge)
     // The spare account's first send, which carries its keys; it never commits here.
     let transfer = |recent, salt| {
         sim.wallets
-            .spare_transfer(&sim.params, 0, recent, true, seed ^ salt)
+            .spare_transfer(&sim.params, 0, recent, true, 0, seed ^ salt)
     };
     let (tx_in, tx_out) = (transfer(inside.digest, 1), transfer(outside.digest, 2));
     let view = 1 << 40;

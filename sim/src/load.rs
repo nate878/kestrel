@@ -1,6 +1,6 @@
-//! The measurement runs' load (decision 0041, D-5): real transfers, signed by genesis-funded
-//! accounts and submitted to every running member's admission, as PR 7's transaction channel
-//! will hand them over.
+//! The measurement runs' load (decision 0041, D-5; decision 0052, D-3): real transfers, signed
+//! by genesis-funded accounts and sent by one client over the ingress network's transaction
+//! channel to every running member (network T1), each as soon as the channel's quota allows.
 //!
 //! - **Rate:** `rate` transfers a second, evenly spaced, from the run's start. A slot that finds
 //!   no account allowed to send is skipped: the offered load is the cap.
@@ -8,11 +8,12 @@
 //!   yet in state sends its next transfer only once the last one committed. With its keys
 //!   stored, it keeps up to `WINDOW` nonces in flight.
 //! - **Stale sends:** an account whose oldest uncommitted transfer is `STALE` old sends again
-//!   from its committed nonce (a transfer dropped everywhere would otherwise block it).
+//!   from its committed nonce, replacing the unconfirmed one by reusing its nonce (T1): at most
+//!   one of them commits.
 //! - **`recent`** names the lowest committed tip among running members, which every one of them
 //!   holds; nonces are read from the highest.
-//! - **Arrival:** each transfer's submission time is kept by ID, for the payment proxy
-//!   (`meter.rs`).
+//! - **Arrival:** each transfer's send time at the client is kept by ID, for the payment proxy
+//!   (`meter.rs`), which so includes the client's link.
 //! - **First sends** (`fresh`): genesis allows at most 512 accounts, so a run cannot fund a
 //!   fresh account per transfer at genesis. Instead the genesis accounts fund new accounts, and
 //!   each new account, once its funding commits, sends its first transfer, carrying its keys.
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use commonware_cryptography::sha256::Digest;
+use commonware_p2p::simulated;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Handle, Spawner as _, deterministic};
 use commonware_storage::translator::EightCap;
@@ -42,6 +44,7 @@ use kestrel_protocol::tx::{Keys, Transaction, Transfer};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
+use crate::coded::ingress::send_to_each;
 use crate::coded::ns::Ns;
 use crate::meter::ms;
 
@@ -145,14 +148,16 @@ impl Wallets {
         }
     }
 
-    /// The spare account's transfer of 1 to the first load account, signed with randomness from
-    /// `seed`; it carries the account's keys when `keys`.
+    /// The spare account's transfer of 1 to the first load account with `tip`, signed with
+    /// randomness from `seed`; it carries the account's keys when `keys`.
+    #[allow(clippy::too_many_arguments)]
     pub fn spare_transfer(
         &self,
         params: &Params,
         nonce: u64,
         recent: Digest,
         keys: bool,
+        tip: u64,
         seed: u64,
     ) -> Transaction {
         let keys = keys.then(|| Keys {
@@ -170,6 +175,7 @@ impl Wallets {
             keys,
             to,
             1,
+            tip,
             &mut rng,
         )
     }
@@ -188,12 +194,18 @@ impl Wallets {
     }
 }
 
-/// A running member, as the load reaches it.
+/// A running member, as the load reaches it: its key on the ingress network, and its store,
+/// read for nonces and `recent` (the generator's bookkeeping, not what it sends). Its
+/// admission is for the scenarios' checks of its pool.
 #[derive(Clone)]
 pub struct Target {
-    pub admission: Shared<Ns, ValidatorKey>,
+    pub key: ValidatorKey,
     pub store: StoreTask<Ns, EightCap, Sequential>,
+    pub admission: Shared<Ns, ValidatorKey>,
 }
+
+/// The load client's transaction sender on the ingress network.
+pub type Sender = simulated::Sender<ValidatorKey, deterministic::Context>;
 
 /// Each member's target while it runs (`None` while it is down).
 pub type Targets = Arc<Mutex<Vec<Option<Target>>>>;
@@ -215,7 +227,7 @@ struct Generator {
     params: Params,
     targets: Targets,
     arrivals: Arrivals,
-    peer: ValidatorKey,
+    sender: Sender,
     rng: StdRng,
     sending: Vec<Sending>,
     cursor: usize,
@@ -233,7 +245,7 @@ pub fn spawn(
     params: Params,
     targets: Targets,
     arrivals: Arrivals,
-    peer: ValidatorKey,
+    sender: Sender,
     seed: u64,
 ) -> Handle<()> {
     context.spawn(move |context| async move {
@@ -248,7 +260,7 @@ pub fn spawn(
             params,
             targets,
             arrivals,
-            peer,
+            sender,
             rng: StdRng::seed_from_u64(seed),
             sending: vec![Sending::default(); n],
             cursor: 0,
@@ -288,18 +300,9 @@ impl Generator {
         };
         let now = ms(self.context.current());
         self.arrivals.lock().entry(tx.id()).or_insert(now);
-        let bytes = tx.encode();
-        for target in &live {
-            // The store's read lock, then admission's: the order the node's delivery takes them.
-            let shared = target.store.shared();
-            let slot = shared.read().await;
-            let Some(store) = slot.as_ref() else {
-                continue;
-            };
-            let mut admission = target.admission.lock().await;
-            // Dropped transfers stay dropped, as the network would drop them.
-            let _ = admission.receive(self.peer.clone(), &bytes, store).await;
-        }
+        let to: Vec<ValidatorKey> = live.iter().map(|t| t.key.clone()).collect();
+        // Dropped transfers stay dropped, as the network would drop them.
+        send_to_each(&self.context, &mut self.sender, &to, &tx.encode()).await;
     }
 
     /// The next transfer: from the first account, after the last one served, that may send.
@@ -391,23 +394,21 @@ impl Generator {
             keys,
             to,
             amount,
+            0,
             &mut self.rng,
         )
     }
 }
 
-/// Hands `tx` to each of `targets`' admission, as the client sends to every validator (T1).
-pub async fn submit(targets: &[Target], peer: &ValidatorKey, tx: &Transaction) {
-    let bytes = tx.encode();
-    for target in targets {
-        let shared = target.store.shared();
-        let slot = shared.read().await;
-        let Some(store) = slot.as_ref() else {
-            continue;
-        };
-        let mut admission = target.admission.lock().await;
-        let _ = admission.receive(peer.clone(), &bytes, store).await;
-    }
+/// Sends `tx` from a client to each of `targets` over the ingress network (T1).
+pub async fn submit(
+    context: &deterministic::Context,
+    sender: &mut Sender,
+    targets: &[Target],
+    tx: &Transaction,
+) {
+    let to: Vec<ValidatorKey> = targets.iter().map(|t| t.key.clone()).collect();
+    send_to_each(context, sender, &to, &tx.encode()).await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -420,6 +421,7 @@ fn sign(
     keys: Option<Keys>,
     to: Address,
     amount: u64,
+    tip: u64,
     rng: &mut StdRng,
 ) -> Transaction {
     {
@@ -429,7 +431,7 @@ fn sign(
             nonce,
             recent,
             max_fee_per_byte: params.fee_per_byte,
-            tip: 0,
+            tip,
             keys,
             transfer: Transfer {
                 recipient: to,

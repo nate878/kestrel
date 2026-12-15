@@ -6,6 +6,8 @@ mod coded_smoke;
 mod harness_selftest;
 mod healthy;
 mod m1_catch_up;
+mod m1_client_payments;
+mod m1_clients;
 mod m1_committee_clock_jump;
 mod m1_finalize_after_execution;
 mod m1_kill_and_committee_restart;

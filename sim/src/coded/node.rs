@@ -25,10 +25,7 @@ use kestrel_consensus::scheme::Scheme;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::state::Layout;
 use kestrel_execution::store::Store;
-use kestrel_node::channels::{
-    BACKFILL, CERTIFICATES, PROOFS, RESOLVER, SHARDS, TRANSACTIONS, VOTES, quota,
-};
-use kestrel_node::clients::Clients;
+use kestrel_node::channels::{BACKFILL, CERTIFICATES, RESOLVER, SHARDS, VOTES, quota};
 use kestrel_node::engine::{self, Network, Timeouts};
 use kestrel_node::pool::Admission;
 use kestrel_node::start::{self, Stop};
@@ -117,6 +114,8 @@ pub struct Spec<'a> {
     /// What the member's contexts share (`ns::Member`): its clock offset, marshal hold and
     /// record crash point, kept across restarts.
     pub member: ns::Member,
+    /// The run's ingress network, where the member takes the client channels.
+    pub ingress: &'a Oracle<ValidatorKey, deterministic::Context>,
 }
 
 /// A start signal shared by the members launched together.
@@ -216,6 +215,7 @@ pub async fn launch(
         profile,
         go,
         member,
+        ingress,
     } = spec;
     let node = index;
     let key = validators.keys[index].clone();
@@ -248,13 +248,8 @@ pub async fn launch(
         peers: oracle.manager(),
         blocker: control.clone(),
     };
-    // The client channels: on the run's one network until the sim runs the ingress network
-    // (PR 7b); no client sends on them yet, as the load calls each member's admission.
-    let client = async |id| control.register(id, quota(id)).await.expect("register");
-    let clients = Clients {
-        transactions: client(TRANSACTIONS).await,
-        proofs: client(PROOFS).await,
-    };
+    // The client channels, on the ingress network (PS1; decision 0052).
+    let clients = crate::coded::ingress::register(ingress, &key).await;
 
     let chain_id = kestrel_protocol::genesis::chain_id(genesis);
     let participants = validators.keys.clone().try_into().expect("committee keys");
@@ -277,6 +272,7 @@ pub async fn launch(
     let stopped: Arc<Mutex<Option<String>>> = Arc::default();
     let (ready, started) = oneshot::channel::<Target>();
     // Every task the member runs is under this one, so aborting it stops them all.
+    let member_key = key.clone();
     let task = context.child("coded").with_attribute("node", node).spawn({
         let stopped = stopped.clone();
         move |context| async move {
@@ -309,8 +305,9 @@ pub async fn launch(
                 params,
             )));
             let target = Target {
-                admission: admission.clone(),
+                key: member_key,
                 store: running.store.clone(),
+                admission: admission.clone(),
             };
             let tap = probe.tap(node, observed, running.store.published());
             let handle = engine::engine(
