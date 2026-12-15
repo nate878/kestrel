@@ -37,7 +37,9 @@ fn tip(sim: &Coded) -> (u64, u64) {
 
 /// Member `i`'s clock, the runtime's plus its offset, in ms.
 fn clock(sim: &Coded, i: usize) -> u64 {
-    let skew = sim.skews[i].load(std::sync::atomic::Ordering::Relaxed);
+    let skew = sim.members[i]
+        .skew
+        .load(std::sync::atomic::Ordering::Relaxed);
     ms(sim.context.current()).saturating_add_signed(skew)
 }
 

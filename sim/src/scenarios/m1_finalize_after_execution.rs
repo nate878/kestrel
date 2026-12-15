@@ -46,11 +46,11 @@ fn finalize_after_execution(seed: u64) {
         sim.context.sleep(Duration::from_secs(5)).await;
 
         let held = ms(sim.context.current());
-        sim.holds[HELD].set(true);
+        sim.members[HELD].hold.set(true);
         sim.context.sleep(HOLD).await;
-        let parked = sim.holds[HELD].parked();
+        let parked = sim.members[HELD].hold.parked();
         let lifted = ms(sim.context.current());
-        sim.holds[HELD].set(false);
+        sim.members[HELD].hold.set(false);
 
         let during = |at: u64| (held..lifted).contains(&at);
         let notarized = sim

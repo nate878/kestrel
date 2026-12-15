@@ -25,7 +25,7 @@ fn first_member(g: &Genesis) -> ValidatorKey {
 }
 
 /// Blocks 1 and 2, empty, built by a reference store on a four-member genesis.
-async fn reference(ctx: &deterministic::Context, g: &Genesis) -> Vec<Block> {
+pub(crate) async fn reference(ctx: &deterministic::Context, g: &Genesis) -> Vec<Block> {
     let chain = Chain::of(&g.encode()).unwrap();
     let mut store = TestStore::create(ctx.child("reference"), &layout("ref"), &g.encode())
         .await

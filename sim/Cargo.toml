@@ -44,6 +44,8 @@ kestrel-protocol = { path = "../crates/protocol" }
 # The coded runs run the real node (M1 PR 6e); `test-utils` gives the sim's charge and tap on the
 # engine (decisions 0041 D-2, 0048). T13's synced store serves proofs through the node's service.
 kestrel-node = { path = "../crates/node", features = ["test-utils"] }
+# The members' signer records (M1 PR 6g): provisioned, read and damaged by the signer scenarios.
+kestrel-signer = { path = "../crates/signer" }
 kestrel-wallet = { path = "../crates/wallet" }
 rand = { version = "0.10.2", default-features = false, features = ["std_rng"] }
 # Captures the peer blocks CW logs, with their reasons (V10).
