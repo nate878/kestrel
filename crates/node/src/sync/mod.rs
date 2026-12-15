@@ -4,3 +4,6 @@
 pub mod key;
 #[cfg(test)]
 mod key_tests;
+pub mod serve;
+#[cfg(test)]
+mod serve_tests;
