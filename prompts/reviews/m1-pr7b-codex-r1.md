@@ -4,7 +4,7 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 
 **What it does:**
 - `sim/src/coded/ingress.rs` (new): the run's ingress network, a second simulated network carrying only the transaction and proof channels, among the members and four client keys (`clients()`), with the run's link profile; `send_to_each` sends a frame to each member once the channel's quota allows it.
-- `sim/src/coded/node.rs`, `run.rs`: members take their client channels on the ingress network; the consensus network tracks only the members. `Coded::submit` sends from client 1; the load (`load.rs`) sends from client 0 over the transaction channel instead of calling each member's admission (D-3). `run.rs`'s report moved to `report.rs` (owner: split `run.rs` when a PR touches it).
+- `sim/src/coded/node.rs`, `run.rs`: members take their client channels on the ingress network; the consensus network tracks only the members. `Coded::submit` sends from client 1; the load (`load.rs`) sends from client 0 over the transaction channel instead of calling each member's admission (D-3). `run.rs`'s report moved to `report.rs` and its end-of-run checks to `checks.rs` (pure moves; owner: split `run.rs` when a PR touches it).
 - `load.rs`: transfers can carry a tip (for the spare account); `Target` names the member's key.
 - Scenarios: `sim/src/scenarios/m1_clients.rs` (`m1_client_cannot_vote` with its control in the same test, `m1_flooded_peer`) and `m1_client_payments.rs` (`m1_replace_by_nonce`, `m1_proof_round_trip`).
 - Controls run once (not committed): with BP2's arrival order restored, `m1_replace_by_nonce` fails (the original commits).
