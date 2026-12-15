@@ -13,14 +13,14 @@
   - `Begin::Sync` takes X from an offer whose finalization verifies (D-5).
   - After rule 3, the owner replaced the progress deadline with one 30-minute total limit per syncing start (D-10). A narrow check verified the deletion; its one gap, the timer start, is fixed.
   - Findings: `prompts/reviews/m1-pr8b-codex-findings.md`.
-- **8c (#105): the sim and the storage-level cases.** Its single Codex round is the PR's review.
+- **8c (#105): the sim and the storage-level cases.** Its single Codex round approved with fixes: 5 Mediums, all fixed and not re-reviewed (`prompts/reviews/m1-pr8c-codex-findings.md`). Sim 84/84, run alone.
   - `m1_state_sync`: the young chain; the restarts; the maximum-size reply; an offer naming another block; and, nightly, the 30-minute limit.
   - `m1_flooded_peer` floods the sync channel.
   - The pruned-floor cases are storage tests (D-11).
 - **Open, for the owner:**
   - **A restart after the 30-minute limit refetches the whole state range** (measured: 18,257 of 18,257 operations). Y1.5 keeps only durable journal sections, and a production section is 2¹⁶ operations. A restart toward a newer X also discards the held backfill. So "resume from what is stored" holds only for durable sections and a same-X restart.
   - **The stored-entry half of "a finalization naming another block" is proven at the store level only** (`wal_entry_kinds_decode_strictly`), not in the sim.
-- **Malformed votes in `m1_flooded_peer`:** cause found. Member 3's 1 MiB sync frames, about 67 Mbit/s against its 50 Mbit/s simulated uplink, back up its sends, so later malformed votes arrive after the test ends. With 64-byte sync frames, late votes are blocked as before. Blocking behaviour is unchanged.
+- **Malformed votes in `m1_flooded_peer`:** cause found. Member 3's sync flood of 1 MiB frames (about 200 Mbit/s) exceeded its 50 Mbit/s simulated uplink, so its later malformed votes arrived after the test ended. The flood now sends one limit-size frame in eight (about 25 Mbit/s), and the votes go only in its second half, because a block cuts every channel. Blocking behaviour is unchanged.
 - **CW release check (decision 0033):** #6030 and #6031 merged on 2026-12-09, but the latest Commonware release is still v2026.11.0 (2026-11-20). S3 stays parked, and PR 9 waits for that release.
 
 **PR 7 is done:** #99, #100 and #101 merged on 2026-12-15 (decision 0052). Open for M2: admitting arbitrary wallets (decision 0052). Open from 6g, blocking PR 9: provisioning a signer record before genesis exists (decision 0051). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it, and 0033 asks for a report on it when PR 8 merges.
