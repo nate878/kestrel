@@ -33,7 +33,7 @@ use commonware_utils::sync::Mutex;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_crypto::address::Address;
 use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey, SIGNATURE_LEN};
-use kestrel_crypto::context::{ChainId, CompositeContext, CompositeRole};
+use kestrel_crypto::context::{CompositeContext, CompositeRole};
 use kestrel_execution::ledger::execute::{Params, View};
 use kestrel_node::app::Shared;
 use kestrel_node::store::StoreTask;
@@ -66,6 +66,8 @@ pub struct Load {
     /// First sends: the genesis accounts fund new accounts, each of which sends one transfer
     /// carrying its keys.
     pub fresh: bool,
+    /// Genesis also funds the spare account, which only the scenario sends from.
+    pub spare: bool,
 }
 
 impl Load {
@@ -73,16 +75,19 @@ impl Load {
     pub const IDLE: Self = Self {
         rate: 0,
         fresh: false,
+        spare: false,
     };
     /// T10 "loaded": 300 transfers a second.
     pub const LOADED: Self = Self {
         rate: 300,
         fresh: false,
+        spare: false,
     };
     /// As `LOADED`, half the transfers new accounts' first sends, carrying their keys.
     pub const FIRST_SENDS: Self = Self {
         rate: 300,
         fresh: true,
+        spare: false,
     };
 
     fn accounts(&self) -> usize {
@@ -103,10 +108,14 @@ fn fresh(j: usize) -> (CompositeSigningKey, Address) {
 /// What a new account is funded with: its first send's fees, with room.
 const FUNDING: u64 = 10_000_000;
 
-/// The load's accounts: spending keys from their index, funded at genesis without keys.
+/// The load's accounts: spending keys from their index, funded at genesis without keys. The
+/// spare account is funded too, and only a scenario sends from it (`Coded::spare_transfer`).
 pub struct Wallets {
     keys: Vec<CompositeSigningKey>,
     pub addresses: Vec<Address>,
+    spare: CompositeSigningKey,
+    pub spare_address: Address,
+    with_spare: bool,
 }
 
 impl Wallets {
@@ -123,13 +132,53 @@ impl Wallets {
             .iter()
             .map(|k| Address::wallet_account_from_fingerprint(&k.public_key(), &RECOVERY))
             .collect();
-        Self { keys, addresses }
+        let spare = CompositeSigningKey::from_bytes(&[0x5a; 64], CompositePurpose::AccountSpending)
+            .expect("an account seed");
+        let spare_address =
+            Address::wallet_account_from_fingerprint(&spare.public_key(), &RECOVERY);
+        Self {
+            keys,
+            addresses,
+            spare,
+            spare_address,
+            with_spare: load.spare,
+        }
+    }
+
+    /// The spare account's transfer of 1 to the first load account, signed with randomness from
+    /// `seed`; it carries the account's keys when `keys`.
+    pub fn spare_transfer(
+        &self,
+        params: &Params,
+        nonce: u64,
+        recent: Digest,
+        keys: bool,
+        seed: u64,
+    ) -> Transaction {
+        let keys = keys.then(|| Keys {
+            public_key: *self.spare.public_key().as_bytes(),
+            recovery: RECOVERY,
+        });
+        let mut rng = StdRng::seed_from_u64(seed);
+        let to = self.addresses[0];
+        sign(
+            &self.spare,
+            params,
+            self.spare_address,
+            nonce,
+            recent,
+            keys,
+            to,
+            1,
+            &mut rng,
+        )
     }
 
     /// The accounts as genesis lists them.
     pub fn genesis(&self) -> Vec<GenesisAccount> {
         self.addresses
             .iter()
+            .chain(self.with_spare.then_some(&self.spare_address))
             .map(|&address| GenesisAccount {
                 address,
                 balance: FUNDS,
@@ -163,7 +212,6 @@ struct Generator {
     context: deterministic::Context,
     load: Load,
     wallets: Arc<Wallets>,
-    chain_id: ChainId,
     params: Params,
     targets: Targets,
     arrivals: Arrivals,
@@ -197,7 +245,6 @@ pub fn spawn(
             context,
             load,
             wallets,
-            chain_id: params.chain_id,
             params,
             targets,
             arrivals,
@@ -334,12 +381,54 @@ impl Generator {
         to: Address,
         amount: u64,
     ) -> Transaction {
-        let mut tx = Transaction {
-            chain_id: self.chain_id,
+        let params = self.params;
+        sign(
+            key,
+            &params,
             sender,
             nonce,
             recent,
-            max_fee_per_byte: self.params.fee_per_byte,
+            keys,
+            to,
+            amount,
+            &mut self.rng,
+        )
+    }
+}
+
+/// Hands `tx` to each of `targets`' admission, as the client sends to every validator (T1).
+pub async fn submit(targets: &[Target], peer: &ValidatorKey, tx: &Transaction) {
+    let bytes = tx.encode();
+    for target in targets {
+        let shared = target.store.shared();
+        let slot = shared.read().await;
+        let Some(store) = slot.as_ref() else {
+            continue;
+        };
+        let mut admission = target.admission.lock().await;
+        let _ = admission.receive(peer.clone(), &bytes, store).await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign(
+    key: &CompositeSigningKey,
+    params: &Params,
+    sender: Address,
+    nonce: u64,
+    recent: Digest,
+    keys: Option<Keys>,
+    to: Address,
+    amount: u64,
+    rng: &mut StdRng,
+) -> Transaction {
+    {
+        let mut tx = Transaction {
+            chain_id: params.chain_id,
+            sender,
+            nonce,
+            recent,
+            max_fee_per_byte: params.fee_per_byte,
             tip: 0,
             keys,
             transfer: Transfer {
@@ -351,7 +440,7 @@ impl Generator {
         };
         let context = CompositeContext::new(CompositeRole::Tx, &tx.chain_id);
         tx.signature = key
-            .sign_hedged_for_test(&context, &tx.message(), &mut self.rng)
+            .sign_hedged_for_test(&context, &tx.message(), rng)
             .expect("an account key signs transfers");
         tx
     }

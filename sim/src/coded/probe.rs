@@ -55,8 +55,9 @@ struct Inner {
     /// node → (view, block, when) of each certification it reported, in order, restarts
     /// included.
     certified: BTreeMap<usize, Vec<(u64, crate::ledger::D, u64)>>,
-    /// node → when its store executed blocks (ms), once per charge that executed any.
-    executed: BTreeMap<usize, Vec<u64>>,
+    /// node → when its store executed blocks (ms) and how many, once per charge that executed
+    /// any.
+    executed: BTreeMap<usize, Vec<(u64, u64)>>,
     /// node → (when, height) of each new commit.
     commits: BTreeMap<usize, Vec<(u64, u64)>>,
     /// node → heights marshal delivered again at or below its committed height.
@@ -232,7 +233,7 @@ impl Probe {
                     .executed
                     .entry(node)
                     .or_default()
-                    .push(now);
+                    .push((now, work.executed));
             }
             if let Some(height) = work.committed {
                 let now = probe.now();
@@ -296,6 +297,15 @@ impl Probe {
 
     /// When `node`'s store executed blocks (ms): once per store request that executed any.
     pub fn executed(&self, node: usize) -> Vec<u64> {
+        self.executions(node)
+            .into_iter()
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// Each store request of `node`'s that executed blocks: (when in ms, how many). A
+    /// certification's count less one is its rebuild depth (execution AP5).
+    pub fn executions(&self, node: usize) -> Vec<(u64, u64)> {
         self.inner
             .lock()
             .executed

@@ -11,10 +11,12 @@ use commonware_p2p::simulated::Oracle;
 use commonware_runtime::{Clock as _, Handle, Supervisor as _, deterministic};
 use commonware_utils::sync::Mutex;
 use kestrel_consensus::key::ValidatorKey;
+use kestrel_execution::ledger::execute::Params;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_node::channels::{BACKFILL, CERTIFICATES, Limits, RESOLVER, SHARDS, VOTES};
 use kestrel_node::engine::Timeouts;
 use kestrel_protocol::header::Header;
+use kestrel_protocol::tx::Transaction;
 
 use crate::coded::gate::Gate;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
@@ -56,9 +58,11 @@ pub struct Coded {
     pub timeouts: Timeouts,
     /// The load's accounts, funded at genesis.
     pub wallets: Arc<Wallets>,
+    /// The chain's parameters, from genesis.
+    pub params: Params,
     /// The run's genesis body, and its block's digest.
     pub genesis: Vec<u8>,
-    genesis_digest: D,
+    pub genesis_digest: D,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
     pub votes: Votes,
@@ -67,6 +71,10 @@ pub struct Coded {
     pub reporters: Vec<Vec<CodedReporter>>,
     /// Each member's send filter, kept across restarts.
     pub gates: Vec<Gate>,
+    /// Each member's clock offset in ms (`ns::Skew`), kept across restarts.
+    pub skews: Vec<crate::coded::ns::Skew>,
+    /// Each member's marshal hold (`ns::Hold`), kept across restarts.
+    pub holds: Vec<crate::coded::ns::Hold>,
     /// Each running member's store and admission, for the load.
     targets: Targets,
     _load: Handle<()>,
@@ -153,6 +161,7 @@ impl Coded {
             profile,
             timeouts: Timeouts::HOME,
             wallets,
+            params,
             genesis,
             genesis_digest: genesis_digest.expect("a member"),
             meter,
@@ -162,6 +171,8 @@ impl Coded {
             nodes: (0..n).map(|_| None).collect(),
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
+            skews: (0..n).map(|_| Default::default()).collect(),
+            holds: (0..n).map(|_| Default::default()).collect(),
             targets,
             _load: load_task,
             tasks,
@@ -195,6 +206,8 @@ impl Coded {
                 gate: self.gates[i].clone(),
                 profile: &self.profile,
                 go,
+                skew: self.skews[i].clone(),
+                hold: self.holds[i].clone(),
             },
         )
         .await
@@ -272,6 +285,32 @@ impl Coded {
             self.started(i, node);
         }
         launched_at
+    }
+
+    /// The spare account's transfer with `nonce` (`Wallets::spare_transfer`), naming the lowest
+    /// running member's tip as `recent`.
+    pub fn spare_transfer(&self, nonce: u64, keys: bool) -> Transaction {
+        let recent = (0..self.nodes.len())
+            .filter_map(|i| self.store(i))
+            .min_by_key(|s| s.committed())
+            .map(|s| s.published().tip().header.digest)
+            .expect("a running member");
+        let seed = self.profile.seed ^ nonce;
+        self.wallets
+            .spare_transfer(&self.params, nonce, recent, keys, seed)
+    }
+
+    /// Hands `tx` to every running member's admission.
+    pub async fn submit(&self, tx: &Transaction) {
+        let live: Vec<load::Target> = self.targets.lock().iter().flatten().cloned().collect();
+        load::submit(&live, &outsider(0), tx).await;
+    }
+
+    /// Steps every member's clock by `ms` (forward when positive), as a wall clock is stepped.
+    pub fn step_clocks(&self, ms: i64) {
+        for skew in &self.skews {
+            skew.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Member `i`'s store, while it runs.
