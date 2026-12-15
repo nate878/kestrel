@@ -14,7 +14,8 @@
 //!   entries, so the loop itself never waits on a lookup. Two limits (Codex 7a round 3): marshal
 //!   answers lookups one at a time in its actor, so a slow archive read delays every later
 //!   bundle; and while the set is full, the task reads no frame, even one needing no lookup,
-//!   and CW's channel drops arrivals (C1). Answers are sent before new frames are read. A reply
+//!   and CW's channel drops arrivals (C1): a drop, not `busy` (owner, decision 0052); CW's
+//!   `deliver` never waits on a full mailbox, so the transaction channel is not held back. Answers are sent before new frames are read. A reply
 //!   over the client's outbound quota is dropped by CW's sender, as CW's resolver drops its
 //!   own.
 //!
