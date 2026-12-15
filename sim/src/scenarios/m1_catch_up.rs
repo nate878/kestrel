@@ -194,6 +194,12 @@ fn catch_up(seed: u64) {
             Duration::from_secs(900),
             "12,000 heights",
             async |sim| {
+                // Every leader's build walks V2's whole window: a member that stops here could
+                // not read it, and its nullified views would space the window out.
+                for (i, node) in sim.nodes.iter().enumerate() {
+                    let stopped = node.as_ref().and_then(|n| n.stopped());
+                    assert!(stopped.is_none(), "member {i} stopped: {stopped:?}");
+                }
                 sim.tip(EDGE)
                     .is_some_and(|t| t.height > RECENT_HEIGHTS + 10)
             },
