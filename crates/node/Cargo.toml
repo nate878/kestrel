@@ -22,6 +22,8 @@ commonware-consensus = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
 commonware-p2p = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
+# The sync channel's requester and server (decision 0053, D-1).
+commonware-resolver = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"

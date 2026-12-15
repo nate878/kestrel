@@ -18,5 +18,6 @@ pub mod propose;
 mod propose_tests;
 pub mod start;
 pub mod store;
+pub mod sync;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod tap;
