@@ -40,7 +40,8 @@ This narrows risk O1 (cloned or rolled-back signing state can double-sign) but d
 - proposer signatures (decision 0002);
 - a Kestrel journal fix (F1 stays open until closed, decision 0004);
 - machine binding of keys (decision 0005);
-- native Windows validators (decision 0008).
+- native Windows validators (decision 0008);
+- **open, needed by M2:** a validator that provisions on its own machine, publishes its public key, and binds in a later process once genesis exists. K8 forbids binding a reopened record (AR3), so this flow does not work yet. It is to be designed with O1 before M2 (decision 0054).
 
 ## Definitions
 
@@ -316,7 +317,7 @@ The setup wizard takes the same path. It never reuses a consensus key, so a rest
 K7. **Provision.** On a partition holding no blob, the node draws a new key and writes KEY and UNBOUND in one write (Writes). It returns the public key and a handle on which alone K8 can run. No API imports a secret; the secret leaves the record only as the in-process signing key K1 step 6 gives the engine.
 - Proved by: `kestrel-signer` tests `provision_exports_only_the_public_key`, `provision_refuses_existing_record`, `provision_crash_at_each_sync` (missing or empty, or unbound), `unbound_without_key_is_corrupt`, `unbound_with_binding_is_corrupt`; `every_write_survives_one_damaged_copy` covers K7 and K8.
 
-K8. **Bind.** `bind(c)` exists only on K7's handle, so a reopened record cannot be bound; c is the chain ID of the genesis that names the key (network D2). One write removes UNBOUND and writes BINDING = (`c`, 0, 0) (Writes).
+K8. **Bind.** `bind(c)` exists only on K7's handle, in the process that provisioned (M1's `kestrel devnet init`), so a reopened record cannot be bound; c is the chain ID of the genesis that names the key (network D2). One write removes UNBOUND and writes BINDING = (`c`, 0, 0) (Writes).
 - Proved by: `kestrel-signer` tests `bind_writes_binding_once`, `bind_crash_at_each_sync` (unbound or bound, never mixed), and the `compile_fail` doctest `reopened_record_cannot_bind`; network `interrupted_init_leaves_nothing`.
 
 ### Rotation
@@ -509,3 +510,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-14 (owner, 6c Codex round 1): K1 step 6 writes BINDING at start when the epoch's journal holds a blob and BINDING is older. CW's voter does not replay-report own votes at or below its floor, so K3's replay path missed them (decision 0046). AR4 ends at the next start. Writes lists K1 step 6; O1's loss detection says BINDING may also record a journaled epoch.
 - 2026-12-14 (M1 PR 6g): the signer record's syncs (K3, K5, K6) join P1's flush points; K1, K2 and P1 name their sim proofs (decision 0051). No rule changed.
 - 2026-12-15 (M1 PR 9a; owner, decision 0054 D-1): provisioning before genesis. The record gains UNBOUND (K7), and K8 binds the chain ID in one later write. K1 step 0 stops an unbound key. Provisioning no longer uses K6, and the sim's queued draw (decision 0051 D-2) is deleted. K5 removes UNBOUND with KEY; AR3 covers an unbound record restored and bound again.
+- 2026-12-15 (owner, on #107): K7 and K8 approved for M1, where devnet init provisions and binds in one process. Open for M2: provisioning on a validator's own machine with a bind in a later process, to be designed with O1 (Scope, Not built).

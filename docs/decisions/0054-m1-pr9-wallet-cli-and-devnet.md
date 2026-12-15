@@ -47,6 +47,16 @@ The owner changed the scope on 2026-12-15, after PR 8:
   - every wallet output in devnet mode is labelled `DEVNET`, `--json` included.
 - **D-5's key derivation is approved with a floor** (item 4): PBKDF2-HMAC-SHA512 with at least 210,000 iterations (OWASP). The count is a named constant, `PASSPHRASE_ITERATIONS`, and the test `passphrase_iterations_pinned` pins it.
 
+### Owner approval of 9a's signer spec (2026-12-15, on #107)
+- **K7 and K8 are approved for M1,** where `kestrel devnet init` provisions and binds in one process.
+- **Open, needed by M2 (friends testnet):** validators provision on their own machines, publish their public keys, and bind in a new process after genesis is built.
+  - The spec forbids binding a reopened unbound record (K8; AR3's third case), so that flow does not work yet.
+  - It is to be designed with O1 (rollback and clone protection) before M2, and is not patched now.
+  - Decision 0051's "the same flow serves the devnet and, at M5, real validators" no longer holds: this decision supersedes it.
+- **Build order (owner):**
+  - all of PR 9 is built in order (9a, 9b-1, 9b-2, 9c-1, 9c-2, 9c-3), each as its own stacked PR with its Codex budget, without waiting for merges;
+  - the work stops only for a decision that needs the owner, a High under process rule 3, or the end of 9c-3.
+
 ## Alternatives considered
 - **Wait for the Commonware release before any devnet:** no date exists, and the wallet then has nothing real to talk to.
 - **A classical-identity devnet** (Commonware's Ed25519 identity): this breaks the signature hard rule as well as the transport one. The composite identity costs only the handshake spec's I1–I3, which do not depend on #6030.
