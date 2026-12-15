@@ -5,12 +5,15 @@
 //! (`node.rs`) stay for the safety tests.
 
 pub mod chain;
+pub mod checks;
 pub mod crash;
 pub mod durable;
 pub mod gate;
+pub mod ingress;
 pub mod node;
 pub mod ns;
 pub mod probe;
+pub mod report;
 pub mod retransmit;
 pub mod run;
 pub mod votes;

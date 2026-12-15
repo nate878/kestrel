@@ -1,5 +1,6 @@
 //! Transfers finalize on the real node (execution BV1, BP2, D1; network T1; PR 6 requirement 7).
-//! n = 7 under the loaded run's 300 transfers a second, each sent to every member's admission.
+//! n = 7 under the loaded run's 300 transfers a second, each sent by a client to every member
+//! over the ingress network (decision 0052).
 //! The spare account sends its first transfer, carrying its keys, then its nonces 3, 2 and 1 in
 //! that order to every member at once.
 //!
