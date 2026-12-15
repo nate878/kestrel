@@ -99,7 +99,7 @@ T6. A peer over its rate is slowed by Commonware's rate limiter. A malformed fra
 ### Devnet (D)
 
 D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus W1 admits and that is at most 19 (4, 7, 10, 13, 16 or 19). It writes:
-- fresh random consensus keys for each validator, generated for this devnet and never derived from a published phrase (signer K5);
+- fresh random consensus keys for each validator, generated inside each node's signer record for this devnet and never derived from a published phrase (signer K7);
 - account keys from a fixed, published test phrase, so test balances are reproducible;
 - a genesis with test balances and L = 2⁶³;
 - one configuration per node, with its data directory and a loopback address;

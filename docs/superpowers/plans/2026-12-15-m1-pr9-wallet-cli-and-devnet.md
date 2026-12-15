@@ -107,7 +107,7 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 
 ## Review Focus
 
-1. **A crash between `bind`'s two syncs, then init again:** init removes the staging directory and provisions afresh. A rerun of `bind` on the same record does nothing, and no second key appears. Tests: 9a `bind_twice_is_a_no_op`, `bind_crash_at_each_sync` (crash points from decision 0051 D-1).
+1. **A crash between `bind`'s two syncs, then init again:** init removes the staging directory and provisions afresh; a bound record is never bound again (K8). Tests: 9a `bind_refuses_any_other_record`, `bind_crash_at_each_sync`.
 2. **Ctrl-C or a crash during `wallet create`** after the words are shown but before the file is committed: no half-written wallet, and the next `create` starts over. Test: 9c-2 `create_interrupted_leaves_no_wallet`.
 3. **A wrong passphrase, or a truncated or tampered wallet file:** refused, with no partial output. Tampering is reported as corruption, not as a wrong passphrase. Tests: 9c-2 `wrong_passphrase_refused`, `tampered_wallet_is_corrupt`.
 4. **The devnet wiped and re-initialised under a wallet:** X1's message, then a fresh history. Old receipts are never shown as this chain's. Test: 9c-1 `new_chain_starts_fresh_history`.
@@ -143,8 +143,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
   - `provision_refuses_existing_record`;
   - `unbound_record_never_starts`: K1 returns `Unbound` and the journal stays empty;
   - `bind_writes_binding_once`;
-  - `bind_twice_is_a_no_op`;
-  - `bind_refuses_other_chain_or_retired`;
+  - `bind_refuses_any_other_record`;
+  - `rotate_key_from_unbound`;
   - `unbound_with_binding_is_corrupt`;
   - `unbound_without_key_is_corrupt`;
   - `bind_crash_at_each_sync`.
