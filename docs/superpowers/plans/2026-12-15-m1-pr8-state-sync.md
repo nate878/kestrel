@@ -4,7 +4,7 @@
 
 **Goal:** a member whose store is lost syncs to a finalized header X from its peers over the sync channel, hands over (storage Y5) and rejoins: marshal and Simplex start from X's finalization (execution AP6). Members serve sync from their committed stores (Y6) within a fixed bound. Decision 0033 item 8.
 
-**Status:** for the owner's review. Nothing is built until D-1 to D-7 are decided.
+**Status:** approved (owner, 2026-12-15), recorded in decision 0053 with the owner's additions: sync progress in the node's metrics (D-1), the serving-time numbers (D-2), PR 10 measures sync speed (D-3), and the release check (D-6).
 
 **What exists (S4, PR 2):** everything the syncing node checks and writes is in `kestrel-execution`, tested with in-process sources:
 - Y1's verified state sync (`State::sync`, `Window`), its offer checks and limits (`state/sync.rs`, `state/window.rs`);
@@ -86,10 +86,12 @@ Pinned v2026.11.0; resolver and storage under `~/.cargo/registry/src/*/commonwar
   - **Adds:** the four-key wire format above. Each value is the server's encoding of the reply that `Store` already produces.
   - **Behaviour change:** a sync never "fails after 8 peers". It waits, retrying at CW's pace, until some peer serves. Progress is logged, and the operator can stop it and sync to a newer X (decision 0034, residual 1).
   - **Rejected alternative:** Kestrel's own request ids, timeouts, retries and peer choice on the sync channel. That is CW's resolver written again.
+  - **Sync progress (owner):** the node's status is its CW metrics, served at `/metrics` by CW's runtime once PR 9's binary turns it on. The fetch adapter adds operations fetched, bytes fetched and the time of the last valid reply; the peer count is CW's own (`connected`, `blocked`; the resolver's fetch gauges).
 - **D-2: serving is bounded by count, not per peer.**
   - At most 4 serves run at once across all peers: a counter in the producer. Beyond that, CW sends its error reply and the requester asks another peer.
   - This replaces C3. Per peer, CW's rate (16/s, burst 1, C1) still applies.
   - Each serve holds at most one reply of at most 1 MiB, so serving holds at most 4 MiB.
+  - **Numbers (owner):** one peer's requests arrive at least 62.5 ms apart (16/s, burst 1), so it holds all 4 slots only while a serve lasts over 187.5 ms; the largest serve, about 315 disk reads and 1 MiB, takes about 37 ms on the minimum SSD. PR 10 measures it.
 - **D-3: one constant fits every state reply in the 1 MiB frame.**
   - `FETCH_BATCH` becomes the largest n with CW's `max_response_size(n, OP_MAX)` plus the resolver's framing at most `SYNC_REPLY_MAX`. CW's bound is 122 proof digests and `OP_MAX` = 4,166 bytes per operation, about 8,070 bytes, so n ≈ 129, down from 1,024.
   - The value is a compile-time assertion, and both sides use it: the requester's CW `fetch_batch_size` and the server's cut. Y1's window limits follow from it (`BUFFERED_OPS_MAX`).
@@ -105,7 +107,7 @@ Pinned v2026.11.0; resolver and storage under `~/.cargo/registry/src/*/commonwar
   - **Rejected:** inferring sync from an empty store beside a record with `voted = 1`. It is implicit, and wrong for a member that has not voted yet.
 - **D-6: sim-only retention constants for the pruned-floor cases.**
   - Production retention prunes only after 72,000 + 2¹⁸ heights.
-  - Under a new `sim-retention` feature that only `kestrel-sim` enables (and CI's `release_has_no_test_utils` refuses):
+  - Under the existing `test-utils` feature (owner: not reachable in a release build; CI's `release_has_no_test_utils` covers it unchanged, decision 0053), chosen per scenario when the sim opens a node:
     - `RT0_HEIGHTS` = 12,000, V2's window and the least R3 allows;
     - `PRUNE_PERIOD` = 512;
     - archive section = 256.
@@ -149,7 +151,7 @@ Pinned v2026.11.0; resolver and storage under `~/.cargo/registry/src/*/commonwar
 - Files under about 500 lines.
 - Run the sim jobs one at a time, never beside the PR suite.
 - Review budgets: 8a and 8b are safety code (3 Codex rounds each); 8c is tests (1 round).
-- Decision 0053 records D-1 to D-7 in 8a.
+- Decision 0053 records D-1 to D-7 (written with the plan, #102).
 - 0033's last line: when PR 8 merges, report whether Commonware has released #6030 and #6031.
 
 ## PR 8a: serving sync (`m1/pr8a-sync-serving`, about 350 lines)
@@ -165,13 +167,14 @@ Pinned v2026.11.0; resolver and storage under `~/.cargo/registry/src/*/commonwar
 ### Task 3: wiring (`node::engine`, `node::start`)
 - [ ] The resolver engine on the sync channel, started in `start` before the store, with the consensus network's provider and blocker. The engine stops taking the sync channel. `channels_distinct_and_bounded` is unchanged.
 - [ ] `engine_serves_sync` (an engine test): another member's offer, a state batch and a backfill response round-trip over the simulated channel.
-- [ ] The spec text above; decision 0053; the crate README.
+- [ ] The spec text above; the crate README.
 
 ## PR 8b: the syncing node (`m1/pr8b-sync-start`, stacked, about 350 lines)
 
 ### Task 4: the fetch adapter (`node::sync::fetch`)
 - [ ] Failing tests first: `refused_reply_blocks_the_peer` (a bad operation proof, a bad offer witness, a broken backfill chain: each server is blocked and another serves) and `state_source_over_the_resolver` (Y1's existing fixtures, run through the resolver over the simulated network).
 - [ ] `Consumer` routing and the `Source` impl; QMDB `Feedback` mapped to `Outcome`.
+- [ ] Sync progress metrics (D-1): `sync_progress_metrics` (operations, bytes and the last valid reply's time advance on a valid reply, not on a refused one).
 - [ ] The Y1.5 rules D-1 deletes, with their tests.
 
 ### Task 5: `Begin::Sync` (`node::start`)
@@ -194,7 +197,7 @@ The member that syncs keeps its signer record and vote journal; its store and ma
 - [ ] **A kind-1 finalization naming another header:** the stored entry is rewritten to name another block, and the restart halts with `Stop::Corrupt`. Also, an offer whose finalization names another header blocks its peer and does not halt.
 - [ ] **Restarts before and after marshal installs X** (AP6's named sim proof).
 
-Nightly, under D-6's constants:
+Nightly, under D-6's short retention (`test-utils`, per scenario):
 - [ ] **Sync at the exact pruned floor:** finalization is held when the tip reaches floor + 12,000, so X's b equals the peers' archive floor and the state's s their sync boundary.
 - [ ] **Decision 0034, residual 1:** sync replies for X's block are held until peers prune past X. The node waits, neither halting nor finalizing, and a sync to a newer X succeeds.
 
