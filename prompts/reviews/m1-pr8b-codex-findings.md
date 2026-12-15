@@ -64,3 +64,14 @@ One progress signal, sent at each point where a reply is validated:
 - pins, when they are accepted.
 
 The watchdog races CW's monotonic `sleep(SYNC_STALL)` against that signal and never reads the clock. Each signal restarts the sleep, and the gauge is set on the same signal. This removes `Progress::progressed`, `touch(now)` and the wall-clock arithmetic, and adds one `watch` channel. `InvalidResponse` becomes local.
+
+### Owner's ruling on round 2 (2026-12-15) and the fixes
+
+- **Approved:** the deadline redesign, with one rule. Only real progress resets the deadline: newly accepted state operations, a newly written block batch, and the offer or pins accepted the first time.
+  - `sync::progress::Progress` sends one signal.
+  - `begin::stalled` races CW's monotonic sleep (`tokio/runtime.rs:711-713`) against it and never reads the clock.
+  - Tests: `repeated_offers_and_pins_do_not_reset_the_deadline` (fails if a repeated offer counts) and `real_progress_resets_the_deadline`.
+- **Low:** the metrics count every kind of progress. `blocks` is new, and `bytes` covers every progress reply.
+- **Medium:** `InvalidResponse` is local.
+- **Rules:** added: first-time-only for the offer and pins. Removed: the wall-clock deadline, `touch` and `progressed`.
+- **#104** was merged with `main` after #103 merged. Two moved tests took main's newer version.
