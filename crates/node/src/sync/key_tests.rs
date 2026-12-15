@@ -6,8 +6,9 @@ use commonware_codec::{DecodeExt as _, Encode as _, EncodeSize as _};
 use commonware_cryptography::sha256::Digest;
 use commonware_resolver::p2p::max_message_size;
 use commonware_storage::{
-    merkle::{Location, MAX_PINNED_NODES},
-    qmdb::sync::{Request, max_response_size},
+    merkle::{Location, MAX_PINNED_NODES, Proof},
+    qmdb::any::ordered::variable::Operation,
+    qmdb::sync::{Request, Response, max_response_size},
 };
 use commonware_utils::NZU64;
 use kestrel_execution::state::{FETCH_BATCH, Family, OP_MAX, Offer, Witness};
@@ -33,6 +34,14 @@ fn widest_tip() -> Tip {
                 partial_chunk: Some((u64::MAX, digest(4))),
             },
             range: 0..u64::MAX,
+            last: Response::Operations {
+                proof: Proof {
+                    leaves: Location::new(1 << 40),
+                    inactive_peaks: 0,
+                    digests: vec![digest(5); 122],
+                },
+                operations: vec![Operation::Commit(None, Location::new(7))],
+            },
         },
         finalization: vec![9; FINALIZATION_MAX],
     }
@@ -109,7 +118,10 @@ fn largest_sync_reply_fits_the_channel() {
     assert!(state(FETCH_BATCH + 1) > VALUE_MAX);
     assert_eq!(max_message_size::<Key>(VALUE_MAX), SYNC_REPLY_MAX);
 
-    assert!(widest_tip().encode_size() <= VALUE_MAX);
+    // An offer with the widest last commit CW's bound allows (D-8).
+    let tip = widest_tip();
+    let widest_last = max_response_size::<Family, Digest>(1, OP_MAX);
+    assert!(tip.encode_size() - tip.offer.last.encode_size() + widest_last <= VALUE_MAX);
     assert!(Pins(vec![digest(0); MAX_PINNED_NODES]).encode_size() <= VALUE_MAX);
     assert!(Blocks(vec![widest_block()]).encode_size() <= VALUE_MAX);
     // The widest blocks reply the server could assemble is cut, never sent whole.

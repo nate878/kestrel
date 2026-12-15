@@ -203,6 +203,7 @@ async fn start_only(sim: &Coded, i: usize) {
                 genesis,
                 votes: true,
                 charge: None,
+                begin: kestrel_node::start::Begin::Genesis,
             },
         )
         .await;

@@ -16,7 +16,7 @@ use commonware_storage::qmdb::sync::{Request, Response, Source, source};
 use commonware_storage::translator::EightCap;
 use commonware_utils::sync::{AsyncRwLock, Mutex};
 use kestrel_execution::history::SyncReject;
-use kestrel_execution::state::{Family, Key, Layout, Offer, Op, Peer, Reject};
+use kestrel_execution::state::{Family, Key, Layout, Offer, Op, Peer, Reject, SyncError};
 use kestrel_execution::store::{
     BackfillReject, Backfilled, Finished, Handover, Kept, Retained, retention,
 };
@@ -43,15 +43,12 @@ type Handing = Handover<deterministic::Context, EightCap, Sequential>;
 type Shared = kestrel_node::proofs::Shared<Ns, EightCap, Sequential>;
 
 /// A member's store served as a sync peer (Y6): each request waits `delay`, operations
-/// batches are cut to `cap`, and the operations served are counted. With `tamper_last`, the
-/// last-commit probe (one operation at e − 1) is answered with the operation at e − 2 and its
-/// proof.
+/// batches are cut to `cap`, and the operations served are counted.
 struct Served {
     store: Shared,
     context: deterministic::Context,
     delay: Duration,
     cap: Option<NonZeroU64>,
-    tamper_last: bool,
     ops: Arc<AtomicU64>,
 }
 
@@ -64,17 +61,6 @@ impl Source for Served {
     async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
         self.context.sleep(self.delay).await;
         let request = match request {
-            Request::Operations {
-                size,
-                start,
-                max_ops,
-            } if self.tamper_last && max_ops == NonZeroU64::MIN && *start + 1 == *size => {
-                Request::Operations {
-                    size,
-                    start: start - 1,
-                    max_ops,
-                }
-            }
             Request::Operations {
                 size,
                 start,
@@ -104,7 +90,6 @@ fn peer(context: &deterministic::Context, store: &Shared, offer: Offer, cap: u64
             context: context.child("peer"),
             delay: Duration::from_millis(20),
             cap: NonZeroU64::new(cap),
-            tamper_last: false,
             ops: Arc::new(AtomicU64::new(0)),
         }),
     }
@@ -178,20 +163,26 @@ fn faulty(
             range: range.start + 1..range.end,
             ..x.clone()
         },
-        x.clone(),
+        Offer {
+            last: tampered_last(&x.last),
+            ..x.clone()
+        },
     ]
     .into_iter()
-    .enumerate()
-    .map(|(i, offer)| {
-        let mut peer = peer(context, store, offer, 0);
-        if i == 3 {
-            Arc::get_mut(&mut peer.source)
-                .expect("a new peer")
-                .tamper_last = true;
-        }
-        peer
-    })
+    .map(|offer| peer(context, store, offer, 0))
     .collect()
+}
+
+/// The offer's last commit with its floor moved: no longer what its proof proves (D-8).
+fn tampered_last(last: &Response<Family, Op, Digest>) -> Response<Family, Op, Digest> {
+    use commonware_storage::{merkle::Location, qmdb::any::ordered::variable::Operation};
+    let mut last = last.clone();
+    if let Response::Operations { operations, .. } = &mut last
+        && let Some(Operation::Commit(_, floor)) = operations.last_mut()
+    {
+        *floor = Location::new(**floor + 1);
+    }
+    last
 }
 
 async fn wait(
@@ -234,7 +225,7 @@ fn t13_sync_from_empty_storage() {
         let (x, offer, history) = {
             let slot = store.read().await;
             let member = slot.as_ref().expect("member 0");
-            let (x, offer) = member.sync_offer();
+            let (x, offer) = member.sync_offer().await.expect("the offer");
             let history = (member.history().root().expect("history root"), member.history().leaves());
             (x, offer, history)
         };
@@ -255,7 +246,7 @@ fn t13_sync_from_empty_storage() {
                 let mut handover = Handover::begin(context.child("handover"), &l, x, b, Kept::for_tests(4))
                     .await
                     .expect("begin");
-                drop(handover.sync_state([short]).await);
+                drop(handover.sync_state(short).await);
                 unreachable!("the state sync ended before the kill");
             }
         });
@@ -271,7 +262,7 @@ fn t13_sync_from_empty_storage() {
         // The chain moves on; an offer at a later tip is another height's.
         let later = members[1].clone();
         context.sleep(Duration::from_secs(2)).await;
-        let (y, other) = later.read().await.as_ref().expect("member 1").sync_offer();
+        let (y, other) = later.read().await.as_ref().expect("member 1").sync_offer().await.expect("the offer");
         assert!(y.height > x.height);
 
         // Resumed: faulty peers are refused, and a short-batch peer completes the sync. Killed
@@ -286,16 +277,21 @@ fn t13_sync_from_empty_storage() {
                 let mut handover = Handover::begin(context.child("handover"), &l, x, b, Kept::for_tests(4))
                     .await
                     .expect("resume");
-                let mut peers = faulty(&context, &store, &offer, &other);
-                peers.push(honest);
-                let dropped = handover.sync_state(peers).await.expect("the state sync");
+                // Each faulty offer is refused (D-1: the caller asks for another), then the
+                // honest one completes the sync.
                 let expected = [
                     Reject::RootNotInHeader,
                     Reject::BadWitness,
                     Reject::BadRange,
                     Reject::LastCommit("the proof does not verify against o"),
                 ];
-                assert_eq!(dropped, expected);
+                for (bad, why) in faulty(&context, &store, &offer, &other).into_iter().zip(expected) {
+                    match handover.sync_state(bad).await {
+                        Err(SyncError::Refused(reject)) => assert_eq!(reject, why),
+                        other => unreachable!("refused: {other:?}"),
+                    }
+                }
+                handover.sync_state(honest).await.expect("the state sync");
                 drop(backfill(&context, handover, &store, b, &progress).await);
                 unreachable!("the backfill ended before the kill");
             }
@@ -321,8 +317,7 @@ fn t13_sync_from_empty_storage() {
             .expect("resume");
         let honest = peer(&context, &store, offer.clone(), 0);
         let fetched = honest.source.ops.clone();
-        let dropped = handover.sync_state([honest]).await.expect("state");
-        assert!(dropped.is_empty(), "{dropped:?}");
+        handover.sync_state(honest).await.expect("state");
         // The completed state sync is reused whole: only its last commit is fetched again.
         let fetched = fetched.load(Ordering::Relaxed);
         assert!(fetched <= 1, "{fetched} operations fetched for a synced state");

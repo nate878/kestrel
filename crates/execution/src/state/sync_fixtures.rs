@@ -6,10 +6,9 @@ use commonware_codec::EncodeSize as _;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Supervisor as _};
 use commonware_storage::{
-    merkle::Location,
     qmdb::{
         any::ordered::variable::Operation,
-        sync::{Request, Response, Source, source},
+        sync::{Feedback, Request, Response, Source, source},
     },
     translator::EightCap,
 };
@@ -54,21 +53,21 @@ pub(crate) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: b
     state
 }
 
-pub(crate) fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
+pub(crate) async fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
 where
     E: commonware_storage::Context + Spawner,
 {
-    state.offer()
+    state.offer().await.unwrap()
 }
 
 /// An honest peer: its offer and its database as the source.
-pub(crate) fn honest<E>(
+pub(crate) async fn honest<E>(
     state: State<E, EightCap, Sequential>,
 ) -> (Peer<Db<E, EightCap, Sequential>>, Digest)
 where
     E: commonware_storage::Context + Spawner,
 {
-    let offer = offer_of(&state);
+    let offer = offer_of(&state).await;
     let header_root = scheme1(&offer.root);
     let peer = Peer {
         offer,
@@ -82,14 +81,11 @@ where
 pub(super) enum Fault {
     /// Every replay batch has its first update's value changed.
     Tamper,
-    /// The last commit's floor is changed.
-    TamperCommit,
+    /// As `Tamper`; the honest next candidate (`faulty_then_honest`) holds at most 8
+    /// operations, so it is shorter than the rejected one.
+    TamperThenShort,
     /// Boundary responses carry a wrong pinned node.
     BadPins,
-    /// The last commit's proof claims one leaf more.
-    LeafCount,
-    /// Never answers.
-    Stall,
     /// Answers each request after 5 s.
     Slow,
     /// Answers honestly, counting the operations it serves.
@@ -115,6 +111,11 @@ pub(super) enum Fault {
 pub(super) struct Faulty {
     inner: Arc<TestDb>,
     fault: Fault,
+    /// As the node's resolver does: each faulty answer comes with feedback, and the honest
+    /// answer is the next candidate (another peer's).
+    then_honest: bool,
+    /// The verdicts on the faulty answers, in order, when `then_honest`.
+    pub(super) verdicts: Mutex<Vec<commonware_utils::channel::oneshot::Receiver<bool>>>,
     context: Ctx,
     pending: Mutex<BTreeSet<u64>>,
     pub(super) served: std::sync::atomic::AtomicU64,
@@ -179,8 +180,19 @@ impl Faulty {
 }
 
 pub(super) fn faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty> {
+    build_faulty(ctx, peer, fault, false)
+}
+
+/// A faulty source whose every answer has the honest one as its next candidate.
+pub(super) fn faulty_then_honest(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty> {
+    build_faulty(ctx, peer, fault, true)
+}
+
+fn build_faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault, then_honest: bool) -> Peer<Faulty> {
     Peer {
         source: Arc::new(Faulty {
+            then_honest,
+            verdicts: Mutex::default(),
             start: peer.offer.range.start,
             returned: Mutex::default(),
             inner: peer.source,
@@ -201,12 +213,12 @@ impl Source for Faulty {
     type Error = QmdbError;
 
     async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        let asked = request;
         let start = *request.start();
         let call = self
             .calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.fault {
-            Fault::Stall => futures_pending().await,
             Fault::FailAfter(n) if call >= n => return Err(QmdbError::KeyNotFound),
             Fault::GreedyBoundary if matches!(request, Request::Boundary { .. }) => {
                 self.context
@@ -271,23 +283,13 @@ impl Source for Faulty {
         }
         self.pending.lock().unwrap().remove(&start);
         match (&mut response, self.fault) {
-            (Served::Operations { operations, .. }, Fault::Tamper) => {
+            (Served::Operations { operations, .. }, Fault::Tamper | Fault::TamperThenShort) => {
                 if let Some(Operation::Update(update)) = operations
                     .iter_mut()
                     .find(|op| matches!(op, Operation::Update(_)))
                 {
                     update.value[0] ^= 1;
                 }
-            }
-            (Served::Operations { operations, .. }, Fault::TamperCommit) => {
-                if let Some(Operation::Commit(_, floor)) = operations.last_mut() {
-                    *floor = Location::new(**floor + 1);
-                }
-            }
-            (Served::Operations { proof, .. }, Fault::LeafCount)
-                if request.max_ops().get() == 1 =>
-            {
-                proof.leaves = Location::new(*proof.leaves + 1);
             }
             (Served::Boundary { pinned_nodes, .. }, Fault::BadPins) => {
                 if let Some(first) = pinned_nodes.first_mut() {
@@ -296,29 +298,47 @@ impl Source for Faulty {
             }
             _ => {}
         }
-        // The first request is the last-commit check, outside the replay (Y1.2).
-        if call > 0 {
-            self.returned(start, &response);
+        if self.then_honest {
+            use commonware_utils::channel::{mpsc, oneshot};
+            let asked = match (self.fault, asked) {
+                (
+                    Fault::TamperThenShort,
+                    Request::Operations {
+                        size,
+                        start,
+                        max_ops,
+                    },
+                ) => Request::Operations {
+                    size,
+                    start,
+                    max_ops: max_ops.min(commonware_utils::NZU64!(8)),
+                },
+                (_, asked) => asked,
+            };
+            let (honest, _) = self.inner.serve(asked).await?;
+            let (verdict, judged) = oneshot::channel();
+            let (candidates, next) = mpsc::channel(1);
+            let (honest_verdict, _) = oneshot::channel();
+            let _ = candidates.try_send((honest, honest_verdict));
+            self.verdicts.lock().unwrap().push(judged);
+            return Ok((response, Some(Feedback::new(verdict, next))));
         }
+        // Every request is the replay's: the last commit comes with the offer (D-8).
+        self.returned(start, &response);
         Ok((response, None))
     }
-}
-
-/// A future that never completes.
-pub(super) async fn futures_pending() {
-    core::future::pending::<()>().await
 }
 
 pub(super) async fn sync_from<P>(
     ctx: &Ctx,
     prefix: &str,
     state_root: &Digest,
-    peers: Vec<Peer<P>>,
-) -> Result<(TestState, Vec<Reject>), SyncError>
+    peer: Peer<P>,
+) -> Result<TestState, SyncError>
 where
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
-    TestState::sync(ctx.child("sync"), &layout(prefix), state_root, peers).await
+    TestState::sync(ctx.child("sync"), &layout(prefix), state_root, peer).await
 }
 
 pub(super) fn clone_peer(peer: &Peer<TestDb>, source: Arc<TestDb>) -> Peer<TestDb> {

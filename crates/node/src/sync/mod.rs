@@ -5,13 +5,16 @@
 //!   store and marshal's finalizations;
 //! - [`fetch::Fetch`] makes the node's own requests through it (PR 8b's syncing start).
 
+pub mod begin;
 pub mod fetch;
 pub mod key;
 #[cfg(test)]
 mod key_tests;
+pub mod progress;
 pub mod serve;
 #[cfg(test)]
 mod serve_tests;
+pub mod source;
 
 use crate::channels::{Framed, SYNC_MAX};
 use commonware_p2p::{Blocker, Provider, Receiver, Sender};

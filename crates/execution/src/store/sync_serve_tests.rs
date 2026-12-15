@@ -61,7 +61,14 @@ fn served_offer_syncs_while_the_member_commits() {
         let shared = Arc::new(AsyncRwLock::new(Some(member)));
 
         // The offer is the published tip's, read with it.
-        let (x, offer) = shared.read().await.as_ref().unwrap().sync_offer();
+        let (x, offer) = shared
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .sync_offer()
+            .await
+            .unwrap();
         assert_eq!(x, header(&blocks[X as usize]));
         assert_eq!(scheme1(&offer.root), x.state_root);
 
@@ -80,14 +87,14 @@ fn served_offer_syncs_while_the_member_commits() {
             offer: offer.clone(),
             source: source.clone(),
         };
-        let (state, dropped) =
-            TestState::sync(ctx.child("sync"), &layout("node"), &x.state_root, [peer])
-                .await
-                .unwrap();
-        assert!(dropped.is_empty(), "{dropped:?}");
+        let state = TestState::sync(ctx.child("sync"), &layout("node"), &x.state_root, peer)
+            .await
+            .unwrap();
         assert_eq!(state.root(), offer.root);
         let commits = *source.commits.lock();
-        assert!(commits >= 2, "only {commits} commits between requests");
+        // The last commit comes with the offer (D-8), so the replay is the only request here:
+        // a commit came before it, and the reply is still X's.
+        assert!(commits >= 1, "no commit before a request");
         let tip = shared
             .read()
             .await
@@ -140,7 +147,7 @@ fn pruned_offer_syncs_while_the_member_commits() {
         let blocks = 70;
         let state = chain_state(&ctx, "member", blocks, false).await;
         let state = state.prune().await.unwrap();
-        let offer = state.offer();
+        let offer = state.offer().await.unwrap();
         assert!(offer.range.start > 0, "nothing was pruned");
         let source = Arc::new(PrunedCommitsBetween {
             shared: Arc::new(AsyncRwLock::new(Some(state))),
@@ -152,11 +159,9 @@ fn pruned_offer_syncs_while_the_member_commits() {
             source: source.clone(),
         };
         let x_root = scheme1(&offer.root);
-        let (synced, dropped) =
-            TestState::sync(ctx.child("sync"), &layout("node"), &x_root, [peer])
-                .await
-                .unwrap();
-        assert!(dropped.is_empty(), "{dropped:?}");
+        let synced = TestState::sync(ctx.child("sync"), &layout("node"), &x_root, peer)
+            .await
+            .unwrap();
         assert_eq!(synced.root(), offer.root);
         let commits = *source.commits.lock();
         assert!(commits >= 3, "only {commits} commits between requests");
@@ -169,7 +174,7 @@ fn pruned_offer_syncs_while_the_member_commits() {
 fn served_request_refused_after_state_prune() {
     run(|ctx| async move {
         let mut state = chain_state(&ctx, "member", 10, false).await;
-        let offer = state.offer();
+        let offer = state.offer().await.unwrap();
         for n in 11..=70 {
             let batch = state.stage(None, &big_block(n, false)).await.unwrap();
             state = state.apply(batch).await.unwrap();
@@ -198,7 +203,7 @@ fn served_request_refused_after_state_prune() {
 fn served_batches_are_capped() {
     run(|ctx| async move {
         let state = chain_state(&ctx, "member", 70, true).await;
-        let offer = state.offer();
+        let offer = state.offer().await.unwrap();
         assert!(offer.range.end - offer.range.start > 2 * FETCH_BATCH);
         let request = Request::Operations {
             size: Location::new(offer.range.end),

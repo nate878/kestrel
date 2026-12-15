@@ -1,9 +1,10 @@
 //! Y1: state sync to a finalized header's `state_root`, from peers' offers (storage spec Y1;
 //! CW `qmdb/sync`). CW's engine verifies operations only against the ops root it is given, so
 //! everything it is given is checked against the header first: the canonical root through
-//! scheme 1, the ops root through the witness, and the range through the last commit. A peer
-//! that fails any check is dropped and the next is tried; nothing it sent is installed. A peer's
-//! fault is never corruption: past the limits the sync fails and is reported.
+//! scheme 1, the ops root through the witness, and the range through the last commit. A refused
+//! offer ends the attempt, and nothing it led to is installed; a refused response is reported
+//! through the source's CW feedback, and the source answers again (through the node's resolver,
+//! another peer; decision 0053, D-1). Neither is ever corruption.
 
 use super::{
     CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, PINNED, QmdbError, State, VALUE_MAX,
@@ -45,31 +46,52 @@ pub const OP_MAX: usize = 1 + KEY_BYTES + 5 + VALUE_MAX + KEY_BYTES;
 /// Fetched-but-unapplied operations, and their bytes (Limits).
 pub const BUFFERED_OPS_MAX: u64 = WINDOW + OUTSTANDING as u64 * FETCH_BATCH;
 pub const BUFFERED_BYTES_MAX: usize = 64 << 20;
-/// Per-request timeout, and the failed requests a peer may retry (Limits).
+/// Per-request timeout: the node's resolver's `fetch_timeout` (Limits).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-pub const RETRIES_PER_PEER: u32 = 3;
-/// Peers tried in one sync before it fails (Limits).
-pub const PEERS_MAX: usize = 8;
 
 const _: () = assert!(BUFFERED_OPS_MAX as usize * OP_MAX <= BUFFERED_BYTES_MAX);
 
 /// What a peer offers to sync from (Y1.1): the canonical root r, the ops root o, the witness
-/// that r commits to o, and the operation range [s, e).
+/// that r commits to o, the operation range [s, e), and the last commit's proof: the operation
+/// at e − 1 proved against o at exactly e leaves, so e is the offer's own claim (decision 0053,
+/// D-8).
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub root: Digest,
     pub ops_root: Digest,
     pub witness: Witness,
     pub range: Range<u64>,
+    pub last: Response<Family, Op, Digest>,
 }
 
-/// A peer to sync from: its offer and its CW source.
+/// Decodes a peer's encoded response to `request` (Y1.3): at most the operations it asked for,
+/// each in the state's codec. `None` for anything else; the window and CW's engine check the
+/// rest.
+pub fn read_response(
+    request: &Request<Family>,
+    value: impl commonware_codec::Buf,
+) -> Option<Response<Family, Op, Digest>> {
+    use commonware_codec::Decode as _;
+    let max_ops = usize::try_from(request.max_ops().get()).ok()?;
+    Response::decode_cfg(value, &response_cfg(max_ops)).ok()
+}
+
+/// The codec configuration of a response of at most `max_ops` operations in the state's codec;
+/// an offer's last commit is read with one (D-8).
+pub fn response_cfg(
+    max_ops: usize,
+) -> <Response<Family, Op, Digest> as commonware_codec::Read>::Cfg {
+    (max_ops, ((), value_codec()))
+}
+
+/// What a sync runs from: an offer and the CW source that serves its requests (through the
+/// node's resolver, whichever peer it picks).
 pub struct Peer<S> {
     pub offer: Offer,
     pub source: Arc<S>,
 }
 
-/// Why a peer was dropped (Y1). Each is the peer's fault, never corruption.
+/// Why an offer or a response was refused (Y1). Never corruption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reject {
     /// scheme1(r) is not the header's `state_root`.
@@ -82,19 +104,18 @@ pub enum Reject {
     LastCommit(&'static str),
     /// A response over its bound, or one CW's engine refused.
     Response(&'static str),
-    /// The peer failed or timed out past its retries.
+    /// The source failed a request, or had no other answer after a refusal.
     Source(String),
-    /// CW's engine stopped with this peer.
-    Engine(String),
     /// The rebuilt database's canonical root is not r.
     RootMismatch,
 }
 
-/// The sync failed: every peer tried was dropped, or the data directory refused.
+/// The sync failed: the offer was refused, or the data directory failed.
 #[derive(Debug)]
 pub enum SyncError {
-    /// Each tried peer's reason, in order; at most [`PEERS_MAX`].
-    Failed(Vec<Reject>),
+    /// The offer, or what it led to, failed a check: the caller refuses it and asks for another
+    /// (Y1.5). Never corruption.
+    Refused(Reject),
     State(Error),
 }
 
@@ -126,13 +147,24 @@ where
 {
     /// Y6.1: what this state offers a syncing node: r, o, w and [s, e), from its sync boundary
     /// to its operation count.
-    pub fn offer(&self) -> Offer {
-        Offer {
+    pub async fn offer(&self) -> Result<Offer, Error> {
+        let range = *self.db.sync_boundary()..*self.db.bounds().end;
+        let request = Request::Operations {
+            size: Location::new(range.end),
+            start: Location::new(range.end.saturating_sub(1)),
+            max_ops: NZU64!(1),
+        };
+        let (last, _) = self
+            .serve(request)
+            .await
+            .map_err(qmdb("prove the last commit"))?;
+        Ok(Offer {
             root: self.db.root(),
             ops_root: self.db.ops_root(),
             witness: self.db.ops_root_witness().clone(),
-            range: *self.db.sync_boundary()..*self.db.bounds().end,
-        }
+            range,
+            last,
+        })
     }
 }
 
@@ -173,17 +205,16 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    /// Syncs state to `state_root`, a finalized header's (Y1), trying `peers` in order, at most
-    /// [`PEERS_MAX`]. No configuration ID is recorded: the handover records it last (Y1.4, Y5),
-    /// so an interrupted sync is resumed by calling this again (CW's sync reuses what it holds).
-    /// Returns the state and the reasons the peers before the successful one were dropped.
-    /// Only `Handover::sync_state` calls it, after `begin`'s staging marker (Y5 step 0).
+    /// Syncs state to `state_root`, a finalized header's (Y1), from `peer`'s offer and source.
+    /// No configuration ID is recorded: the handover records it last (Y1.4, Y5), so an
+    /// interrupted sync is resumed by calling this again (CW's sync reuses what it holds). Only
+    /// `Handover::sync_state` calls it, after `begin`'s staging marker (Y5 step 0).
     pub(crate) async fn sync<P>(
         context: E,
         layout: &Layout<T, S>,
         state_root: &Digest,
-        peers: impl IntoIterator<Item = Peer<P>>,
-    ) -> Result<(Self, Vec<Reject>), SyncError>
+        peer: Peer<P>,
+    ) -> Result<Self, SyncError>
     where
         P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
     {
@@ -198,19 +229,15 @@ where
             }
             .into());
         }
-        let mut dropped = Vec::new();
-        for peer in peers.into_iter().take(PEERS_MAX) {
-            match attempt(context.child("attempt"), layout, state_root, peer).await {
-                Ok(db) => return Ok((Self { db }, dropped)),
-                Err(Failure::Peer(reject)) => dropped.push(reject),
-                Err(Failure::Local(e)) => return Err(SyncError::State(e)),
-            }
+        match attempt(context.child("attempt"), layout, state_root, peer).await {
+            Ok(db) => Ok(Self { db }),
+            Err(Failure::Peer(reject)) => Err(SyncError::Refused(reject)),
+            Err(Failure::Local(e)) => Err(SyncError::State(e)),
         }
-        Err(SyncError::Failed(dropped))
     }
 }
 
-/// One peer: its offer checked against the header, its last commit, the replay, the install.
+/// One offer: checked against the header, its last commit, the replay, the install.
 async fn attempt<E, T, S, P>(
     context: E,
     layout: &Layout<T, S>,
@@ -225,8 +252,8 @@ where
 {
     let Peer { offer, source } = peer;
     check_offer(&offer, state_root)?;
-    let window = Window::new(context.child("window"), source, offer.range.start);
-    last_commit(&window, &offer).await?;
+    last_commit(&offer)?;
+    let window = Window::new(source, offer.range.start, offer.ops_root);
     let db = replay(context, layout, &offer, window).await?;
     install(db, &offer.root).await
 }
@@ -246,34 +273,33 @@ pub(crate) fn check_offer(offer: &Offer, state_root: &Digest) -> Result<(), Reje
     Ok(())
 }
 
-/// Y1.2: the operation at e − 1, proved against o at exactly e leaves, is a commit whose floor
-/// is in [s, e), so every active operation lies in [s, e).
-pub(crate) async fn last_commit<E: Clock, P>(
-    window: &Window<E, P>,
-    offer: &Offer,
-) -> Result<(), Reject>
-where
-    P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
-{
+/// Y1.2 and D-8: the offer's last commit, the operation at e − 1 proved against o at exactly e
+/// leaves, is a commit whose floor is in [s, e), so every active operation lies in [s, e). It
+/// is checked before any request, and any failure is the offer's fault.
+pub(crate) fn last_commit(offer: &Offer) -> Result<(), Reject> {
     let Range { start, end } = offer.range;
-    let request = Request::Operations {
-        size: Location::new(end),
-        start: Location::new(end - 1),
-        max_ops: NZU64!(1),
-    };
-    let Response::Operations { proof, operations } = window.fetch(request).await? else {
+    let op = proved_last(offer.last.clone(), end, &offer.ops_root)?;
+    check_floor(&op, start, end)
+}
+
+/// The one operation at e − 1, if `response` proves it against o at exactly e leaves.
+fn proved_last(
+    response: Response<Family, Op, Digest>,
+    end: u64,
+    ops_root: &Digest,
+) -> Result<Op, Reject> {
+    let Response::Operations { proof, operations } = response else {
         return Err(Reject::LastCommit("not an operations response"));
     };
     if *proof.leaves != end {
         return Err(Reject::LastCommit("the proof's leaf count is not e"));
     }
-    let [op] = operations.as_slice() else {
-        return Err(Reject::LastCommit("not exactly one operation"));
-    };
-    if !proof.verify::<Sha256, Op>(Location::new(end - 1), [op], &offer.ops_root) {
+    let [op] = <[Op; 1]>::try_from(operations)
+        .map_err(|_| Reject::LastCommit("not exactly one operation"))?;
+    if !proof.verify::<Sha256, Op>(Location::new(end - 1), [&op], ops_root) {
         return Err(Reject::LastCommit("the proof does not verify against o"));
     }
-    check_floor(op, start, end)
+    Ok(op)
 }
 
 /// The last operation is a commit with s ≤ floor < e.
@@ -295,7 +321,7 @@ pub(crate) async fn replay<E, T, S, P>(
     context: E,
     layout: &Layout<T, S>,
     offer: &Offer,
-    window: Window<E, P>,
+    window: Window<P>,
 ) -> Result<Db<E, T, S>, Failure>
 where
     E: commonware_storage::Context + Spawner + Clock + Supervisor,
@@ -308,11 +334,20 @@ where
     sync::sync(config).await.map_err(|e| match e {
         sync::Error::Database(source) => Failure::Local(qmdb("state sync")(source)),
         sync::Error::Source(dropped) => Failure::Peer(dropped.0),
-        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
-            Failure::Peer(Reject::Response("refused by CW's engine"))
-        }
-        sync::Error::Engine(e) => Failure::Peer(Reject::Engine(e.to_string())),
+        sync::Error::Engine(e) => engine_failure(e),
     })
+}
+
+/// Y1.5: a CW engine error is the offer's fault only where the engine judged the offer: its
+/// range is not a valid target. Everything else is local. Its invariant failures (CW
+/// `qmdb/sync/engine.rs:559-569, 735-759`) and a rebuilt root other than o: every operation it
+/// applied was verified against o. `InvalidResponse`: the window ran CW's own check on that
+/// response first (`window.rs`, `verified`), so the two disagreeing is a local fault.
+pub(crate) fn engine_failure(e: sync::EngineError<Family, Digest>) -> Failure {
+    match e {
+        sync::EngineError::InvalidTarget { .. } => Failure::Peer(Reject::BadRange),
+        e => Failure::Local(Error::SyncEngine(e.to_string())),
+    }
 }
 
 /// CW's sync configuration for the offer's target, within the Limits table.

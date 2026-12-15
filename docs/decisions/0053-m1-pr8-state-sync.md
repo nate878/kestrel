@@ -26,6 +26,17 @@ Decision 0033 item 8: a member whose store is lost syncs to a finalized header X
 
 Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadline (2), Y3's finalization fetch (1); added the sync keys (1), the serving bound (1) and the start check (1, already required by 0034). Net −2.
 
+- **D-8 (owner, 2026-12-15, on 8b's Codex round 1, High 2): the offer proves its own size.** Since D-1, the offer and the responses come from different peers, and the witness authenticates the ops root o but not the size e. So a bad offer could get honest responders blocked. The offer reply now carries the last commit's proof: the operation at e − 1, proved against o at exactly e leaves. A failed proof is the offering peer's fault, and every later response at e is checked against an authenticated e. This changes the sync channel's `Tip` wire format; there is no live network. Multi-peer fetching (D-1) stays.
+- **D-9 (owner, 2026-12-15, on 8b's Codex round 1, High 3): one no-progress deadline per syncing start.** CW's resolver retries a key without limit (`p2p/fetcher.rs:530-535`). If no valid reply arrives for 10 minutes, the syncing start stops with a clear sync error; the operator restarts, perhaps with a newer X. No per-request counters unless the deadline alone cannot satisfy the hard rule on retries.
+  - **Refined (owner, 2026-12-15, on 8b's Codex round 2):** one progress channel, sent where a reply is validated, which restarts a watchdog on CW's monotonic sleep. In the tokio runtime that sleep is `tokio::time::sleep` (`commonware-runtime tokio/runtime.rs:711-713`); only `current()` reads the system clock (`:707-709`). The deadline never reads the clock.
+  - **Only real progress resets it:** newly accepted state operations, a newly written block batch, and the offer or pins accepted the first time. A repeated or redundant valid reply does not, so no peer can keep a sync alive forever.
+  - The progress metrics count every kind on the same signal.
+  - CW's "no response satisfied a request" (`InvalidResponse`) is local: the source runs CW's own check before the engine.
+- **D-10 (owner, 2026-12-15, on 8b's Codex round 3; supersedes D-9 and its refinement): one total limit per syncing start.** The progress deadline drew a High in three rounds in a row (process rule 3), so it is replaced by the simpler bound. `SYNC_LIMIT` is 30 minutes, raced against CW's monotonic sleep (`tokio/runtime.rs:711-713`). On expiry the start stops with a clear sync error. The operator restarts it, and the sync resumes from what is already stored (Y1.5, Y5; 8c's `m1_state_sync_restarts`).
+  - The progress signal and its reset rules are deleted.
+  - The progress metrics stay for operators and drive nothing. Their bytes cover offers, state, blocks and pins.
+  - `InvalidResponse` stays local.
+
 ## Alternatives considered
 - Kestrel's own request ids, timeouts, retries and peer choice on the sync channel: CW's resolver written again.
 - A per-peer serving limit: CW's producer does not see the peer; the per-peer rate plus the count bound covers it (D-2's numbers).
@@ -36,6 +47,6 @@ Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadlin
 - Proving the pruned floor only in unit tests (D-6): decision 0033 names it in the sim.
 
 ## Consequences
-- A sync that no peer serves waits instead of failing; operators see it stall in the metrics.
+- A syncing start that has not finished in 30 minutes stops with a sync error (D-10). A sync too large to finish in 30 minutes needs restarts, each resuming from what is stored. PR 10 measures sync speed (D-3). Operators see a stall in the metrics before the limit.
 - Revisit D-2's bound if PR 10's serve times approach 187.5 ms, and D-3's batch if sync is too slow.
 - M2 decides how a public node fetches finalizations below X (D-4).

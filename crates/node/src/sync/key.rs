@@ -9,10 +9,13 @@ use commonware_codec::{
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_resolver::p2p::{MAX_RESPONSE_OVERHEAD, REQUEST_OVERHEAD};
-use commonware_storage::{merkle::MAX_PINNED_NODES, qmdb::sync::Request};
+use commonware_storage::{
+    merkle::MAX_PINNED_NODES,
+    qmdb::sync::{Request, Response},
+};
 use commonware_utils::Span;
 use core::fmt;
-use kestrel_execution::state::{Family, Offer, Witness};
+use kestrel_execution::state::{Family, Offer, Witness, response_cfg};
 use kestrel_execution::store::{BACKFILL_BATCH, FINALIZATION_MAX, MAX_RECEIPTS, Retained};
 use kestrel_protocol::header::{HEADER_MAX, HEADER_PREFIX};
 use kestrel_protocol::receipts::Receipt;
@@ -124,6 +127,7 @@ impl Write for Tip {
         self.offer.witness.write(buf);
         self.offer.range.start.write(buf);
         self.offer.range.end.write(buf);
+        self.offer.last.write(buf);
         self.finalization.write(buf);
     }
 }
@@ -135,6 +139,7 @@ impl EncodeSize for Tip {
             + self.offer.ops_root.encode_size()
             + self.offer.witness.encode_size()
             + 16
+            + self.offer.last.encode_size()
             + self.finalization.encode_size()
     }
 }
@@ -151,6 +156,8 @@ impl Read for Tip {
         if start > end {
             return Err(Error::Invalid("Tip", "range start above its end"));
         }
+        // The last commit's proof: one operation (D-8).
+        let last = Response::read_cfg(buf, &response_cfg(1))?;
         let finalization = Vec::<u8>::read_cfg(buf, &((..=FINALIZATION_MAX).into(), ()))?;
         Ok(Self {
             header,
@@ -159,6 +166,7 @@ impl Read for Tip {
                 ops_root,
                 witness,
                 range: start..end,
+                last,
             },
             finalization,
         })

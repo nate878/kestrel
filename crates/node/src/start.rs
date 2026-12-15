@@ -11,11 +11,13 @@
 use crate::block::Commit;
 use crate::own_votes::EpochCell;
 use crate::store::{Fatal, MaybeCharge, StoreTask};
+pub use crate::sync::begin::Begin;
+use crate::sync::begin::join;
 use commonware_codec::{Copying, Decode as _};
 use commonware_consensus::simplex::types::Finalization;
 use commonware_parallel::Strategy;
 use commonware_runtime::telemetry::metrics::{Counter, MetricsExt as _};
-use commonware_runtime::{Clock, Handle, Spawner, Supervisor};
+use commonware_runtime::{Clock, Handle, Metrics, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
 use commonware_utils::channel::oneshot;
 use core::fmt;
@@ -32,6 +34,7 @@ use kestrel_execution::store::Store;
 use kestrel_protocol::genesis::{Genesis, chain_id};
 use kestrel_protocol::header::HeaderM1;
 use kestrel_signer::{Reason, Record, Startup};
+use rand_core::CryptoRng;
 use std::pin::pin;
 
 /// A finalization as Simplex and marshal take it.
@@ -55,6 +58,8 @@ pub struct Config<T, S> {
     pub votes: bool,
     /// The sim's execution-time charge (decision 0041, D-2); `None` in a release build.
     pub charge: MaybeCharge,
+    /// Whether the stores are provisioned or synced from a peer (decision 0053, D-5).
+    pub begin: Begin,
 }
 
 /// Why the node does not start, or stopped.
@@ -74,6 +79,8 @@ pub enum Stop {
     Retired(Reason),
     /// The store stopped while the node ran.
     Fatal(Fatal),
+    /// The syncing start's resolver stopped or refused a request (D-5).
+    Sync(String),
 }
 
 impl fmt::Display for Stop {
@@ -92,6 +99,7 @@ impl fmt::Display for Stop {
             // K5's message, exactly.
             Self::Retired(reason) => write!(f, "{reason}"),
             Self::Fatal(e) => write!(f, "{e}"),
+            Self::Sync(e) => write!(f, "the syncing start failed: {e}"),
         }
     }
 }
@@ -155,7 +163,7 @@ where
 /// aborts a task's children when it ends.
 pub async fn start<E, T, S>(context: E, config: Config<T, S>) -> Result<Running<E, T, S>, Stop>
 where
-    E: commonware_storage::Context + Spawner + Supervisor + Clock,
+    E: commonware_storage::Context + Spawner + Supervisor + Clock + Metrics + CryptoRng,
     T: OrderedTranslator,
     S: Strategy,
 {
@@ -172,13 +180,20 @@ where
         None
     };
 
-    // 1. G4. Open never creates: a missing store is an error, not a fresh start.
-    let store = Store::open(context.child("store"), &config.layout)
-        .await
-        .map_err(Stop::Store)?;
+    // 1. G4. Open never creates: a missing store is an error, not a fresh start. A syncing
+    // start first takes a peer's state at X through the handover (D-5).
+    let expected = chain_id(&config.genesis);
+    let store = match &config.begin {
+        Begin::Genesis => Store::open(context.child("store"), &config.layout)
+            .await
+            .map_err(Stop::Store)?,
+        Begin::Sync(fetch) => {
+            let context = context.child("join");
+            join(context, &config.layout, &expected, &config.genesis, fetch).await?
+        }
+    };
 
     // 2. D2: the committed tip's header names the configured genesis's chain.
-    let expected = chain_id(&config.genesis);
     check_chain(&store, expected).await?;
     let chain = Chain::of(&config.genesis).map_err(|e| Stop::Genesis(format!("{e:?}")))?;
     let first_member = first_member(&config.genesis)?;

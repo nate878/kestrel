@@ -226,7 +226,7 @@ where
     };
     let value = match key {
         Key::Offer => {
-            let (header, offer) = store.sync_offer();
+            let (header, offer) = store.sync_offer().await.map_err(read_error)?;
             let Some(tip) = store.retained(header.height).await.map_err(read_error)? else {
                 return Err(Stop::Corrupt(format!(
                     "the retained-block archive does not hold the tip, block {}",

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     history::{History, SyncFailure, SyncReject, Target},
-    state::{Family, Layout, Op, Peer, Reject, Staging, State, SyncError},
+    state::{Family, Layout, Op, Peer, Staging, State, SyncError},
 };
 use commonware_cryptography::sha256::Digest;
 use commonware_parallel::Strategy;
@@ -191,24 +191,35 @@ where
         })
     }
 
+    /// Y5 step 0's refusal, read-only, before any peer is asked (D-5): data without this
+    /// binary's staging marker were never a handover's (`NotFresh`). An empty directory, or one
+    /// under a marker, may begin; `begin` handles a stale marker.
+    pub async fn may_begin(context: &E, layout: &Layout<T, S>) -> Result<(), Error>
+    where
+        E: Supervisor,
+    {
+        let staging = State::<E, T, S>::staging(context.child("config"), layout).await?;
+        if staging == Staging::Missing && holds_data(context, &layout.prefix).await? {
+            return Err(Error::NotFresh);
+        }
+        Ok(())
+    }
+
     /// Y5 step 1: syncs the state to X's `state_root` (Y1) into this handover's directory,
-    /// trying `peers` in order; on failure it is called again with others. The state is never
-    /// passed in, so the ID can only stamp a directory whose state was synced here. A state
-    /// synced earlier is closed first, and CW's sync reuses what it holds.
-    pub async fn sync_state<P>(
-        &mut self,
-        peers: impl IntoIterator<Item = Peer<P>>,
-    ) -> Result<Vec<Reject>, SyncError>
+    /// from `peer`'s offer and source; a refused offer is `SyncError::Refused`, and this is
+    /// called again with another. The state is never passed in, so the ID can only stamp a
+    /// directory whose state was synced here. A state synced earlier is closed first, and CW's
+    /// sync reuses what it holds.
+    pub async fn sync_state<P>(&mut self, peer: Peer<P>) -> Result<(), SyncError>
     where
         E: Clock + Supervisor,
         P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
     {
         self.state = None;
         let context = self.context.child("state");
-        let (state, dropped) =
-            State::sync(context, &self.layout, &self.x.state_root, peers).await?;
+        let state = State::sync(context, &self.layout, &self.x.state_root, peer).await?;
         self.state = Some(state);
-        Ok(dropped)
+        Ok(())
     }
 
     /// The next height the backfill wants, or `None` once the archive holds b … X.height.

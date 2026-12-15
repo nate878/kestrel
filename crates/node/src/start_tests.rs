@@ -23,6 +23,7 @@ fn config(g: &Genesis, votes: bool) -> Config<EightCap, commonware_parallel::Seq
         genesis: g.encode(),
         votes,
         charge: None,
+        begin: Begin::Genesis,
     }
 }
 

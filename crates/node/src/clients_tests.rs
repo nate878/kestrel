@@ -71,6 +71,7 @@ async fn node(ctx: &Ctx, clients: u8) -> Node {
             genesis: g.encode(),
             votes: false,
             charge: None,
+            begin: start::Begin::Genesis,
         },
     )
     .await
