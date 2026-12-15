@@ -81,14 +81,37 @@ where
     let (sender, receiver) = channel;
     let resolver = engine.start((sender, Framed::new(receiver, SYNC_MAX)));
     let fetch = Fetch::new(mailbox, &routes);
-    // When the resolver stops, every waiting request ends rather than waiting forever.
+    // The returned handle owns the resolver: when the resolver stops, every waiting request
+    // ends rather than waiting forever; when the handle is aborted, so is the resolver.
     let handle = context.child("watch").spawn(move |_| async move {
-        let _ = resolver.await;
-        routes.close();
+        let mut owned = Owned {
+            resolver: Some(resolver),
+            routes,
+        };
+        if let Some(resolver) = owned.resolver.as_mut() {
+            let _ = resolver.await;
+        }
+        owned.resolver = None;
     });
     Sync {
         serving,
         fetch,
         handle,
+    }
+}
+
+/// The resolver's task and the routes it feeds. Dropped, as when the handle that owns it is
+/// aborted, it aborts the resolver; either way every waiting request ends.
+struct Owned {
+    resolver: Option<Handle<()>>,
+    routes: Routes,
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(resolver) = self.resolver.take() {
+            resolver.abort();
+        }
+        self.routes.close();
     }
 }

@@ -478,3 +478,26 @@ fn engine_serves_sync() {
         assert!(matches!(busy.await, futures::future::Either::Right(_)));
     });
 }
+
+/// The sync service's handle owns its resolver (decision 0053): aborting it stops the resolver,
+/// a waiting request ends, and no new request is taken.
+#[test]
+fn sync_handle_owns_the_resolver() {
+    use crate::channels::SYNC;
+    use crate::sync::key::Key;
+    deterministic::Runner::default().start(|ctx| async move {
+        let (_running, oracle) = node(&ctx).await;
+        let me = keys()[0].clone();
+        let control = oracle.control(me.clone());
+        let channel = control.register(SYNC, quota(SYNC)).await.unwrap();
+        let sync: crate::sync::Sync<Ctx, EightCap, commonware_parallel::Sequential> =
+            crate::sync::start(ctx.child("sync"), me, channel, oracle.manager(), control);
+        let mut waiting = sync.fetch.request(Key::Offer).unwrap();
+        ctx.sleep(Duration::from_secs(1)).await;
+        sync.handle.abort();
+        ctx.sleep(Duration::from_millis(10)).await;
+        assert!(waiting.next().await.is_none());
+        drop(waiting);
+        assert!(sync.fetch.request(Key::Pins(0)).is_none());
+    });
+}

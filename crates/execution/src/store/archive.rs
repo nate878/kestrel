@@ -47,6 +47,8 @@ fn items_per_section() -> core::num::NonZeroU64 {
 }
 
 const FLOOR_KEY: U64 = U64::new(0);
+/// The first height the state sizes record held: 0 for a created store, X for a synced one.
+const ORIGIN_KEY: U64 = U64::new(1);
 
 /// A committed block as the archive keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +123,8 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         Ok(self)
     }
 
-    /// Replaces the sizes record with one holding only X's `size` (Y5 step 3).
+    /// Replaces the sizes record with one holding only X's `size` (Y5 step 3), its origin X
+    /// written first.
     pub(super) async fn start_sizes(
         mut self,
         context: E,
@@ -129,6 +132,7 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         x: u64,
         size: u64,
     ) -> Result<Self, Error> {
+        self = self.set_origin(x).await?;
         self.sizes.destroy().await?;
         self.sizes = Sizes::init_at(context, prefix, x)
             .await?
@@ -145,6 +149,32 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
     /// The heights the sizes record holds.
     pub(super) fn sizes_held(&self) -> core::ops::Range<u64> {
         self.sizes.held()
+    }
+
+    /// The sizes record's origin, written and synced (creation: 0; a handover: X).
+    pub(super) async fn set_origin(mut self, origin: u64) -> Result<Self, Error> {
+        self.floor = self
+            .floor
+            .put_sync(ORIGIN_KEY, origin)
+            .await
+            .map_err(metadata_err("write the state sizes record's origin"))?;
+        Ok(self)
+    }
+
+    /// G4 step 3: the sizes record must reach down to its origin or the archive's floor,
+    /// whichever is higher, since pruning removes only below the floor. A record that starts
+    /// above it lost heights, which is corruption.
+    pub(super) fn check_sizes(&self, floor: u64, h: u64) -> Result<(), Error> {
+        let Some(&origin) = self.floor.get(&ORIGIN_KEY) else {
+            return Err(Error::Corrupt("no state sizes record origin".into()));
+        };
+        let held = self.sizes.held();
+        if held.start > origin.max(floor) || held.end != h + 1 {
+            return Err(Error::Corrupt(format!(
+                "the state sizes record holds heights {held:?}, not its origin {origin} or floor {floor} through {h}"
+            )));
+        }
+        Ok(())
     }
 
     /// The durable floor; `None` only before `create` writes it.

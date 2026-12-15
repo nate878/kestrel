@@ -148,17 +148,15 @@ where
     /// archive's durable floor; a block missing between them is corruption (R3), as for receipt
     /// proofs.
     pub async fn backfill_block(&self, height: u64) -> Result<Option<Retained>, Error> {
-        if height > self.applied.height {
+        // Below the floor nothing is held, even a block an interrupted prune left (R3).
+        if height > self.applied.height || self.archive.floor().is_some_and(|f| height < f) {
             return Ok(None);
         }
         match self.retained_at(height).await? {
             Some(block) => Ok(Some(block)),
-            None if self.archive.floor().is_none_or(|f| height >= f) => {
-                Err(Error::Corrupt(format!(
-                    "the retained-block archive does not hold block {height}, between its floor and the tip"
-                )))
-            }
-            None => Ok(None),
+            None => Err(Error::Corrupt(format!(
+                "the retained-block archive does not hold block {height}, between its floor and the tip"
+            ))),
         }
     }
 

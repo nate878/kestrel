@@ -54,9 +54,14 @@ fn sync_keys_round_trip() {
         start: Location::new(256),
         max_ops: NZU64!(FETCH_BATCH),
     };
+    let boundary = Request::<Family>::Boundary {
+        size: Location::new(1_000),
+        start: Location::new(256),
+    };
     for key in [
         Key::Offer,
         Key::State(request),
+        Key::State(boundary),
         Key::Pins(12_000),
         Key::Blocks {
             top: 70_000,
