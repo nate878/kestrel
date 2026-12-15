@@ -57,6 +57,13 @@ The owner changed the scope on 2026-12-15, after PR 8:
   - all of PR 9 is built in order (9a, 9b-1, 9b-2, 9c-1, 9c-2, 9c-3), each as its own stacked PR with its Codex budget, without waiting for merges;
   - the work stops only for a decision that needs the owner, a High under process rule 3, or the end of 9c-3.
 
+### 9a rulings while building (2026-12-15), for the owner's review
+- **The sim's queued draw stays,** narrowed to make K7 draw each member's seed key.
+  - Plan D-1 said to delete it. But the sim's committee keys come from fixed seeds, and its scenarios sign with them: `Validators::scheme(i)` forges certificates, and the twins harness signs votes. Deleting the queue means rebuilding every scenario's committee from provisioned records.
+  - The sim now runs init's exact sequence (`provision`, the genesis, `bind`). The queue is a test-only seam in the sim's storage namespace. No signer function takes a secret.
+  - The cost, if the owner wants it gone: that rebuild, as its own PR.
+- **P1's sim case for K6 is deleted.** It powered off a member during "provisioning's new key", which was K6 until 9a. Provisioning is now K7 and K8, which the approved spec keeps out of P1 because an interrupted provisioning is discarded. K6 (`rotate-key`) has no M1 caller. The crash cuts of K6, K7 and K8 are the signer's unit tests.
+
 ## Alternatives considered
 - **Wait for the Commonware release before any devnet:** no date exists, and the wallet then has nothing real to talk to.
 - **A classical-identity devnet** (Commonware's Ed25519 identity): this breaks the signature hard rule as well as the transport one. The composite identity costs only the handshake spec's I1–I3, which do not depend on #6030.

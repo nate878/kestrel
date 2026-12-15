@@ -7,7 +7,7 @@ use crate::record::tests::{
     CHAIN, SECRET, binding_value, contains, damage, key_value, raw_blobs, write_raw,
 };
 use commonware_runtime::{Runner as _, deterministic};
-use kestrel_crypto::composite::CompositePurpose;
+use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
 
 const OLD: [u8; 64] = SECRET;
 
@@ -156,17 +156,6 @@ fn rotate_key_crash_before_record_sync() {
         drop(record);
         assert!(!contains(&raw_blobs(&ctx).await, &OLD));
     });
-    // A new record: the stop leaves it empty, which opens as lost (provisioning discards it).
-    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
-        let mut record = Record::create(ctx.child("create")).await.unwrap();
-        record.stage_new_key(CHAIN).await.unwrap();
-    });
-    deterministic::Runner::from(checkpoint).start(|ctx| async move {
-        assert!(matches!(
-            Record::open(ctx.child("reopen")).await,
-            Err(Error::Missing)
-        ));
-    });
 }
 
 #[test]
@@ -179,18 +168,6 @@ fn rotate_key_after_interrupted_retirement() {
         record.new_key(CHAIN).await.unwrap();
         drop(record);
         assert!(!contains(&raw_blobs(&ctx).await, &OLD));
-    });
-}
-
-#[test]
-fn provisioning_writes_key_and_binding() {
-    deterministic::Runner::default().start(|ctx| async move {
-        let mut record = Record::create(ctx.child("create")).await.unwrap();
-        let new = record.new_key(CHAIN).await.unwrap();
-        drop(record);
-        let record = Record::open(ctx.child("open")).await.unwrap();
-        assert_eq!(stored_public(&record), new);
-        assert_eq!(record.binding(), Some(Binding::unvoted(CHAIN)));
     });
 }
 
@@ -249,23 +226,19 @@ fn state(record: &Record<deterministic::Context>) -> (Option<CompositePublicKey>
 
 #[test]
 fn every_write_survives_one_damaged_copy() {
-    // Each write: provisioning's new key, a rotation's new key, a retirement. The expected record
-    // is stated, not read back from the handle.
-    for write in 0..3u8 {
+    // Each write: a rotation's new key, a retirement (K7 and K8: `provision_tests`). The expected
+    // record is stated, not read back from the handle.
+    for write in 1..3u8 {
         for copy in [b"left".as_slice(), b"right"] {
             deterministic::Runner::default().start(|ctx| async move {
-                let mut record = if write == 0 {
-                    Record::create(ctx.child("create")).await.unwrap()
-                } else {
-                    write_raw(
-                        &ctx,
-                        &[(1, key_value(&OLD)), (2, binding_value(CHAIN, 1, 3))],
-                    )
-                    .await;
-                    Record::open(ctx.child("record")).await.unwrap()
-                };
+                write_raw(
+                    &ctx,
+                    &[(1, key_value(&OLD)), (2, binding_value(CHAIN, 1, 3))],
+                )
+                .await;
+                let mut record = Record::open(ctx.child("record")).await.unwrap();
                 let expected = match write {
-                    0 | 1 => {
+                    1 => {
                         let new = record.new_key(CHAIN).await.unwrap();
                         (Some(new), Some(Binding::unvoted(CHAIN)))
                     }

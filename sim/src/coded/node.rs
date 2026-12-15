@@ -78,9 +78,10 @@ pub async fn provision(
     store.published().tip().header.digest
 }
 
-/// Creates member `index`'s signer record holding its committee key, as provisioning does
-/// (network D2): `Record::create`, then K6's new key, which draws the key's bytes from the
-/// member's `draw`.
+/// Provisions member `index`'s signer record as `kestrel devnet init` does (network D2): K7's
+/// `provision`, then K8's `bind` to the genesis's chain ID, in one process. The sim's committee
+/// keys come from fixed seeds that its scenarios sign with, so the member's `draw` queues its
+/// seed and K7 draws it (decision 0054, the 9a ruling); the signer has no import API.
 pub async fn provision_record(
     ns: &Ns,
     validators: &Validators,
@@ -89,13 +90,16 @@ pub async fn provision_record(
 ) -> Result<(), kestrel_signer::Error> {
     let key = validators.signing_key(index);
     *ns.draw().lock() = key.to_bytes().to_vec();
-    let mut record = Record::create(ns.child("signer")).await?;
-    let public = record
-        .new_key(kestrel_protocol::genesis::chain_id(genesis).0)
-        .await?;
-    assert!(ns.draw().lock().is_empty(), "K6 drew other bytes");
-    assert_eq!(public, key.public_key(), "the record holds another key");
-    Ok(())
+    let provisioned = Record::provision(ns.child("signer")).await?;
+    assert!(ns.draw().lock().is_empty(), "K7 drew other bytes");
+    assert_eq!(
+        provisioned.public_key(),
+        &key.public_key(),
+        "the record holds another key"
+    );
+    provisioned
+        .bind(kestrel_protocol::genesis::chain_id(genesis).0)
+        .await
 }
 
 /// How one coded node is built.

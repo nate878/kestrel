@@ -34,7 +34,7 @@
   - **K1 gains step 0:** `UNBOUND` stops the node with "this key is not bound to a chain yet", and the node does not retire the key. Only K1 step 6 starts the engine.
   - **Open gains two corruptions:** `UNBOUND` without KEY, and `UNBOUND` with BINDING.
   - **No API takes a secret.** The README states this as an invariant.
-  - **Deleted:** decision 0051's D-2, the sim's queued draw (`Member::draw` and the generator's queue). The sim provisions, builds genesis from the exported keys, then binds, as the devnet does.
+  - **The sim** provisions, builds genesis from the exported keys, then binds, as the devnet does. Its queued draw stays, only so K7 draws each member's seed key (9a ruling, decision 0054).
   - K6 (`rotate-key`, M5) is unchanged.
 - **D-2: the devnet's transport before S3 (9b; network D4 and handshake I1–I3, for the owner).**
   - **Both networks** run on CW's `authenticated::lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` (SAKE `Version::V1`).
@@ -157,7 +157,7 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 **Files:**
 - Modify: `sim/src/coded/node.rs` (`provision_record`), `sim/src/coded/ns.rs` (delete the draw queue) and `sim/src/validators.rs`, which builds its keys from `provision`.
 
-- [ ] Delete `Member::draw` and the generator's queue. Build genesis from the public keys `provision` returns, then call `bind`. Adapt `sim/src/scenarios/s5_power_loss/record.rs`'s K6 case, which uses the queued draw today: the rotated key need not be known in advance.
+- [ ] Provision then bind in `provision_record`; the queued draw makes K7 draw the member's seed key (9a ruling). Adapt `sim/src/scenarios/s5_power_loss/record.rs`'s K6 case, which uses the queued draw today: the rotated key need not be known in advance.
 - [ ] Run `cargo nextest run -p kestrel-sim`, alone. Expected: as before, with no scenario changed.
 
 ---
