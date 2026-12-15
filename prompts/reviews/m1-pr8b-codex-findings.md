@@ -92,3 +92,18 @@ The watchdog races CW's monotonic `sleep(SYNC_STALL)` against that signal and ne
 - **Medium:** pins signal only once `finish` has succeeded, though the history check passed long before.
   - Not fixed. Proposed: signal when the history sync accepts them, inside `finish`.
 - **Low:** the bytes metric leaves out offers and pins.
+
+### Owner's ruling on round 3 (2026-12-15): rule 3 applies; the simpler design (D-10)
+
+- The progress deadline is replaced by one total limit per syncing start: `SYNC_LIMIT`, 30 minutes, raced against CW's monotonic sleep.
+  - On expiry the start stops with `Stop::Sync`; a restart resumes from what is stored.
+  - The progress signal and its reset rules are deleted.
+  - Tests:
+    - `sync_start_without_answers_stops` stops at 30 minutes. It fails with the limit removed.
+    - `progress_metrics_count_every_kind` checks the Low: bytes now cover offers and pins.
+    - Resuming after the limit runs in 8c's sim (`m1_state_sync`), where a chain is finalized.
+- Round 3's High and both Mediums concerned the progress signal, which is gone, so they are moot. The Low is fixed.
+- **Rules:**
+  - Removed: the progress deadline, its signal, and the first-time-only rule for offers and pins.
+  - Added: one 30-minute limit.
+- 8b's three rounds are used, so a narrow Codex check covers only the deletion and the limit (`m1-pr8b-codex-fixcheck.md`).

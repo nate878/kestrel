@@ -16,7 +16,6 @@ use commonware_codec::{Copying, Decode as _, DecodeExt as _};
 use commonware_parallel::{Sequential, Strategy};
 use commonware_runtime::{Clock, Metrics, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
-use commonware_utils::channel::watch;
 use core::pin::pin;
 use core::time::Duration;
 use futures::future::{Either, select};
@@ -33,10 +32,10 @@ use kestrel_protocol::header::Header;
 use rand_core::CryptoRng;
 use std::sync::Arc;
 
-/// D-9: a syncing start that sees no valid reply for this long stops with `Stop::Sync`; the
-/// operator restarts it, perhaps toward a newer X. CW's resolver retries without limit
-/// (`p2p/fetcher.rs:530-535`), so this is the sync's one bound.
-pub const SYNC_STALL: Duration = Duration::from_secs(600);
+/// D-10: a syncing start that has not finished within this long stops with `Stop::Sync`; the
+/// operator restarts it, and the sync resumes from what is already stored (Y1.5, Y5). CW's
+/// resolver retries without limit (`p2p/fetcher.rs:530-535`), so this is the sync's one bound.
+pub const SYNC_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// How the node's stores come to be opened (decision 0053, D-5).
 pub enum Begin {
@@ -99,28 +98,15 @@ where
         .map_err(Stop::Store)?;
     let progress = Progress::new(&context.child("progress"));
     let syncing = pin!(sync(&context, layout, chain_id, genesis, fetch, &progress));
-    let stalled = pin!(stalled(&context, progress.subscribe()));
-    match select(syncing, stalled).await {
+    // CW's sleep is monotonic: in the tokio runtime it is `tokio::time::sleep`
+    // (`commonware-runtime tokio/runtime.rs:711-713`). No clock is read.
+    let limit = pin!(context.sleep(SYNC_LIMIT));
+    match select(syncing, limit).await {
         Either::Left((synced, _)) => synced,
         Either::Right(((), _)) => Err(Stop::Sync(format!(
-            "no valid sync reply for {} minutes; restart the node to try again",
-            SYNC_STALL.as_secs() / 60
+            "the sync did not finish within {} minutes; restart the node to resume it",
+            SYNC_LIMIT.as_secs() / 60
         ))),
-    }
-}
-
-/// Resolves once [`SYNC_STALL`] passes with no progress signal (D-9). Each signal restarts
-/// CW's sleep, which is monotonic: in the tokio runtime it is `tokio::time::sleep`
-/// (`commonware-runtime tokio/runtime.rs:711-713`). No clock is read.
-pub async fn stalled<E: Clock>(context: &E, mut progress: watch::Receiver<u64>) {
-    loop {
-        let quiet = pin!(context.sleep(SYNC_STALL));
-        match select(quiet, pin!(progress.changed())).await {
-            Either::Left(_) => return,
-            Either::Right((Ok(()), _)) => {}
-            // No more progress can come: the deadline runs out.
-            Either::Right((Err(_), quiet)) => return quiet.await,
-        }
     }
 }
 
@@ -151,7 +137,6 @@ where
             reply.refuse();
             continue;
         };
-        progress.offer(context.current());
         // b keeps R3's window below X (Y2), or 0 near genesis.
         let b = retention(u64::MAX, tip.x.height, Kept::V2).b;
         let mut handover = Handover::begin(context.child("handover"), layout, tip.x, b, Kept::V2)
@@ -164,7 +149,10 @@ where
         };
         // The offer stays unjudged until the state it led to is synced.
         match handover.sync_state(peer).await {
-            Ok(()) => reply.accept(),
+            Ok(()) => {
+                progress.offer(context.current(), reply.value.len() as u64);
+                reply.accept();
+            }
             // The resolver, not the offer, failed: the offer is left unjudged.
             Err(SyncError::Refused(Reject::Source(_))) => continue,
             Err(SyncError::Refused(_)) => {
@@ -247,7 +235,7 @@ where
             .map_err(Stop::Store)?
         {
             Finished::Open(store) => {
-                progress.pins(context.current());
+                progress.pins(context.current(), reply.value.len() as u64);
                 reply.accept();
                 return Ok(store);
             }
