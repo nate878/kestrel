@@ -2,13 +2,13 @@
 //! request of Commonware's p2p resolver; each value is the server's reply in CW's codec, at most
 //! [`VALUE_MAX`] bytes, so the resolver's response frame fits [`SYNC_REPLY_MAX`].
 
-use crate::channels::SYNC_REPLY_MAX;
+use crate::channels::{SYNC_REPLY_MAX, SYNC_REQUEST_MAX};
 use bytes::BufMut;
 use commonware_codec::{
     Buf, EncodeSize, Error, MaxEncodeSize, RangeCfg, Read, ReadExt as _, Write,
 };
 use commonware_cryptography::sha256::Digest;
-use commonware_resolver::p2p::MAX_RESPONSE_OVERHEAD;
+use commonware_resolver::p2p::{MAX_RESPONSE_OVERHEAD, REQUEST_OVERHEAD};
 use commonware_storage::{merkle::MAX_PINNED_NODES, qmdb::sync::Request};
 use commonware_utils::Span;
 use core::fmt;
@@ -82,6 +82,9 @@ impl EncodeSize for Key {
 impl MaxEncodeSize for Key {
     const MAX_ENCODE_SIZE: usize = 1 + Request::<Family>::MAX_ENCODE_SIZE;
 }
+
+// Every request, in the resolver's framing, fits the sync channel's request bound.
+const _: () = assert!(Key::MAX_ENCODE_SIZE + REQUEST_OVERHEAD <= SYNC_REQUEST_MAX);
 
 impl Read for Key {
     type Cfg = ();

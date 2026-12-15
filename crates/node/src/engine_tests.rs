@@ -4,6 +4,7 @@ use crate::channels::{
 };
 use crate::pool::Admission;
 use crate::start::{self, start};
+use crate::sync::serve::Serving;
 use commonware_consensus::simplex::elector::{Elector as _, Terms};
 use commonware_p2p::simulated::{self, Oracle};
 use commonware_runtime::{Runner as _, deterministic};
@@ -156,6 +157,7 @@ fn engine_starts_and_restarts_from_genesis() {
                 config(&ctx),
                 network(&oracle, &me).await,
                 clients(&oracle, &me).await,
+                Serving::new(ctx.child("sync")),
             )
             .await
             .unwrap();
@@ -203,6 +205,7 @@ fn engine_refuses_a_key_outside_the_committee() {
             config(&ctx),
             network(&oracle, &me).await,
             clients(&oracle, &me).await,
+            Serving::new(ctx.child("sync")),
         )
         .await;
         assert!(
@@ -235,6 +238,7 @@ fn engine_refuses_another_genesis() {
             other,
             network(&oracle, &me).await,
             clients(&oracle, &me).await,
+            Serving::new(ctx.child("sync")),
         )
         .await;
         assert!(
@@ -296,6 +300,7 @@ fn engine_task_panic_stops_the_runtime() {
             config(&ctx),
             network(&oracle, &me).await,
             clients(&oracle, &me).await,
+            Serving::new(ctx.child("sync")),
         )
         .await
         .unwrap();
@@ -340,6 +345,7 @@ fn engine_serves_clients() {
             config,
             network(&oracle, &me).await,
             clients(&oracle, &me).await,
+            Serving::new(ctx.child("sync")),
         )
         .await
         .unwrap();
@@ -381,5 +387,94 @@ fn engine_serves_clients() {
             .map(|t| t.id())
             .collect();
         assert_eq!(pooled, vec![tx.id()]);
+    });
+}
+
+/// The engine serves the sync channel (storage Y6; decision 0053): another member's request
+/// for a retained block, a state batch and pins round-trips over the simulated network. Alone,
+/// the member finalizes nothing, so its offer gets no reply (Y6's `busy`).
+#[test]
+fn engine_serves_sync() {
+    use crate::channels::SYNC;
+    use crate::sync::key::{Blocks, Key, Pins};
+    use commonware_codec::{DecodeExt as _, Encode as _};
+    use commonware_p2p::simulated::Link;
+    use commonware_storage::{
+        merkle::Location,
+        qmdb::sync::{Request, Source as _},
+    };
+    use commonware_utils::{NZU64, Probability};
+    use kestrel_execution::state::FETCH_BATCH;
+    deterministic::Runner::default().start(|ctx| async move {
+        let (running, oracle) = node(&ctx).await;
+        let (me, peer) = (keys()[0].clone(), keys()[1].clone());
+        let link = Link {
+            latency: Duration::from_millis(10),
+            jitter: Duration::ZERO,
+            success_rate: Probability::new(1, 1).unwrap(),
+        };
+        for (from, to) in [(&me, &peer), (&peer, &me)] {
+            oracle
+                .add_link(from.clone(), to.clone(), link.clone())
+                .await
+                .unwrap();
+        }
+        let sync_on = async |key: &ValidatorKey, name: &'static str| {
+            let control = oracle.control(key.clone());
+            let channel = control.register(SYNC, quota(SYNC)).await.unwrap();
+            crate::sync::start(
+                ctx.child(name),
+                key.clone(),
+                channel,
+                oracle.manager(),
+                control,
+            )
+        };
+        let served = sync_on(&me, "served").await;
+        let seed = (1..=4)
+            .find(|&s| ValidatorKey::from(member_key(s).public_key()) == me)
+            .unwrap();
+        let _handle = engine(
+            ctx.child("serving"),
+            &running,
+            member_key(seed),
+            config(&ctx),
+            network(&oracle, &me).await,
+            clients(&oracle, &me).await,
+            served.serving.clone(),
+        )
+        .await
+        .unwrap();
+        let asking: crate::sync::Sync<Ctx, EightCap, commonware_parallel::Sequential> =
+            sync_on(&peer, "asking").await;
+
+        let get = async |key: Key| {
+            let mut request = asking.fetch.request(key).unwrap();
+            let reply = request.next().await.unwrap();
+            let value = reply.value.clone();
+            reply.accept();
+            value
+        };
+        let blocks = Blocks::decode(get(Key::Blocks { top: 0, count: 1 }).await).unwrap();
+        let shared = running.store.shared();
+        let genesis = shared.read().await.as_ref().unwrap().retained(0).await;
+        assert_eq!(blocks.0, vec![genesis.unwrap().unwrap()]);
+
+        let (_, offer) = shared.read().await.as_ref().unwrap().sync_offer();
+        let request = Request::Operations {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.start),
+            max_ops: NZU64!(FETCH_BATCH),
+        };
+        let direct = shared.read().await.as_ref().unwrap().serve(request).await;
+        assert_eq!(get(Key::State(request)).await, direct.unwrap().0.encode());
+        assert_eq!(Pins::decode(get(Key::Pins(0)).await).unwrap(), Pins(vec![]));
+
+        let mut offer = asking.fetch.request(Key::Offer).unwrap();
+        let busy = futures::future::select(
+            Box::pin(offer.next()),
+            Box::pin(ctx.sleep(Duration::from_secs(60))),
+        );
+        assert!(matches!(busy.await, futures::future::Either::Right(_)));
     });
 }

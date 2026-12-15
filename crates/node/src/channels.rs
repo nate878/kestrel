@@ -68,6 +68,12 @@ pub const INGRESS: [Channel; 2] = [TRANSACTIONS, PROOFS];
 pub const SYNC_REQUEST_MAX: usize = 1_024;
 /// Sync's reply bound (network table; storage Y6 splits replies to fit).
 pub const SYNC_REPLY_MAX: usize = 1_048_576;
+/// Sync's frame limit: the larger of the two (C1).
+pub const SYNC_MAX: usize = if SYNC_REQUEST_MAX > SYNC_REPLY_MAX {
+    SYNC_REQUEST_MAX
+} else {
+    SYNC_REPLY_MAX
+};
 
 /// C2's bound on queued channel input, both networks together.
 pub const QUEUED_MAX: usize = 320 * 1024 * 1024;
@@ -136,7 +142,7 @@ impl Limits {
             ),
             // The widest shard of a coded block for any committee up to n.
             shards: Variant::max_buffer_payload_size(n, block),
-            sync: SYNC_REQUEST_MAX.max(SYNC_REPLY_MAX),
+            sync: SYNC_MAX,
             proofs: kestrel_wallet::frame::REQUEST_MAX.max(REPLY_MAX),
             transactions: TX_MAX,
         }

@@ -13,6 +13,8 @@
 //! - C1's frame limits on the five consensus channels ([`Framed`]);
 //! - the client channels on the ingress network ([`clients`]; PS1, decision 0052), served once
 //!   marshal's mailbox exists, since a proof's bundle reads its finalizations;
+//! - sync serving ([`crate::sync`]; storage Y6, decision 0053), published once marshal's
+//!   mailbox exists, for the same reason;
 //! - marshal's prunable finalized archives, pruned on the store's schedule (B4; decision 0047),
 //!   and its cache sections sized for F4's descriptor budget.
 
@@ -26,6 +28,7 @@ use crate::clients::{self, Clients};
 use crate::clock::Pause;
 use crate::own_votes::{OwnReported, OwnVotes};
 use crate::start::{Running, Stop};
+use crate::sync::serve::{Lookup, Serving};
 use commonware_codec::Encode as _;
 use commonware_coding::ReedSolomon;
 use commonware_consensus::marshal::coding::{Coding, Marshaled, MarshaledConfig, shards};
@@ -136,7 +139,8 @@ pub type MaybeTap = Option<crate::tap::Tap>;
 pub type MaybeTap = Option<()>;
 
 /// Starts the engine for a voter whose start returned `running` and K1's `key`, with the
-/// consensus `network` and the ingress network's `clients`. The returned handle resolves with
+/// consensus `network`, the ingress network's `clients` and the sync channel's `serving`, which
+/// it publishes the store and marshal's finalizations to. The returned handle resolves with
 /// the `Stop` that ends it: a store error in delivery or a client channel, a proof builder's
 /// halt, or consensus ending. Everything runs under one task of `context`, so aborting it stops
 /// them all.
@@ -147,6 +151,7 @@ pub async fn engine<E, T, St, S, R, P, B, CS, CR>(
     config: Config<E>,
     network: Network<S, R, P, B>,
     clients: Clients<CS, CR>,
+    serving: Serving<E, T, St>,
 ) -> Result<Handle<Stop>, Stop>
 where
     E: commonware_storage::Context
@@ -261,6 +266,7 @@ where
     let store = running.store.clone();
     let committed = running.store.clone();
     let served = running.store.clone();
+    let synced = running.store.shared();
     let admission = config.admission;
     let cell = running.cell.clone();
     let partition = kestrel_signer::journal_partition(&running.chain_id.0, 0);
@@ -340,6 +346,27 @@ where
             async move {
                 let finalization = marshal.get_finalization(Height::new(height)).await?;
                 Some(finalization.encode().to_vec())
+            }
+        };
+        // Sync serving (Y6), from the store and marshal's finalizations; a local store error in
+        // a serve stops the node.
+        let lookup: Lookup = {
+            let marshal = marshal.clone();
+            Arc::new(move |height| {
+                let marshal = marshal.clone();
+                async move {
+                    let finalization = marshal.get_finalization(Height::new(height)).await?;
+                    Some(finalization.encode().to_vec())
+                }
+                .boxed()
+            })
+        };
+        let halted = serving.publish(synced, lookup);
+        let sync_serving = async move {
+            match halted.await {
+                Ok(stop) => stop,
+                // Every sender is gone only once the sync service is: nothing to serve.
+                Err(_) => future::pending().await,
             }
         };
         let clients = clients::serve(
@@ -423,6 +450,7 @@ where
             actor("the shard engine", shards).boxed(),
             actor("consensus", simplex).boxed(),
             clients.boxed(),
+            sync_serving.boxed(),
         ])
         .await;
         stop

@@ -1,10 +1,10 @@
 //! The sync channel's keys and values: their codec and the frame bound (decision 0053, D-1, D-3).
 
 use super::key::*;
-use crate::channels::{SYNC_REPLY_MAX, SYNC_REQUEST_MAX};
-use commonware_codec::{DecodeExt as _, Encode as _, EncodeSize as _, MaxEncodeSize as _};
+use crate::channels::SYNC_REPLY_MAX;
+use commonware_codec::{DecodeExt as _, Encode as _, EncodeSize as _};
 use commonware_cryptography::sha256::Digest;
-use commonware_resolver::p2p::{REQUEST_OVERHEAD, max_message_size};
+use commonware_resolver::p2p::max_message_size;
 use commonware_storage::{
     merkle::{Location, MAX_PINNED_NODES},
     qmdb::sync::{Request, max_response_size},
@@ -77,7 +77,8 @@ fn sync_keys_round_trip() {
     let decoded = Tip::decode(tip.encode()).unwrap();
     assert_eq!(decoded.encode(), tip.encode());
     let mut backwards = widest_tip();
-    backwards.offer.range = 5..4;
+    let (start, end) = (5, 4);
+    backwards.offer.range = start..end;
     assert!(Tip::decode(backwards.encode()).is_err());
 
     let pins = Pins(vec![digest(8); MAX_PINNED_NODES]);
@@ -93,8 +94,8 @@ fn sync_keys_round_trip() {
 }
 
 /// D-3: every reply fits the sync frame in the resolver's framing. `FETCH_BATCH` is the largest
-/// count whose CW bound fits; an offer, the most pins and the widest block fit; a request fits
-/// the request bound. A blocks reply is cut to [`VALUE_MAX`] by the server
+/// count whose CW bound fits; an offer, the most pins and the widest block fit. (A request fits
+/// the request bound at compile time.) A blocks reply is cut to [`VALUE_MAX`] by the server
 /// (`blocks_reply_cut_to_fit`).
 #[test]
 fn largest_sync_reply_fits_the_channel() {
@@ -106,7 +107,6 @@ fn largest_sync_reply_fits_the_channel() {
     assert!(widest_tip().encode_size() <= VALUE_MAX);
     assert!(Pins(vec![digest(0); MAX_PINNED_NODES]).encode_size() <= VALUE_MAX);
     assert!(Blocks(vec![widest_block()]).encode_size() <= VALUE_MAX);
-    assert!(Key::MAX_ENCODE_SIZE + REQUEST_OVERHEAD <= SYNC_REQUEST_MAX);
     // The widest blocks reply the server could assemble is cut, never sent whole.
     assert!(Blocks(vec![widest_block(); BACKFILL_BATCH]).encode_size() > VALUE_MAX);
 }
