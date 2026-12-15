@@ -277,6 +277,9 @@ pub async fn launch(
     let (ready, started) = oneshot::channel::<Target>();
     // Every task the member runs is under this one, so aborting it stops them all.
     let member_key = key.clone();
+    // A member that lost its stores syncs them from its peers (decision 0053, D-5), and keeps
+    // doing so on every start: a finished handover opens as it is.
+    let syncs = member.lost.load(core::sync::atomic::Ordering::Relaxed) > 0;
     let task = context.child("coded").with_attribute("node", node).spawn({
         let stopped = stopped.clone();
         move |context| async move {
@@ -296,7 +299,11 @@ pub async fn launch(
                     genesis: genesis.clone(),
                     votes: true,
                     charge: Some(probe.charge(node)),
-                    begin: start::Begin::Genesis,
+                    begin: if syncs {
+                        start::Begin::Sync(sync.fetch.clone())
+                    } else {
+                        start::Begin::Genesis
+                    },
                 },
             )
             .await;
@@ -320,6 +327,7 @@ pub async fn launch(
                 key: member_key,
                 store: running.store.clone(),
                 admission: admission.clone(),
+                fetch: sync.fetch.clone(),
             };
             let tap = probe.tap(node, observed, running.store.published());
             let handle = engine::engine(

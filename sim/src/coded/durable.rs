@@ -28,7 +28,7 @@ use core::time::Duration;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_node::engine::{CACHE_SECTION, MARSHAL};
 
-use crate::coded::{Block, EPOCH, ns};
+use crate::coded::{Block, EPOCH};
 use crate::ledger::D;
 
 type StoredBlock = StoredCodedBlock<Block, ReedSolomon<Sha256>, Sha256>;
@@ -44,18 +44,19 @@ const PHYSICAL: usize = PAGE + 12;
 /// One index record: index (8), key (32), value offset (8), value size (4).
 const RECORD: usize = 8 + 32 + 8 + 4;
 
-fn prefix(node: usize, cache: &str) -> String {
-    // The member's namespace (`ns.rs`), then CW marshal's `{prefix}-cache` (`core/actor.rs`),
-    // then `-cache-{epoch}-{name}` (`cache.rs`).
-    format!("{}{MARSHAL}-cache-cache-{EPOCH}-{cache}", ns::prefix(node))
+fn prefix(member: &str, cache: &str) -> String {
+    // The member's namespace (`ns.rs`, `ns::generation`), then CW marshal's `{prefix}-cache`
+    // (`core/actor.rs`), then `-cache-{epoch}-{name}` (`cache.rs`).
+    format!("{member}{MARSHAL}-cache-cache-{EPOCH}-{cache}")
 }
 
-/// Whether `node`'s synced storage holds `block`, stored at `view`, in one of marshal's caches.
-pub fn holds(context: &deterministic::Context, node: usize, view: View, block: &D) -> bool {
+/// Whether the synced storage under `member`'s prefix holds `block`, stored at `view`, in one
+/// of marshal's caches.
+pub fn holds(context: &deterministic::Context, member: &str, view: View, block: &D) -> bool {
     let index = view.get();
     let section = (index / ITEMS_PER_SECTION * ITEMS_PER_SECTION).to_be_bytes();
     CACHES.iter().any(|cache| {
-        let prefix = prefix(node, cache);
+        let prefix = prefix(member, cache);
         let Some(keys) = context.logical_blob(&format!("{prefix}-key"), &section) else {
             return false;
         };
@@ -90,13 +91,13 @@ fn record(blob: &[u8], index: u64, key: &D) -> Option<(u64, u32)> {
 /// The node must not be running.
 pub async fn reopen(
     context: &deterministic::Context,
-    node: usize,
+    member: &str,
     block: &D,
     first: &ValidatorKey,
 ) -> bool {
     let mut found = false;
     for cache in CACHES {
-        let prefix = prefix(node, cache);
+        let prefix = prefix(member, cache);
         let config = prunable::Config {
             translator: TwoCap,
             metadata_partition: format!("{prefix}-metadata"),

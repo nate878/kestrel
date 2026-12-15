@@ -20,7 +20,7 @@ use kestrel_protocol::tx::Transaction;
 use crate::coded::gate::Gate;
 use crate::coded::ingress;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
-use crate::coded::ns::Member;
+use crate::coded::ns::{self, Member};
 use crate::coded::probe::{Costs, Probe};
 use crate::coded::votes::Votes;
 use crate::coded::{Commit, chain, durable};
@@ -121,13 +121,18 @@ impl Coded {
         let ledger = Ledger::default();
         let tasks: Arc<Mutex<Vec<Option<Task>>>> = Arc::new(Mutex::new(vec![None; n]));
         let trip: Arc<Mutex<Option<Trip>>> = Arc::default();
-        // B3 at every finalize-vote release: marshal's synced cache holds the block.
+        let members: Vec<Member> = (0..n).map(|_| Member::default()).collect();
+        // B3 at every finalize-vote release: marshal's synced cache holds the block, under the
+        // member's current generation.
         let probe = {
             let (context, tasks, trip) =
                 (Arc::new(context.child("b3")), tasks.clone(), trip.clone());
+            let lost: Vec<_> = members.iter().map(|m| m.lost.clone()).collect();
             move |node: usize, view: View, payload: &Commit| {
                 let block = payload.block();
-                let durable = durable::holds(&context, node, view, &block);
+                let losses = lost[node].load(core::sync::atomic::Ordering::Relaxed);
+                let member = ns::generation(&ns::prefix(node), losses);
+                let durable = durable::holds(&context, &member, view, &block);
                 if let Some(t) = trip.lock().as_mut()
                     && t.node == node
                     && view >= t.from
@@ -159,7 +164,6 @@ impl Coded {
             votes.clone(),
             arrivals.clone(),
         );
-        let members: Vec<Member> = (0..n).map(|_| Member::default()).collect();
         let mut genesis_digest = None;
         for (i, member) in members.iter().enumerate() {
             genesis_digest =
@@ -226,6 +230,32 @@ impl Coded {
         Ok(())
     }
 
+    /// Launches member `i` and waits until it runs (`Ok`, with its start's stop if it stopped)
+    /// or `until` holds first (`Err`, the start still under way).
+    pub async fn start_until(
+        &mut self,
+        i: usize,
+        until: impl Fn(&Self) -> bool,
+    ) -> Result<Result<(), String>, Box<node::Starting>> {
+        let (go, signal) = futures::channel::oneshot::channel();
+        let mut starting = self.launch(i, futures::FutureExt::shared(signal)).await;
+        let _ = go.send(());
+        loop {
+            starting = match starting.try_ready() {
+                Ok(Ok(node)) => {
+                    self.started(i, node);
+                    return Ok(Ok(()));
+                }
+                Ok(Err(stop)) => return Ok(Err(stop)),
+                Err(starting) => *starting,
+            };
+            if until(self) {
+                return Err(Box::new(starting));
+            }
+            self.context.sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     /// Starts member `i` with its crash point armed: returns once it runs or halts at the
     /// point; a start that stops fails the run. A member halted before its engine runs is aborted here; one halted later
     /// runs on, and `kill` collects it.
@@ -270,11 +300,25 @@ impl Coded {
         .await
     }
 
+    /// Takes member `i`'s start that `start_until` handed back, once it runs.
+    pub fn adopt(&mut self, i: usize, node: CodedNode) {
+        self.started(i, node);
+    }
+
     fn started(&mut self, i: usize, node: CodedNode) {
         self.tasks.lock()[i] = Some(node.task.clone());
         self.targets.lock()[i] = Some(node.target.clone());
         self.reporters[i].push(node.reporter.clone());
         self.nodes[i] = Some(node);
+    }
+
+    /// Member `i`, stopped, loses its store and marshal's data but keeps its signer record and
+    /// vote journal (decision 0053, D-5): its next starts sync from its peers.
+    pub fn lose_stores(&mut self, i: usize) {
+        assert!(self.nodes[i].is_none(), "a stopped member loses its stores");
+        self.members[i]
+            .lost
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Kills member `i` as `Sim::kill` does: every task under it has ended before this returns,
@@ -304,6 +348,14 @@ impl Coded {
     /// Starts every member but `skip` at the same instant, as `start_all`.
     pub async fn start_all_but(&mut self, skip: usize) {
         let members: Vec<usize> = (0..self.validators.n()).filter(|&i| i != skip).collect();
+        self.start_together(&members).await;
+    }
+
+    /// Starts every member but those in `skip` at the same instant, as `start_all` does.
+    pub async fn start_all_but_these(&mut self, skip: &[usize]) {
+        let members: Vec<usize> = (0..self.validators.n())
+            .filter(|i| !skip.contains(i))
+            .collect();
         self.start_together(&members).await;
     }
 
@@ -389,7 +441,11 @@ impl Coded {
         }
     }
 
-    /// Member `i`'s store, while it runs.
+    /// Member `i`'s sync requests and the rest of its load target, while it runs.
+    pub fn sync(&self, i: usize) -> Option<crate::load::Target> {
+        self.nodes[i].as_ref().map(|n| n.target.clone())
+    }
+
     pub fn store(&self, i: usize) -> Option<node::NodeStore> {
         self.nodes[i].as_ref().map(|n| n.target.store.clone())
     }
