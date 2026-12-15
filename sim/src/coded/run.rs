@@ -62,7 +62,7 @@ pub struct Coded {
     pub params: Params,
     /// The run's genesis body, and its block's digest.
     pub genesis: Vec<u8>,
-    genesis_digest: D,
+    pub genesis_digest: D,
     pub meter: Meter,
     pub ledger: Ledger<Commit>,
     pub votes: Votes,

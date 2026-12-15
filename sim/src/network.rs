@@ -97,6 +97,9 @@ pub struct Home {
     /// Copies lost per thousand and sent again after the link's retransmission timeout, as TCP
     /// would (`coded/retransmit.rs`; coded runs only).
     pub retransmit_per_mille: u64,
+    /// Every link 1–3 ms one way with 1 ms of jitter, in place of the regions: views far
+    /// shorter than BP1's 50 ms, so blocks land 50 ms apart (`m1_catch_up` only).
+    pub lan: bool,
 }
 
 impl Home {
@@ -109,6 +112,16 @@ impl Home {
             extra_jitter_ms: (0, 0),
             delivered_per_mille: 1000,
             retransmit_per_mille: 0,
+            lan: false,
+        }
+    }
+
+    /// Healthy links within one building: blocks 50 ms apart (BP1), for `m1_catch_up`'s
+    /// 12,000 heights within V2's 10 minutes.
+    pub fn lan(seed: u64) -> Self {
+        Self {
+            lan: true,
+            ..Self::healthy(seed)
         }
     }
 
@@ -120,6 +133,7 @@ impl Home {
             extra_jitter_ms: (100, 200),
             delivered_per_mille: 950,
             retransmit_per_mille: 0,
+            lan: false,
         }
     }
 
@@ -153,6 +167,13 @@ impl Home {
     pub fn link(&self, from: usize, to: usize) -> Link {
         let mut rng = StdRng::seed_from_u64(self.seed ^ ((from as u64) << 32 | to as u64));
         let same_region = from % 2 == to % 2;
+        if self.lan {
+            return Link {
+                latency: Duration::from_millis(rng.random_range(1..=3)),
+                jitter: Duration::from_millis(1),
+                success_rate: Probability::new(self.delivered_per_mille, 1000).expect("per mille"),
+            };
+        }
         let ms = if same_region {
             rng.random_range(20..=40)
         } else {
