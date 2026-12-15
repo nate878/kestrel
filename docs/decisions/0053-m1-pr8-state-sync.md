@@ -36,6 +36,11 @@ Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadlin
   - The progress signal and its reset rules are deleted.
   - The progress metrics stay for operators and drive nothing. Their bytes cover offers, state, blocks and pins.
   - `InvalidResponse` stays local.
+- **D-11 (owner, 2026-12-15, on 8c; supersedes D-6): the pruned-floor cases are storage tests.** D-6's retention constants are compile-time in storage and node code. Choosing them per sim scenario needs more than a small test-only change. So the two cases run as storage tests under the store's existing test-only retention: 4-height archive sections, an 8-height pruning period, and `Kept::for_tests(4)`.
+  - `handover_at_the_pruned_floor`: X's b is the peer's archive floor, and the offer's s is its pruned sync boundary.
+  - `sync_to_a_pruned_x_waits_and_a_newer_x_succeeds`: decision 0034's residual 1.
+  - Nothing changes in a release build, and no `test-utils` knob is added.
+
 
 ## Alternatives considered
 - Kestrel's own request ids, timeouts, retries and peer choice on the sync channel: CW's resolver written again.
