@@ -117,7 +117,7 @@ pub const PINNED: StorageParams = StorageParams {
     max_finalization: crate::store::FINALIZATION_MAX,
     max_replay_blocks: crate::store::MAX_REPLAY_BLOCKS,
     boundary_record: "Metadata key 0: height u64, block digest, canonical state root, history leaves u64, history root",
-    format_version: 3,
+    format_version: 4,
     commonware: "2026.11.0 2a4fd93",
 };
 

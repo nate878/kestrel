@@ -36,7 +36,7 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 | resolver | Commonware's resolver response around a certificate at n = 127 | 64/s |
 | block shards | Commonware's largest shard of a `BLOCK_MAX` block | 64/s |
 | backfill | marshal's largest message for a `BLOCK_MAX` block with its certificate | 16/s |
-| sync | requests 1,024; replies 1,048,576 (storage Y6 splits replies to fit) | 16/s |
+| sync | Commonware resolver messages, keys `Offer`, `State`, `Pins`, `Blocks`: requests 1,024; replies 1,048,576 (storage Y6) | 16/s |
 | proofs | requests 128 (storage P2); replies up to `REPLY_MAX` | 16/s, and 200/s across peers (storage P2) |
 | transactions | `TX_MAX` | 512/s |
 
@@ -56,7 +56,7 @@ C2. Every channel's burst is 1, except votes', which is 3: a member's own votes 
 - Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); sim (M1 PR 6e): a healthy run drops no own vote at the sender's rate limit; CI job `devnet_smoke` (a flooding peer on real transport leaves the channel queues within the bound; process memory is measured separately in characterization).
 - **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound. There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
 
-C3. A sync server answers one request per peer at a time. A reply not sent within 5 s is dropped, and the requester asks another peer.
+C3. A sync server serves at most 4 requests at once, from all peers together. Beyond them, or before its store opens, the request gets Commonware's error reply, and the requester asks another peer (decision 0053).
 - Proved by: unit test `sync_serving_bounded`.
 
 ### Peer set (PS)
@@ -93,7 +93,7 @@ T4. The envelope cache and the verified-ID cache hold at most 100,000 entries ea
 T5. The pool holds at most 10,000 transactions and 64 MiB. In M1 the count cap binds first (10,000 × 4,040 bytes is under 64 MiB); the byte cap is a ceiling for later, larger types. A new transaction evicts the lowest tip per byte until both caps hold. If it would itself be evicted, it is refused. A transaction leaves the pool when a finalized block includes it, when its sender's nonce passes it, or when its `recent` block's window ends.
 - Proved by: unit tests `pool_bounds_and_eviction` (the count cap forces eviction, and the byte cap does with a lowered test cap) and `pool_leaves_on_nonce_and_window`.
 
-T6. A peer over its rate is slowed by Commonware's rate limiter. A peer that sends a malformed frame on a consensus channel is blocked.
+T6. A peer over its rate is slowed by Commonware's rate limiter. A malformed frame on the votes, certificates or shards channel blocks its sender; on backfill and sync, Commonware's resolvers drop it (decision 0053).
 - Proved by: sim scenario `m1_flooded_peer`.
 
 ### Devnet (D)
@@ -160,3 +160,4 @@ Each rule names its proving tests.
 - 2026-12-14 (owner, 6c Codex round 1): D2's start provisions nothing, and G4's recovery is its only repair (replaces "never creates or removes anything").
 - 2026-12-14 (M1 PR 6d; owner): the votes channel's burst is 3 (C2), so queued input is at most 10 × `max_peers` × `MAX_MESSAGE` (313,771,520 bytes at 23).
 - 2026-12-15 (M1 PR 7a; owner, decision 0052): clients use a separate ingress network for the transaction and proof channels (PS1, Definitions), and C2's bound is per network; T1 states the client's rule for new accounts and replacements.
+- 2026-12-15 (M1 PR 8a; owner, decision 0053): the sync channel carries Commonware resolver messages; C3 bounds serving by count across peers, not per peer, and drops the 5 s deadline; T6 names the channels where a malformed frame blocks its sender.

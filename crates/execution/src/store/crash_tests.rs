@@ -5,13 +5,14 @@ use super::{archive_tests::assert_archive, disk::BoundaryStore, tests::*, *};
 use crate::state::scheme1;
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 
-const POINTS: [Point; 7] = [
+const POINTS: [Point; 8] = [
     Point::BeforeWal,
     Point::AfterWal,
     Point::AfterBoundary,
     Point::AfterHistory,
     Point::AfterState,
     Point::AfterArchive,
+    Point::AfterSize,
     Point::AfterPublish,
 ];
 
@@ -60,6 +61,8 @@ fn assert_at(store: &TestStore, blocks: &[Block], h: usize) {
         store.history().root().unwrap(),
         header(&blocks[h + 1]).history_root
     );
+    // Y6.2: every committed height's state size, the tip's last.
+    assert_eq!(store.archive.sizes_held(), 0..h as u64 + 1);
 }
 
 #[test]

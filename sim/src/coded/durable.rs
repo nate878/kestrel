@@ -18,11 +18,13 @@ use commonware_consensus::marshal::coding::types::StoredCodedBlock;
 use commonware_consensus::types::View;
 use commonware_cryptography::Sha256;
 use commonware_runtime::buffer::paged::CacheRef;
-use commonware_runtime::{Supervisor as _, deterministic};
+use commonware_runtime::{Clock as _, Error as RuntimeError, Supervisor as _, deterministic};
 use commonware_storage::archive::prunable;
-use commonware_storage::archive::{Archive as _, Identifier};
+use commonware_storage::archive::{Archive as _, Error as ArchiveError, Identifier};
 use commonware_storage::translator::TwoCap;
+use commonware_storage::{journal::Error as JournalError, metadata::Error as MetadataError};
 use commonware_utils::{NZU16, NZUsize};
+use core::time::Duration;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_node::engine::{CACHE_SECTION, MARSHAL};
 
@@ -108,12 +110,30 @@ pub async fn reopen(
             value_write_buffer: NZUsize!(1024 * 1024),
             replay_buffer: NZUsize!(1024 * 1024),
         };
-        let archive = prunable::Archive::<TwoCap, _, D, StoredBlock>::init(
-            context.child("reopen").with_attribute("cache", cache),
-            config,
-        )
-        .await
-        .expect("reopen marshal cache");
+        // A sync marshal's cache started before the kill runs to completion: CW does not cancel
+        // a started sync when its handle is dropped (`marshal/core/cache.rs` `start_sync`;
+        // `journal/contiguous/fixed.rs`, `start_sync`), so its blob stays open for that sync's
+        // simulated I/O. Retry until it closes, for at most a second.
+        let mut tries = 0;
+        let archive = loop {
+            let opened = prunable::Archive::<TwoCap, _, D, StoredBlock>::init(
+                context.child("reopen").with_attribute("cache", cache),
+                config.clone(),
+            )
+            .await;
+            match opened {
+                Err(ArchiveError::Journal(JournalError::Runtime(
+                    RuntimeError::BlobAlreadyOpen(..),
+                )))
+                | Err(ArchiveError::Metadata(MetadataError::Runtime(
+                    RuntimeError::BlobAlreadyOpen(..),
+                ))) if tries < 1_000 => {
+                    tries += 1;
+                    context.sleep(Duration::from_millis(1)).await;
+                }
+                opened => break opened.expect("reopen marshal cache"),
+            }
+        };
         found |= matches!(archive.get(Identifier::Key(block)).await, Ok(Some(_)));
     }
     found

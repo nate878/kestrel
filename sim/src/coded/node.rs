@@ -25,7 +25,7 @@ use kestrel_consensus::scheme::Scheme;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::state::Layout;
 use kestrel_execution::store::Store;
-use kestrel_node::channels::{BACKFILL, CERTIFICATES, RESOLVER, SHARDS, VOTES, quota};
+use kestrel_node::channels::{BACKFILL, CERTIFICATES, RESOLVER, SHARDS, SYNC, VOTES, quota};
 use kestrel_node::engine::{self, Network, Timeouts};
 use kestrel_node::pool::Admission;
 use kestrel_node::start::{self, Stop};
@@ -198,7 +198,7 @@ impl Starting {
     }
 }
 
-/// Launches member `spec.index`: `start`, then the engine on its five channels. Its channels
+/// Launches member `spec.index`: its sync service, `start`, then the engine on its five channels. Its channels
 /// are registered before this returns, so members launched together all hear the first view.
 pub async fn launch(
     context: &deterministic::Context,
@@ -239,6 +239,10 @@ pub async fn launch(
         wrapped(BACKFILL).await,
         wrapped(SHARDS).await,
     );
+    // The sync channel, on the consensus network (decision 0053): its resolver starts before
+    // the store.
+    let sync_channel = wrapped(SYNC).await;
+    let (sync_peers, sync_blocker) = (oracle.manager(), control.clone());
     let network = Network {
         votes,
         certificates,
@@ -278,6 +282,13 @@ pub async fn launch(
         move |context| async move {
             let _ = go.await;
             let root = Ns::member(context, ns::prefix(index), member);
+            let sync = kestrel_node::sync::start(
+                root.child("sync"),
+                member_key.clone(),
+                sync_channel,
+                sync_peers,
+                sync_blocker,
+            );
             let started = start::start(
                 root.child("node"),
                 start::Config {
@@ -322,6 +333,7 @@ pub async fn launch(
                 },
                 network,
                 clients,
+                sync.serving.clone(),
             )
             .await
             .unwrap_or_else(|stop| unreachable!("member {node}'s engine does not start: {stop}"));

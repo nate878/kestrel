@@ -112,6 +112,54 @@ where
         }))
     }
 
+    /// Y6.2: whether a peer's state `request` names state this member holds: its size is one of
+    /// a retained committed block's (a commit boundary of this state; the sizes record), and its
+    /// start is below it and at or above the oldest operation the log keeps. Only then is it served, and an
+    /// error serving it is the member's own. Read with the store, so a prune cannot come between
+    /// this check and the serve (it needs the store exclusively).
+    pub async fn holds_request(&self, request: &Request<Family>) -> Result<bool, Error> {
+        let (size, start) = (*request.size(), *request.start());
+        if start >= size || start < self.state.retained().start {
+            return Ok(false);
+        }
+        let floor = self.archive.floor().unwrap_or(u64::MAX);
+        let held = self.archive.sizes_held();
+        let (mut low, mut high) = (held.start.max(floor), held.end);
+        let high_bound = self.applied.height.saturating_add(1);
+        high = high.min(high_bound);
+        // Sizes strictly increase with height: each block's commit adds a commit operation.
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let Some(at) = self.archive.size_at(middle).await? else {
+                return Err(Error::Corrupt(format!(
+                    "the state sizes record lost height {middle}, which it holds"
+                )));
+            };
+            match at.cmp(&size) {
+                core::cmp::Ordering::Equal => return Ok(true),
+                core::cmp::Ordering::Less => low = middle + 1,
+                core::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        Ok(false)
+    }
+
+    /// Block `height` for a backfill reply (Y6.4): `None` above the published tip or below the
+    /// archive's durable floor; a block missing between them is corruption (R3), as for receipt
+    /// proofs.
+    pub async fn backfill_block(&self, height: u64) -> Result<Option<Retained>, Error> {
+        // Below the floor nothing is held, even a block an interrupted prune left (R3).
+        if height > self.applied.height || self.archive.floor().is_some_and(|f| height < f) {
+            return Ok(None);
+        }
+        match self.retained_at(height).await? {
+            Some(block) => Ok(Some(block)),
+            None => Err(Error::Corrupt(format!(
+                "the retained-block archive does not hold block {height}, between its floor and the tip"
+            ))),
+        }
+    }
+
     /// The archive's block at `height`, as proof inputs see it.
     async fn retained_at(&self, height: u64) -> Result<Option<Retained>, Error> {
         #[cfg(test)]

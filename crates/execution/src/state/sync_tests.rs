@@ -369,7 +369,8 @@ fn sync_resumes_after_interruption() {
                     .map(|_| ())
             }
         });
-        ctx.sleep(core::time::Duration::from_secs(16)).await;
+        // About 100 slow requests of `FETCH_BATCH` operations: past CW's undurable tail.
+        ctx.sleep(core::time::Duration::from_secs(128)).await;
         interrupted.abort();
         let first = interrupted.await;
         assert!(first.is_err(), "stopped part-way: {first:?}");
@@ -412,7 +413,7 @@ fn next_peer_resumes_verified_progress() {
             let quits = faulty(
                 &ctx,
                 clone_peer(&peer, source.clone()),
-                Fault::FailAfter(20),
+                Fault::FailAfter(160),
             );
             let next = with_range(&peer, source.clone(), start..range.end);
             let counted = faulty(&ctx, next, Fault::Count);

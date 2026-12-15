@@ -1,12 +1,14 @@
 //! The retained-block archive: each committed block's header and receipts, by height and digest,
 //! for receipt proofs (storage spec R3). A CW prunable archive, with its floor in a CW `Metadata`
-//! record beside it; its translator and section size are node-local and change no root.
+//! record beside it, and the state sizes record (Y6.2) pruned with it; its translator and section
+//! size are node-local and change no root.
 
 use super::{
     Error,
     block::{header_cfg, receipts_cfg},
     corrupt,
     disk::{IO_BUFFER, PAGE_CACHE_PAGES, PAGE_SIZE, metadata_err},
+    sizes::Sizes,
 };
 use crate::receipts::Receipt;
 use commonware_cryptography::sha256::Digest;
@@ -45,6 +47,8 @@ fn items_per_section() -> core::num::NonZeroU64 {
 }
 
 const FLOOR_KEY: U64 = U64::new(0);
+/// The first height the state sizes record held: 0 for a created store, X for a synced one.
+const ORIGIN_KEY: U64 = U64::new(1);
 
 /// A committed block as the archive keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +63,8 @@ pub(super) struct BlockArchive<E: commonware_storage::Context> {
     archive: Archive<EightCap, E, Digest, Value>,
     /// f: the lowest height the archive must hold. Raised before CW prunes; never lowered.
     floor: Metadata<E, U64, u64>,
+    /// Each committed block's state size (Y6.2), pruned with the archive.
+    sizes: Sizes<E>,
 }
 
 fn archive_err(op: &'static str) -> impl FnOnce(ArchiveError) -> Error {
@@ -96,12 +102,79 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         let floor = Metadata::init(context.child("floor"), cfg)
             .await
             .map_err(metadata_err("open the retained-block floor"))?;
-        Ok(Self { archive, floor })
+        let sizes = Sizes::init(context.child("sizes"), prefix).await?;
+        Ok(Self {
+            archive,
+            floor,
+            sizes,
+        })
     }
 
-    /// Whether the archive and its floor record are both empty (`create`).
+    /// Whether the archive, its floor record and the sizes record are all empty (`create`).
     pub(super) fn is_empty(&self) -> bool {
-        self.archive.last_index().is_none() && self.floor.get(&FLOOR_KEY).is_none()
+        self.archive.last_index().is_none()
+            && self.floor.get(&FLOOR_KEY).is_none()
+            && self.sizes.is_empty()
+    }
+
+    /// Records block `height`'s state `size` (G2 step 4, G4 step 3; `Sizes::record`).
+    pub(super) async fn record_size(mut self, height: u64, size: u64) -> Result<Self, Error> {
+        self.sizes = self.sizes.record(height, size).await?;
+        Ok(self)
+    }
+
+    /// Replaces the sizes record with one holding only X's `size` (Y5 step 3), its origin X
+    /// written first.
+    pub(super) async fn start_sizes(
+        mut self,
+        context: E,
+        prefix: &str,
+        x: u64,
+        size: u64,
+    ) -> Result<Self, Error> {
+        self = self.set_origin(x).await?;
+        self.sizes.destroy().await?;
+        self.sizes = Sizes::init_at(context, prefix, x)
+            .await?
+            .record(x, size)
+            .await?;
+        Ok(self)
+    }
+
+    /// Block `height`'s state size, if the sizes record still holds it.
+    pub(super) async fn size_at(&self, height: u64) -> Result<Option<u64>, Error> {
+        self.sizes.at(height).await
+    }
+
+    /// The heights the sizes record holds.
+    pub(super) fn sizes_held(&self) -> core::ops::Range<u64> {
+        self.sizes.held()
+    }
+
+    /// The sizes record's origin, written and synced (creation: 0; a handover: X).
+    pub(super) async fn set_origin(mut self, origin: u64) -> Result<Self, Error> {
+        self.floor = self
+            .floor
+            .put_sync(ORIGIN_KEY, origin)
+            .await
+            .map_err(metadata_err("write the state sizes record's origin"))?;
+        Ok(self)
+    }
+
+    /// G4 step 3: the sizes record must reach down to its origin or the archive's floor,
+    /// whichever is higher, since pruning removes only below the floor. A record that starts
+    /// above it lost heights, which is corruption.
+    pub(super) fn check_sizes(&self, floor: u64, h: u64) -> Result<(), Error> {
+        let Some(&origin) = self.floor.get(&ORIGIN_KEY) else {
+            return Err(Error::Corrupt("no state sizes record origin".into()));
+        };
+        let held = self.sizes.held();
+        if held.start > origin.max(floor) || held.end != h + 1 {
+            return Err(Error::Corrupt(format!(
+                "the state sizes record holds heights {held:?}, not its origin {origin} or floor {floor} through {h}"
+            )));
+        }
+        Ok(())
     }
 
     /// The durable floor; `None` only before `create` writes it.
@@ -156,8 +229,9 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
         Ok(self)
     }
 
-    /// Removes the archive and its floor (Y5 step 2: a run for another X or b).
+    /// Removes the archive, its floor and the sizes record (Y5 step 2: a run for another X or b).
     pub(super) async fn destroy(self) -> Result<(), Error> {
+        self.sizes.destroy().await?;
         self.floor
             .destroy()
             .await
@@ -211,6 +285,7 @@ impl<E: commonware_storage::Context> BlockArchive<E> {
             .prune(min)
             .await
             .map_err(archive_err("prune the retained-block archive"))?;
+        self.sizes = self.sizes.prune(min).await?;
         Ok(self)
     }
 }

@@ -1,0 +1,293 @@
+//! Serving a sync (storage Y6, network C3; decision 0053, D-2): the producer of the sync
+//! channel's Commonware resolver. It answers from the published store, read under its shared
+//! lock, and from marshal's finalization of the tip.
+//!
+//! - **Bound:** at most [`SERVES_MAX`] requests are served at once, from all peers together.
+//!   Beyond them, or before the store is published, the request is dropped and CW's engine
+//!   sends its error reply, so the requester asks another peer (CW `resolver/src/p2p/engine.rs`,
+//!   `handle_serve`). CW does not tell the producer the requesting peer; its per-peer rate
+//!   (C1) holds each peer to one request every 62.5 ms.
+//! - **No reply** for what the member does not hold: an offer without marshal's finalization
+//!   of the tip (Y6's `busy`), a state request whose size is not one of its retained committed
+//!   blocks' or whose start it no longer keeps (Y6.2, `Store::holds_request`), pins outside the
+//!   history's held range, blocks above the tip or below the archive's durable floor.
+//! - **A local store error** while reading what the request names stops the node, through the
+//!   receiver [`Serving::publish`] returns: any error serving a held state request, and a block
+//!   missing between the archive's floor and the tip (R3). Corruption is never a missing reply.
+//!   The check and the serve read the store under one read lock, so a prune, which needs the
+//!   store exclusively, never comes between them.
+
+use super::key::{Blocks, Key, Pins, Tip, VALUE_MAX, block_size};
+use crate::proofs::Shared;
+use crate::start::Stop;
+use crate::store::Fatal;
+use bytes::Bytes;
+use commonware_codec::{Encode as _, EncodeSize as _};
+use commonware_parallel::Strategy;
+use commonware_resolver::p2p::Producer;
+use commonware_runtime::{Spawner, Supervisor};
+use commonware_storage::{qmdb::sync::Source as _, translator::OrderedTranslator};
+use commonware_utils::{channel::oneshot, sync::Mutex};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use futures::future::BoxFuture;
+use kestrel_execution::{history, store::Error};
+use std::sync::Arc;
+
+/// Sync requests served at once, from all peers together (network C3; decision 0053, D-2).
+pub const SERVES_MAX: usize = 4;
+
+/// Marshal's finalization at a height, encoded; `None` when marshal holds none.
+pub type Lookup = Arc<dyn Fn(u64) -> BoxFuture<'static, Option<Vec<u8>>> + Send + Sync>;
+
+/// What a published node serves from.
+struct Served<E, T, S>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    store: Shared<E, T, S>,
+    finalization: Lookup,
+    halt: Arc<Mutex<Option<oneshot::Sender<Stop>>>>,
+}
+
+impl<E, T, S> Clone for Served<E, T, S>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    fn clone(&self) -> Self {
+        Self {
+            store: self.store.clone(),
+            finalization: self.finalization.clone(),
+            halt: self.halt.clone(),
+        }
+    }
+}
+
+/// The sync channel's producer. Clones share the published store and the count of serves.
+pub struct Serving<E, T, S>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    context: Arc<E>,
+    slot: Arc<Mutex<Option<Served<E, T, S>>>>,
+    serving: Arc<AtomicUsize>,
+    /// Tests: held between a state request's check and its serve.
+    #[cfg(test)]
+    pub(super) gate: Option<Gate>,
+}
+
+#[cfg(test)]
+pub(super) type Gate = Arc<commonware_utils::sync::AsyncMutex<()>>;
+
+impl<E, T, S> Clone for Serving<E, T, S>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    fn clone(&self) -> Self {
+        Self {
+            context: self.context.clone(),
+            slot: self.slot.clone(),
+            serving: self.serving.clone(),
+            #[cfg(test)]
+            gate: self.gate.clone(),
+        }
+    }
+}
+
+impl<E, T, S> Serving<E, T, S>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    /// A producer with nothing to serve yet: every request gets CW's error reply. Each serve
+    /// runs as a child task of `context`.
+    pub fn new(context: E) -> Self {
+        Self {
+            context: Arc::new(context),
+            slot: Arc::default(),
+            serving: Arc::default(),
+            #[cfg(test)]
+            gate: None,
+        }
+    }
+
+    /// Serves from `store` and marshal's `finalization` from now on. The receiver resolves
+    /// with the first local store error a serve meets, which stops the node.
+    pub fn publish(&self, store: Shared<E, T, S>, finalization: Lookup) -> oneshot::Receiver<Stop> {
+        let (halt, halted) = oneshot::channel();
+        *self.slot.lock() = Some(Served {
+            store,
+            finalization,
+            halt: Arc::new(Mutex::new(Some(halt))),
+        });
+        halted
+    }
+
+    /// Serves in flight now (at most [`SERVES_MAX`]).
+    pub fn in_flight(&self) -> usize {
+        self.serving.load(Ordering::Acquire)
+    }
+}
+
+/// One of the [`SERVES_MAX`] slots, returned when the serve ends however it ends.
+struct Permit(Arc<AtomicUsize>);
+
+impl Permit {
+    fn take(serving: &Arc<AtomicUsize>) -> Option<Self> {
+        serving
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < SERVES_MAX).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(serving.clone()))
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl<E, T, S> Producer for Serving<E, T, S>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    type Key = Key;
+
+    fn produce(&mut self, key: Key) -> oneshot::Receiver<Bytes> {
+        let (reply, receiver) = oneshot::channel();
+        let Some(served) = self.slot.lock().clone() else {
+            return receiver;
+        };
+        let Some(permit) = Permit::take(&self.serving) else {
+            return receiver;
+        };
+        #[cfg(test)]
+        let gate = self.gate.clone();
+        self.context.child("serve").spawn(move |_| async move {
+            let _permit = permit;
+            #[cfg(test)]
+            let answered = answer(&served, key, gate).await;
+            #[cfg(not(test))]
+            let answered = answer(&served, key).await;
+            match answered {
+                Ok(Some(value)) => {
+                    let _ = reply.send(value);
+                }
+                Ok(None) => {}
+                Err(stop) => {
+                    if let Some(halt) = served.halt.lock().take() {
+                        let _ = halt.send(stop);
+                    }
+                }
+            }
+        });
+        receiver
+    }
+}
+
+fn read_error(e: impl core::fmt::Display) -> Stop {
+    Stop::Fatal(Fatal(format!("a sync serve's store read: {e}")))
+}
+
+fn store_error(e: Error) -> Stop {
+    match e {
+        Error::Corrupt(why) => Stop::Corrupt(why),
+        e => read_error(e),
+    }
+}
+
+/// The value for `key`, `None` for no reply, or the local error that stops the node.
+async fn answer<E, T, S>(
+    served: &Served<E, T, S>,
+    key: Key,
+    #[cfg(test)] gate: Option<Gate>,
+) -> Result<Option<Bytes>, Stop>
+where
+    E: commonware_storage::Context + Spawner + Supervisor,
+    T: OrderedTranslator,
+    S: Strategy,
+{
+    let slot = served.store.read().await;
+    // An empty slot is a failed commit, which stops the node by its own path.
+    let Some(store) = slot.as_ref() else {
+        return Ok(None);
+    };
+    let value = match key {
+        Key::Offer => {
+            let (header, offer) = store.sync_offer();
+            let Some(tip) = store.retained(header.height).await.map_err(read_error)? else {
+                return Err(Stop::Corrupt(format!(
+                    "the retained-block archive does not hold the tip, block {}",
+                    header.height
+                )));
+            };
+            drop(slot);
+            let Some(finalization) = (served.finalization)(header.height).await else {
+                return Ok(None);
+            };
+            Tip {
+                header: tip.header,
+                offer,
+                finalization,
+            }
+            .encode()
+        }
+        // Y6.2: only a request for state this member holds; then any error is its own.
+        Key::State(request) => {
+            if !store.holds_request(&request).await.map_err(store_error)? {
+                return Ok(None);
+            }
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                drop(gate.lock().await);
+            }
+            store.serve(request).await.map_err(read_error)?.0.encode()
+        }
+        // CW reads pins only below the history's leaf count; past it, nothing is held.
+        Key::Pins(b) if b >= store.history().leaves() => return Ok(None),
+        Key::Pins(b) => match store.history().pins(b).await {
+            Ok(pins) => Pins(pins).encode(),
+            Err(history::Error::Unavailable { .. }) => return Ok(None),
+            Err(e) => return Err(read_error(Error::History(e))),
+        },
+        Key::Blocks { top, count } => {
+            // The count's prefix, at most `count`'s, then each block, newest first, while the
+            // reply fits. Above the tip and below the archive's durable floor there are none; a
+            // block missing between them is corruption (R3; `Store::backfill_block`).
+            let mut size = usize::from(count).encode_size();
+            let mut blocks = Blocks(Vec::new());
+            let lowest = top.saturating_sub(u64::from(count).saturating_sub(1));
+            for height in (lowest..=top).rev() {
+                let block = match store.backfill_block(height).await {
+                    Ok(Some(block)) => block,
+                    Ok(None) => break,
+                    Err(e) => return Err(store_error(e)),
+                };
+                size += block_size(&block);
+                if size > VALUE_MAX {
+                    break;
+                }
+                blocks.0.push(block);
+            }
+            if blocks.0.is_empty() {
+                return Ok(None);
+            }
+            blocks.encode()
+        }
+    };
+    // Every reply is bounded by construction (`largest_sync_reply_fits_the_channel`); one that
+    // is not is never sent.
+    Ok((value.len() <= VALUE_MAX).then_some(value))
+}

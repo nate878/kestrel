@@ -33,8 +33,10 @@ pub type Witness = OpsRootWitness<Family, Digest>;
 pub const CHUNK_OPS: u64 = (CHUNK_BYTES * 8) as u64;
 /// CW's `max_outstanding_requests` (Limits).
 pub const OUTSTANDING: usize = 4;
-/// CW's `fetch_batch_size` (Limits).
-pub const FETCH_BATCH: u64 = 1_024;
+/// CW's `fetch_batch_size` (Limits): the most operations whose CW response bound,
+/// `max_response_size(n, OP_MAX)`, fits one sync frame with the resolver's framing (decision
+/// 0053, D-3; `largest_sync_reply_fits_the_channel` in the node).
+pub const FETCH_BATCH: u64 = 129;
 /// Operations past the contiguous prefix a request may start at (Limits).
 pub const WINDOW: u64 = 8_192;
 /// The largest encoded operation, an update: a tag, a key, a value's length and bytes, and the

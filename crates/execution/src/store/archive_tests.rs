@@ -243,6 +243,73 @@ fn restart_halts_on_archive_hole() {
     });
 }
 
+/// Y6.2, G4 step 3: the state sizes record must reach down to its origin or the archive's floor.
+/// CW starts a fixed journal at its oldest surviving blob, so a lost oldest blob looks like a
+/// prune: G4 refuses it. A real prune, which moves the floor first, reopens.
+#[test]
+fn restart_halts_on_sizes_record_missing_its_oldest_blob() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(13)).await;
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
+        let store = extend(store, &blocks[1..10]).await;
+        assert_eq!(store.archive.sizes_held(), 0..10);
+        drop(store);
+        // Heights 0–3 are the first blob of four; its checkpoint goes too.
+        ctx.remove("node-state-sizes-blobs", Some(&0u64.to_be_bytes()))
+            .await
+            .unwrap();
+        ctx.remove("node-state-sizes-metadata", None).await.unwrap();
+        let r = open_node(&ctx, "open").await;
+        assert!(
+            matches!(&r, Err(Error::Corrupt(why)) if why.contains("state sizes")),
+            "{:?}",
+            r.err()
+        );
+    });
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(13)).await;
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
+        let store = extend(store, &blocks[1..14]).await;
+        let (store, _) = store.prune_retained(13, Kept::for_tests(4)).await.unwrap();
+        let floor = store.archive.floor().unwrap();
+        assert!(
+            store.archive.sizes_held().start > 0,
+            "the prune removed a blob"
+        );
+        assert!(store.archive.sizes_held().start <= floor);
+        drop(store);
+        let store = open_node(&ctx, "reopen").await.unwrap();
+        assert_eq!(store.archive.sizes_held().end, 14);
+    });
+}
+
+/// R3, Y6.4: below the archive's durable floor a backfill reply holds nothing, even a block an
+/// interrupted prune left behind (the floor is synced before CW removes sections).
+#[test]
+fn backfill_stops_at_the_durable_floor() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(9)).await;
+        let store =
+            TestStore::create_executed(ctx.child("create"), &layout("node"), blocks[0].clone())
+                .await
+                .unwrap();
+        let mut store = extend(store, &blocks[1..10]).await;
+        store.archive = store.archive.set_floor(8).await.unwrap();
+        assert!(
+            store.retained(3).await.unwrap().is_some(),
+            "the prune was cut short"
+        );
+        assert!(store.backfill_block(3).await.unwrap().is_none());
+        assert!(store.backfill_block(8).await.unwrap().is_some());
+    });
+}
+
 /// A data directory created before the archive, or before R3 kept V2's window, has an old
 /// configuration ID: it refuses to open, before any database opens, and is recreated rather
 /// than backfilled.

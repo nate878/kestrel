@@ -31,7 +31,7 @@ pub const SPAN_MAX: u64 = 1 << 22;
 /// partition with the stale marker, last, so a crash part-way leaves the marker stale. CW's
 /// journals derive the `_data`, `_offsets`, `-blobs` and `-metadata` names from Kestrel's, and
 /// still read a legacy partition under the bare name.
-const PARTITIONS: [&str; 17] = [
+const PARTITIONS: [&str; 20] = [
     "state-merkle",
     "state-log_data",
     "state-log_offsets",
@@ -46,6 +46,9 @@ const PARTITIONS: [&str; 17] = [
     "history-nodes-blobs",
     "history-nodes-metadata",
     "history-pins",
+    "state-sizes",
+    "state-sizes-blobs",
+    "state-sizes-metadata",
     "wal",
     "boundary",
     "state-config",
@@ -280,6 +283,13 @@ where
         let batch = history.stage(None, &self.x.digest);
         let history = history.apply(&batch).await?;
         self.stop_at(Step::Leaf)?;
+        // X's state size, the sizes record's first (Y6.2).
+        let size = self.state.as_ref().map_or(0, |state| state.retained().end);
+        let context = self.context.child("sizes");
+        self.archive = self
+            .archive
+            .start_sizes(context, &self.layout.prefix, self.x.height, size)
+            .await?;
 
         // 4. X's synced boundary entry, in a WAL replaced whole and unread: an earlier attempt
         // may have left a section, even one with no frame, or a frame that does not decode.

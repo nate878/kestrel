@@ -440,13 +440,18 @@ where
             )));
         }
         self.stop_at(Point::AfterState)?;
-        // 4. The retained-block archive (R3), synced.
+        // 4. The retained-block archive (R3), synced, then the block's state size (Y6.2).
         self.archive = self
             .archive
             .put(header.height, header.digest, retained)
             .await?;
         self.recent.push(&header)?;
         self.stop_at(Point::AfterArchive)?;
+        self.archive = self
+            .archive
+            .record_size(header.height, self.state.retained().end)
+            .await?;
+        self.stop_at(Point::AfterSize)?;
         // 5. Publication (G3).
         self.applied = header;
         self.published.set(Tip { header });
