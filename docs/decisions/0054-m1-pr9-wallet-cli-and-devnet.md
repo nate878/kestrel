@@ -1,7 +1,7 @@
 # 0054: M1 PR 9 takes the wallet CLI, and the devnet runs before S3
 
 Date: 2026-12-15
-Status: the scope change is accepted (owner, 2026-12-15). D-1 to D-8 below are proposed in the PR 9 plan (`docs/superpowers/plans/2026-12-15-m1-pr9-wallet-cli-and-devnet.md`) and wait for the owner.
+Status: accepted (owner, 2026-12-15): the scope change, then the PR 9 plan (`docs/superpowers/plans/2026-12-15-m1-pr9-wallet-cli-and-devnet.md`, #106) with its D-1 to D-8 and two conditions (below).
 
 ## Context
 Decision 0033 planned M1's PR 9 as the devnet alone (`kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh`), built only after S3's handshake lands. That needs a Commonware release containing #6030 and #6031. Those PRs merged on 2026-12-09, but no release contains them yet (the latest is still v2026.11.0). The wallet commands were M2's.
@@ -32,6 +32,20 @@ The owner changed the scope on 2026-12-15, after PR 8:
 - **9c builds the wallet-trust spec's M2 wallet rules** that the commands need, against the devnet's single epoch.
 - **PR 10** (characterization) runs after 9b, on the real devnet, and does not wait for 9c.
 - **Decision 0033's PR list** is amended here and not rewritten. Item 9 is this decision's PR 9; item 10 follows 9b.
+
+### Owner approval of the plan (2026-12-15, on #106)
+- **Approved as written** (the owner's items 1, 2, 5, 6 and 7):
+  - D-1, signer provisioning;
+  - D-2, the transport, with D-3's devnet files;
+  - D-6, the new dependencies;
+  - D-7, what 9c leaves out;
+  - D-8, the PR split.
+- **The `CLAUDE.md` exception is approved:** classical X25519 on loopback devnets only, ending when S3 lands.
+- **D-4 is approved with a guard** (item 3):
+  - the path that trusts this machine's devnet exists only in builds with the CLI's `devnet` cargo feature;
+  - CI's `release_has_no_devnet` fails if a release build of the CLI resolves that feature. It is the same check as `release_has_no_test_utils`, applied per package;
+  - every wallet output in devnet mode is labelled `DEVNET`, `--json` included.
+- **D-5's key derivation is approved with a floor** (item 4): PBKDF2-HMAC-SHA512 with at least 210,000 iterations (OWASP). The count is a named constant, `PASSPHRASE_ITERATIONS`, and the test `passphrase_iterations_pinned` pins it.
 
 ## Alternatives considered
 - **Wait for the Commonware release before any devnet:** no date exists, and the wallet then has nothing real to talk to.

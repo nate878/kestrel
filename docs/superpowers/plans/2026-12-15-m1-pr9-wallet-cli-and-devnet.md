@@ -4,7 +4,7 @@
 
 **Goal:** real node processes on loopback form a devnet from one script, and a person runs the wallet commands against it: `kestrel wallet create`, `receive`, `send`, `balance` and `history`, each verified.
 
-**Status:** draft for the owner (decision 0054). Nothing is built until the owner approves this plan, and 9a's spec change separately.
+**Status:** approved (owner, 2026-12-15, on #106), with D-4's guard and D-5's floor (decision 0054). Each spec change still goes to the owner before its code: 9a's first.
 
 **Spec:**
 - `docs/spec/signer.md` (K1, K6, the signer record);
@@ -25,7 +25,7 @@
 - Rust and Commonware v2026.11.0: `commonware-p2p` `authenticated::lookup`, `commonware-stream` `Cups` with `Sake`, the tokio runtime, `commonware-cryptography` `ChaCha20Poly1305`, and `commonware-storage` `Metadata`.
 - New dependencies are listed under D-6.
 
-## Owner decisions (proposed)
+## Owner decisions (approved, decision 0054)
 
 - **D-1: signer provisioning (9a; signer spec change, for the owner first).**
   - **The record gains key 3, `UNBOUND`, whose value is empty.** KEY with `UNBOUND` is a provisioned key that is not yet bound.
@@ -53,10 +53,13 @@
   - **Proposed:** `kestrel devnet init` records its directory as the machine's current devnet (one line in `~/.kestrel/devnet`). The wallet takes its chain, its nodes and client key 1 from there.
   - A wiped and re-initialised devnet is a new chain ID. The wallet then says so and starts a fresh history, as X1 already requires after a testnet reset.
   - `--node <i>` picks devnet node i. Without it, the wallet tries the nodes in order within B2.
-  - **Alternative:** a `--devnet <dir>` flag on `create` and `restore`, which the design does not have.
+  - **Guard (owner):**
+    - this path exists only in builds with the CLI's `devnet` cargo feature;
+    - CI's `release_has_no_devnet` fails if the release build of `kestrel-cli` resolves the feature;
+    - in devnet mode, every wallet output, `--json` included, is labelled `DEVNET`.
 - **D-5: wallet keys at rest (9c).**
   - The wallet file holds the seeds, encrypted under a passphrase:
-    - the key is PBKDF2-HMAC-SHA512 with 210,000 iterations and a fresh 16-byte salt per write;
+    - the key is PBKDF2-HMAC-SHA512 with `PASSPHRASE_ITERATIONS` = 210,000 (the owner's floor, from OWASP; never lower) and a fresh 16-byte salt per write;
     - the cipher is CW's `ChaCha20Poly1305`, under a fresh key per write, so its counter nonce starts at zero safely.
   - Both are already in the dependency tree. The OS key store waits for M2.
   - A wrong passphrase is refused. A file that fails to decode is corruption, and the command stops.
@@ -305,7 +308,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
   - `wrong_passphrase_refused`;
   - `tampered_wallet_is_corrupt`;
   - `create_interrupted_leaves_no_wallet`;
-  - `phrase_never_logged`: the words appear in no log line and no `--json` output.
+  - `phrase_never_logged`: the words appear in no log line and no `--json` output;
+  - `passphrase_iterations_pinned`: `PASSPHRASE_ITERATIONS == 210_000`, and a file written with fewer iterations is refused.
 - [ ] Implement:
   - `create` shows the 24 words once, asks for 3 of them back, then offers the separate recovery phrase;
   - `restore` takes 1 or 2 phrases.
@@ -318,6 +322,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 
 **Files:**
 - Create in `crates/cli/src/`: `receive.rs`, `balance.rs`, `history.rs`, `send.rs`, `output.rs` (grouping, P2 marks and `--json`) and `client.rs` (the ingress connection, D-4);
+- Create: `crates/cli/src/devnet_trust.rs`, behind the `devnet` feature: D-4's path and the `DEVNET` label.
+- Modify: `.github/workflows/ci.yml`, adding `release_has_no_devnet`, modelled on `release_has_no_test_utils`.
 - Modify: `crates/cli/README.md`, which holds the output style.
 
 **Interfaces:**
@@ -338,6 +344,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
   - `nonce_advanced_unconfirmed` (H3)
   - `trust_node_marks_unverified` (A1)
   - `help_has_examples`, one per command
+  - `devnet_outputs_labelled`: every command's text and `--json` output in devnet mode carries `DEVNET`
+  - `release_has_no_devnet`: the CI job, checked once by building it with the feature and watching it fail
 - [ ] Implement:
   - `send` confirms the full address and fee, sends to every node (T1), and waits for the receipt (H2): `Sent ✓`, or P3's lines;
   - a new account's first send carries its keys, and the wallet sends one at a time until that first one commits (T1).
