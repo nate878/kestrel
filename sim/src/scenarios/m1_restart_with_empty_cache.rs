@@ -153,6 +153,7 @@ fn empty_cache(seed: u64) {
 /// A member restarted into a finality stall certifies through its ancestry; a member 1,000
 /// heights behind catches up through deliveries without walking.
 #[test]
+#[ignore = "long simulation: nightly (about 4 minutes; owner, 6f)"]
 fn m1_restart_with_empty_cache() {
     empty_cache(0xe0);
 }

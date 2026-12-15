@@ -58,12 +58,15 @@ async fn wait(sim: &Coded, limit: Duration, what: &str, done: impl AsyncFn(&Code
     }
 }
 
-/// V2's edge at one store's committed tip: how far before the next block the two ancestors are
-/// (ms), and the verdicts.
+/// V2's edge at one store's committed tip, for a block 50 ms after it: the oldest ancestor
+/// less than `RECENT_MS` before it and the newest one not, by timestamp (V2 is a time rule),
+/// with how many heights below the block each is and how long before it (ms).
 #[derive(Debug)]
 struct Edge {
     tip: u64,
+    inside_below: u64,
     inside_ms: u64,
+    outside_below: u64,
     outside_ms: u64,
 }
 
@@ -73,24 +76,42 @@ async fn edge(sim: &Coded, store: MemberStore, seed: u64) -> (MemberStore, Edge)
     let tip = store.published().tip().header;
     let height = tip.height + 1;
     let timestamp = tip.timestamp_ms + SPACING_MS;
-    let ancestor = async |below: u64| {
+    let ancestor = async |at: u64| {
         let retained = store
-            .retained(height - below)
+            .retained(at)
             .await
             .expect("the archive")
             .expect("V2's window is retained");
         Header::decode(&retained.header).expect("a retained header")
     };
-    let inside = ancestor(RECENT_HEIGHTS - 1).await;
-    let outside = ancestor(RECENT_HEIGHTS).await;
+    // Timestamps rise along the chain (BV1), and BV1's spacing puts the first ancestor outside
+    // the window at most `RECENT_HEIGHTS` below the block: search heights for the edge.
+    let (mut lo, mut hi) = (height - RECENT_HEIGHTS, tip.height);
+    assert!(
+        timestamp - ancestor(lo).await.timestamp_ms >= RECENT_MS,
+        "an ancestor {RECENT_HEIGHTS} heights below is inside V2's window"
+    );
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if timestamp - ancestor(mid).await.timestamp_ms >= RECENT_MS {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let (inside, outside) = (ancestor(hi).await, ancestor(lo).await);
     let found = Edge {
         tip: tip.height,
+        inside_below: height - hi,
         inside_ms: timestamp - inside.timestamp_ms,
+        outside_below: height - lo,
         outside_ms: timestamp - outside.timestamp_ms,
     };
     assert!(
-        found.inside_ms < RECENT_MS && found.outside_ms >= RECENT_MS,
-        "blocks were not 50 ms apart, so the height edge is not V2's: {found:?}"
+        found.inside_ms < RECENT_MS
+            && found.outside_ms >= RECENT_MS
+            && found.outside_below == found.inside_below + 1,
+        "not V2's edge: {found:?}"
     );
     // The spare account's first send, which carries its keys; it never commits here.
     let transfer = |recent, salt| {
@@ -179,6 +200,8 @@ fn catch_up(seed: u64) {
         )
         .await;
         let reached = ms(sim.context.current()) - started;
+        // The runtime's event digest: the same build and seed must give the same run.
+        let audit_reached = sim.context.auditor().state();
         let before = edge_live(&sim, EDGE, seed).await;
 
         // After a restart: the store reopened from disk, its index rebuilt from the archive.
@@ -242,8 +265,11 @@ fn catch_up(seed: u64) {
         println!(
             "m1_catch_up: 12,000 heights in {reached} ms; V2's edge before the restart at \
              height {} {before:?}, after it at {} {after:?}; member {HELD} redelivered {at} and \
-             finalized a day ahead; tips {tips:?}",
-            before.tip, after.tip
+             finalized a day ahead; tips {tips:?}; audit at 12,000 heights {audit_reached}, at \
+             the end {}",
+            before.tip,
+            after.tip,
+            sim.context.auditor().state()
         );
     });
 }

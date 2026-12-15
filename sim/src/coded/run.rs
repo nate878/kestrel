@@ -73,6 +73,8 @@ pub struct Coded {
     pub gates: Vec<Gate>,
     /// Each member's clock offset in ms (`ns::Skew`), kept across restarts.
     pub skews: Vec<crate::coded::ns::Skew>,
+    /// Each member's marshal hold (`ns::Hold`), kept across restarts.
+    pub holds: Vec<crate::coded::ns::Hold>,
     /// Each running member's store and admission, for the load.
     targets: Targets,
     _load: Handle<()>,
@@ -170,6 +172,7 @@ impl Coded {
             reporters: vec![Vec::new(); n],
             gates: (0..n).map(|_| Gate::default()).collect(),
             skews: (0..n).map(|_| Default::default()).collect(),
+            holds: (0..n).map(|_| Default::default()).collect(),
             targets,
             _load: load_task,
             tasks,
@@ -204,6 +207,7 @@ impl Coded {
                 profile: &self.profile,
                 go,
                 skew: self.skews[i].clone(),
+                hold: self.holds[i].clone(),
             },
         )
         .await
