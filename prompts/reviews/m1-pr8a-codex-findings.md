@@ -15,3 +15,11 @@
   - A serve holds its decoded blocks and their encoding: at most 2 × 1 MiB per serve and 8 MiB across `SERVES_MAX`. This is now in the README.
   - The state bound cannot be a `const`: CW's `max_response_size` is not a `const fn`. `largest_sync_reply_fits_the_channel` checks it.
 - **Missing test, an offer with a real marshal finalization:** comes in 8c's `m1_state_sync`, where members finalize. Alone in an engine test, a member finalizes nothing.
+
+## Round 2 (`m1-pr8a-codex-r2.md`; output `m1-pr8a-codex-r2-output.md`): reject, 1 High, 2 Medium. Stopped (process rule 3)
+
+- **High, the allowlist hides local corruption** (`serve.rs`, `not_held`): confirmed. CW's `NotCommitBoundary` is a peer's arbitrary historical size, or a corrupt log at the member's own current size; CW returns the same error for both (`qmdb/mod.rs:299-343`). `ItemOutOfRange` can come from CW's internal offsets reader after its own bounds check. This is the second High in a row in state serving's error classification, so patching stops and the design goes to the owner (process rule 3).
+  - CW's `ServeError` only wraps the database error (`qmdb/sync/error.rs:11-17`), so CW cannot tell a request naming data the member does not hold from a store failure.
+  - `current::Db` exposes no read of one operation, so Kestrel cannot check a size's commit before calling `serve`.
+- **Medium, the blocks reply's floor:** valid. `retained_from()` is CW's first indexed height, not the archive's durable floor. Planned fix: expose the durable floor (`BlockArchive::floor`) and check against it. Held until the owner rules.
+- **Medium, `accept` leaves the route open:** valid. Planned fix: `accept` closes its own route by subscriber ID. Held until the owner rules.
