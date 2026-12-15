@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use commonware_runtime::{Clock as _, Runner as _};
+use commonware_runtime::{Clock as _, Runner as _, Spawner as _, Supervisor as _};
 
 use crate::coded::run::Coded;
 use crate::committee::Validators;
@@ -51,17 +51,22 @@ async fn running(context: commonware_runtime::deterministic::Context, seed: u64)
 
 /// Waits until `LOST` finalizes a block built after `since` (ms); how long that took.
 async fn finalizes_after(sim: &Coded, since: u64) -> u64 {
+    finalized_after(sim, LOST, since).await
+}
+
+/// Waits until `member` finalizes a block built after `since` (ms); how long that took.
+async fn finalized_after(sim: &Coded, member: usize, since: u64) -> u64 {
     loop {
         let built = sim.meter.built_between(since, u64::MAX);
         if built
             .iter()
-            .any(|(block, _)| sim.meter.finalized_at(LOST, block).is_some())
+            .any(|(block, _)| sim.meter.finalized_at(member, block).is_some())
         {
             return ms(sim.context.current()) - since;
         }
         assert!(
             ms(sim.context.current()) - since <= RESUME.as_millis() as u64,
-            "member {LOST} finalized no block built within {RESUME:?} of its restart"
+            "member {member} finalized no block built within {RESUME:?} of its restart"
         );
         sim.context.sleep(STEP).await;
     }
@@ -128,10 +133,15 @@ fn restarts(seed: u64) {
 /// The state operations `LOST`'s current syncing start has accepted, from its sync progress
 /// metric.
 fn fetched(sim: &Coded) -> u64 {
+    fetched_by(sim, LOST)
+}
+
+/// As [`fetched`], for `member`.
+fn fetched_by(sim: &Coded, member: usize) -> u64 {
     commonware_runtime::Metrics::encode(&sim.context)
         .lines()
         .filter(|l| {
-            l.contains("join_progress_operations") && l.contains(&format!("node=\"{LOST}\""))
+            l.contains("join_progress_operations") && l.contains(&format!("node=\"{member}\""))
         })
         .filter_map(|l| l.rsplit(' ').next()?.parse::<u64>().ok())
         .sum()
@@ -234,6 +244,113 @@ fn limit(seed: u64) {
     });
 }
 
+/// A sync reply frame of `len` bytes answering request `id`: the resolver's response framing
+/// around `len − 12` bytes that are no reply (CW `p2p/wire.rs:164-171` reads them unbounded).
+fn garbage_reply(id: u64, len: usize) -> Vec<u8> {
+    use commonware_codec::Encode as _;
+    let data = bytes::Bytes::from(vec![0xee; len - 12]);
+    let mut frame = id.to_be_bytes().to_vec();
+    frame.push(1);
+    frame.extend_from_slice(&data.encode());
+    assert_eq!(frame.len(), len, "a 3-byte length varint");
+    frame
+}
+
+fn max_reply(seed: u64) {
+    use commonware_p2p::{Receiver as _, Recipients, Sender as _};
+    use kestrel_node::channels::{SYNC, SYNC_REPLY_MAX, quota};
+    // Members 0–3 run; 4 answers one byte over the frame's limit, 5 exactly at it; 6 syncs.
+    // Five of seven finalize, so the chain runs before and after the sync.
+    const N7: usize = 7;
+    const OVER: usize = 4;
+    const EXACT: usize = 5;
+    const SYNCS: usize = 6;
+    runner(seed, Duration::from_secs(300)).start(|context| async move {
+        let mut sim = Coded::new(
+            context,
+            Validators::equal(N7),
+            Home::healthy(seed),
+            Load::FIRST_SENDS,
+        )
+        .await;
+        sim.start_all_but_these(&[OVER, EXACT]).await;
+        while tip(&sim, 0) < 40 {
+            sim.context.sleep(STEP).await;
+        }
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut fakes = Vec::new();
+        for (member, len) in [(OVER, SYNC_REPLY_MAX + 1), (EXACT, SYNC_REPLY_MAX)] {
+            let key = sim.validators.keys[member].clone();
+            let (mut replies, mut requests) = sim
+                .oracle
+                .control(key)
+                .register(SYNC, quota(SYNC))
+                .await
+                .expect("register");
+            let answered = answered.clone();
+            fakes.push(sim.context.child("fake").spawn(move |_| async move {
+                while let Ok((from, request)) = requests.recv().await {
+                    let request: &[u8] = request.as_ref();
+                    let Some(id) = request.get(..8).and_then(|b| <[u8; 8]>::try_from(b).ok())
+                    else {
+                        continue;
+                    };
+                    let frame = garbage_reply(u64::from_be_bytes(id), len);
+                    if !replies.send(Recipients::One(from), frame, false).is_empty() {
+                        answered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }));
+        }
+
+        sim.kill(SYNCS).await;
+        sim.lose_stores(SYNCS);
+        sim.context.sleep(Duration::from_secs(2)).await;
+        // Once it holds some state, the real members stop: its next requests reach only the
+        // fakes. Then they come back, and the sync completes from them.
+        let Err(starting) = sim
+            .start_until(SYNCS, |sim| fetched_by(sim, SYNCS) > 0)
+            .await
+        else {
+            unreachable!("the sync finished before the real members stopped")
+        };
+        for i in 0..OVER {
+            sim.kill(i).await;
+        }
+        sim.context.sleep(Duration::from_secs(60)).await;
+        sim.start_all_but_these(&[OVER, EXACT, SYNCS]).await;
+        let restarted = ms(sim.context.current());
+        let node = starting.ready().await.expect("member 6 starts");
+        sim.adopt(SYNCS, node);
+        let x = tip(&sim, SYNCS);
+        for fake in fakes {
+            fake.abort();
+        }
+        let syncs = sim.validators.keys[SYNCS].clone();
+        let blocked = sim.oracle.blocked().await.unwrap_or_default();
+        let by =
+            |member: usize| blocked.contains(&(syncs.clone(), sim.validators.keys[member].clone()));
+        let answered = answered.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            answered >= 2,
+            "the fake members answered {answered} requests"
+        );
+        assert!(
+            by(EXACT),
+            "member {SYNCS} did not block member {EXACT} for its garbage reply"
+        );
+        assert!(!by(OVER), "member {SYNCS} acted on an oversized frame");
+        let resumed = finalized_after(&sim, SYNCS, restarted).await;
+        sim.context.sleep(Duration::from_secs(2)).await;
+        sim.check().await;
+        println!(
+            "m1_state_sync_max_reply: {answered} garbage replies; member {SYNCS} blocked member \
+             {EXACT} (exactly at the frame's limit), not member {OVER} (one byte over), synced to \
+             X = {x} and finalized after {resumed} ms"
+        );
+    });
+}
+
 /// A member that lost its stores syncs them from its peers on a young chain and finalizes
 /// again.
 #[test]
@@ -253,4 +370,12 @@ fn m1_state_sync_restarts() {
 #[ignore = "nightly: 30 simulated minutes, about 5 minutes to run"]
 fn m1_state_sync_limit() {
     limit(0x8c3);
+}
+
+/// A reply of exactly the sync frame's limit that is no reply is decoded, refused and its
+/// sender blocked; one byte over is dropped by the transport; the sync completes from the
+/// others.
+#[test]
+fn m1_state_sync_max_reply() {
+    max_reply(0x8c4);
 }

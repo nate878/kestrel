@@ -324,6 +324,11 @@ impl Coded {
         .await
     }
 
+    /// Takes member `i`'s start that `start_until` handed back, once it runs.
+    pub fn adopt(&mut self, i: usize, node: CodedNode) {
+        self.started(i, node);
+    }
+
     fn started(&mut self, i: usize, node: CodedNode) {
         self.tasks.lock()[i] = Some(node.task.clone());
         self.targets.lock()[i] = Some(node.target.clone());
@@ -367,6 +372,14 @@ impl Coded {
     /// Starts every member but `skip` at the same instant, as `start_all`.
     pub async fn start_all_but(&mut self, skip: usize) {
         let members: Vec<usize> = (0..self.validators.n()).filter(|&i| i != skip).collect();
+        self.start_together(&members).await;
+    }
+
+    /// Starts every member but those in `skip` at the same instant, as `start_all` does.
+    pub async fn start_all_but_these(&mut self, skip: &[usize]) {
+        let members: Vec<usize> = (0..self.validators.n())
+            .filter(|i| !skip.contains(i))
+            .collect();
         self.start_together(&members).await;
     }
 
