@@ -8,13 +8,15 @@
 
 use super::fetch::{Fetch, Reply};
 use super::key::{Blocks, Key, Pins, Tip};
-use super::source::{Progress, StateSource};
+use super::progress::Progress;
+use super::source::StateSource;
 use crate::start::{Finalized, Stop};
 use bytes::Bytes;
 use commonware_codec::{Copying, Decode as _, DecodeExt as _};
 use commonware_parallel::{Sequential, Strategy};
 use commonware_runtime::{Clock, Metrics, Spawner, Supervisor};
 use commonware_storage::translator::OrderedTranslator;
+use commonware_utils::channel::watch;
 use core::pin::pin;
 use core::time::Duration;
 use futures::future::{Either, select};
@@ -96,9 +98,8 @@ where
         .await
         .map_err(Stop::Store)?;
     let progress = Progress::new(&context.child("progress"));
-    progress.touch(context.current());
     let syncing = pin!(sync(&context, layout, chain_id, genesis, fetch, &progress));
-    let stalled = pin!(stalled(&context, &progress));
+    let stalled = pin!(stalled(&context, progress.subscribe()));
     match select(syncing, stalled).await {
         Either::Left((synced, _)) => synced,
         Either::Right(((), _)) => Err(Stop::Sync(format!(
@@ -108,13 +109,17 @@ where
     }
 }
 
-/// Resolves once [`SYNC_STALL`] passes with no progress.
-async fn stalled<E: Clock>(context: &E, progress: &Progress) {
+/// Resolves once [`SYNC_STALL`] passes with no progress signal (D-9). Each signal restarts
+/// CW's sleep, which is monotonic: in the tokio runtime it is `tokio::time::sleep`
+/// (`commonware-runtime tokio/runtime.rs:711-713`). No clock is read.
+pub async fn stalled<E: Clock>(context: &E, mut progress: watch::Receiver<u64>) {
     loop {
-        let due = progress.progressed() + SYNC_STALL;
-        match due.duration_since(context.current()) {
-            Ok(left) if !left.is_zero() => context.sleep(left).await,
-            _ => return,
+        let quiet = pin!(context.sleep(SYNC_STALL));
+        match select(quiet, pin!(progress.changed())).await {
+            Either::Left(_) => return,
+            Either::Right((Ok(()), _)) => {}
+            // No more progress can come: the deadline runs out.
+            Either::Right((Err(_), quiet)) => return quiet.await,
         }
     }
 }
@@ -146,6 +151,7 @@ where
             reply.refuse();
             continue;
         };
+        progress.offer(context.current());
         // b keeps R3's window below X (Y2), or 0 near genesis.
         let b = retention(u64::MAX, tip.x.height, Kept::V2).b;
         let mut handover = Handover::begin(context.child("handover"), layout, tip.x, b, Kept::V2)
@@ -158,10 +164,7 @@ where
         };
         // The offer stays unjudged until the state it led to is synced.
         match handover.sync_state(peer).await {
-            Ok(()) => {
-                progress.touch(context.current());
-                reply.accept();
-            }
+            Ok(()) => reply.accept(),
             // The resolver, not the offer, failed: the offer is left unjudged.
             Err(SyncError::Refused(Reject::Source(_))) => continue,
             Err(SyncError::Refused(_)) => {
@@ -171,7 +174,7 @@ where
             Err(SyncError::State(e)) => return Err(Stop::Store(e.into())),
         }
         let handover = backfill(context, handover, fetch, b, progress).await?;
-        return finish(handover, fetch, b, tip.finalization).await;
+        return finish(context, handover, fetch, b, tip.finalization, progress).await;
     }
 }
 
@@ -198,10 +201,12 @@ where
                 reply.refuse();
                 continue;
             };
+            let count = blocks.0.len() as u64;
             match handover.backfill(blocks.0).await.map_err(Stop::Store)? {
                 Backfilled::Accepted(next) => {
                     handover = next;
-                    progress.touch(context.current());
+                    let bytes = reply.value.len() as u64;
+                    progress.blocks(context.current(), count, bytes);
                     reply.accept();
                     break;
                 }
@@ -217,13 +222,15 @@ where
 
 /// Y5 steps 3–7 with a peer's pins at b; refused pins are asked of another peer.
 async fn finish<E, T, S>(
+    context: &E,
     mut handover: Handover<E, T, S>,
     fetch: &Fetch,
     b: u64,
     finalization: Vec<u8>,
+    progress: &Progress,
 ) -> Result<Store<E, T, S>, Stop>
 where
-    E: commonware_storage::Context + Spawner + Supervisor,
+    E: commonware_storage::Context + Spawner + Supervisor + Clock,
     T: OrderedTranslator,
     S: Strategy,
 {
@@ -240,6 +247,7 @@ where
             .map_err(Stop::Store)?
         {
             Finished::Open(store) => {
+                progress.pins(context.current());
                 reply.accept();
                 return Ok(store);
             }

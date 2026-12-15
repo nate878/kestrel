@@ -52,3 +52,11 @@ Codex confirmed that the sizes record closes rounds 1–2's error classification
   - 8b: saturation, replacement and shutdown through the live resolver, and a failed local read stopping the engine;
   - 8c: an offer with a real finalization.
 - **Rules:** +0. The origin check refines G4 step 3's sizes check.
+
+## Narrow fix check of round 3 (owner, 2026-12-15; `m1-pr8a-codex-fixcheck.md`; output `m1-pr8a-codex-fixcheck-output.md`)
+
+- **High (sizes record origin) and Medium (backfill floor): closed.** The check also found no wrong G4 decision in either crash window.
+- **Medium (handle owns the resolver): partly closed.** An abort before the watcher's first poll skipped building `Owned`, and the resolver kept running.
+  - Fixed: `Owned` is built before the spawn and moved into the task, so dropping an unpolled task drops it too.
+  - `sync_handle_owns_the_resolver` now also aborts at once. With the old code it fails ("the request still waits").
+- **Second narrow check (`m1-pr8a-codex-fixcheck2.md`): verified.** The resolver is aborted and the routes closed whether the abort comes before or after the first poll. CW's runtimes drop an unpolled aborted future (`utils/abort.rs:294`, `utils/handle.rs:255`).

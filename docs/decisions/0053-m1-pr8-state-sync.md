@@ -28,6 +28,10 @@ Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadlin
 
 - **D-8 (owner, 2026-12-15, on 8b's Codex round 1, High 2): the offer proves its own size.** Since D-1, the offer and the responses come from different peers, and the witness authenticates the ops root o but not the size e. So a bad offer could get honest responders blocked. The offer reply now carries the last commit's proof: the operation at e − 1, proved against o at exactly e leaves. A failed proof is the offering peer's fault, and every later response at e is checked against an authenticated e. This changes the sync channel's `Tip` wire format; there is no live network. Multi-peer fetching (D-1) stays.
 - **D-9 (owner, 2026-12-15, on 8b's Codex round 1, High 3): one no-progress deadline per syncing start.** CW's resolver retries a key without limit (`p2p/fetcher.rs:530-535`). If no valid reply arrives for 10 minutes, the syncing start stops with a clear sync error; the operator restarts, perhaps with a newer X. No per-request counters unless the deadline alone cannot satisfy the hard rule on retries.
+  - **Refined (owner, 2026-12-15, on 8b's Codex round 2):** one progress channel, sent where a reply is validated, which restarts a watchdog on CW's monotonic sleep. In the tokio runtime that sleep is `tokio::time::sleep` (`commonware-runtime tokio/runtime.rs:711-713`); only `current()` reads the system clock (`:707-709`). The deadline never reads the clock.
+  - **Only real progress resets it:** newly accepted state operations, a newly written block batch, and the offer or pins accepted the first time. A repeated or redundant valid reply does not, so no peer can keep a sync alive forever.
+  - The progress metrics count every kind on the same signal.
+  - CW's "no response satisfied a request" (`InvalidResponse`) is local: the source runs CW's own check before the engine.
 
 ## Alternatives considered
 - Kestrel's own request ids, timeouts, retries and peer choice on the sync channel: CW's resolver written again.

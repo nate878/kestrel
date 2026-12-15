@@ -39,3 +39,39 @@ Each finding was checked against the code and the pinned CW source.
 - **Rules:**
   - Added: the offer's own proof (D-8), the deadline (D-9), and the window's proof check (CW's own check, run earlier).
   - Removed: the last-commit fetch, `Reject::Engine`, and two test-only faults.
+
+## Round 2 (`m1-pr8b-codex-r2.md`; output `m1-pr8b-codex-r2-output.md`): reject, 1 High, 2 Medium, 1 Low. Stopped (process rule 3)
+
+- **Closed, per Codex:**
+  - the window (replacements are checked and recorded at their real length; the caps hold);
+  - D-8 (e is authenticated before any cross-peer request; the `Tip` codec is within `VALUE_MAX`);
+  - unmarked data (`may_begin`).
+- **High, confirmed: D-9 is partly closed.** Valid replies do not all reset the deadline when they are validated.
+  - An offer resets it only after its state sync (`begin.rs:162`).
+  - A backfill reply resets it only after the archive write (`begin.rs:204`).
+  - Pins never reset it.
+  - This is the second High in a row in the retry bound's area, so process rule 3 applies: stop and report.
+- **Medium, confirmed: the deadline uses wall-clock time.** CW's tokio `current()` is `SystemTime::now()` (`tokio/runtime.rs:706-708`), so moving the clock back extends the wait. CW's `sleep` is monotonic.
+- **Medium: `InvalidResponse` should be local.** The window now runs CW's own check first, so the engine refusing a response means the two checks disagree locally.
+- **Low:** D-1's "last valid reply" gauge counts only state replies.
+
+### The simpler design proposed to the owner
+
+One progress signal, sent at each point where a reply is validated:
+- the offer, when `checked_tip` passes;
+- a state candidate, when the window accepts it;
+- blocks, when Y3's checks pass, before the write;
+- pins, when they are accepted.
+
+The watchdog races CW's monotonic `sleep(SYNC_STALL)` against that signal and never reads the clock. Each signal restarts the sleep, and the gauge is set on the same signal. This removes `Progress::progressed`, `touch(now)` and the wall-clock arithmetic, and adds one `watch` channel. `InvalidResponse` becomes local.
+
+### Owner's ruling on round 2 (2026-12-15) and the fixes
+
+- **Approved:** the deadline redesign, with one rule. Only real progress resets the deadline: newly accepted state operations, a newly written block batch, and the offer or pins accepted the first time.
+  - `sync::progress::Progress` sends one signal.
+  - `begin::stalled` races CW's monotonic sleep (`tokio/runtime.rs:711-713`) against it and never reads the clock.
+  - Tests: `repeated_offers_and_pins_do_not_reset_the_deadline` (fails if a repeated offer counts) and `real_progress_resets_the_deadline`.
+- **Low:** the metrics count every kind of progress. `blocks` is new, and `bytes` covers every progress reply.
+- **Medium:** `InvalidResponse` is local.
+- **Rules:** added: first-time-only for the offer and pins. Removed: the wall-clock deadline, `touch` and `progressed`.
+- **#104** was merged with `main` after #103 merged. Two moved tests took main's newer version.

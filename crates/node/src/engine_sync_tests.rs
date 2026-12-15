@@ -4,7 +4,8 @@
 use super::tests::{Ctx, clients, config, keys, member_key, network, node};
 use super::*;
 use crate::channels::{SYNC, quota};
-use crate::sync::source::{Progress, StateSource, Unanswered};
+use crate::sync::progress::Progress;
+use crate::sync::source::{StateSource, Unanswered};
 use bytes::Bytes;
 use commonware_codec::EncodeSize as _;
 use commonware_p2p::simulated::{Link, Oracle};
@@ -123,18 +124,33 @@ fn sync_handle_owns_the_resolver() {
     use crate::sync::key::Key;
     deterministic::Runner::default().start(|ctx| async move {
         let (_running, oracle) = node(&ctx).await;
-        let me = keys()[0].clone();
-        let control = oracle.control(me.clone());
-        let channel = control.register(SYNC, quota(SYNC)).await.unwrap();
-        let sync: crate::sync::Sync<Ctx, EightCap, commonware_parallel::Sequential> =
-            crate::sync::start(ctx.child("sync"), me, channel, oracle.manager(), control);
-        let mut waiting = sync.fetch.request(Key::Offer).unwrap();
-        ctx.sleep(Duration::from_secs(1)).await;
-        sync.handle.abort();
-        ctx.sleep(Duration::from_millis(10)).await;
-        assert!(waiting.next().await.is_none());
-        drop(waiting);
-        assert!(sync.fetch.request(Key::Pins(0)).is_none());
+        // Aborted after the watcher ran, and before it was ever polled.
+        for (n, settle) in [Duration::from_secs(1), Duration::ZERO]
+            .into_iter()
+            .enumerate()
+        {
+            let me = keys()[n].clone();
+            let control = oracle.control(me.clone());
+            let channel = control.register(SYNC, quota(SYNC)).await.unwrap();
+            let sync: crate::sync::Sync<Ctx, EightCap, commonware_parallel::Sequential> =
+                crate::sync::start(ctx.child("sync"), me, channel, oracle.manager(), control);
+            let mut waiting = sync.fetch.request(Key::Offer).unwrap();
+            if !settle.is_zero() {
+                ctx.sleep(settle).await;
+            }
+            sync.handle.abort();
+            ctx.sleep(Duration::from_millis(10)).await;
+            let ended = futures::future::select(
+                Box::pin(waiting.next()),
+                Box::pin(ctx.sleep(Duration::from_secs(60))),
+            );
+            assert!(
+                matches!(ended.await, futures::future::Either::Left((None, _))),
+                "case {n}: the request still waits"
+            );
+            drop(waiting);
+            assert!(sync.fetch.request(Key::Pins(0)).is_none(), "case {n}");
+        }
     });
 }
 
@@ -459,5 +475,72 @@ fn sync_start_without_answers_stops() {
         assert!(why.contains("10 minutes"), "{why}");
         let waited = ctx.current().duration_since(started).unwrap();
         assert!(waited >= SYNC_STALL, "{waited:?}");
+    });
+}
+
+/// D-9: only real progress restarts the deadline. A peer that keeps resending the same valid
+/// offer and pins (each accepted once) still lets it expire, 10 minutes after the first.
+#[test]
+fn repeated_offers_and_pins_do_not_reset_the_deadline() {
+    use crate::sync::begin::{SYNC_STALL, stalled};
+    deterministic::Runner::default().start(|ctx| async move {
+        let progress = Progress::new(&ctx.child("progress"));
+        let resend = progress.clone();
+        let _peer = ctx.child("peer").spawn(move |ctx| async move {
+            loop {
+                ctx.sleep(Duration::from_secs(30)).await;
+                resend.offer(ctx.current());
+                resend.pins(ctx.current());
+            }
+        });
+        let started = ctx.current();
+        let watched = futures::future::select(
+            Box::pin(stalled(&ctx, progress.subscribe())),
+            Box::pin(ctx.sleep(SYNC_STALL * 2)),
+        );
+        assert!(
+            matches!(watched.await, futures::future::Either::Left(_)),
+            "the deadline never expired"
+        );
+        let waited = ctx.current().duration_since(started).unwrap();
+        let due = SYNC_STALL + Duration::from_secs(30);
+        assert!(
+            waited >= due && waited < due + Duration::from_secs(1),
+            "{waited:?}"
+        );
+    });
+}
+
+/// D-9: new state operations and newly written blocks each restart the deadline, and the
+/// metrics count every kind of progress.
+#[test]
+fn real_progress_resets_the_deadline() {
+    use crate::sync::begin::{SYNC_STALL, stalled};
+    deterministic::Runner::default().start(|ctx| async move {
+        let progress = Progress::new(&ctx.child("progress"));
+        let feed = progress.clone();
+        let _peer = ctx.child("peer").spawn(move |ctx| async move {
+            for n in 0..6 {
+                ctx.sleep(SYNC_STALL / 2).await;
+                if n % 2 == 0 {
+                    feed.state(ctx.current(), 129, 1_000);
+                } else {
+                    feed.blocks(ctx.current(), 256, 2_000);
+                }
+            }
+        });
+        let started = ctx.current();
+        stalled(&ctx, progress.subscribe()).await;
+        let waited = ctx.current().duration_since(started).unwrap();
+        // Progress every 5 minutes for 30 minutes, then 10 quiet minutes.
+        let due = SYNC_STALL * 4;
+        assert!(
+            waited >= due && waited < due + Duration::from_secs(1),
+            "{waited:?}"
+        );
+        let (operations, bytes, last) = progress.read();
+        assert_eq!((operations, bytes), (3 * 129, 3 * 1_000 + 3 * 2_000));
+        assert_eq!(progress.blocks_written(), 3 * 256);
+        assert!(last > 0);
     });
 }
