@@ -230,6 +230,32 @@ impl Coded {
         Ok(())
     }
 
+    /// Launches member `i` and waits until it runs (`Ok`, with its start's stop if it stopped)
+    /// or `until` holds first (`Err`, the start still under way).
+    pub async fn start_until(
+        &mut self,
+        i: usize,
+        until: impl Fn(&Self) -> bool,
+    ) -> Result<Result<(), String>, node::Starting> {
+        let (go, signal) = futures::channel::oneshot::channel();
+        let mut starting = self.launch(i, futures::FutureExt::shared(signal)).await;
+        let _ = go.send(());
+        loop {
+            starting = match starting.try_ready() {
+                Ok(Ok(node)) => {
+                    self.started(i, node);
+                    return Ok(Ok(()));
+                }
+                Ok(Err(stop)) => return Ok(Err(stop)),
+                Err(starting) => *starting,
+            };
+            if until(self) {
+                return Err(starting);
+            }
+            self.context.sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     /// Starts member `i` and, if it is not running within `limit`, aborts it as a kill would:
     /// whether it started.
     pub async fn start_within(&mut self, i: usize, limit: Duration) -> bool {

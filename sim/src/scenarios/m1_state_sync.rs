@@ -125,6 +125,115 @@ fn restarts(seed: u64) {
     });
 }
 
+/// The state operations `LOST`'s current syncing start has accepted, from its sync progress
+/// metric.
+fn fetched(sim: &Coded) -> u64 {
+    commonware_runtime::Metrics::encode(&sim.context)
+        .lines()
+        .filter(|l| {
+            l.contains("join_progress_operations") && l.contains(&format!("node=\"{LOST}\""))
+        })
+        .filter_map(|l| l.rsplit(' ').next()?.parse::<u64>().ok())
+        .sum()
+}
+
+fn limit(seed: u64) {
+    use kestrel_execution::state::FETCH_BATCH;
+    use kestrel_node::sync::begin::SYNC_LIMIT;
+    runner(seed, Duration::from_secs(2_700)).start(|context| async move {
+        let mut sim = Coded::new(
+            context,
+            Validators::equal(N),
+            Home::healthy(seed),
+            Load::FIRST_SENDS,
+        )
+        .await;
+        sim.start_all().await;
+        while tip(&sim, 0) < 200 {
+            sim.context.sleep(STEP).await;
+        }
+        let range = {
+            let shared = sim.store(0).expect("member 0").shared();
+            let slot = shared.read().await;
+            let (_, offer) = slot
+                .as_ref()
+                .expect("member 0")
+                .sync_offer()
+                .await
+                .expect("offer");
+            offer.range.end - offer.range.start
+        };
+        lose(&mut sim).await;
+        // Its peers all stop once it holds some state: the sync cannot finish.
+        let started = sim.context.current();
+        let Err(starting) = sim.start_until(LOST, |sim| fetched(sim) >= 2_000).await else {
+            unreachable!("the sync finished before any peer stopped")
+        };
+        let held = fetched(&sim);
+        for i in 0..N - 1 {
+            sim.kill(i).await;
+        }
+        let stop = starting
+            .ready()
+            .await
+            .err()
+            .expect("the syncing start stops");
+        let waited = sim
+            .context
+            .current()
+            .duration_since(started)
+            .unwrap_or_default();
+        assert!(stop.contains("30 minutes"), "{stop}");
+        assert!(waited >= SYNC_LIMIT, "stopped after {waited:?}");
+
+        // Restarted with its peers back, it resumes from what it stored.
+        sim.start_all_but(LOST).await;
+        let range_again = {
+            let shared = sim.store(0).expect("member 0").shared();
+            let slot = shared.read().await;
+            let (_, offer) = slot
+                .as_ref()
+                .expect("member 0")
+                .sync_offer()
+                .await
+                .expect("offer");
+            offer.range.end - offer.range.start
+        };
+        let restarted = ms(sim.context.current());
+        // The first start's metrics went with it (CW unregisters a dropped metric), and the
+        // second's go when it finishes: sampled while it runs, each millisecond, so at most its
+        // last batch is missed.
+        let most = core::cell::Cell::new(0);
+        let second = sim
+            .start_until(LOST, |sim| {
+                most.set(most.get().max(fetched(sim)));
+                false
+            })
+            .await;
+        assert!(
+            matches!(second, Ok(Ok(()))),
+            "the restart did not start: {:?}",
+            second.err().map(|_| ())
+        );
+        let again = most.get();
+        let resumed = finalizes_after(&sim, restarted).await;
+        sim.context.sleep(Duration::from_secs(2)).await;
+        sim.check().await;
+        println!(
+            "m1_state_sync_limit: range {range} operations; {held} fetched before the limit \
+             ({waited:?}); {again} after the restart, for a range of {range_again}; finalized \
+             after {resumed} ms"
+        );
+        // Y1.5 keeps only durable journal sections, less the undurable tail CW can lose. A
+        // production section is 2^16 operations, so this whole sync is within that tail, and the
+        // restart, at a later X, fetches its range once more, and no more than once.
+        assert!(
+            again <= range_again + 2 * FETCH_BATCH,
+            "the restart fetched {again} operations for a range of {range_again}"
+        );
+    });
+}
+
 /// A member that lost its stores syncs them from its peers on a young chain and finalizes
 /// again.
 #[test]
@@ -136,4 +245,12 @@ fn m1_state_sync_young_chain() {
 #[test]
 fn m1_state_sync_restarts() {
     restarts(0x8c2);
+}
+
+/// D-10: a syncing start that cannot finish stops with the sync error at 30 minutes; restarted,
+/// it completes, fetching its range at most once more (Y1.5 keeps only durable sections).
+#[test]
+#[ignore = "nightly: 30 simulated minutes, about 5 minutes to run"]
+fn m1_state_sync_limit() {
+    limit(0x8c3);
 }
