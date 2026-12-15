@@ -2,7 +2,7 @@ You are reviewing one change to Kestrel. Kestrel is a small post-quantum proof-o
 
 **Mode:** diff, round 2 of at most 3 (safety code). M1 PR 8b, the syncing node. Round 1 (`prompts/reviews/m1-pr8b-codex-r1-output.md`) found 3 High and 2 Medium; the owner's rulings are decision 0053's new D-8 and D-9; `prompts/reviews/m1-pr8b-codex-findings.md` lists the fixes.
 
-**Review** `git diff origin/m1/pr8a-sync-serving...HEAD`, focusing on commits `2466682` and `80ad4be` (the fixes), with `docs/spec/storage.md` (Y1, Y5, Y6, Limits) and decision 0053.
+**Review** `git diff origin/m1/pr8a-sync-serving...HEAD`, focusing on its last two commits, `2466682` and `cd53bb5`, and the one after them that adds this prompt (the fixes), with `docs/spec/storage.md` (Y1, Y5, Y6, Limits) and decision 0053.
 
 ## Check
 
