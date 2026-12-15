@@ -351,6 +351,124 @@ fn max_reply(seed: u64) {
     });
 }
 
+/// Member `asker`'s fetch of an offer, decoded.
+async fn offer_from(sim: &Coded, asker: usize) -> kestrel_node::sync::key::Tip {
+    use commonware_codec::DecodeExt as _;
+    use kestrel_node::sync::key::{Key, Tip};
+    let fetch = sim.sync(asker).expect("running").fetch;
+    let mut asked = fetch.request(Key::Offer).expect("the request");
+    let reply = asked.next().await.expect("an offer");
+    let tip = Tip::decode(reply.value.clone()).expect("a tip");
+    reply.accept();
+    tip
+}
+
+fn offer_names_another_block(seed: u64) {
+    use commonware_codec::{DecodeExt as _, Encode as _};
+    use commonware_p2p::{Receiver as _, Recipients, Sender as _};
+    use kestrel_node::channels::{SYNC, quota};
+    use kestrel_node::sync::key::{Key, Tip};
+    // Members 0–4 run; 5 offers a header with another block's finalization; 6 syncs. Six of
+    // seven run before, and six after.
+    const N7: usize = 7;
+    const SPLICER: usize = 5;
+    const SYNCS: usize = 6;
+    runner(seed, Duration::from_secs(300)).start(|context| async move {
+        let mut sim = Coded::new(
+            context,
+            Validators::equal(N7),
+            Home::healthy(seed),
+            Load::IDLE,
+        )
+        .await;
+        sim.start_all_but(SPLICER).await;
+        while tip(&sim, 0) < 20 {
+            sim.context.sleep(STEP).await;
+        }
+        // Two real offers at different heights; the header of one with the other's
+        // finalization, each valid on its own.
+        let first = offer_from(&sim, 1).await;
+        sim.context.sleep(Duration::from_secs(2)).await;
+        let later = offer_from(&sim, 1).await;
+        assert_ne!(first.header, later.header);
+        let spliced = Tip {
+            finalization: later.finalization.clone(),
+            ..first
+        };
+        let (mut replies, mut requests) = sim
+            .oracle
+            .control(sim.validators.keys[SPLICER].clone())
+            .register(SYNC, quota(SYNC))
+            .await
+            .expect("register");
+        let value = bytes::Bytes::from(spliced.encode().to_vec());
+        let offered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = offered.clone();
+        let splicer = sim.context.child("splicer").spawn(move |_| async move {
+            while let Ok((from, request)) = requests.recv().await {
+                let request: &[u8] = request.as_ref();
+                let (Some(id), Some(key)) = (request.get(..8), request.get(9..)) else {
+                    continue;
+                };
+                let Ok(Key::Offer) = Key::decode(bytes::Bytes::copy_from_slice(key)) else {
+                    continue;
+                };
+                let mut frame = id.to_vec();
+                frame.push(1);
+                frame.extend_from_slice(&value.encode());
+                if !replies.send(Recipients::One(from), frame, false).is_empty() {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        });
+
+        sim.kill(SYNCS).await;
+        sim.lose_stores(SYNCS);
+        // Only the splicer answers at first.
+        for i in 0..SPLICER {
+            sim.kill(i).await;
+        }
+        let syncs = sim.validators.keys[SYNCS].clone();
+        let spliced_key = sim.validators.keys[SPLICER].clone();
+        let answered = |_: &Coded| offered.load(std::sync::atomic::Ordering::Relaxed) > 0;
+        let Err(starting) = sim.start_until(SYNCS, answered).await else {
+            unreachable!("member {SYNCS} started on the spliced offer")
+        };
+        let mut waited = Duration::ZERO;
+        while !sim
+            .oracle
+            .blocked()
+            .await
+            .unwrap_or_default()
+            .contains(&(syncs.clone(), spliced_key.clone()))
+        {
+            assert!(
+                waited < Duration::from_secs(30),
+                "member {SPLICER} was never blocked"
+            );
+            sim.context.sleep(STEP).await;
+            waited += STEP;
+        }
+        sim.start_all_but_these(&[SPLICER, SYNCS]).await;
+        let restarted = ms(sim.context.current());
+        let node = starting
+            .ready()
+            .await
+            .expect("the syncing start does not halt");
+        sim.adopt(SYNCS, node);
+        splicer.abort();
+        let x = tip(&sim, SYNCS);
+        let resumed = finalized_after(&sim, SYNCS, restarted).await;
+        sim.context.sleep(Duration::from_secs(2)).await;
+        sim.check().await;
+        println!(
+            "m1_state_sync_offer_names_another_block: member {SYNCS} blocked member {SPLICER} \
+             for an offer whose finalization names another block, then synced to X = {x} and \
+             finalized after {resumed} ms"
+        );
+    });
+}
+
 /// A member that lost its stores syncs them from its peers on a young chain and finalizes
 /// again.
 #[test]
@@ -378,4 +496,11 @@ fn m1_state_sync_limit() {
 #[test]
 fn m1_state_sync_max_reply() {
     max_reply(0x8c4);
+}
+
+/// D-5: an offer whose finalization names another block blocks its peer; the syncing start does
+/// not halt, and completes from honest peers.
+#[test]
+fn m1_state_sync_offer_names_another_block() {
+    offer_names_another_block(0x8c5);
 }
