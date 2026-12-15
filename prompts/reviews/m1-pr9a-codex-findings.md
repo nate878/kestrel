@@ -33,3 +33,10 @@
 |---|---|
 | M: K6's recovery between its two syncs has no direct test. | **Fixed:** `rotate_key_crash_after_first_sync` stops after the replacement's first sync. Reopened, the record holds the fresh key, bound and unvoted. Named in K6's "Proved by". |
 | L: the crash test checks a weaker startup verdict than its comment claims. | **Fixed:** `stopped` returns K1's exact verdict: `Unbound`, `Vote` with the exported key's public key, any other verdict, or a missing record. |
+
+## Code round 3 (of 3, the last): approve with fixes, with 1 Medium and 1 Low. Budget used; fixed, not re-reviewed.
+
+| Finding | Ruling |
+|---|---|
+| M: a stale `Provisioned` handle could write a retired key back as bound, if a second handle opened the record meanwhile ("pinned CW deterministic storage permits both handles"). | **Not reproducible; a regression test was added.** CW's `Storage` contract allows one handle per blob, and a second open while one lives is `BlobAlreadyOpen` (`runtime/src/lib.rs:760-767`). The deterministic runtime enforces this (`deterministic.rs:1786`), as the file backends do. `Metadata` holds both blobs open, so `Record::open` fails while `Provisioned` lives. `record_cannot_open_while_provisioned` proves it, then binds. No new mechanism: Commonware already gives the exclusivity. |
+| L: K7's crash checks omit the key's identity. | **Fixed:** every successful reopen in `stopped`, and in the damaged-copy test, asserts that the stored key is the one K7 exported. |

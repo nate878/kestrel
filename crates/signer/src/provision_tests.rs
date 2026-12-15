@@ -66,6 +66,33 @@ fn bind_writes_binding_once() {
     });
 }
 
+/// K8 runs on the only handle: while `Provisioned` lives, CW refuses a second open of the
+/// record's blobs (CW `runtime/src/lib.rs:760-767`, `BlobAlreadyOpen`), so no other handle can
+/// retire the key for `bind` to write back.
+#[test]
+fn record_cannot_open_while_provisioned() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
+        let second = Record::open(ctx.child("second")).await;
+        assert!(
+            matches!(
+                &second,
+                Err(Error::Metadata {
+                    source: commonware_storage::metadata::Error::Runtime(
+                        commonware_runtime::Error::BlobAlreadyOpen(..)
+                    ),
+                    ..
+                })
+            ),
+            "{second:?}"
+        );
+        drop(second);
+        provisioned.bind(CHAIN).await.unwrap();
+        let record = Record::open(ctx.child("open")).await.unwrap();
+        assert_eq!(read(&record), (true, false, Some(Binding::unvoted(CHAIN))));
+    });
+}
+
 #[test]
 fn unbound_without_key_is_corrupt() {
     deterministic::Runner::default().start(|ctx| async move {
@@ -155,6 +182,7 @@ fn stopped(syncs: usize, bind: bool) -> (Found, Verdict) {
         match Record::open(ctx.child("reopen")).await {
             Ok(mut record) => {
                 let found = Some(read(&record));
+                assert_eq!(record.stored_public().unwrap(), public, "another key");
                 let verdict = match record.start(CHAIN, 0).await.unwrap() {
                     Startup::Unbound => Verdict::Unbound,
                     Startup::Vote(key) if key.public_key() == public => {
@@ -195,6 +223,7 @@ fn provision_and_bind_survive_one_damaged_copy() {
         for copy in [b"left".as_slice(), b"right"] {
             deterministic::Runner::default().start(|ctx| async move {
                 let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
+                let public = provisioned.public_key().clone();
                 let expected = if bind {
                     provisioned.bind(CHAIN).await.unwrap();
                     (true, false, Some(Binding::unvoted(CHAIN)))
@@ -205,6 +234,7 @@ fn provision_and_bind_survive_one_damaged_copy() {
                 damage(&ctx, copy).await;
                 let record = Record::open(ctx.child("reopen")).await.unwrap();
                 assert_eq!(read(&record), expected, "bind {bind}, copy {copy:?}");
+                assert_eq!(record.stored_public().unwrap(), public);
             });
         }
     }
