@@ -151,7 +151,7 @@ async fn peer(
     let state = State::<_, EightCap, Sequential>::create(ctx.child(label), &l, &changes(0))
         .await
         .unwrap();
-    honest(state).0
+    honest(state).await.0
 }
 
 type TokioHandover = Handover<tokio::Context, EightCap, Sequential>;

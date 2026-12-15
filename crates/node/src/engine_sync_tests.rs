@@ -89,7 +89,14 @@ fn engine_serves_sync() {
         let genesis = shared.read().await.as_ref().unwrap().retained(0).await;
         assert_eq!(blocks.0, vec![genesis.unwrap().unwrap()]);
 
-        let (_, offer) = shared.read().await.as_ref().unwrap().sync_offer();
+        let (_, offer) = shared
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .sync_offer()
+            .await
+            .unwrap();
         let request = Request::Operations {
             size: Location::new(offer.range.end),
             start: Location::new(offer.range.start),
@@ -201,7 +208,14 @@ async fn first_request(
     running: &Running<Ctx, EightCap, commonware_parallel::Sequential>,
 ) -> Request<Family> {
     let shared = running.store.shared();
-    let (_, offer) = shared.read().await.as_ref().unwrap().sync_offer();
+    let (_, offer) = shared
+        .read()
+        .await
+        .as_ref()
+        .unwrap()
+        .sync_offer()
+        .await
+        .unwrap();
     Request::Operations {
         size: Location::new(offer.range.end),
         start: Location::new(offer.range.start),
@@ -388,7 +402,14 @@ fn offer_finalization_must_verify() {
         let verifier = CommitteeVerifier::new(&running.chain_id, committee.committee());
         assert!(checked_tip(Bytes::from_static(&[0; 8]), &verifier, &mut ctx).is_none());
         let shared = running.store.shared();
-        let (x, offer) = shared.read().await.as_ref().unwrap().sync_offer();
+        let (x, offer) = shared
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .sync_offer()
+            .await
+            .unwrap();
         let retained = shared
             .read()
             .await
@@ -404,5 +425,39 @@ fn offer_finalization_must_verify() {
         };
         assert_eq!(finalized_block(&tip.finalization), Some(x.digest));
         assert!(checked_tip(tip.encode(), &verifier, &mut ctx).is_none());
+    });
+}
+
+/// D-9: a syncing start whose peers never answer stops with the sync error once 10 minutes
+/// pass without a valid reply; it does not wait forever.
+#[test]
+fn sync_start_without_answers_stops() {
+    use crate::start::Stop;
+    use crate::sync::begin::{SYNC_STALL, join};
+    use kestrel_execution::store::testing::layout;
+    use kestrel_execution::store::testing_chain::genesis;
+    deterministic::Runner::default().start(|ctx| async move {
+        let (running, oracle) = node(&ctx).await;
+        // Linked to no one: every request times out and is asked again.
+        let lost = sync_on(&ctx, &oracle, &keys()[3], "lost").await;
+        let g = genesis(4, 1).encode().to_vec();
+        let started = ctx.current();
+        let layout = layout("lost");
+        let joined = futures::future::select(
+            Box::pin(join(
+                ctx.child("join"),
+                &layout,
+                &running.chain_id,
+                &g,
+                &lost.fetch,
+            )),
+            Box::pin(ctx.sleep(SYNC_STALL + Duration::from_secs(60))),
+        );
+        let futures::future::Either::Left((Err(Stop::Sync(why)), _)) = joined.await else {
+            unreachable!("the syncing start did not stop")
+        };
+        assert!(why.contains("10 minutes"), "{why}");
+        let waited = ctx.current().duration_since(started).unwrap();
+        assert!(waited >= SYNC_STALL, "{waited:?}");
     });
 }

@@ -6,7 +6,6 @@ use commonware_codec::EncodeSize as _;
 use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Supervisor as _};
 use commonware_storage::{
-    merkle::Location,
     qmdb::{
         any::ordered::variable::Operation,
         sync::{Feedback, Request, Response, Source, source},
@@ -54,21 +53,21 @@ pub(crate) async fn chain_state(ctx: &Ctx, prefix: &str, blocks: u64, growing: b
     state
 }
 
-pub(crate) fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
+pub(crate) async fn offer_of<E>(state: &State<E, EightCap, Sequential>) -> Offer
 where
     E: commonware_storage::Context + Spawner,
 {
-    state.offer()
+    state.offer().await.unwrap()
 }
 
 /// An honest peer: its offer and its database as the source.
-pub(crate) fn honest<E>(
+pub(crate) async fn honest<E>(
     state: State<E, EightCap, Sequential>,
 ) -> (Peer<Db<E, EightCap, Sequential>>, Digest)
 where
     E: commonware_storage::Context + Spawner,
 {
-    let offer = offer_of(&state);
+    let offer = offer_of(&state).await;
     let header_root = scheme1(&offer.root);
     let peer = Peer {
         offer,
@@ -82,12 +81,11 @@ where
 pub(super) enum Fault {
     /// Every replay batch has its first update's value changed.
     Tamper,
-    /// The last commit's floor is changed.
-    TamperCommit,
+    /// As `Tamper`; the honest next candidate (`faulty_then_honest`) holds at most 8
+    /// operations, so it is shorter than the rejected one.
+    TamperThenShort,
     /// Boundary responses carry a wrong pinned node.
     BadPins,
-    /// The last commit's proof claims one leaf more.
-    LeafCount,
     /// Answers each request after 5 s.
     Slow,
     /// Answers honestly, counting the operations it serves.
@@ -285,23 +283,13 @@ impl Source for Faulty {
         }
         self.pending.lock().unwrap().remove(&start);
         match (&mut response, self.fault) {
-            (Served::Operations { operations, .. }, Fault::Tamper) => {
+            (Served::Operations { operations, .. }, Fault::Tamper | Fault::TamperThenShort) => {
                 if let Some(Operation::Update(update)) = operations
                     .iter_mut()
                     .find(|op| matches!(op, Operation::Update(_)))
                 {
                     update.value[0] ^= 1;
                 }
-            }
-            (Served::Operations { operations, .. }, Fault::TamperCommit) => {
-                if let Some(Operation::Commit(_, floor)) = operations.last_mut() {
-                    *floor = Location::new(**floor + 1);
-                }
-            }
-            (Served::Operations { proof, .. }, Fault::LeafCount)
-                if request.max_ops().get() == 1 =>
-            {
-                proof.leaves = Location::new(*proof.leaves + 1);
             }
             (Served::Boundary { pinned_nodes, .. }, Fault::BadPins) => {
                 if let Some(first) = pinned_nodes.first_mut() {
@@ -312,6 +300,21 @@ impl Source for Faulty {
         }
         if self.then_honest {
             use commonware_utils::channel::{mpsc, oneshot};
+            let asked = match (self.fault, asked) {
+                (
+                    Fault::TamperThenShort,
+                    Request::Operations {
+                        size,
+                        start,
+                        max_ops,
+                    },
+                ) => Request::Operations {
+                    size,
+                    start,
+                    max_ops: max_ops.min(commonware_utils::NZU64!(8)),
+                },
+                (_, asked) => asked,
+            };
             let (honest, _) = self.inner.serve(asked).await?;
             let (verdict, judged) = oneshot::channel();
             let (candidates, next) = mpsc::channel(1);
@@ -320,10 +323,8 @@ impl Source for Faulty {
             self.verdicts.lock().unwrap().push(judged);
             return Ok((response, Some(Feedback::new(verdict, next))));
         }
-        // The first request is the last-commit check, outside the replay (Y1.2).
-        if call > 0 {
-            self.returned(start, &response);
-        }
+        // Every request is the replay's: the last commit comes with the offer (D-8).
+        self.returned(start, &response);
         Ok((response, None))
     }
 }

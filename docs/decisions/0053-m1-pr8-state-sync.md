@@ -26,6 +26,9 @@ Decision 0033 item 8: a member whose store is lost syncs to a finalized header X
 
 Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadline (2), Y3's finalization fetch (1); added the sync keys (1), the serving bound (1) and the start check (1, already required by 0034). Net −2.
 
+- **D-8 (owner, 2026-12-15, on 8b's Codex round 1, High 2): the offer proves its own size.** Since D-1, the offer and the responses come from different peers, and the witness authenticates the ops root o but not the size e. So a bad offer could get honest responders blocked. The offer reply now carries the last commit's proof: the operation at e − 1, proved against o at exactly e leaves. A failed proof is the offering peer's fault, and every later response at e is checked against an authenticated e. This changes the sync channel's `Tip` wire format; there is no live network. Multi-peer fetching (D-1) stays.
+- **D-9 (owner, 2026-12-15, on 8b's Codex round 1, High 3): one no-progress deadline per syncing start.** CW's resolver retries a key without limit (`p2p/fetcher.rs:530-535`). If no valid reply arrives for 10 minutes, the syncing start stops with a clear sync error; the operator restarts, perhaps with a newer X. No per-request counters unless the deadline alone cannot satisfy the hard rule on retries.
+
 ## Alternatives considered
 - Kestrel's own request ids, timeouts, retries and peer choice on the sync channel: CW's resolver written again.
 - A per-peer serving limit: CW's producer does not see the peer; the per-peer rate plus the count bound covers it (D-2's numbers).
@@ -36,6 +39,6 @@ Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadlin
 - Proving the pruned floor only in unit tests (D-6): decision 0033 names it in the sim.
 
 ## Consequences
-- A sync that no peer serves waits instead of failing; operators see it stall in the metrics.
+- A sync that no peer serves stops after 10 minutes without a valid reply (D-9); operators see it stall in the metrics before that.
 - Revisit D-2's bound if PR 10's serve times approach 187.5 ms, and D-3's batch if sync is too slow.
 - M2 decides how a public node fetches finalizations below X (D-4).

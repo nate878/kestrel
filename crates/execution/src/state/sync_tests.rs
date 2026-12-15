@@ -10,7 +10,10 @@ use super::{
 };
 use commonware_runtime::{Clock as _, Spawner as _, Supervisor as _};
 use commonware_storage::{
-    merkle::Location, qmdb::any::ordered::variable::Operation, translator::EightCap,
+    merkle::Location,
+    qmdb::any::ordered::variable::Operation,
+    qmdb::sync::{Request, Response, Source as _},
+    translator::EightCap,
 };
 use commonware_utils::Probability;
 use core::ops::Range;
@@ -20,7 +23,7 @@ use core::ops::Range;
 #[test]
 fn synced_state_matches_reference() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 20).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 20).await).await;
         assert!(peer.offer.range.start > 0, "the peer's floor has moved");
         let mut synced = sync_from(&ctx, "synced", &header_root, peer).await.unwrap();
         let mut reference = peer_state(&ctx, "reference", 20).await;
@@ -60,8 +63,8 @@ fn synced_state_matches_reference() {
 #[test]
 fn sync_rejects_root_not_in_header() {
     run(|ctx| async move {
-        let (peer, _) = honest(peer_state(&ctx, "peer", 8).await);
-        let (_, other_root) = honest(peer_state(&ctx, "other", 9).await);
+        let (peer, _) = honest(peer_state(&ctx, "peer", 8).await).await;
+        let (_, other_root) = honest(peer_state(&ctx, "other", 9).await).await;
         let result = sync_from(&ctx, "synced", &other_root, peer).await;
         let Err(SyncError::Refused(dropped)) = result else {
             unreachable!("refused")
@@ -75,8 +78,8 @@ fn sync_rejects_root_not_in_header() {
 #[test]
 fn sync_rejects_bad_witness() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
-        let (other, _) = honest(peer_state(&ctx, "other", 9).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await).await;
+        let (other, _) = honest(peer_state(&ctx, "other", 9).await).await;
         let source = peer.source.clone();
         let mut wrong_ops_root = clone_peer(&peer, source.clone());
         wrong_ops_root.offer.ops_root = other.offer.ops_root;
@@ -97,7 +100,7 @@ fn sync_rejects_bad_witness() {
 #[test]
 fn sync_rejects_unaligned_start() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await).await;
         let mut offer = peer.offer.clone();
         for range in [offer.range.start + 1..offer.range.end, 0..0, 256..256] {
             offer.range = range;
@@ -120,7 +123,7 @@ fn sync_rejects_last_commit() {
     run(|ctx| async move {
         let state = peer_state(&ctx, "peer", 12).await;
         let floor = *state.db.inactivity_floor();
-        let (peer, header_root) = honest(state);
+        let (peer, header_root) = honest(state).await;
         let Range { start, end } = peer.offer.range.clone();
         // Pure checks: not a commit; a floor below s; a floor at or past e.
         let update = Operation::Update(ordered_update(key(1), balance(1)));
@@ -138,26 +141,43 @@ fn sync_rejects_last_commit() {
             check_floor(&commit(end), start, end),
             Err(Reject::LastCommit("the floor is at or past e"))
         );
-        // Through a peer: a proof at another leaf count; a changed commit, not proved against
-        // o; s past the floor.
+        // D-8: the offer proves its own last commit, checked before any request: a proof at
+        // another leaf count; a changed commit, not proved against o; another size e' whose
+        // proof is not against o. Each is the offer's fault, and nothing is fetched.
         let source = peer.source.clone();
-        let cases: Vec<(Peer<Faulty>, &str)> = vec![
-            (
-                faulty(&ctx, clone_peer(&peer, source.clone()), Fault::LeafCount),
-                "the proof's leaf count is not e",
-            ),
-            (
-                faulty(&ctx, clone_peer(&peer, source.clone()), Fault::TamperCommit),
-                "the proof does not verify against o",
-            ),
+        let mut leaves = clone_peer(&peer, source.clone());
+        if let Response::Operations { proof, .. } = &mut leaves.offer.last {
+            proof.leaves = Location::new(*proof.leaves + 1);
+        }
+        let mut changed = clone_peer(&peer, source.clone());
+        if let Response::Operations { operations, .. } = &mut changed.offer.last
+            && let Some(Operation::Commit(_, floor)) = operations.last_mut()
+        {
+            *floor = Location::new(**floor + 1);
+        }
+        let earlier = peer_state(&ctx, "earlier", 11).await;
+        let mut other_size = clone_peer(&peer, source.clone());
+        other_size.offer.range.end = *earlier.db.bounds().end;
+        other_size.offer.last = earlier.offer().await.unwrap().last;
+        let cases = [
+            (leaves, "the proof's leaf count is not e"),
+            (changed, "the proof does not verify against o"),
+            (other_size, "the proof does not verify against o"),
         ];
         for (n, (peer, why)) in cases.into_iter().enumerate() {
+            let counted = faulty(&ctx, peer, Fault::Count);
+            let calls = counted.source.clone();
             let Err(SyncError::Refused(dropped)) =
-                sync_from(&ctx, &format!("synced{n}"), &header_root, peer).await
+                sync_from(&ctx, &format!("synced{n}"), &header_root, counted).await
             else {
                 unreachable!("refused")
             };
             assert_eq!(dropped, Reject::LastCommit(why), "case {n}");
+            assert_eq!(
+                calls.calls.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "case {n}"
+            );
         }
         let past_floor = (floor / CHUNK_OPS + 1) * CHUNK_OPS;
         assert!(past_floor < end);
@@ -178,7 +198,7 @@ fn sync_rejects_last_commit() {
 #[test]
 fn sync_fetch_window_bounded() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await);
+        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await).await;
         let range = peer.offer.range.end - peer.offer.range.start;
         assert!(range > 2 * BUFFERED_OPS_MAX);
         let source = peer.source.clone();
@@ -228,11 +248,11 @@ fn op_max_bounds_every_operation() {
 #[test]
 fn sync_rejects_rebuilt_root_mismatch() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await).await;
         let offer = peer.offer.clone();
         let source = peer.source.clone();
         let replay = async |prefix: &'static str| {
-            let window = window::Window::new(source.clone(), offer.range.start);
+            let window = window::Window::new(source.clone(), offer.range.start, offer.ops_root);
             sync::replay(
                 ctx.child("sync"),
                 &layout::<EightCap>(prefix),
@@ -267,11 +287,17 @@ fn sync_rejects_rebuilt_root_mismatch() {
 #[test]
 fn faulty_sources_end_the_attempt() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await).await;
         let source = peer.source.clone();
         let cases = [
-            (Fault::Tamper, Reject::Response("refused by CW's engine")),
-            (Fault::BadPins, Reject::Response("refused by CW's engine")),
+            (
+                Fault::Tamper,
+                Reject::Response("the proof does not verify against o"),
+            ),
+            (
+                Fault::BadPins,
+                Reject::Response("the proof does not verify against o"),
+            ),
             (
                 Fault::LongBatch,
                 Reject::Response("more operations than asked"),
@@ -300,21 +326,49 @@ fn faulty_sources_end_the_attempt() {
     });
 }
 
+/// Y1.3 with D-1: the window checks every candidate itself, proof included, and records only
+/// the one it returns, which carries no feedback: a rejected full batch never counts, and its
+/// shorter replacement is what the prefix advances by.
+#[test]
+fn window_records_only_verified_candidates() {
+    run(|ctx| async move {
+        let (peer, _) = honest(peer_state(&ctx, "peer", 12).await).await;
+        let offer = peer.offer.clone();
+        let bad = faulty_then_honest(&ctx, peer, Fault::TamperThenShort);
+        let window = window::Window::new(bad.source.clone(), offer.range.start, offer.ops_root);
+        let request = Request::Operations {
+            size: Location::new(offer.range.end),
+            start: Location::new(offer.range.start),
+            max_ops: commonware_utils::NZU64!(FETCH_BATCH),
+        };
+        let (response, feedback) = window.serve(request).await.unwrap();
+        assert!(
+            feedback.is_none(),
+            "the engine sees only a checked candidate"
+        );
+        let Response::Operations { operations, .. } = &response else {
+            unreachable!("an operations response")
+        };
+        assert_eq!(operations.len(), 8);
+        assert_eq!(window.prefix(), offer.range.start + 8);
+    });
+}
+
 /// D-1: with feedback, as the node's resolver gives, a refused response is rejected and the
 /// source's next answer taken (another peer's), so the sync completes: the window's own checks
-/// (a batch longer than asked, the wrong kind), CW's engine's (an invalid operation proof,
-/// wrong pinned nodes) and Y1.2's (a bad last-commit proof).
+/// (a batch longer than asked, the wrong kind, an invalid operation proof, wrong pinned nodes),
+/// including a replacement shorter than the rejected candidate.
 #[test]
 fn rejected_response_takes_the_next_candidate() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await).await;
         let source = peer.source.clone();
         let faults = [
             Fault::LongBatch,
             Fault::WrongKind,
             Fault::Tamper,
             Fault::BadPins,
-            Fault::LeafCount,
+            Fault::TamperThenShort,
         ];
         for (n, fault) in faults.into_iter().enumerate() {
             let bad = faulty_then_honest(&ctx, clone_peer(&peer, source.clone()), fault);
@@ -339,7 +393,7 @@ fn rejected_response_takes_the_next_candidate() {
 #[test]
 fn sync_resumes_after_interruption() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await);
+        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await).await;
         let source = peer.source.clone();
         let slow = faulty(&ctx, clone_peer(&peer, source.clone()), Fault::Slow);
         let interrupted = ctx.child("first").spawn({
@@ -380,7 +434,7 @@ fn sync_resumes_after_interruption() {
 #[test]
 fn next_peer_resumes_verified_progress() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await);
+        let (peer, header_root) = honest(chain_state(&ctx, "peer", 70, true).await).await;
         let source = peer.source.clone();
         let range = peer.offer.range.clone();
         // The peer's database is not pruned, so it also serves from a chunk earlier.
@@ -417,7 +471,7 @@ fn next_peer_resumes_verified_progress() {
 #[test]
 fn local_storage_error_stops_sync() {
     run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await).await;
         ctx.storage_fault_config().write().sync_rate = Some(always());
         let result = sync_from(&ctx, "synced", &header_root, peer).await;
         *ctx.storage_fault_config().write() = Default::default();
@@ -431,4 +485,30 @@ fn local_storage_error_stops_sync() {
 
 fn always() -> Probability {
     Probability::new(1, 1).unwrap()
+}
+
+/// Y1.5: a CW engine error is the offer's fault only where it judged peer data (no response
+/// satisfied a request, or the offer's range is not a valid target); its own invariant
+/// failures, a rebuilt root that is not o among them, stop the sync locally.
+#[test]
+fn engine_invariant_failures_are_local() {
+    use commonware_storage::qmdb::sync::EngineError;
+    let digest = |b: u8| commonware_cryptography::sha256::Digest::from([b; 32]);
+    let local = [
+        EngineError::RootMismatch {
+            expected: digest(1),
+            actual: digest(2),
+        },
+        EngineError::InvalidState,
+        EngineError::SyncStalled,
+        EngineError::SyncTargetRootUnchanged,
+        EngineError::FinishChannelClosed,
+    ];
+    for e in local {
+        assert!(matches!(sync::engine_failure(e), sync::Failure::Local(_)));
+    }
+    assert!(matches!(
+        sync::engine_failure(EngineError::InvalidResponse),
+        sync::Failure::Peer(Reject::Response(_))
+    ));
 }

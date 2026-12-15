@@ -66,7 +66,7 @@ pub(crate) use config::COMPRESSION;
 pub use config::{PINNED, StorageParams};
 pub use sync::{
     BUFFERED_BYTES_MAX, BUFFERED_OPS_MAX, CHUNK_OPS, FETCH_BATCH, OP_MAX, OUTSTANDING, Offer, Op,
-    Peer, REQUEST_TIMEOUT, Reject, SyncError, WINDOW, Witness, read_response,
+    Peer, REQUEST_TIMEOUT, Reject, SyncError, WINDOW, Witness, read_response, response_cfg,
 };
 
 /// Bitmap chunk size N (root-relevant).
@@ -149,6 +149,8 @@ pub enum Error {
         op: &'static str,
         source: QmdbError,
     },
+    /// CW's sync engine failed one of its own invariants (Y1.5): local, never the peer's.
+    SyncEngine(String),
 }
 
 impl core::fmt::Display for Error {
@@ -173,6 +175,7 @@ impl core::fmt::Display for Error {
             Self::StaleBatch => write!(f, "state batch is not on the applied chain"),
             Self::Metadata { op, source } => write!(f, "{op}: {source}"),
             Self::Qmdb { op, source } => write!(f, "{op}: {source}"),
+            Self::SyncEngine(e) => write!(f, "the state sync engine: {e}"),
         }
     }
 }

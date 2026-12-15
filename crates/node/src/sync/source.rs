@@ -12,9 +12,11 @@ use commonware_runtime::telemetry::metrics::{Counter, Gauge, raw};
 use commonware_runtime::{Clock, Metrics, Spawner, Supervisor};
 use commonware_storage::qmdb::sync::{Feedback, Request, Response, Source, source};
 use commonware_utils::channel::{mpsc, oneshot};
+use commonware_utils::sync::Mutex;
 use futures::future::{Either, select};
 use kestrel_execution::state::{Family, Op, read_response};
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 type Served = Response<Family, Op, Digest>;
 
@@ -45,6 +47,8 @@ pub struct Progress {
     operations: Counter,
     bytes: Counter,
     last_valid_ms: Gauge,
+    /// When the syncing start last saw a valid reply of any kind, or began (D-9).
+    progressed: Arc<Mutex<SystemTime>>,
 }
 
 impl Progress {
@@ -66,10 +70,23 @@ impl Progress {
                 "when the last accepted sync reply arrived, in ms since the Unix epoch",
                 raw::Gauge::default(),
             ),
+            progressed: Arc::new(Mutex::new(UNIX_EPOCH)),
         }
     }
 
-    fn valid(&self, now: std::time::SystemTime, operations: u64, bytes: u64) {
+    /// A valid reply that carried no state (an offer, blocks, pins), or the start itself:
+    /// progress for D-9's deadline.
+    pub fn touch(&self, now: SystemTime) {
+        *self.progressed.lock() = now;
+    }
+
+    /// When the syncing start last progressed.
+    pub fn progressed(&self) -> SystemTime {
+        *self.progressed.lock()
+    }
+
+    fn valid(&self, now: SystemTime, operations: u64, bytes: u64) {
+        self.touch(now);
         self.operations.inc_by(operations);
         self.bytes.inc_by(bytes);
         let ms = now

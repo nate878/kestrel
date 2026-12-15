@@ -234,7 +234,7 @@ fn t13_sync_from_empty_storage() {
         let (x, offer, history) = {
             let slot = store.read().await;
             let member = slot.as_ref().expect("member 0");
-            let (x, offer) = member.sync_offer();
+            let (x, offer) = member.sync_offer().await.expect("the offer");
             let history = (member.history().root().expect("history root"), member.history().leaves());
             (x, offer, history)
         };
@@ -271,7 +271,7 @@ fn t13_sync_from_empty_storage() {
         // The chain moves on; an offer at a later tip is another height's.
         let later = members[1].clone();
         context.sleep(Duration::from_secs(2)).await;
-        let (y, other) = later.read().await.as_ref().expect("member 1").sync_offer();
+        let (y, other) = later.read().await.as_ref().expect("member 1").sync_offer().await.expect("the offer");
         assert!(y.height > x.height);
 
         // Resumed: faulty peers are refused, and a short-batch peer completes the sync. Killed

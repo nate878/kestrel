@@ -8,8 +8,7 @@
 
 use super::{
     CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, PINNED, QmdbError, State, VALUE_MAX,
-    Value, config, config_partition, qmdb, qmdb_config, scheme1, value_codec,
-    window::{self, Window},
+    Value, config, config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
 };
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_parallel::Strategy;
@@ -53,13 +52,16 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const _: () = assert!(BUFFERED_OPS_MAX as usize * OP_MAX <= BUFFERED_BYTES_MAX);
 
 /// What a peer offers to sync from (Y1.1): the canonical root r, the ops root o, the witness
-/// that r commits to o, and the operation range [s, e).
+/// that r commits to o, the operation range [s, e), and the last commit's proof: the operation
+/// at e − 1 proved against o at exactly e leaves, so e is the offer's own claim (decision 0053,
+/// D-8).
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub root: Digest,
     pub ops_root: Digest,
     pub witness: Witness,
     pub range: Range<u64>,
+    pub last: Response<Family, Op, Digest>,
 }
 
 /// Decodes a peer's encoded response to `request` (Y1.3): at most the operations it asked for,
@@ -71,7 +73,15 @@ pub fn read_response(
 ) -> Option<Response<Family, Op, Digest>> {
     use commonware_codec::Decode as _;
     let max_ops = usize::try_from(request.max_ops().get()).ok()?;
-    Response::decode_cfg(value, &(max_ops, ((), value_codec()))).ok()
+    Response::decode_cfg(value, &response_cfg(max_ops)).ok()
+}
+
+/// The codec configuration of a response of at most `max_ops` operations in the state's codec;
+/// an offer's last commit is read with one (D-8).
+pub fn response_cfg(
+    max_ops: usize,
+) -> <Response<Family, Op, Digest> as commonware_codec::Read>::Cfg {
+    (max_ops, ((), value_codec()))
 }
 
 /// What a sync runs from: an offer and the CW source that serves its requests (through the
@@ -96,8 +106,6 @@ pub enum Reject {
     Response(&'static str),
     /// The source failed a request, or had no other answer after a refusal.
     Source(String),
-    /// CW's engine stopped.
-    Engine(String),
     /// The rebuilt database's canonical root is not r.
     RootMismatch,
 }
@@ -139,13 +147,24 @@ where
 {
     /// Y6.1: what this state offers a syncing node: r, o, w and [s, e), from its sync boundary
     /// to its operation count.
-    pub fn offer(&self) -> Offer {
-        Offer {
+    pub async fn offer(&self) -> Result<Offer, Error> {
+        let range = *self.db.sync_boundary()..*self.db.bounds().end;
+        let request = Request::Operations {
+            size: Location::new(range.end),
+            start: Location::new(range.end.saturating_sub(1)),
+            max_ops: NZU64!(1),
+        };
+        let (last, _) = self
+            .serve(request)
+            .await
+            .map_err(qmdb("prove the last commit"))?;
+        Ok(Offer {
             root: self.db.root(),
             ops_root: self.db.ops_root(),
             witness: self.db.ops_root_witness().clone(),
-            range: *self.db.sync_boundary()..*self.db.bounds().end,
-        }
+            range,
+            last,
+        })
     }
 }
 
@@ -233,8 +252,8 @@ where
 {
     let Peer { offer, source } = peer;
     check_offer(&offer, state_root)?;
-    let window = Window::new(source, offer.range.start);
-    last_commit(&window, &offer).await?;
+    last_commit(&offer)?;
+    let window = Window::new(source, offer.range.start, offer.ops_root);
     let db = replay(context, layout, &offer, window).await?;
     install(db, &offer.root).await
 }
@@ -254,35 +273,13 @@ pub(crate) fn check_offer(offer: &Offer, state_root: &Digest) -> Result<(), Reje
     Ok(())
 }
 
-/// Y1.2: the operation at e − 1, proved against o at exactly e leaves, is a commit whose floor
-/// is in [s, e), so every active operation lies in [s, e). A response that does not prove it is
-/// its server's fault: rejected through the source's feedback, and the next one checked. A
-/// proved operation that is not such a commit is the offer's fault.
-pub(crate) async fn last_commit<P>(window: &Window<P>, offer: &Offer) -> Result<(), Reject>
-where
-    P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
-{
+/// Y1.2 and D-8: the offer's last commit, the operation at e − 1 proved against o at exactly e
+/// leaves, is a commit whose floor is in [s, e), so every active operation lies in [s, e). It
+/// is checked before any request, and any failure is the offer's fault.
+pub(crate) fn last_commit(offer: &Offer) -> Result<(), Reject> {
     let Range { start, end } = offer.range;
-    let request = Request::Operations {
-        size: Location::new(end),
-        start: Location::new(end - 1),
-        max_ops: NZU64!(1),
-    };
-    let (mut response, mut feedback) = window.fetch(request).await?;
-    loop {
-        match proved_last(response, end, &offer.ops_root) {
-            Ok(op) => {
-                if let Some(feedback) = feedback {
-                    feedback.accept();
-                }
-                return check_floor(&op, start, end);
-            }
-            Err(reject) => match window::next(feedback.take()).await {
-                Some((candidate, judged)) => (response, feedback) = (candidate, Some(judged)),
-                None => return Err(reject),
-            },
-        }
-    }
+    let op = proved_last(offer.last.clone(), end, &offer.ops_root)?;
+    check_floor(&op, start, end)
 }
 
 /// The one operation at e − 1, if `response` proves it against o at exactly e leaves.
@@ -337,11 +334,22 @@ where
     sync::sync(config).await.map_err(|e| match e {
         sync::Error::Database(source) => Failure::Local(qmdb("state sync")(source)),
         sync::Error::Source(dropped) => Failure::Peer(dropped.0),
-        sync::Error::Engine(sync::EngineError::InvalidResponse) => {
-            Failure::Peer(Reject::Response("refused by CW's engine"))
-        }
-        sync::Error::Engine(e) => Failure::Peer(Reject::Engine(e.to_string())),
+        sync::Error::Engine(e) => engine_failure(e),
     })
+}
+
+/// Y1.5: a CW engine error is the offer's fault only where the engine judged peer data: no
+/// response satisfied a request, or the offer's range is not a valid target. Its own invariant
+/// failures (CW `qmdb/sync/engine.rs:559-569, 735-759`), a rebuilt root other than o among
+/// them, are local: every operation it applied was verified against o.
+pub(crate) fn engine_failure(e: sync::EngineError<Family, Digest>) -> Failure {
+    match e {
+        sync::EngineError::InvalidResponse => {
+            Failure::Peer(Reject::Response("no response satisfied a request"))
+        }
+        sync::EngineError::InvalidTarget { .. } => Failure::Peer(Reject::BadRange),
+        e => Failure::Local(Error::SyncEngine(e.to_string())),
+    }
 }
 
 /// CW's sync configuration for the offer's target, within the Limits table.
