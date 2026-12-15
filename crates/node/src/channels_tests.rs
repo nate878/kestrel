@@ -46,8 +46,12 @@ fn all_signed() -> Signed {
 fn channels_distinct_and_bounded() {
     let ids: BTreeSet<_> = ALL.iter().collect();
     assert_eq!(ids.len(), 8);
-    assert!(CONSENSUS.iter().all(|c| ALL.contains(c)));
-    assert!(!CONSENSUS.contains(&PROOFS) && !CONSENSUS.contains(&TRANSACTIONS));
+    // PS1: the two networks split the channels, and clients reach only the ingress network's.
+    let networks: BTreeSet<_> = CONSENSUS_NETWORK.iter().chain(&INGRESS).collect();
+    assert_eq!(networks, ids);
+    assert_eq!(CONSENSUS_NETWORK.len() + INGRESS.len(), ALL.len());
+    assert!(CONSENSUS.iter().all(|c| CONSENSUS_NETWORK.contains(c)));
+    assert_eq!(INGRESS, [TRANSACTIONS, PROOFS]);
 
     let rates = [
         (VOTES, 256),
@@ -96,8 +100,9 @@ fn channels_distinct_and_bounded() {
 }
 
 /// C2: each limit is at least its type's largest encoding (certificates at n = 127, marshal's and
-/// the resolver's framing included), and queued input at each channel's burst stays within 320 MiB at
-/// `max_peers` = 23. The values are pinned so a CW or Kestrel change that moves them is seen.
+/// the resolver's framing included), and queued input at each channel's burst stays within 320 MiB:
+/// 19 peers on the consensus network, 4 clients on the ingress network. The values are pinned so a
+/// CW or Kestrel change that moves them is seen.
 #[test]
 fn message_limits_cover_every_kind() {
     let limits = Limits::compute(&first_member());
@@ -146,8 +151,11 @@ fn message_limits_cover_every_kind() {
 
     // C2.
     assert_eq!(limits.max_message(), limits.backfill);
-    // (3 + 7 × 1) × 23 × 1,364,224 = 313,771,520 bytes, against 335,544,320.
-    assert_eq!(limits.queued(), 313_771_520);
+    assert_eq!(limits.max_message_of(&CONSENSUS_NETWORK), limits.backfill);
+    assert_eq!(limits.max_message_of(&INGRESS), REPLY_MAX);
+    // (3 + 5 × 1) × 19 × 1,364,224 + 2 × 4 × 524,288 = 207,362,048 + 4,194,304 = 211,556,352
+    // bytes, against 335,544,320.
+    assert_eq!(limits.queued(), 211_556_352);
     assert!(limits.queued() <= QUEUED_MAX);
 
     assert_eq!(

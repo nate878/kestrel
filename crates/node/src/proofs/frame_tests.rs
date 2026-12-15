@@ -18,12 +18,18 @@ fn receipt(height: u64, index: u32) -> Query {
     Query::Receipt { height, index }
 }
 
-/// The test chain's anchors are not terminal: no committee record.
+/// The test chain's anchors are not terminal: no committee record. The finalization names the
+/// anchor (its signatures are not checked here).
 fn certified(header: &Header) -> Certified {
     Certified {
-        finalization: header.digest.0.repeat(3),
+        finalization: kestrel_execution::store::testing::finalization(&header.digest),
         committee: None,
     }
+}
+
+/// [`certified`], as marshal gives it.
+async fn stored(header: &Header) -> Option<Certified> {
+    Some(certified(header))
 }
 
 /// Queues `bytes` and awaits its job's answer.
@@ -141,7 +147,7 @@ fn bundle_omitted_only_for_named_anchor() {
                 unreachable!("a proof")
             };
             let anchor = anchor.clone();
-            let frame = ingress.reply_frame(pending, reply, certified).unwrap();
+            let frame = ingress.reply_frame(pending, reply, stored).await.unwrap();
             let frame::Received::Answered(_, Ok(Answer::Receipt { proof, anchor: got })) =
                 wallet.receive(&9, &frame)
             else {
@@ -179,7 +185,7 @@ fn status_replies_keep_their_id() {
             let past = request(id, Digest::from([0; 32]), receipt(6, 99)).encode();
             let (pending, reply) = queued(&ingress, &past).await;
             assert_eq!(reply, Reply::Invalid);
-            let bytes = ingress.reply_frame(pending, reply, certified).unwrap();
+            let bytes = ingress.reply_frame(pending, reply, stored).await.unwrap();
             let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
             assert_eq!((decoded.id, decoded.status), (id, Status::Invalid));
         }
@@ -198,11 +204,14 @@ fn disabled_during_assembly_answers_busy() {
         let bytes = request(5, Digest::from([0; 32]), receipt(6, 0)).encode();
         let (pending, reply) = queued(&ingress, &bytes).await;
         assert!(matches!(reply, Reply::Proof { .. }));
-        let disabling = |header: &Header| {
+        let disabling = async |header: &Header| {
             ingress.disabled.store(true, Ordering::Release);
-            certified(header)
+            Some(certified(header))
         };
-        let bytes = ingress.reply_frame(pending, reply, disabling).unwrap();
+        let bytes = ingress
+            .reply_frame(pending, reply, disabling)
+            .await
+            .unwrap();
         let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
         assert_eq!((decoded.id, decoded.status), (5, Status::Busy));
     });
@@ -220,7 +229,7 @@ fn disabled_after_status_answers_busy() {
         let (pending, reply) = queued(&ingress, &past).await;
         assert_eq!(reply, Reply::Invalid);
         ingress.disabled.store(true, Ordering::Release);
-        let bytes = ingress.reply_frame(pending, reply, certified).unwrap();
+        let bytes = ingress.reply_frame(pending, reply, stored).await.unwrap();
         let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
         assert_eq!((decoded.id, decoded.status), (13, Status::Busy));
     });
@@ -257,16 +266,21 @@ fn committee_record_only_for_terminal_anchor() {
             ..tip
         }));
         let record = vec![0xc1; 19 + 1_354 * 4];
-        let with_record = |header: &Header| Certified {
-            committee: Some(record.clone()),
-            ..certified(header)
+        let with_record = async |header: &Header| {
+            Some(Certified {
+                committee: Some(record.clone()),
+                ..certified(header)
+            })
         };
         let bytes = request(1, Digest::from([0; 32]), receipt(6, 0)).encode();
         // A terminal anchor is sent with its record.
         let (service, ingress) = service(&ctx, &store).await;
         let _running = ctx.child("service").spawn(|_| service.run());
         let (pending, reply) = terminal_reply(&ingress, &bytes).await;
-        let sent = ingress.reply_frame(pending, reply, with_record).unwrap();
+        let sent = ingress
+            .reply_frame(pending, reply, with_record)
+            .await
+            .unwrap();
         let frame::Status::Proof {
             bundle: Some(bundle),
             ..
@@ -278,17 +292,19 @@ fn committee_record_only_for_terminal_anchor() {
         // A terminal anchor without its record, or another anchor with one, sends nothing
         // and disables serving.
         let (pending, reply) = terminal_reply(&ingress, &bytes).await;
-        assert_eq!(ingress.reply_frame(pending, reply, certified), None);
+        assert_eq!(ingress.reply_frame(pending, reply, stored).await, None);
         assert_eq!(answered(ingress.receive(&bytes, 0)).status, Status::Busy);
         let (second, ingress) = super::tests::service(&ctx, &store).await;
         let _running = ctx.child("second").spawn(|_| second.run());
         let (pending, reply) = queued(&ingress, &bytes).await;
-        assert_eq!(ingress.reply_frame(pending, reply, with_record), None);
+        assert_eq!(ingress.reply_frame(pending, reply, with_record).await, None);
         assert_eq!(answered(ingress.receive(&bytes, 0)).status, Status::Busy);
     });
 }
 
-/// A reply over B1's bound is not sent, and disables proof serving with an alarm (P5).
+/// A reply over B1's bound is not sent, and disables proof serving with an alarm (P5). The
+/// bundle is otherwise consistent: a terminal anchor, its finalization naming it, and a
+/// committee record over its bound.
 #[test]
 fn oversized_reply_disables_proof_service() {
     run(|ctx| async move {
@@ -297,23 +313,89 @@ fn oversized_reply_disables_proof_service() {
         let (service, ingress) = service(&ctx, &store).await;
         let _running = ctx.child("service").spawn(|_| service.run());
         let bytes = request(1, Digest::from([0; 32]), receipt(6, 0)).encode();
-        let Received::Queued(mut pending) = ingress.receive(&bytes, 0) else {
-            unreachable!("queued")
-        };
-        let reply = pending.answer().await.unwrap();
+        let (pending, reply) = terminal_reply(&ingress, &bytes).await;
         let Received::Queued(mut next) = ingress.receive(&bytes, 0) else {
             unreachable!("queued")
         };
-        let oversized = |_: &Header| Certified {
-            finalization: vec![0; frame::FINALIZATION_MAX + 1],
-            committee: None,
+        let oversized = async |header: &Header| {
+            Some(Certified {
+                committee: Some(vec![0; frame::COMMITTEE_RECORD_MAX + 1]),
+                ..certified(header)
+            })
         };
-        assert_eq!(ingress.reply_frame(pending, reply, oversized), None);
+        assert_eq!(ingress.reply_frame(pending, reply, oversized).await, None);
         let answer = answered(ingress.receive(&bytes, 0));
         assert_eq!(answer.status, Status::Busy);
         let reply = next.answer().await.unwrap();
-        let bytes = ingress.reply_frame(next, reply, certified).unwrap();
+        let bytes = ingress.reply_frame(next, reply, stored).await.unwrap();
         let decoded = frame::Reply::decode(&bytes, Kind::Receipt).unwrap();
         assert_eq!(decoded.status, Status::Busy);
+    });
+}
+
+/// Storage Y6: with no finalization for the anchor in marshal, a reply that needs the bundle is
+/// `busy`, never a bundle without its finalization; one that names its anchor is still served.
+/// Proof serving stays enabled.
+#[test]
+fn busy_without_finalization() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let (service, ingress) = service(&ctx, &store).await;
+        let _running = ctx.child("service").spawn(|_| service.run());
+        let tip = published(&store).await.tip().header;
+        let none = async |_: &Header| None;
+        let bytes = request(7, Digest::from([0; 32]), receipt(3, 1)).encode();
+        let (pending, reply) = queued(&ingress, &bytes).await;
+        let sent = ingress.reply_frame(pending, reply, none).await.unwrap();
+        let decoded = frame::Reply::decode(&sent, Kind::Receipt).unwrap();
+        assert_eq!((decoded.id, decoded.status), (7, Status::Busy));
+        let named = request(8, tip.digest, receipt(3, 1)).encode();
+        let (pending, reply) = queued(&ingress, &named).await;
+        let sent = ingress.reply_frame(pending, reply, none).await.unwrap();
+        let decoded = frame::Reply::decode(&sent, Kind::Receipt).unwrap();
+        assert!(matches!(decoded.status, Status::Proof { bundle: None, .. }));
+        assert!(!ingress.disabled.load(Ordering::Acquire));
+    });
+}
+
+/// P5: a bundle's finalization must name the anchor it is sent with. One that names another
+/// block, or does not decode, sends nothing and disables proof serving.
+#[test]
+fn bundle_finalization_names_the_anchor() {
+    run(|ctx| async move {
+        let blocks = build(&ctx, "ref", &linear(6)).await;
+        let store = shared(&ctx, &blocks, 6).await;
+        let bytes = request(1, Digest::from([0; 32]), receipt(3, 1)).encode();
+        let other = async |header: &Header| {
+            Some(Certified {
+                finalization: kestrel_execution::store::testing::finalization(&block_digest(
+                    &blocks[5].header,
+                )),
+                ..certified(header)
+            })
+        };
+        let garbled = async |header: &Header| {
+            Some(Certified {
+                finalization: vec![0xee; 200],
+                ..certified(header)
+            })
+        };
+        for (case, refused) in [(0, true), (1, true), (2, false)] {
+            let (service, ingress) = service(&ctx, &store).await;
+            let _running = ctx.child("service").spawn(|_| service.run());
+            let (pending, reply) = queued(&ingress, &bytes).await;
+            let sent = match case {
+                0 => ingress.reply_frame(pending, reply, other).await,
+                1 => ingress.reply_frame(pending, reply, garbled).await,
+                _ => ingress.reply_frame(pending, reply, stored).await,
+            };
+            assert_eq!(sent.is_none(), refused, "case {case}");
+            assert_eq!(
+                ingress.disabled.load(Ordering::Acquire),
+                refused,
+                "case {case}"
+            );
+        }
     });
 }

@@ -173,7 +173,7 @@ fn stall_restart(seed: u64) {
 
         sim.votes.drop_finalizes(false);
         sim.context.sleep(Duration::from_secs(30)).await;
-        sim.check();
+        sim.check().await;
     });
 }
 

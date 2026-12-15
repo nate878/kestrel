@@ -326,7 +326,7 @@ fn stall_recover(seed: u64, minutes: u64) {
             used.map_or(0, |at| at - restarted),
             window_end - restarted,
         );
-        sim.check();
+        sim.check().await;
     });
 }
 

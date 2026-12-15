@@ -126,7 +126,7 @@ fn clock_jump(seed: u64) {
         );
 
         sim.context.sleep(Duration::from_secs(10)).await;
-        sim.check();
+        sim.check().await;
         sim.agreed_tips().await;
     });
 }

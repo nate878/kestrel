@@ -268,7 +268,7 @@ fn catch_up(seed: u64) {
         sim.context.sleep(Duration::from_secs(5)).await;
         sim.votes.drop_finalizes(true);
         sim.context.sleep(Duration::from_secs(1)).await;
-        sim.check();
+        sim.check().await;
         let tips = sim.agreed_tips().await;
         println!(
             "m1_catch_up: 12,000 heights in {reached} ms; V2's edge before the restart at \

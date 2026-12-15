@@ -25,7 +25,10 @@ use kestrel_consensus::scheme::Scheme;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::state::Layout;
 use kestrel_execution::store::Store;
-use kestrel_node::channels::{BACKFILL, CERTIFICATES, RESOLVER, SHARDS, VOTES, quota};
+use kestrel_node::channels::{
+    BACKFILL, CERTIFICATES, PROOFS, RESOLVER, SHARDS, TRANSACTIONS, VOTES, quota,
+};
+use kestrel_node::clients::Clients;
 use kestrel_node::engine::{self, Network, Timeouts};
 use kestrel_node::pool::Admission;
 use kestrel_node::start::{self, Stop};
@@ -38,7 +41,7 @@ use crate::coded::ns::{self, Ns};
 use crate::coded::probe::Probe;
 use crate::coded::retransmit::Retransmit;
 use crate::committee::Validators;
-use crate::load::{self, Target};
+use crate::load::Target;
 use crate::network::Home;
 use crate::observer::Observed;
 
@@ -245,6 +248,13 @@ pub async fn launch(
         peers: oracle.manager(),
         blocker: control.clone(),
     };
+    // The client channels: on the run's one network until the sim runs the ingress network
+    // (PR 7b); no client sends on them yet, as the load calls each member's admission.
+    let client = async |id| control.register(id, quota(id)).await.expect("register");
+    let clients = Clients {
+        transactions: client(TRANSACTIONS).await,
+        proofs: client(PROOFS).await,
+    };
 
     let chain_id = kestrel_protocol::genesis::chain_id(genesis);
     let participants = validators.keys.clone().try_into().expect("committee keys");
@@ -314,10 +324,10 @@ pub async fn launch(
                     tap: Some(tap),
                 },
                 network,
+                clients,
             )
             .await
             .unwrap_or_else(|stop| unreachable!("member {node}'s engine does not start: {stop}"));
-            let _verifier = load::verify(root.child("verifier"), target.clone());
             let _ = ready.send(target);
             let stop = match future::select(handle, running.stopped().boxed()).await {
                 Either::Left((Ok(stop), _)) | Either::Right((stop, _)) => stop,

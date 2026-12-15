@@ -11,6 +11,8 @@
 //! - O-C6's pinned leader configuration ([`pinned_elector`]), epoch 0 under `FixedEpocher` with
 //!   L = 2⁶³ (decision 0033), `ForwardPolicy::Disabled`;
 //! - C1's frame limits on the five consensus channels ([`Framed`]);
+//! - the client channels on the ingress network ([`clients`]; PS1, decision 0052), served once
+//!   marshal's mailbox exists, since a proof's bundle reads its finalizations;
 //! - marshal's prunable finalized archives, pruned on the store's schedule (B4; decision 0047),
 //!   and its cache sections sized for F4's descriptor budget.
 
@@ -20,9 +22,11 @@ use crate::archives::{
 };
 use crate::block::{Block, Commit};
 use crate::channels::{Framed, Limits};
+use crate::clients::{self, Clients};
 use crate::clock::Pause;
 use crate::own_votes::{OwnReported, OwnVotes};
 use crate::start::{Running, Stop};
+use commonware_codec::Encode as _;
 use commonware_coding::ReedSolomon;
 use commonware_consensus::marshal::coding::{Coding, Marshaled, MarshaledConfig, shards};
 use commonware_consensus::marshal::core::Actor;
@@ -31,7 +35,7 @@ use commonware_consensus::marshal::{self, Start};
 use commonware_consensus::simplex::Engine;
 use commonware_consensus::simplex::config::{self, ForwardPolicy, SkipBudget, SkipPolicy};
 use commonware_consensus::simplex::elector::RoundRobin;
-use commonware_consensus::types::{Epoch, FixedEpocher, ViewDelta};
+use commonware_consensus::types::{Epoch, FixedEpocher, Height, ViewDelta};
 use commonware_cryptography::certificate::{ConstantProvider, Membership, Scheme as _};
 use commonware_cryptography::{Committable as _, Sha256};
 use commonware_p2p::{Blocker, Provider as Peers, Receiver, Sender};
@@ -102,8 +106,8 @@ impl Timeouts {
     };
 }
 
-/// The five consensus channels, registered for the genesis committee (PS1), with the network's
-/// peer provider and blocker.
+/// The five consensus channels, registered on the consensus network for the genesis committee
+/// (PS1), with the network's peer provider and blocker.
 pub struct Network<S, R, P, B> {
     pub votes: (S, R),
     pub certificates: (S, R),
@@ -118,7 +122,7 @@ pub struct Network<S, R, P, B> {
 pub struct Config<C: Clock + Supervisor> {
     /// The genesis body's bytes (`start::Config::genesis`).
     pub genesis: Vec<u8>,
-    /// The node's admission, which the transaction channel (PR 7) and the sim share.
+    /// The node's admission, which the transaction channel and the sim share.
     pub admission: Shared<C, ValidatorKey>,
     pub timeouts: Timeouts,
     /// The sim's view of the engine (decision 0048); `None` in a release build.
@@ -131,15 +135,18 @@ pub type MaybeTap = Option<crate::tap::Tap>;
 #[cfg(not(any(test, feature = "test-utils")))]
 pub type MaybeTap = Option<()>;
 
-/// Starts the engine for a voter whose start returned `running` and K1's `key`. The returned
-/// handle resolves with the `Stop` that ends it: a store error in delivery, or consensus ending.
-/// Everything runs under one task of `context`, so aborting it stops them all.
-pub async fn engine<E, T, St, S, R, P, B>(
+/// Starts the engine for a voter whose start returned `running` and K1's `key`, with the
+/// consensus `network` and the ingress network's `clients`. The returned handle resolves with
+/// the `Stop` that ends it: a store error in delivery or a client channel, a proof builder's
+/// halt, or consensus ending. Everything runs under one task of `context`, so aborting it stops
+/// them all.
+pub async fn engine<E, T, St, S, R, P, B, CS, CR>(
     context: E,
     running: &Running<E, T, St>,
     key: Box<CompositeSigningKey>,
     config: Config<E>,
     network: Network<S, R, P, B>,
+    clients: Clients<CS, CR>,
 ) -> Result<Handle<Stop>, Stop>
 where
     E: commonware_storage::Context
@@ -158,6 +165,8 @@ where
     R: Receiver<PublicKey = ValidatorKey>,
     P: Peers<PublicKey = ValidatorKey>,
     B: Blocker<PublicKey = ValidatorKey>,
+    CS: Sender<PublicKey = ValidatorKey>,
+    CR: Receiver<PublicKey = ValidatorKey>,
 {
     // The committee must be the chain's `start` checked the stores against (D2).
     let expected = kestrel_protocol::genesis::chain_id(&config.genesis);
@@ -251,6 +260,7 @@ where
 
     let store = running.store.clone();
     let committed = running.store.clone();
+    let served = running.store.clone();
     let admission = config.admission;
     let cell = running.cell.clone();
     let partition = kestrel_signer::journal_partition(&running.chain_id.0, 0);
@@ -280,6 +290,7 @@ where
     // requests already sent run to completion under the store writer's context (AP3).
     let task = context.child("engine").spawn(move |context| async move {
         let pause = Pause::watch(context.child("pause"));
+        let admission_for_clients = admission.clone();
         let (app, delivery) = App::new(context.child("app"), store, admission, pause);
         let resolver = resolver::init(
             context.child("resolver"),
@@ -323,6 +334,22 @@ where
         let marshal_task = actor.start(delivered, shard_mailbox.clone(), resolver);
         // B4: marshal's archives follow the store's retention.
         let pruner = marshal.clone();
+        let finalizations = marshal.clone();
+        let finalization = move |height| {
+            let marshal = finalizations.clone();
+            async move {
+                let finalization = marshal.get_finalization(Height::new(height)).await?;
+                Some(finalization.encode().to_vec())
+            }
+        };
+        let clients = clients::serve(
+            context.child("clients"),
+            served,
+            admission_for_clients,
+            clients,
+            &limits,
+            finalization,
+        );
         context.child("prune").spawn(move |context| {
             prune_marshal(
                 context,
@@ -395,6 +422,7 @@ where
             actor("marshal", marshal_task).boxed(),
             actor("the shard engine", shards).boxed(),
             actor("consensus", simplex).boxed(),
+            clients.boxed(),
         ])
         .await;
         stop

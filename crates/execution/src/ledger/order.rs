@@ -1,6 +1,7 @@
 //! BP2's order: the next transaction a leader tries is the sender head with the highest tip per
-//! byte, ties to the earliest arrival. Each sender's transactions are queued by nonce, then by
-//! arrival, so a sender's nonces are offered in turn. Every transaction is offered once; the
+//! byte, ties to the earliest arrival. Each sender's transactions are queued by nonce, then in
+//! the same order, so a sender's nonces are offered in turn and a same-nonce replacement with a
+//! higher tip is offered before the original (decision 0052, D-2). Every transaction is offered once; the
 //! builder skips those that fail V on the running state. [`Priority`] is the one tip-per-byte
 //! comparison: the pool evicts by it too (network T5).
 
@@ -59,7 +60,7 @@ struct Head {
 /// The pool, in arrival order, offered in BP2's order.
 pub struct Order<'a> {
     pool: Vec<&'a Transaction>,
-    /// Each sender's pool indices by (nonce, arrival).
+    /// Each sender's pool indices by (nonce, `Priority`).
     queues: BTreeMap<[u8; 32], VecDeque<usize>>,
     heads: BTreeSet<Head>,
 }
@@ -81,8 +82,13 @@ impl<'a> Order<'a> {
             heads: BTreeSet::new(),
         };
         for (sender, mut arrivals) in by_sender {
-            // Arrivals are already ascending, so a stable sort by nonce keeps them in order.
-            arrivals.sort_by_key(|&i| order.pool.get(i).map(|tx| tx.nonce));
+            // At one nonce, by tip per byte, then arrival (D-2).
+            arrivals.sort_by_key(|&i| {
+                order
+                    .pool
+                    .get(i)
+                    .map(|tx| (tx.nonce, Priority::of(tx, i as u64)))
+            });
             let queue: VecDeque<usize> = arrivals.into();
             order.queue_head(sender, &queue);
             order.queues.insert(sender, queue);

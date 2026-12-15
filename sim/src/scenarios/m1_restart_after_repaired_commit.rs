@@ -133,7 +133,7 @@ fn restart_after_repaired_commit(seed: u64) {
         };
 
         sim.context.sleep(Duration::from_secs(2)).await;
-        sim.check();
+        sim.check().await;
         let tips = sim.agreed_tips().await;
         println!(
             "m1_restart_after_repaired_commit: member {TORN}'s finalizations copied at height \

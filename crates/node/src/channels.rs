@@ -2,14 +2,15 @@
 //! its frame limit and per-peer rate at burst 1. The limits come from CW's size helpers under
 //! Kestrel's configuration, at the largest committee consensus admits (n = 127).
 //!
+//! - **Two networks (PS1; decision 0052):** the consensus network tracks only the genesis
+//!   committee and carries [`CONSENSUS_NETWORK`]; the ingress network, a second CW network on
+//!   its own port, tracks the clients and carries [`INGRESS`]. CW accepts a connection only from
+//!   a peer it tracks, so a client never reaches a consensus channel.
 //! - **Rates:** CW applies a channel's quota per peer, on both sides. Its authenticated
 //!   transport queues at most a burst of frames per peer per channel (3 for votes, 1 for the
-//!   rest), each at most [`Limits::max_message`], CW's one network-wide message limit (C2).
+//!   rest), each at most the network's message limit, [`Limits::max_message_of`] (C2).
 //! - **Frame limits:** [`Framed`] drops a frame over its channel's limit before anything decodes
 //!   it (C1).
-//! - **PS1:** the engine takes only the five consensus channels, which its caller registers for
-//!   the genesis committee's peer set. The client channels (transactions, proofs) and sync are
-//!   PRs 7 and 8.
 
 use crate::block::{Block, Commit};
 use crate::engine::Variant;
@@ -56,19 +57,25 @@ pub const ALL: [Channel; 8] = [
     TRANSACTIONS,
 ];
 
-/// The channels validators take only from the genesis committee (PS1); the engine registers
-/// these five.
+/// The channels the engine's consensus components take, on the consensus network (PS1).
 pub const CONSENSUS: [Channel; 5] = [VOTES, CERTIFICATES, RESOLVER, BACKFILL, SHARDS];
+/// Every channel of the consensus network: the engine's five and sync (PR 8).
+pub const CONSENSUS_NETWORK: [Channel; 6] = [VOTES, CERTIFICATES, RESOLVER, BACKFILL, SHARDS, SYNC];
+/// The ingress network's channels, the only ones clients reach (PS1; decision 0052).
+pub const INGRESS: [Channel; 2] = [TRANSACTIONS, PROOFS];
 
 /// Sync's request bound (network table).
 pub const SYNC_REQUEST_MAX: usize = 1_024;
 /// Sync's reply bound (network table; storage Y6 splits replies to fit).
 pub const SYNC_REPLY_MAX: usize = 1_048_576;
 
-/// C2's bound on queued channel input at `max_peers` = 23.
+/// C2's bound on queued channel input, both networks together.
 pub const QUEUED_MAX: usize = 320 * 1024 * 1024;
-/// M1's `max_peers`: the committee plus 4 clients, at most 23 (network, Definitions).
-pub const MAX_PEERS: usize = 23;
+/// The consensus network's `max_peers`: D1's largest committee (network, Definitions).
+pub const CONSENSUS_PEERS: usize = 19;
+/// The ingress network's `max_peers`: M1's clients, each listed in the configuration
+/// (decision 0052).
+pub const CLIENT_PEERS: usize = 4;
 
 /// The votes channel's burst: a member's own votes in one view to one peer (notarize, nullify,
 /// finalize), so CW's sender never drops one for its rate (owner, 2026-12-14; decision 0047).
@@ -150,19 +157,33 @@ impl Limits {
         }
     }
 
-    /// C2's queued input: each channel's burst × `MAX_PEERS` × `MAX_MESSAGE`, summed.
+    /// C2's queued input: per network, each channel's burst × its `max_peers` × its
+    /// `MAX_MESSAGE`, summed over both networks.
     pub fn queued(&self) -> usize {
-        ALL.iter()
-            .map(|&channel| burst(channel) as usize * MAX_PEERS * self.max_message())
-            .sum()
+        let network = |channels: &[Channel], peers: usize| -> usize {
+            let max = self.max_message_of(channels);
+            channels
+                .iter()
+                .map(|&channel| burst(channel) as usize * peers * max)
+                .sum()
+        };
+        network(&CONSENSUS_NETWORK, CONSENSUS_PEERS) + network(&INGRESS, CLIENT_PEERS)
     }
 
-    /// `MAX_MESSAGE`: the largest frame limit, CW's one message limit for every channel.
-    pub fn max_message(&self) -> usize {
-        ALL.iter()
+    /// A network's `MAX_MESSAGE`: the largest frame limit of its `channels`, CW's one message
+    /// limit for every channel of that network.
+    pub fn max_message_of(&self, channels: &[Channel]) -> usize {
+        channels
+            .iter()
             .filter_map(|&channel| self.of(channel))
             .max()
             .unwrap_or(0)
+    }
+
+    /// The largest frame limit of any channel: one network carrying every channel, as the sim's
+    /// single network does until it runs the ingress network (PR 7b).
+    pub fn max_message(&self) -> usize {
+        self.max_message_of(&ALL)
     }
 }
 
