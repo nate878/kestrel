@@ -6,6 +6,11 @@
 //! `write_next_version`). The member's namespace (`ns.rs`) sees every such operation, so the
 //! points live there and the signer crate has no test hook.
 //!
+//! The count is of storage barriers, not of `Metadata::sync` calls: a sync that changes nothing
+//! writes nothing (`write_next_version`), and CW's open adds one when it repairs a damaged copy
+//! (`normalize`). Every armed fixture starts from two valid copies, so each record sync is one
+//! barrier.
+//!
 //! Armed at the n-th durable operation from now, the member halts there for good: before it
 //! (nothing of it reaches storage), or after it returns. The halt keeps what was in flight
 //! (the copy's unsynced writes and the operation's own), so a test can build what a power cut

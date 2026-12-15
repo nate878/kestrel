@@ -157,7 +157,8 @@ pub(crate) async fn finish(sim: &mut Coded) {
 
 /// Signer K3: BINDING = (c, 1, 0) after the first vote. With a crash between the vote's journal
 /// sync and the record's first sync, BINDING is still unvoted, and the next start writes it
-/// (K1 step 6) before the member votes again.
+/// (K1 step 6) before its engine runs: the member is halted after step 6's second sync and
+/// BINDING read before any replay or new vote (Codex 6g, Medium 1). Then it votes again.
 #[test]
 fn binding_written_after_first_vote() {
     runner(0x5160, Duration::from_secs(300)).start(|context| async move {
@@ -175,11 +176,17 @@ fn binding_written_after_first_vote() {
         let mut sim = committee(context, 0x5161).await;
         crash_before_first_binding(&mut sim).await;
         let sent = sim.ledger.released_by(VICTIM);
-        sim.start(VICTIM).await;
-        votes_past(&sim, VICTIM, sent, "after its restart").await;
-        sim.kill(VICTIM).await;
+        sim.members[VICTIM].crash.arm(At::After, 2);
+        let began = sim.start_or_halt(VICTIM).await;
+        assert!(matches!(began, Began::Halted), "{began:?}");
+        assert_eq!(
+            sim.ledger.released_by(VICTIM),
+            sent,
+            "a vote before the engine"
+        );
         assert_eq!(binding(&sim, VICTIM).await, voted(&sim, true));
         sim.start(VICTIM).await;
+        votes_past(&sim, VICTIM, sent, "after its restart").await;
         finish(&mut sim).await;
     });
 }
@@ -211,7 +218,9 @@ async fn start_only(sim: &Coded, i: usize) {
 
 /// Decision 0046's sequence through the real engine: the victim votes, its K3 write is lost,
 /// it restarts and stops before voting again (before its engine, so its replay reported
-/// nothing), and its journal is lost. K1 step 6 recorded the vote at that start, so the key
+/// nothing), and its journal is lost. A replay of votes all at or below the voter's floor
+/// reports none of them (CW `voter/actor.rs:1166-1168`), so for the record it is the same as
+/// no replay: step 6 is the only writer either way (Codex 6g, Medium 1). K1 step 6 recorded the vote at that start, so the key
 /// never starts again: the next start retires it (K1 step 5).
 #[test]
 fn journaled_vote_then_lost_journal_retires() {

@@ -425,9 +425,32 @@ impl Coded {
         let to = ms(self.context.current());
         self.meter.close(self.context.current());
         self.context.sleep(tail).await;
+        self.settle().await;
         self.check();
         self.check_repair(to).await;
         self.report(from, to)
+    }
+
+    /// Waits, up to 5 s, for a moment when every finalized block has been delivered by some
+    /// member. M3 (`check`) walks parents the probe records at marshal's delivery, which can
+    /// come a few ms after Simplex reports the finalization; a block still undelivered after
+    /// 5 s fails M3 as before.
+    async fn settle(&self) {
+        let step = Duration::from_millis(10);
+        let mut waited = Duration::ZERO;
+        while waited < Duration::from_secs(5) {
+            let parents = self.ledger.parents();
+            let undelivered = self
+                .ledger
+                .finalized()
+                .iter()
+                .any(|(_, _, payload)| !parents.contains_key(&payload.block()));
+            if !undelivered {
+                return;
+            }
+            self.context.sleep(step).await;
+            waited += step;
+        }
     }
 
     /// Archive repair, apart from B3: every live member, lagging ones included, has had every

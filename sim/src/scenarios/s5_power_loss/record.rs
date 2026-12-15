@@ -5,7 +5,9 @@
 //! `Tear` leaves it (before) or as the sync left it (after). n = 4 on the real node, idle.
 //!
 //! Each case's outcome follows from CW `Metadata` reading the newer valid copy: the record is
-//! the one before the write or the one after it, never a mix. So the victim starts and votes
+//! the one before the write or the one after it, never a mix. That is checked on the cut image
+//! itself, before K1 can repair anything (read from a scratch copy). K5's rewrites shrink the
+//! copy, so each of its syncs also runs a tear whose resize landed. So the victim starts and votes
 //! (K3, and K6 once its first sync landed), stays retired (K5: K1 retires the key again, or
 //! finishes the interrupted retirement), or stops with `Missing` (K6 before its first sync
 //! landed: the provisioning is redone, network D2, and it then votes). Pass bar: P1's, with the
@@ -18,13 +20,13 @@ use std::time::Duration;
 use commonware_consensus::types::View;
 use commonware_runtime::{Blob as _, Clock as _, Runner as _, Spawner as _, Storage as _};
 use commonware_runtime::{Supervisor as _, WriteOptions};
-use kestrel_signer::{PARTITION, Record};
+use kestrel_signer::{Binding, PARTITION, Record};
 
 use super::MORE_VIEWS;
 use super::storage::{Blobs, Tear, torn};
 use crate::coded::crash::{At, applied};
 use crate::coded::node::provision_record;
-use crate::coded::ns;
+use crate::coded::ns::{self, Ns};
 use crate::coded::run::{Began, Coded};
 use crate::harness::runner;
 use crate::scenarios::m1_signer::{
@@ -57,13 +59,13 @@ fn durable(sim: &Coded) -> Blobs {
         .collect()
 }
 
-/// Replaces the stopped victim's record with `blobs`, each written and synced.
-async fn install(sim: &Coded, blobs: &Blobs) {
-    let _ = sim.context.remove(&partition(), None).await;
+/// Replaces the record in `partition` with `blobs`, each written and synced.
+async fn install(sim: &Coded, partition: &str, blobs: &Blobs) {
+    let _ = sim.context.remove(partition, None).await;
     for (name, bytes) in blobs {
         let (blob, _) = sim
             .context
-            .open(&partition(), name)
+            .open(partition, name)
             .await
             .expect("open a copy");
         blob.write_at(0, bytes.clone(), WriteOptions::default())
@@ -74,8 +76,10 @@ async fn install(sim: &Coded, blobs: &Blobs) {
 }
 
 /// The killed victim's power cut: its record is the durable image, with the halted sync's copy
-/// torn as `tear` leaves its writes when the halt came before the sync.
-async fn cut_power(sim: &Coded, tear: Tear) {
+/// torn as `tear` leaves its writes when the halt came before the sync. With `resized`, a
+/// shrinking rewrite's resize landed and only its write is torn (Codex 6g, Medium 2). Returns
+/// the record the cut left.
+async fn cut_power(sim: &Coded, tear: Tear, resized: bool) -> Blobs {
     let halt = sim.members[VICTIM].crash.halted().expect("a halt");
     let mut blobs = durable(sim);
     if halt.at == At::Before {
@@ -85,14 +89,38 @@ async fn cut_power(sim: &Coded, tear: Tear) {
             .expect("the halted copy exists");
         let new = applied(old, &halt.writes);
         assert_ne!(*old, new, "the halted sync had nothing to write");
-        let left = torn(old, &new, tear);
+        let mut left = torn(old, &new, tear);
+        if resized {
+            assert!(new.len() < old.len(), "not a shrinking rewrite");
+            left.truncate(new.len());
+        }
         if tear != Tear::Lost {
             assert!(left != *old && left != new, "not a proper tear");
         }
         *old = left;
     }
-    install(sim, &blobs).await;
+    install(sim, &partition(), &blobs).await;
     assert_eq!(durable(sim), blobs);
+    blobs
+}
+
+/// What a record image opens as, read from a scratch copy so the victim's own start sees the
+/// image untouched (CW's open repairs a damaged copy): KEY held and BINDING, or `None` for a
+/// record that is `Missing`.
+async fn opened(sim: &Coded, blobs: &Blobs) -> Option<(bool, Option<Binding>)> {
+    let scratch = "p1-scratch-";
+    install(sim, &format!("{scratch}{PARTITION}"), blobs).await;
+    let record = Record::open(Ns::new(sim.context.child("p1_scratch"), scratch.into())).await;
+    let state = match record {
+        Ok(record) => Some((record.has_key(), record.binding())),
+        Err(kestrel_signer::Error::Missing) => None,
+        Err(e) => unreachable!("the cut record does not open: {e}"),
+    };
+    let _ = sim
+        .context
+        .remove(&format!("{scratch}{PARTITION}"), None)
+        .await;
+    state
 }
 
 /// The latest view member `i` finalized.
@@ -138,7 +166,7 @@ enum Outcome {
 
 /// One case: the victim halts at `at` around sync `nth` of `write`, loses power with the write
 /// torn as `tear`, and rejoins. Returns how it came back.
-fn case(write: Write, nth: usize, at: At, tear: Tear, seed: u64) -> String {
+fn case(write: Write, nth: usize, at: At, tear: Tear, resized: bool, seed: u64) -> String {
     runner(seed, Duration::from_secs(600)).start(|context| async move {
         let mut sim = committee(context, seed).await;
         let crash = sim.members[VICTIM].crash.clone();
@@ -179,10 +207,31 @@ fn case(write: Write, nth: usize, at: At, tear: Tear, seed: u64) -> String {
                 halted(&sim, VICTIM).await;
                 task.abort();
                 let _ = task.await;
-                sim.start_all_but(VICTIM).await;
             }
         }
-        cut_power(&sim, tear).await;
+        // The cut comes at the halt, before anything else runs (Codex 6g, Medium 2).
+        let left = cut_power(&sim, tear, resized).await;
+        // Before K1 runs: the record is the one before the write or the one after it.
+        let (before, after) = match write {
+            Write::K3 => (
+                Some((true, voted(&sim, false))),
+                Some((true, voted(&sim, true))),
+            ),
+            Write::K5 => (
+                Some((true, voted(&sim, true))),
+                Some((false, voted(&sim, true))),
+            ),
+            Write::K6 => (None, Some((true, voted(&sim, false)))),
+        };
+        let landed = !(nth == 1 && at == At::Before);
+        assert_eq!(
+            opened(&sim, &left).await,
+            if landed { after } else { before },
+            "{write:?} sync {nth} {at:?} {tear:?}: the record before K1"
+        );
+        if let Write::K6 = write {
+            sim.start_all_but(VICTIM).await;
+        }
         let sent = sim.ledger.released_by(VICTIM);
         let voted = voted_view(&sim);
         let outcome = match sim.try_start(VICTIM).await {
@@ -242,9 +291,15 @@ pub(super) fn record_flush_points() {
             for (at, tears) in [(At::Before, &all[..]), (At::After, &all[..1])] {
                 for &tear in tears {
                     seed += 1;
-                    let outcome = case(write, nth, at, tear, seed);
+                    let outcome = case(write, nth, at, tear, false, seed);
                     eprintln!("P1: record {write:?} sync {nth} {at:?}, {tear:?}: {outcome}");
                 }
+            }
+            // K5 removes KEY, so its rewrites shrink: also a tear whose resize landed.
+            if let Write::K5 = write {
+                seed += 1;
+                let outcome = case(write, nth, At::Before, Tear::Prefix, true, seed);
+                eprintln!("P1: record K5 sync {nth} Before, Prefix, resize landed: {outcome}");
             }
         }
     }

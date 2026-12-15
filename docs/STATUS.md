@@ -14,8 +14,9 @@
     - decision 0051 (D-1 replaces the plan's record test feature; D-2's queued draw);
     - `kestrel-signer` becomes a sim dev-dependency;
     - **PR 9's provisioning circularity:** K6 binds the chain ID, which is the hash of a genesis that names the keys. `kestrel devnet init` needs a decision before PR 9, for example a provisioning-only `Record` call that writes a given key and BINDING in one write.
-  - **PR suite:** `cargo nextest run -p kestrel-sim`: 76 run, 75 passed, 367 s. The one failure, `t6_b2_control_rebuilds_and_finalizes`, was a latent race in the scenario, not the signer: its kill was polled every 100 ms after the first notarization, so the leader stored the finalized block before the kill landed (stored 10,578 ms, restarted 10,623 ms). The poll is now 1 ms, the bar is unchanged, and all three T6 B2 runs pass.
-  - **Not done:** `sim/src/coded/run.rs` is 679 lines (627 before 6g), over the 500-line guide.
+  - **PR suite:** `cargo nextest run -p kestrel-sim` after Codex round 1's fixes: 76 passed, 351 s. In the first run (75 of 76), the failure `t6_b2_control_rebuilds_and_finalizes`, was a latent race in the scenario, not the signer: its kill was polled every 100 ms after the first notarization, so the leader stored the finalized block before the kill landed (stored 10,578 ms, restarted 10,623 ms). The poll is now 1 ms, the bar is unchanged, and all three T6 B2 runs pass.
+  - **Codex round 1** (`prompts/reviews/m1-pr6g-codex-findings.md`): approve with fixes, no High. Two Mediums fixed (tests only). Finding 1: K1 step 6 is now checked before the engine runs. Finding 2: P1 checks the cut record before K1, adds a resize-landed tear for K5, and cuts right at the halt. Two Lows answered or documented. No round 2: no High and no behaviour change. While fixing finding 1, a check race in `Coded::finish` was found and fixed (`settle`: M3 waits, at most 5 s, until every finalized block has been delivered somewhere).
+  - **Not done:** `sim/src/coded/run.rs` is 702 lines (627 before 6g), over the 500-line guide.
 
 - **Slow rejoin (2026-12-14; `docs/research/slow-rejoin-findings.md`; for the owner):**
   - **The cause is Kestrel's Patch 3, not Commonware's.**
