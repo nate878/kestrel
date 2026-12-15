@@ -355,7 +355,7 @@ fn create_and_sync_refuse_a_staged_directory() {
         let chain = chain(&ctx, "sync", false).await;
         set_marker(&ctx, Some(another_format())).await;
         let (peer, root) = honest(peer_state(&ctx, &chain, X, "a").await);
-        let synced = TestState::sync(ctx.child("sync"), &layout("node"), &root, [peer]).await;
+        let synced = TestState::sync(ctx.child("sync"), &layout("node"), &root, peer).await;
         assert!(matches!(
             synced,
             Err(SyncError::State(state::Error::StagingMismatch { .. }))

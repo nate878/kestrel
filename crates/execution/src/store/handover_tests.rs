@@ -87,8 +87,7 @@ pub(super) async fn sync_state(
 ) {
     let (peer, root) = honest(peer_state(ctx, chain, x, attempt).await);
     assert_eq!(root, header(&chain.blocks[x as usize]).state_root);
-    let dropped = handover.sync_state([peer]).await.unwrap();
-    assert!(dropped.is_empty());
+    handover.sync_state(peer).await.unwrap();
 }
 
 pub(super) fn responses_for(x: u64, b: u64) -> usize {
@@ -437,9 +436,12 @@ fn handover_refuses_steps_out_of_order() {
             .unwrap();
         let mut handover = backfill_all(&chain, handover).await;
         let (behind, _) = honest(peer_state(&ctx, &chain, X - 1, "behind").await);
-        let synced = handover.sync_state([behind]).await;
+        let synced = handover.sync_state(behind).await;
         assert!(
-            matches!(&synced, Err(state::SyncError::Failed(r)) if r == &[state::Reject::RootNotInHeader]),
+            matches!(
+                &synced,
+                Err(state::SyncError::Refused(state::Reject::RootNotInHeader))
+            ),
             "{synced:?}"
         );
         let finished = handover.finish(pins, finalization(&x.digest)).await;

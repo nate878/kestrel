@@ -16,7 +16,7 @@ use commonware_storage::qmdb::sync::{Request, Response, Source, source};
 use commonware_storage::translator::EightCap;
 use commonware_utils::sync::{AsyncRwLock, Mutex};
 use kestrel_execution::history::SyncReject;
-use kestrel_execution::state::{Family, Key, Layout, Offer, Op, Peer, Reject};
+use kestrel_execution::state::{Family, Key, Layout, Offer, Op, Peer, Reject, SyncError};
 use kestrel_execution::store::{
     BackfillReject, Backfilled, Finished, Handover, Kept, Retained, retention,
 };
@@ -255,7 +255,7 @@ fn t13_sync_from_empty_storage() {
                 let mut handover = Handover::begin(context.child("handover"), &l, x, b, Kept::for_tests(4))
                     .await
                     .expect("begin");
-                drop(handover.sync_state([short]).await);
+                drop(handover.sync_state(short).await);
                 unreachable!("the state sync ended before the kill");
             }
         });
@@ -286,16 +286,21 @@ fn t13_sync_from_empty_storage() {
                 let mut handover = Handover::begin(context.child("handover"), &l, x, b, Kept::for_tests(4))
                     .await
                     .expect("resume");
-                let mut peers = faulty(&context, &store, &offer, &other);
-                peers.push(honest);
-                let dropped = handover.sync_state(peers).await.expect("the state sync");
+                // Each faulty offer is refused (D-1: the caller asks for another), then the
+                // honest one completes the sync.
                 let expected = [
                     Reject::RootNotInHeader,
                     Reject::BadWitness,
                     Reject::BadRange,
                     Reject::LastCommit("the proof does not verify against o"),
                 ];
-                assert_eq!(dropped, expected);
+                for (bad, why) in faulty(&context, &store, &offer, &other).into_iter().zip(expected) {
+                    match handover.sync_state(bad).await {
+                        Err(SyncError::Refused(reject)) => assert_eq!(reject, why),
+                        other => unreachable!("refused: {other:?}"),
+                    }
+                }
+                handover.sync_state(honest).await.expect("the state sync");
                 drop(backfill(&context, handover, &store, b, &progress).await);
                 unreachable!("the backfill ended before the kill");
             }
@@ -321,8 +326,7 @@ fn t13_sync_from_empty_storage() {
             .expect("resume");
         let honest = peer(&context, &store, offer.clone(), 0);
         let fetched = honest.source.ops.clone();
-        let dropped = handover.sync_state([honest]).await.expect("state");
-        assert!(dropped.is_empty(), "{dropped:?}");
+        handover.sync_state(honest).await.expect("state");
         // The completed state sync is reused whole: only its last commit is fetched again.
         let fetched = fetched.load(Ordering::Relaxed);
         assert!(fetched <= 1, "{fetched} operations fetched for a synced state");

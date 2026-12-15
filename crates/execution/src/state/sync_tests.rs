@@ -1,5 +1,6 @@
-//! Y1: state sync from peers' offers, checked against the header's `state_root`; a faulty
-//! peer is dropped and the next tried, never treated as corruption; wallet-trust T9 (c).
+//! Y1: state sync from an offer, checked against the header's `state_root`; a refused offer
+//! ends the attempt and a refused response takes the source's next answer, never treated as
+//! corruption; wallet-trust T9 (c).
 
 use super::{
     sync::{self, check_floor, check_offer},
@@ -21,10 +22,7 @@ fn synced_state_matches_reference() {
     run(|ctx| async move {
         let (peer, header_root) = honest(peer_state(&ctx, "peer", 20).await);
         assert!(peer.offer.range.start > 0, "the peer's floor has moved");
-        let (mut synced, dropped) = sync_from(&ctx, "synced", &header_root, vec![peer])
-            .await
-            .unwrap();
-        assert!(dropped.is_empty());
+        let mut synced = sync_from(&ctx, "synced", &header_root, peer).await.unwrap();
         let mut reference = peer_state(&ctx, "reference", 20).await;
         assert_eq!(scheme1(&synced.root()), header_root);
         for i in [0, 1, 999] {
@@ -64,11 +62,11 @@ fn sync_rejects_root_not_in_header() {
     run(|ctx| async move {
         let (peer, _) = honest(peer_state(&ctx, "peer", 8).await);
         let (_, other_root) = honest(peer_state(&ctx, "other", 9).await);
-        let result = sync_from(&ctx, "synced", &other_root, vec![peer]).await;
-        let Err(SyncError::Failed(dropped)) = result else {
+        let result = sync_from(&ctx, "synced", &other_root, peer).await;
+        let Err(SyncError::Refused(dropped)) = result else {
             unreachable!("refused")
         };
-        assert_eq!(dropped, vec![Reject::RootNotInHeader]);
+        assert_eq!(dropped, Reject::RootNotInHeader);
     });
 }
 
@@ -84,17 +82,14 @@ fn sync_rejects_bad_witness() {
         wrong_ops_root.offer.ops_root = other.offer.ops_root;
         let mut wrong_witness = clone_peer(&peer, source);
         wrong_witness.offer.witness = other.offer.witness.clone();
-        let Err(SyncError::Failed(dropped)) = sync_from(
-            &ctx,
-            "synced",
-            &header_root,
-            vec![wrong_ops_root, wrong_witness],
-        )
-        .await
-        else {
-            unreachable!("refused")
-        };
-        assert_eq!(dropped, vec![Reject::BadWitness, Reject::BadWitness]);
+        for (n, offer) in [wrong_ops_root, wrong_witness].into_iter().enumerate() {
+            let Err(SyncError::Refused(dropped)) =
+                sync_from(&ctx, &format!("synced{n}"), &header_root, offer).await
+            else {
+                unreachable!("refused")
+            };
+            assert_eq!(dropped, Reject::BadWitness);
+        }
     });
 }
 
@@ -110,12 +105,11 @@ fn sync_rejects_unaligned_start() {
         }
         let mut peer = peer;
         peer.offer.range.start += CHUNK_OPS / 2;
-        let Err(SyncError::Failed(dropped)) =
-            sync_from(&ctx, "synced", &header_root, vec![peer]).await
+        let Err(SyncError::Refused(dropped)) = sync_from(&ctx, "synced", &header_root, peer).await
         else {
             unreachable!("refused")
         };
-        assert_eq!(dropped, vec![Reject::BadRange]);
+        assert_eq!(dropped, Reject::BadRange);
     });
 }
 
@@ -158,22 +152,22 @@ fn sync_rejects_last_commit() {
             ),
         ];
         for (n, (peer, why)) in cases.into_iter().enumerate() {
-            let Err(SyncError::Failed(dropped)) =
-                sync_from(&ctx, &format!("synced{n}"), &header_root, vec![peer]).await
+            let Err(SyncError::Refused(dropped)) =
+                sync_from(&ctx, &format!("synced{n}"), &header_root, peer).await
             else {
                 unreachable!("refused")
             };
-            assert_eq!(dropped, vec![Reject::LastCommit(why)], "case {n}");
+            assert_eq!(dropped, Reject::LastCommit(why), "case {n}");
         }
         let past_floor = (floor / CHUNK_OPS + 1) * CHUNK_OPS;
         assert!(past_floor < end);
         let peer = with_range(&peer, source, past_floor..end);
-        let Err(SyncError::Failed(dropped)) =
-            sync_from(&ctx, "synced_floor", &header_root, vec![peer]).await
+        let Err(SyncError::Refused(dropped)) =
+            sync_from(&ctx, "synced_floor", &header_root, peer).await
         else {
             unreachable!("refused")
         };
-        assert_eq!(dropped, vec![Reject::LastCommit("the floor is below s")]);
+        assert_eq!(dropped, Reject::LastCommit("the floor is below s"));
     });
 }
 
@@ -194,11 +188,9 @@ fn sync_fetch_window_bounded() {
         {
             let greedy = faulty(&ctx, clone_peer(&peer, source.clone()), fault);
             let measured = greedy.source.clone();
-            let (state, dropped) =
-                sync_from(&ctx, &format!("synced{n}"), &header_root, vec![greedy])
-                    .await
-                    .unwrap();
-            assert!(dropped.is_empty());
+            let state = sync_from(&ctx, &format!("synced{n}"), &header_root, greedy)
+                .await
+                .unwrap();
             assert_eq!(state.root(), peer.offer.root);
             let (ops, bytes) = measured.peak();
             assert!(ops <= BUFFERED_OPS_MAX, "{ops} operations buffered");
@@ -240,8 +232,7 @@ fn sync_rejects_rebuilt_root_mismatch() {
         let offer = peer.offer.clone();
         let source = peer.source.clone();
         let replay = async |prefix: &'static str| {
-            let window =
-                window::Window::new(ctx.child("window"), source.clone(), offer.range.start);
+            let window = window::Window::new(source.clone(), offer.range.start);
             sync::replay(
                 ctx.child("sync"),
                 &layout::<EightCap>(prefix),
@@ -263,95 +254,84 @@ fn sync_rejects_rebuilt_root_mismatch() {
         let failed = sync::install(db, &wrong).await;
         *ctx.storage_fault_config().write() = Default::default();
         assert!(matches!(failed, Err(sync::Failure::Local(_))));
-        let (state, _) = sync_from(
-            &ctx,
-            "synced",
-            &header_root,
-            vec![clone_peer(&peer, source)],
-        )
-        .await
-        .unwrap();
+        let state = sync_from(&ctx, "synced", &header_root, clone_peer(&peer, source))
+            .await
+            .unwrap();
         assert_eq!(state.root(), offer.root);
     });
 }
 
-/// A peer's bad data drops that peer, and the sync completes from the next: an invalid
-/// operation proof, wrong pinned nodes, a peer that fails or stalls past its retries. None is
-/// corruption.
+/// A source's bad data, with no feedback to judge it, ends the attempt: an invalid operation
+/// proof, wrong pinned nodes, a failed request, a batch longer than asked, a response of the
+/// wrong kind. None is corruption. (Timeouts and retries are the node's resolver's.)
 #[test]
-fn faulty_peers_dropped_and_next_tried() {
+fn faulty_sources_end_the_attempt() {
+    run(|ctx| async move {
+        let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await);
+        let source = peer.source.clone();
+        let cases = [
+            (Fault::Tamper, Reject::Response("refused by CW's engine")),
+            (Fault::BadPins, Reject::Response("refused by CW's engine")),
+            (
+                Fault::LongBatch,
+                Reject::Response("more operations than asked"),
+            ),
+            (
+                Fault::WrongKind,
+                Reject::Response("the wrong kind of response"),
+            ),
+        ];
+        for (n, (fault, why)) in cases.into_iter().enumerate() {
+            let bad = faulty(&ctx, clone_peer(&peer, source.clone()), fault);
+            let Err(SyncError::Refused(dropped)) =
+                sync_from(&ctx, &format!("synced{n}"), &header_root, bad).await
+            else {
+                unreachable!("refused")
+            };
+            assert_eq!(dropped, why, "{fault:?}");
+        }
+        let failing = faulty(&ctx, clone_peer(&peer, source), Fault::Fail);
+        let Err(SyncError::Refused(Reject::Source(why))) =
+            sync_from(&ctx, "synced_fail", &header_root, failing).await
+        else {
+            unreachable!("refused")
+        };
+        assert!(why.contains("failed"));
+    });
+}
+
+/// D-1: with feedback, as the node's resolver gives, a refused response is rejected and the
+/// source's next answer taken (another peer's), so the sync completes: the window's own checks
+/// (a batch longer than asked, the wrong kind), CW's engine's (an invalid operation proof,
+/// wrong pinned nodes) and Y1.2's (a bad last-commit proof).
+#[test]
+fn rejected_response_takes_the_next_candidate() {
     run(|ctx| async move {
         let (peer, header_root) = honest(peer_state(&ctx, "peer", 12).await);
         let source = peer.source.clone();
         let faults = [
-            Fault::Tamper,
-            Fault::BadPins,
-            Fault::Fail,
-            Fault::Stall,
             Fault::LongBatch,
             Fault::WrongKind,
+            Fault::Tamper,
+            Fault::BadPins,
+            Fault::LeafCount,
         ];
-        let mut peers: Vec<Peer<Faulty>> = faults
-            .iter()
-            .map(|&fault| faulty(&ctx, clone_peer(&peer, source.clone()), fault))
-            .collect();
-        peers.push(faulty(&ctx, clone_peer(&peer, source), Fault::Greedy));
-        let (state, dropped) = sync_from(&ctx, "synced", &header_root, peers)
-            .await
-            .unwrap();
-        assert_eq!(state.root(), peer.offer.root);
-        assert_eq!(dropped.len(), 6);
-        assert_eq!(dropped[0], Reject::Response("refused by CW's engine"));
-        assert_eq!(dropped[1], Reject::Response("refused by CW's engine"));
-        assert!(matches!(&dropped[2], Reject::Source(why) if why.contains("failed")));
-        assert!(matches!(&dropped[3], Reject::Source(why) if why.contains("timed out")));
-        // Refused before they count toward the window's prefix.
-        assert_eq!(dropped[4], Reject::Response("more operations than asked"));
-        assert_eq!(dropped[5], Reject::Response("the wrong kind of response"));
-    });
-}
-
-/// A peer that fails or times out gets [`RETRIES_PER_PEER`] retries in all, then is dropped.
-#[test]
-fn peer_dropped_after_its_retries() {
-    run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
-        let source = peer.source.clone();
-        for (n, fault) in [Fault::Fail, Fault::Stall].into_iter().enumerate() {
-            let bad = faulty(&ctx, clone_peer(&peer, source.clone()), fault);
-            let calls = bad.source.clone();
-            let started = ctx.current();
-            let Err(SyncError::Failed(dropped)) =
-                sync_from(&ctx, &format!("synced{n}"), &header_root, vec![bad]).await
-            else {
-                unreachable!("dropped")
-            };
-            assert!(matches!(dropped.as_slice(), [Reject::Source(_)]));
-            let calls = calls.calls.load(std::sync::atomic::Ordering::Relaxed);
-            assert_eq!(calls, u64::from(RETRIES_PER_PEER) + 1);
-            if fault == Fault::Stall {
-                let waited = ctx.current().duration_since(started).unwrap();
-                assert_eq!(waited, REQUEST_TIMEOUT * (RETRIES_PER_PEER + 1));
+        for (n, fault) in faults.into_iter().enumerate() {
+            let bad = faulty_then_honest(&ctx, clone_peer(&peer, source.clone()), fault);
+            let verdicts = bad.source.clone();
+            let state = sync_from(&ctx, &format!("synced{n}"), &header_root, bad)
+                .await
+                .unwrap();
+            assert_eq!(state.root(), peer.offer.root, "{fault:?}");
+            let receivers = core::mem::take(&mut *verdicts.verdicts.lock().unwrap());
+            let mut refused = 0;
+            for receiver in receivers {
+                if receiver.await == Ok(false) {
+                    refused += 1;
+                }
             }
+            assert!(refused > 0, "{fault:?}: nothing was rejected");
         }
-    });
-}
-
-/// At most [`PEERS_MAX`] peers are tried; past them the sync fails and is reported.
-#[test]
-fn sync_fails_after_peer_limit() {
-    run(|ctx| async move {
-        let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
-        let source = peer.source.clone();
-        let mut peers: Vec<Peer<TestDb>> = (0..PEERS_MAX)
-            .map(|_| with_range(&peer, source.clone(), 1..peer.offer.range.end))
-            .collect();
-        peers.push(clone_peer(&peer, source));
-        let Err(SyncError::Failed(dropped)) = sync_from(&ctx, "synced", &header_root, peers).await
-        else {
-            unreachable!("failed")
-        };
-        assert_eq!(dropped, vec![Reject::BadRange; PEERS_MAX]);
     });
 }
 
@@ -364,7 +344,7 @@ fn sync_resumes_after_interruption() {
         let slow = faulty(&ctx, clone_peer(&peer, source.clone()), Fault::Slow);
         let interrupted = ctx.child("first").spawn({
             move |ctx| async move {
-                sync_from(&ctx, "synced", &header_root, vec![slow])
+                sync_from(&ctx, "synced", &header_root, slow)
                     .await
                     .map(|_| ())
             }
@@ -381,10 +361,9 @@ fn sync_resumes_after_interruption() {
         ));
         let counted = faulty(&ctx, clone_peer(&peer, source), Fault::Count);
         let counter = counted.source.clone();
-        let (state, dropped) = sync_from(&ctx, "synced", &header_root, vec![counted])
+        let state = sync_from(&ctx, "synced", &header_root, counted)
             .await
             .unwrap();
-        assert!(dropped.is_empty());
         assert_eq!(state.root(), peer.offer.root);
         // What the first sync fetched is reused: the second fetches less than the range.
         let served = counter.served.load(std::sync::atomic::Ordering::Relaxed);
@@ -419,12 +398,11 @@ fn next_peer_resumes_verified_progress() {
             let counted = faulty(&ctx, next, Fault::Count);
             let counter = counted.source.clone();
             let prefix = format!("synced{n}");
-            let quitter = sync_from(&ctx, &prefix, &header_root, vec![quits]).await;
-            assert!(matches!(quitter, Err(SyncError::Failed(_))));
-            let (state, dropped) = sync_from(&ctx, &prefix, &header_root, vec![counted])
+            let quitter = sync_from(&ctx, &prefix, &header_root, quits).await;
+            assert!(matches!(quitter, Err(SyncError::Refused(_))));
+            let state = sync_from(&ctx, &prefix, &header_root, counted)
                 .await
                 .unwrap();
-            assert!(dropped.is_empty());
             assert_eq!(state.root(), peer.offer.root);
             let served = counter.served.load(std::sync::atomic::Ordering::Relaxed);
             if start == range.start {
@@ -441,7 +419,7 @@ fn local_storage_error_stops_sync() {
     run(|ctx| async move {
         let (peer, header_root) = honest(peer_state(&ctx, "peer", 8).await);
         ctx.storage_fault_config().write().sync_rate = Some(always());
-        let result = sync_from(&ctx, "synced", &header_root, vec![peer]).await;
+        let result = sync_from(&ctx, "synced", &header_root, peer).await;
         *ctx.storage_fault_config().write() = Default::default();
         assert!(
             matches!(result, Err(SyncError::State(Error::Qmdb { .. }))),

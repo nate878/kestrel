@@ -191,7 +191,7 @@ fn measure(
                     .await
                     .unwrap();
             let peer = peer(&ctx, "earlier_peer").await;
-            handover.sync_state([peer]).await.unwrap();
+            handover.sync_state(peer).await.unwrap();
             let mut handover = backfill(handover, blocks, b).await;
             handover.stop = Some(Step::History);
             let stopped = handover
@@ -210,7 +210,7 @@ fn measure(
             Handover::begin(ctx.child("handover"), &node, header, b, Kept::for_tests(4))
                 .await
                 .unwrap();
-        handover.sync_state([peer]).await.unwrap();
+        handover.sync_state(peer).await.unwrap();
         peaks.push(("begin and state", heap::take_peak().0 - base));
         let record = Arc::clone(&steps);
         handover.hook = Some(Box::new(move |step| {

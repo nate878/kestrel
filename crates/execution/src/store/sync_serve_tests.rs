@@ -80,11 +80,9 @@ fn served_offer_syncs_while_the_member_commits() {
             offer: offer.clone(),
             source: source.clone(),
         };
-        let (state, dropped) =
-            TestState::sync(ctx.child("sync"), &layout("node"), &x.state_root, [peer])
-                .await
-                .unwrap();
-        assert!(dropped.is_empty(), "{dropped:?}");
+        let state = TestState::sync(ctx.child("sync"), &layout("node"), &x.state_root, peer)
+            .await
+            .unwrap();
         assert_eq!(state.root(), offer.root);
         let commits = *source.commits.lock();
         assert!(commits >= 2, "only {commits} commits between requests");
@@ -152,11 +150,9 @@ fn pruned_offer_syncs_while_the_member_commits() {
             source: source.clone(),
         };
         let x_root = scheme1(&offer.root);
-        let (synced, dropped) =
-            TestState::sync(ctx.child("sync"), &layout("node"), &x_root, [peer])
-                .await
-                .unwrap();
-        assert!(dropped.is_empty(), "{dropped:?}");
+        let synced = TestState::sync(ctx.child("sync"), &layout("node"), &x_root, peer)
+            .await
+            .unwrap();
         assert_eq!(synced.root(), offer.root);
         let commits = *source.commits.lock();
         assert!(commits >= 3, "only {commits} commits between requests");

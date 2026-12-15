@@ -1,23 +1,25 @@
-//! Y1.3: the sync source in front of one peer. It holds a request that starts more than
-//! [`WINDOW`] operations past the contiguous prefix already returned to CW's engine until that
-//! prefix catches up, so a peer answering far-ahead requests (or short batches) cannot grow the
-//! fetched-but-unapplied buffer past the Limits table's caps. It also bounds each request's
-//! time and the peer's retries, and each response's size.
+//! Y1.3: the sync source in front of the offer's source. It holds a request that starts more
+//! than [`WINDOW`] operations past the contiguous prefix already returned to CW's engine until
+//! that prefix catches up, so answers to far-ahead requests (or short batches) cannot grow the
+//! fetched-but-unapplied buffer past the Limits table's caps. It refuses a response of the wrong
+//! kind, longer than asked or over its bound through the source's CW feedback, and takes the
+//! next one; the engine's own verdicts go back through the same feedback. Timeouts, retries and
+//! the choice of peer are the node's resolver's (decision 0053, D-1).
 
 use super::Family;
-use super::sync::{FETCH_BATCH, OP_MAX, Op, REQUEST_TIMEOUT, RETRIES_PER_PEER, Reject, WINDOW};
+use super::sync::{FETCH_BATCH, OP_MAX, Op, Reject, WINDOW};
 use commonware_codec::EncodeSize as _;
 use commonware_cryptography::sha256::Digest;
-use commonware_runtime::Clock;
-use commonware_storage::qmdb::sync::{Request, Response, Source, source};
+use commonware_storage::qmdb::sync::{Feedback, Request, Response, Source, source};
 use commonware_utils::channel::watch;
 use std::{
     collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
+
+type Served = Response<Family, Op, Digest>;
+/// A response and the feedback that judges it, if the source takes one.
+pub(crate) type Candidate = (Served, Option<Feedback<Served>>);
 
 /// What the source has returned to the engine, as merged ranges `start -> (end, bytes)`; the
 /// lowest operations request the engine has made; and the boundary request, while it is
@@ -65,24 +67,21 @@ impl Returned {
     }
 }
 
-/// One peer behind the fetch window.
-pub(crate) struct Window<E, S> {
-    context: E,
+/// The offer's source behind the fetch window.
+pub(crate) struct Window<S> {
     peer: Arc<S>,
     returned: Mutex<Returned>,
     prefix: watch::Sender<u64>,
-    failures: AtomicU32,
 }
 
-impl<E: Clock, S> Window<E, S>
+impl<S> Window<S>
 where
     S: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
     /// A window over `peer` for a sync whose range starts at `start`.
-    pub(crate) fn new(context: E, peer: Arc<S>, start: u64) -> Self {
+    pub(crate) fn new(peer: Arc<S>, start: u64) -> Self {
         let (prefix, _) = watch::channel(start);
         Self {
-            context,
             peer,
             returned: Mutex::new(Returned {
                 start,
@@ -91,7 +90,6 @@ where
                 ranges: BTreeMap::new(),
             }),
             prefix,
-            failures: AtomicU32::new(0),
         }
     }
 
@@ -100,26 +98,21 @@ where
         self.returned.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Asks the peer, within the per-request timeout; a failure spends one of the peer's
-    /// retries, and past them the peer is dropped.
-    pub(crate) async fn fetch(
-        &self,
-        request: Request<Family>,
-    ) -> Result<Response<Family, Op, Digest>, Reject> {
+    /// Asks the source; a response the window refuses is rejected through its feedback and
+    /// the next one taken. A source with no feedback, or no other answer, ends the attempt.
+    pub(crate) async fn fetch(&self, request: Request<Family>) -> Result<Candidate, Reject> {
+        let (mut response, mut feedback) = self
+            .peer
+            .serve(request)
+            .await
+            .map_err(|e| Reject::Source(format!("the source failed a request: {e}")))?;
         loop {
-            let peer = self.peer.clone();
-            let served = self
-                .context
-                .timeout(REQUEST_TIMEOUT, async move { peer.serve(request).await })
-                .await;
-            let why = match served {
-                // The peer's own feedback is dropped: one invalid response ends the attempt.
-                Ok(Ok((response, _))) => return checked(&request, response),
-                Ok(Err(e)) => format!("the peer failed a request: {e}"),
-                Err(_) => "the peer timed out".to_string(),
-            };
-            if self.failures.fetch_add(1, Ordering::Relaxed) >= RETRIES_PER_PEER {
-                return Err(Reject::Source(why));
+            match checked(&request, &response) {
+                Ok(()) => return Ok((response, feedback)),
+                Err(reject) => match next(feedback.take()).await {
+                    Some((candidate, judged)) => (response, feedback) = (candidate, Some(judged)),
+                    None => return Err(reject),
+                },
             }
         }
     }
@@ -159,14 +152,20 @@ where
     }
 }
 
+/// Rejects a response through its feedback and waits for the source's next answer; `None`
+/// without feedback, or once the source has no other.
+pub(crate) async fn next(feedback: Option<Feedback<Served>>) -> Option<(Served, Feedback<Served>)> {
+    match feedback {
+        Some(feedback) => feedback.reject().await,
+        None => None,
+    }
+}
+
 /// A response of the wrong kind, longer than asked or over the Limits table's per-response
 /// bound is the peer's fault, and refused before it counts toward the prefix. CW's engine
 /// verifies the rest.
-fn checked(
-    request: &Request<Family>,
-    response: Response<Family, Op, Digest>,
-) -> Result<Response<Family, Op, Digest>, Reject> {
-    match (request, &response) {
+fn checked(request: &Request<Family>, response: &Served) -> Result<(), Reject> {
+    match (request, response) {
         (Request::Operations { max_ops, .. }, Response::Operations { operations, .. }) => {
             if operations.len() as u64 > max_ops.get() {
                 return Err(Reject::Response("more operations than asked"));
@@ -179,10 +178,10 @@ fn checked(
     if response.encode_size() > max {
         return Err(Reject::Response("over the per-response bound"));
     }
-    Ok(response)
+    Ok(())
 }
 
-/// Why the window ends a request: the peer is to be dropped.
+/// Why the window ends a request: the attempt ends with the offer refused.
 #[derive(Debug)]
 pub(crate) struct Dropped(pub(crate) Reject);
 
@@ -194,9 +193,8 @@ impl core::fmt::Display for Dropped {
 
 impl std::error::Error for Dropped {}
 
-impl<E, S> Source for Window<E, S>
+impl<S> Source for Window<S>
 where
-    E: Clock + Send + Sync,
     S: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
     type Family = Family;
@@ -215,8 +213,10 @@ where
                 return Err(Dropped(Reject::Source("the window closed".into())));
             }
         }
-        let response = self.fetch(request).await.map_err(Dropped)?;
+        let (response, feedback) = self.fetch(request).await.map_err(Dropped)?;
         self.record(start, &response);
-        Ok((response, None))
+        // The engine's verdict, and any later answer it asks for, go through the source's own
+        // feedback: the source checks every later answer's kind and length itself.
+        Ok((response, feedback))
     }
 }

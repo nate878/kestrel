@@ -1,13 +1,15 @@
 //! Y1: state sync to a finalized header's `state_root`, from peers' offers (storage spec Y1;
 //! CW `qmdb/sync`). CW's engine verifies operations only against the ops root it is given, so
 //! everything it is given is checked against the header first: the canonical root through
-//! scheme 1, the ops root through the witness, and the range through the last commit. A peer
-//! that fails any check is dropped and the next is tried; nothing it sent is installed. A peer's
-//! fault is never corruption: past the limits the sync fails and is reported.
+//! scheme 1, the ops root through the witness, and the range through the last commit. A refused
+//! offer ends the attempt, and nothing it led to is installed; a refused response is reported
+//! through the source's CW feedback, and the source answers again (through the node's resolver,
+//! another peer; decision 0053, D-1). Neither is ever corruption.
 
 use super::{
     CHUNK_BYTES, Db, Error, Family, KEY_BYTES, Key, Layout, PINNED, QmdbError, State, VALUE_MAX,
-    Value, config, config_partition, qmdb, qmdb_config, scheme1, value_codec, window::Window,
+    Value, config, config_partition, qmdb, qmdb_config, scheme1, value_codec,
+    window::{self, Window},
 };
 use commonware_cryptography::{Sha256, sha256::Digest};
 use commonware_parallel::Strategy;
@@ -45,11 +47,8 @@ pub const OP_MAX: usize = 1 + KEY_BYTES + 5 + VALUE_MAX + KEY_BYTES;
 /// Fetched-but-unapplied operations, and their bytes (Limits).
 pub const BUFFERED_OPS_MAX: u64 = WINDOW + OUTSTANDING as u64 * FETCH_BATCH;
 pub const BUFFERED_BYTES_MAX: usize = 64 << 20;
-/// Per-request timeout, and the failed requests a peer may retry (Limits).
+/// Per-request timeout: the node's resolver's `fetch_timeout` (Limits).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-pub const RETRIES_PER_PEER: u32 = 3;
-/// Peers tried in one sync before it fails (Limits).
-pub const PEERS_MAX: usize = 8;
 
 const _: () = assert!(BUFFERED_OPS_MAX as usize * OP_MAX <= BUFFERED_BYTES_MAX);
 
@@ -63,13 +62,14 @@ pub struct Offer {
     pub range: Range<u64>,
 }
 
-/// A peer to sync from: its offer and its CW source.
+/// What a sync runs from: an offer and the CW source that serves its requests (through the
+/// node's resolver, whichever peer it picks).
 pub struct Peer<S> {
     pub offer: Offer,
     pub source: Arc<S>,
 }
 
-/// Why a peer was dropped (Y1). Each is the peer's fault, never corruption.
+/// Why an offer or a response was refused (Y1). Never corruption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reject {
     /// scheme1(r) is not the header's `state_root`.
@@ -82,19 +82,20 @@ pub enum Reject {
     LastCommit(&'static str),
     /// A response over its bound, or one CW's engine refused.
     Response(&'static str),
-    /// The peer failed or timed out past its retries.
+    /// The source failed a request, or had no other answer after a refusal.
     Source(String),
-    /// CW's engine stopped with this peer.
+    /// CW's engine stopped.
     Engine(String),
     /// The rebuilt database's canonical root is not r.
     RootMismatch,
 }
 
-/// The sync failed: every peer tried was dropped, or the data directory refused.
+/// The sync failed: the offer was refused, or the data directory failed.
 #[derive(Debug)]
 pub enum SyncError {
-    /// Each tried peer's reason, in order; at most [`PEERS_MAX`].
-    Failed(Vec<Reject>),
+    /// The offer, or what it led to, failed a check: the caller refuses it and asks for another
+    /// (Y1.5). Never corruption.
+    Refused(Reject),
     State(Error),
 }
 
@@ -173,17 +174,16 @@ where
     T: OrderedTranslator,
     S: Strategy,
 {
-    /// Syncs state to `state_root`, a finalized header's (Y1), trying `peers` in order, at most
-    /// [`PEERS_MAX`]. No configuration ID is recorded: the handover records it last (Y1.4, Y5),
-    /// so an interrupted sync is resumed by calling this again (CW's sync reuses what it holds).
-    /// Returns the state and the reasons the peers before the successful one were dropped.
-    /// Only `Handover::sync_state` calls it, after `begin`'s staging marker (Y5 step 0).
+    /// Syncs state to `state_root`, a finalized header's (Y1), from `peer`'s offer and source.
+    /// No configuration ID is recorded: the handover records it last (Y1.4, Y5), so an
+    /// interrupted sync is resumed by calling this again (CW's sync reuses what it holds). Only
+    /// `Handover::sync_state` calls it, after `begin`'s staging marker (Y5 step 0).
     pub(crate) async fn sync<P>(
         context: E,
         layout: &Layout<T, S>,
         state_root: &Digest,
-        peers: impl IntoIterator<Item = Peer<P>>,
-    ) -> Result<(Self, Vec<Reject>), SyncError>
+        peer: Peer<P>,
+    ) -> Result<Self, SyncError>
     where
         P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
     {
@@ -198,19 +198,15 @@ where
             }
             .into());
         }
-        let mut dropped = Vec::new();
-        for peer in peers.into_iter().take(PEERS_MAX) {
-            match attempt(context.child("attempt"), layout, state_root, peer).await {
-                Ok(db) => return Ok((Self { db }, dropped)),
-                Err(Failure::Peer(reject)) => dropped.push(reject),
-                Err(Failure::Local(e)) => return Err(SyncError::State(e)),
-            }
+        match attempt(context.child("attempt"), layout, state_root, peer).await {
+            Ok(db) => Ok(Self { db }),
+            Err(Failure::Peer(reject)) => Err(SyncError::Refused(reject)),
+            Err(Failure::Local(e)) => Err(SyncError::State(e)),
         }
-        Err(SyncError::Failed(dropped))
     }
 }
 
-/// One peer: its offer checked against the header, its last commit, the replay, the install.
+/// One offer: checked against the header, its last commit, the replay, the install.
 async fn attempt<E, T, S, P>(
     context: E,
     layout: &Layout<T, S>,
@@ -225,7 +221,7 @@ where
 {
     let Peer { offer, source } = peer;
     check_offer(&offer, state_root)?;
-    let window = Window::new(context.child("window"), source, offer.range.start);
+    let window = Window::new(source, offer.range.start);
     last_commit(&window, &offer).await?;
     let db = replay(context, layout, &offer, window).await?;
     install(db, &offer.root).await
@@ -247,11 +243,10 @@ pub(crate) fn check_offer(offer: &Offer, state_root: &Digest) -> Result<(), Reje
 }
 
 /// Y1.2: the operation at e − 1, proved against o at exactly e leaves, is a commit whose floor
-/// is in [s, e), so every active operation lies in [s, e).
-pub(crate) async fn last_commit<E: Clock, P>(
-    window: &Window<E, P>,
-    offer: &Offer,
-) -> Result<(), Reject>
+/// is in [s, e), so every active operation lies in [s, e). A response that does not prove it is
+/// its server's fault: rejected through the source's feedback, and the next one checked. A
+/// proved operation that is not such a commit is the offer's fault.
+pub(crate) async fn last_commit<P>(window: &Window<P>, offer: &Offer) -> Result<(), Reject>
 where
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
@@ -261,19 +256,41 @@ where
         start: Location::new(end - 1),
         max_ops: NZU64!(1),
     };
-    let Response::Operations { proof, operations } = window.fetch(request).await? else {
+    let (mut response, mut feedback) = window.fetch(request).await?;
+    loop {
+        match proved_last(response, end, &offer.ops_root) {
+            Ok(op) => {
+                if let Some(feedback) = feedback {
+                    feedback.accept();
+                }
+                return check_floor(&op, start, end);
+            }
+            Err(reject) => match window::next(feedback.take()).await {
+                Some((candidate, judged)) => (response, feedback) = (candidate, Some(judged)),
+                None => return Err(reject),
+            },
+        }
+    }
+}
+
+/// The one operation at e − 1, if `response` proves it against o at exactly e leaves.
+fn proved_last(
+    response: Response<Family, Op, Digest>,
+    end: u64,
+    ops_root: &Digest,
+) -> Result<Op, Reject> {
+    let Response::Operations { proof, operations } = response else {
         return Err(Reject::LastCommit("not an operations response"));
     };
     if *proof.leaves != end {
         return Err(Reject::LastCommit("the proof's leaf count is not e"));
     }
-    let [op] = operations.as_slice() else {
-        return Err(Reject::LastCommit("not exactly one operation"));
-    };
-    if !proof.verify::<Sha256, Op>(Location::new(end - 1), [op], &offer.ops_root) {
+    let [op] = <[Op; 1]>::try_from(operations)
+        .map_err(|_| Reject::LastCommit("not exactly one operation"))?;
+    if !proof.verify::<Sha256, Op>(Location::new(end - 1), [&op], ops_root) {
         return Err(Reject::LastCommit("the proof does not verify against o"));
     }
-    check_floor(op, start, end)
+    Ok(op)
 }
 
 /// The last operation is a commit with s ≤ floor < e.
@@ -295,7 +312,7 @@ pub(crate) async fn replay<E, T, S, P>(
     context: E,
     layout: &Layout<T, S>,
     offer: &Offer,
-    window: Window<E, P>,
+    window: Window<P>,
 ) -> Result<Db<E, T, S>, Failure>
 where
     E: commonware_storage::Context + Spawner + Clock + Supervisor,

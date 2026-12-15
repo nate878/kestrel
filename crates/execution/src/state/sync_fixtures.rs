@@ -9,7 +9,7 @@ use commonware_storage::{
     merkle::Location,
     qmdb::{
         any::ordered::variable::Operation,
-        sync::{Request, Response, Source, source},
+        sync::{Feedback, Request, Response, Source, source},
     },
     translator::EightCap,
 };
@@ -115,6 +115,11 @@ pub(super) enum Fault {
 pub(super) struct Faulty {
     inner: Arc<TestDb>,
     fault: Fault,
+    /// As the node's resolver does: each faulty answer comes with feedback, and the honest
+    /// answer is the next candidate (another peer's).
+    then_honest: bool,
+    /// The verdicts on the faulty answers, in order, when `then_honest`.
+    pub(super) verdicts: Mutex<Vec<commonware_utils::channel::oneshot::Receiver<bool>>>,
     context: Ctx,
     pending: Mutex<BTreeSet<u64>>,
     pub(super) served: std::sync::atomic::AtomicU64,
@@ -179,8 +184,19 @@ impl Faulty {
 }
 
 pub(super) fn faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty> {
+    build_faulty(ctx, peer, fault, false)
+}
+
+/// A faulty source whose every answer has the honest one as its next candidate.
+pub(super) fn faulty_then_honest(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault) -> Peer<Faulty> {
+    build_faulty(ctx, peer, fault, true)
+}
+
+fn build_faulty(ctx: &Ctx, peer: Peer<TestDb>, fault: Fault, then_honest: bool) -> Peer<Faulty> {
     Peer {
         source: Arc::new(Faulty {
+            then_honest,
+            verdicts: Mutex::default(),
             start: peer.offer.range.start,
             returned: Mutex::default(),
             inner: peer.source,
@@ -201,6 +217,7 @@ impl Source for Faulty {
     type Error = QmdbError;
 
     async fn serve(&self, request: Request<Family>) -> source::Result<Self> {
+        let asked = request;
         let start = *request.start();
         let call = self
             .calls
@@ -296,6 +313,16 @@ impl Source for Faulty {
             }
             _ => {}
         }
+        if self.then_honest {
+            use commonware_utils::channel::{mpsc, oneshot};
+            let (honest, _) = self.inner.serve(asked).await?;
+            let (verdict, judged) = oneshot::channel();
+            let (candidates, next) = mpsc::channel(1);
+            let (honest_verdict, _) = oneshot::channel();
+            let _ = candidates.try_send((honest, honest_verdict));
+            self.verdicts.lock().unwrap().push(judged);
+            return Ok((response, Some(Feedback::new(verdict, next))));
+        }
         // The first request is the last-commit check, outside the replay (Y1.2).
         if call > 0 {
             self.returned(start, &response);
@@ -313,12 +340,12 @@ pub(super) async fn sync_from<P>(
     ctx: &Ctx,
     prefix: &str,
     state_root: &Digest,
-    peers: Vec<Peer<P>>,
-) -> Result<(TestState, Vec<Reject>), SyncError>
+    peer: Peer<P>,
+) -> Result<TestState, SyncError>
 where
     P: Source<Family = Family, Op = Op, Digest = Digest> + 'static,
 {
-    TestState::sync(ctx.child("sync"), &layout(prefix), state_root, peers).await
+    TestState::sync(ctx.child("sync"), &layout(prefix), state_root, peer).await
 }
 
 pub(super) fn clone_peer(peer: &Peer<TestDb>, source: Arc<TestDb>) -> Peer<TestDb> {
