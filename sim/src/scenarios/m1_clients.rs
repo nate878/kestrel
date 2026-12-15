@@ -11,7 +11,10 @@
 //!   of the ingress network's. The other members finalize, an honest client's first send
 //!   commits, and its proof requests are answered. The simulated network queues without
 //!   bound (C2, Scope), so this proves liveness, not memory; the flooders send within their
-//!   50 Mbps uplink. Sync's channel is PR 8's.
+//!   50 Mbps uplink. Member 3 also floods the sync channel (decision 0053, D-2, D-7): frames of
+//!   the channel's limit that do not decode, dropped without blocking it, and valid `State` and
+//!   `Blocks` requests at the channel's rate, which the members serve. No member serves more
+//!   than `SERVES_MAX` at once, and an honest member's sync request in the same window is served.
 
 use std::time::Duration;
 
@@ -22,8 +25,11 @@ use commonware_utils::Probability;
 use commonware_utils::ordered::Set;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_node::channels::{
-    BACKFILL, CERTIFICATES, CONSENSUS, INGRESS, Limits, RESOLVER, SHARDS, VOTES, quota,
+    BACKFILL, CERTIFICATES, CONSENSUS, INGRESS, Limits, RESOLVER, SHARDS, SYNC, SYNC_MAX, VOTES,
+    quota,
 };
+use kestrel_node::sync::key::{Blocks, Key};
+use kestrel_node::sync::serve::SERVES_MAX;
 use kestrel_wallet::frame::{self, Kind, Status};
 
 use crate::coded::ingress;
@@ -177,13 +183,78 @@ fn m1_flooded_peer() {
         let consensus_max = limits.max_message();
         let ingress_max = limits.max_message_of(&INGRESS);
         let mut flooder = consensus_senders(&sim.oracle, &sim.validators.keys[3]).await;
+        let (mut sync_flood, _sync_in) = sim
+            .oracle
+            .control(sim.validators.keys[3].clone())
+            .register(SYNC, quota(SYNC))
+            .await
+            .expect("register");
+        // Valid sync requests: member 0's offer at its tip, and its newest blocks.
+        let (x, offer) = {
+            let shared = sim.store(0).expect("member 0").shared();
+            let slot = shared.read().await;
+            slot.as_ref()
+                .expect("member 0")
+                .sync_offer()
+                .await
+                .expect("the offer")
+        };
+        let requests = [
+            Key::State(commonware_storage::qmdb::sync::Request::Operations {
+                size: commonware_storage::merkle::Location::new(offer.range.end),
+                start: commonware_storage::merkle::Location::new(offer.range.start),
+                max_ops: commonware_utils::NZU64!(kestrel_execution::state::FETCH_BATCH),
+            }),
+            Key::Blocks {
+                top: x.height,
+                count: u16::try_from(x.height + 1).unwrap_or(256).min(256),
+            },
+        ];
+        // The most sync serves any honest member held at once, sampled while the flood runs.
+        let servings: Vec<_> = (0..3)
+            .map(|i| sim.sync(i).expect("running").serving)
+            .collect();
+        let sampler = sim
+            .context
+            .child("serves")
+            .spawn(move |context| async move {
+                let mut most = 0;
+                for _ in 0..2_000 {
+                    most = servings
+                        .iter()
+                        .map(|s| s.in_flight())
+                        .fold(most, usize::max);
+                    context.sleep(Duration::from_millis(10)).await;
+                }
+                most
+            });
+
         let mut flooding = ingress::register(&sim.ingress, &ingress::clients()[2]).await;
         let flood = sim.context.child("flood").spawn({
             let honest = honest.clone();
             move |context| async move {
-                // Frames the network took for at least one member: (consensus, ingress).
-                let mut sent = (0usize, 0usize);
+                // Frames the network took for at least one member: (consensus, ingress, sync).
+                let mut sent = (0usize, 0usize, 0usize);
                 for round in 0..40u32 {
+                    // The sync channel's rate, 16 a second: undecodable frames at the channel's
+                    // limit (a request whose tag is not one), and valid requests.
+                    for n in 0..8u64 {
+                        let id = u64::from(round) * 8 + n;
+                        let frame = if n % 2 == 0 {
+                            let mut frame = vec![0xee; SYNC_MAX];
+                            frame[..8].copy_from_slice(&id.to_be_bytes());
+                            frame
+                        } else {
+                            let key = &requests[usize::try_from(n / 2 % 2).unwrap_or(0)];
+                            let mut frame = id.to_be_bytes().to_vec();
+                            frame.push(0);
+                            frame.extend_from_slice(&commonware_codec::Encode::encode(key));
+                            frame
+                        };
+                        let to = Recipients::Some(honest.clone());
+                        sent.2 += usize::from(!sync_flood.send(to, frame, false).is_empty());
+                        context.sleep(Duration::from_millis(62)).await;
+                    }
                     if round % 4 == 0 {
                         // A small malformed vote, which Simplex decodes and blocks the sender
                         // for (T6): it shows the flooder's frames reach the members. Frames of
@@ -208,7 +279,7 @@ fn m1_flooded_peer() {
                         let to = Recipients::Some(honest.clone());
                         sent.1 += usize::from(!sender.send(to, frame, false).is_empty());
                     }
-                    context.sleep(Duration::from_millis(500)).await;
+                    context.sleep(Duration::from_millis(4)).await;
                 }
                 sent
             }
@@ -232,12 +303,42 @@ fn m1_flooded_peer() {
                 }
             }
         }
+        // An honest member's sync request in the same window is served.
+        let fetch = sim.sync(1).expect("member 1").fetch;
+        let mut asked = fetch
+            .request(Key::Blocks { top: 1, count: 1 })
+            .expect("the request");
+        let reply = futures::future::select(
+            Box::pin(asked.next()),
+            Box::pin(sim.context.sleep(Duration::from_secs(30))),
+        );
+        let futures::future::Either::Left((Some(reply), _)) = reply.await else {
+            unreachable!("member 1's sync request was not served within 30 s")
+        };
+        let blocks = <Blocks as commonware_codec::DecodeExt<()>>::decode(reply.value.clone())
+            .expect("a blocks reply");
+        assert_eq!(blocks.0.len(), 1);
+        reply.accept();
+        drop(asked);
         until_spare_nonce(&sim, 1, Duration::from_secs(20)).await;
         let sent = flood.await.expect("the flood");
+        let most_serves = sampler.await.expect("the sampler");
+        // The members served the flood's valid requests (CW's resolver counts each serve).
+        let served: u64 = commonware_runtime::Metrics::encode(&sim.context)
+            .lines()
+            .filter(|l| l.starts_with("coded_sync_resolver_serve_total") && l.contains("Success"))
+            .filter_map(|l| l.rsplit(' ').next()?.parse::<u64>().ok())
+            .sum();
+        assert!(sent.2 > 0, "the sync flood sent nothing");
+        assert!(served > 0, "no member served a sync request");
+        assert!(
+            most_serves <= SERVES_MAX,
+            "{most_serves} serves in flight at once"
+        );
         // The floods went out: the consensus frames until the members blocked member 3 for a
         // frame that passed its channel's limit and failed to decode (T6).
         assert!(
-            sent.0 > 0 && sent.1 > 0,
+            sent.0 > 0 && sent.1 > 0 && sent.2 > 0,
             "the floods sent nothing: {sent:?}"
         );
         // Its consensus frames arrived: the members block member 3 for its malformed vote (T6).
@@ -245,8 +346,9 @@ fn m1_flooded_peer() {
         assert!(blocked > 0, "no member blocked the flooding member");
         let report = sim.finish(from, Duration::from_secs(2)).await;
         println!(
-            "m1_flooded_peer: frames sent (consensus, ingress) {sent:?}; spare nonce {}; {proofs} \
-             of 40 proof requests answered with a proof\n{report}",
+            "m1_flooded_peer: frames sent (consensus, ingress, sync) {sent:?}; at most \
+             {most_serves} sync serves at once, {served} served; spare nonce {}; {proofs} of 40 proof requests \
+             answered with a proof\n{report}",
             spare_nonce(&sim, 0).await
         );
         assert!(

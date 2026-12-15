@@ -327,6 +327,8 @@ pub async fn launch(
                 key: member_key,
                 store: running.store.clone(),
                 admission: admission.clone(),
+                serving: sync.serving.clone(),
+                fetch: sync.fetch.clone(),
             };
             let tap = probe.tap(node, observed, running.store.published());
             let handle = engine::engine(

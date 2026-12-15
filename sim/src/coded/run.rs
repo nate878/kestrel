@@ -427,6 +427,11 @@ impl Coded {
     }
 
     /// Member `i`'s store, while it runs.
+    /// Member `i`'s sync serving and requests, while it runs.
+    pub fn sync(&self, i: usize) -> Option<crate::load::Target> {
+        self.nodes[i].as_ref().map(|n| n.target.clone())
+    }
+
     pub fn store(&self, i: usize) -> Option<node::NodeStore> {
         self.nodes[i].as_ref().map(|n| n.target.store.clone())
     }
