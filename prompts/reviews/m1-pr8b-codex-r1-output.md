@@ -1,0 +1,18 @@
+**Verdict: reject.** Round 1, reviewed against the checked-out diff and pinned Commonware 2026.11.0 source. Test execution is unverified.
+
+| Severity | File or rule | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| High | [window.rs:216](/home/nate/kestrel-wt/pr8b/crates/execution/src/state/window.rs:216) | Rejected candidates can defeat both buffer caps. | The window records the first candidate before proof verification. CW `engine.rs:340–358` takes replacements directly. A rejected boundary can release the window while pins are still missing, letting later verified batches keep advancing the recorded prefix while the journal cannot advance. | Advance the window only for the verified candidate, including replacements. |
+| High | [sync.rs:265](/home/nate/kestrel-wt/pr8b/crates/execution/src/state/sync.rs:265) | A bad offer can get honest responders blocked. | The root witness authenticates `o` but leaves `e` unchecked. Y6.2 serves any retained committed size. If the offer names another such size, honest proofs for it fail against `o` and the relay sends `Invalid`. | Authenticate `e` with the offer before cross-peer fetches, for example by carrying its last-commit proof. |
+| High | `CLAUDE.md` retry bound, D-1 | A sync can retry forever. | CW resolver `engine.rs:216–218,558–570` requeues timeout and no-data indefinitely. `fetcher.rs:530–535` saturates the counter and keeps dispatching. Rate limiting bounds pace only. | Bound dispatches per sync and report exhaustion. Keep peer selection in CW. |
+| Medium | [begin.rs:82](/home/nate/kestrel-wt/pr8b/crates/node/src/sync/begin.rs:82) | Loss of both ID blobs can make a complete store wait for offers. | `config.rs:310–325` returns `ConfigIdMissing` for absent copies. The unmarked-data check runs in `Handover::begin`, after an offer arrives. With the ID present, G4 errors already propagate. | Run the existing staging and leftover classification before fetching. |
+| Medium | [sync.rs:337](/home/nate/kestrel-wt/pr8b/crates/execution/src/state/sync.rs:337) | Local engine failures can blame the offerer. | The catch-all treats CW `InvalidState` and rebuilt ops-root mismatch as peer faults. CW `engine.rs:559–569,735–759` checks local journal state and the rebuilt database. | Stop locally on engine invariant failures. Attribute only errors established by peer-data checks. |
+
+X is authenticated by the chain-bound genesis verifier and recomputed header digest. `b` matches R3. A genuinely stale offer can stall when pruned, with Y6.2 returning no data. CW removes the transport timeout on delivery (`fetcher.rs:586–597`), so the held offer keeps one pending verdict. The relay uses one task per request and one candidate slot. Normal verdicts are single-use, and dropping feedback triggers cancellation.
+
+**Missing tests**
+
+- Extend `rejected_response_takes_the_next_candidate` with delayed boundary and different-length replacements; assert both caps and completion.
+- Exercise real QMDB through `StateSource`. `state_source_over_the_resolver` checks codec and metrics, while `refused_reply_blocks_the_peer` supplies the verdict manually. Cover cancellation, forged `e`, bad witness and broken backfill.
+- Extend `offer_finalization_must_verify` with a valid control and a valid certificate naming another header. Add startup crash, lost-ID and retry-exhaustion cases.
+- `faulty_sources_end_the_attempt` covers its stated no-feedback cases.
