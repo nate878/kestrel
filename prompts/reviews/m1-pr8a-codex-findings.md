@@ -59,3 +59,4 @@ Codex confirmed that the sizes record closes rounds 1–2's error classification
 - **Medium (handle owns the resolver): partly closed.** An abort before the watcher's first poll skipped building `Owned`, and the resolver kept running.
   - Fixed: `Owned` is built before the spawn and moved into the task, so dropping an unpolled task drops it too.
   - `sync_handle_owns_the_resolver` now also aborts at once. With the old code it fails ("the request still waits").
+- **Second narrow check (`m1-pr8a-codex-fixcheck2.md`): verified.** The resolver is aborted and the routes closed whether the abort comes before or after the first poll. CW's runtimes drop an unpolled aborted future (`utils/abort.rs:294`, `utils/handle.rs:255`).
