@@ -24,6 +24,8 @@ Check first that this design closes rounds 1–2:
 2. Is any size in the record not a commit boundary?
 3. Can a crash leave the record inconsistent in a way G4 accepts?
 
+Also `sim/src/coded/durable.rs`: `reopen` now retries while CW reports the blob still open, because a marshal cache sync started before a kill outlives the abort. Is that sound, or does it hide a real leak?
+
 Then the checks below, without repeating settled points.
 
 **Review** `git diff origin/docs/m1-pr8-plan...HEAD`, with `docs/spec/network.md` (C1–C3, T6), `docs/spec/storage.md` (Y1–Y6, Limits) and decision 0053.
