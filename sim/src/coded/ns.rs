@@ -12,7 +12,10 @@
 //! And it carries the member's marshal `Hold`: while it is on, a sync of a blob in one of
 //! marshal's partitions completes only after it is lifted, as on a disk whose flushes stall.
 //! `start_sync` still returns at once, with a handle that waits, so marshal's actor keeps
-//! running (`m1_finalize_after_execution`). Reads and writes go through.
+//! running (`m1_finalize_after_execution`). Reads and writes go through, including writes with
+//! `WriteOptions::SYNC` (CW's metadata flushes, such as marshal's floor): the hold covers the
+//! `sync` and `start_sync` barriers that marshal's block durability waits on, not every durable
+//! byte (Codex 6f, Medium 3).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

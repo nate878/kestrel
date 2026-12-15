@@ -8,6 +8,11 @@
 //! copy is put back. Its blocks archive and its store then hold committed blocks above every
 //! finalization it keeps, as a torn sync of the finalizations archive leaves them.
 //!
+//! **Limit** (Codex 6f, Medium 1): the copy loses finalizations that were durable, and marshal
+//! keeps a processed height and round cutoff set while it held them. A real torn sync loses at
+//! most one sync's batch, and CW dispatches only after both archives sync (`actor.rs:2024-2044`).
+//! So this state is a superset of a torn sync's, not one CW is shown to reach.
+//!
 //! Bars: it starts again (AP6 picks marshal's and Simplex's floors from the older finalization,
 //! with no corruption stop), its committed tip is not below the one before the kill, and within
 //! `RESUME` it finalizes a block built after its restart; one chain at the end.
