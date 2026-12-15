@@ -21,8 +21,12 @@ use commonware_storage::journal::{
 };
 use commonware_utils::{NZU16, NZU64, NZUsize};
 
-/// Heights per blob, as the history journal's nodes (storage Limits).
+/// Heights per blob, as the history journal's nodes (storage Limits). Tests use four, so a
+/// blob boundary is crossed in a short chain.
+#[cfg(not(test))]
 const ITEMS_PER_BLOB: u64 = 1 << 16;
+#[cfg(test)]
+const ITEMS_PER_BLOB: u64 = 4;
 
 fn err(op: &'static str) -> impl FnOnce(JournalError) -> Error {
     move |source| {

@@ -37,3 +37,18 @@
   - `Reply::accept` closes its route by subscriber ID (`routes_hand_each_reply_to_its_request`).
 - **CW issue draft (not filed):** `docs/research/cw-qmdb-serve-not-held-issue.md`.
 - **Rules:** +1 (the state sizes record, G2 step 4); −1 (`not_held`'s error sorting).
+
+## Round 3 (`m1-pr8a-codex-r3.md`; output `m1-pr8a-codex-r3-output.md`): reject, 1 High, 2 Medium. Last round; fixed, not re-reviewed
+
+Codex confirmed that the sizes record closes rounds 1–2's error classification on sound storage.
+- **High, a lost oldest sizes blob looked like a prune:** confirmed (`journal/contiguous/fixed.rs:1083-1104`).
+  - Fixed: the record's origin (0 at creation, X at a handover) is a second key of the archive's floor record. G4 requires the record to reach down to the higher of the origin and the floor.
+  - `restart_halts_on_sizes_record_missing_its_oldest_blob`: losing blob 0 is corruption, and a real prune reopens. With the check removed, the test fails.
+  - Tests now use 4 heights per sizes blob.
+- **Medium, backfill below the floor after an interrupted prune:** fixed. `backfill_block` checks the durable floor before reading (`backfill_stops_at_the_durable_floor`).
+- **Medium, aborting `Sync.handle` left the resolver running:** fixed. The handle's task owns the resolver: dropping it, as an abort does, aborts the resolver and closes the routes (`sync_handle_owns_the_resolver`).
+- **Missing tests:**
+  - added: a `Boundary` key in `sync_keys_round_trip`;
+  - 8b: saturation, replacement and shutdown through the live resolver, and a failed local read stopping the engine;
+  - 8c: an offer with a real finalization.
+- **Rules:** +0. The origin check refines G4 step 3's sizes check.

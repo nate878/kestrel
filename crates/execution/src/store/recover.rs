@@ -155,7 +155,7 @@ where
         };
 
         let config = context.child("config_write");
-        let archive = archive.set_floor(0).await?;
+        let archive = archive.set_floor(0).await?.set_origin(0).await?;
         let store = Self::assemble(
             &context,
             (state, history, boundary, wal, archive),
@@ -309,6 +309,7 @@ where
         // h's state size, written after its archive entry: checked, or appended if a stop came
         // before (Y6.2).
         let archive = archive.record_size(h, state.retained().end).await?;
+        archive.check_sizes(floor, h)?;
 
         // V2's index of committed headers, from the archive just checked (decision 0038).
         let recent = Index::rebuild(&archive, floor, h).await?;
