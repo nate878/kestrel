@@ -220,8 +220,8 @@ V6. **Assembly.** `assemble` builds a certificate from attestations without veri
 V7. **Bounded decoding.** The certificate codec config is n: decoding rejects `bit_count` > n or k > n before allocating, and `max_certificate_size(n)` is the formula above. A vote decodes only as one 2,484-byte signature.
 - Evidence (test): unit test `certificate_decode_bounds`; fuzz target `consensus_certificate_decode`.
 
-V8. **Identity key.** `ValidatorKey` is the participant identity CW's p2p and Simplex use (CW `simplex/config.rs:150-157`). Its CW `Verifier::verify(namespace, msg, sig)` returns false for every input until S3's code implements the handshake spec's I1 (a handshake-role composite signature under the process chain); no S1 path calls it (the simulated network does not authenticate, and votes are checked by V4).
-- Evidence (test): unit test `identity_verify_fails_closed`.
+V8. **Identity key.** `ValidatorKey` is the participant identity CW's p2p and Simplex use (CW `simplex/config.rs:150-157`). Its CW `Verifier::verify(namespace, msg, sig)` is the handshake spec's I1 (a handshake-role composite signature under the process chain), from M1 PR 9b; no S1 path calls it (the simulated network does not authenticate, and votes are checked by V4).
+- Evidence (test): handshake spec I1's tests.
 
 V9. **No seed and no VRF.** Leader election is CW's `RoundRobin` with rotating terms, pinned in O-C6. The scheme carries no randomness beacon.
 

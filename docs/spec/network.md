@@ -102,21 +102,22 @@ D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus 
 - fresh random consensus keys for each validator, generated inside each node's signer record for this devnet and never derived from a published phrase (signer K7);
 - account keys from a fixed, published test phrase, so test balances are reproducible;
 - a genesis with test balances and L = 2⁶³;
-- one configuration per node, with its data directory and a loopback address;
+- one configuration per node, with its data directory and a loopback consensus port and ingress port, gathered in `devnet.json` with each node's public key and the genesis file's name;
+- 4 client keys (decision 0052), composite keys for role `handshake` drawn fresh like the consensus keys: client 0 for the load client, 1–3 for wallets;
 - each node's provisioned stores and signer record (D2); every devnet node votes, and a node that does not vote has no signer record (decision 0040).
 It writes into a temporary directory and renames it into place last, so an interrupted init leaves nothing usable. It refuses any non-loopback address.
 - Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_leaves_nothing`.
 
 D2. A node is provisioned once, then started any number of times.
 - **Provisioning** happens only inside `kestrel devnet init`'s staging directory (D1), before it is renamed into place. There, init provisions each node's signer record (signer K7), builds the genesis from the exported public keys, binds each record to its chain ID (signer K8), and creates each node's stores from genesis (`Store::create`). Epoch 0's handoff is the genesis (signer K0). An interrupted init leaves only the staging directory, which the next init removes. No node has run from it, so nothing has voted.
-- **`kestrel node start`** first raises its soft `RLIMIT_NOFILE` to the hard limit (on macOS at most `OPEN_MAX`), and refuses to start if the hard limit is below 4,096 (F4; decision 0041). It provisions nothing: it creates no store and no record. G4's recovery is the only repair it makes. It opens the stores, checks their chain ID against genesis, and applies signer K1 before the engine starts. Missing or damaged stores or metadata stop it, so a lost record can never look like a fresh start. A lost or damaged signer record stops it (signer spec, Signer record, Open), and a lost journal retires the key (K1). A damaged journal stops it (signer K2), and a retired key never votes.
-- Proved by: unit tests `nofile_raised_or_refused`, `start_refuses_other_genesis`, `start_never_creates` (an installed directory with any store or record missing stops the node), `interrupted_init_leaves_nothing`; sim scenarios `m1_signer::retire_on_lost_signer_record_after_voting`, `damaged_journal_stays_stopped`, `retire_on_missing_partition`.
+- **`kestrel node start`** first raises its soft `RLIMIT_NOFILE` to the hard limit (on macOS at most `OPEN_MAX`), and refuses to start if the hard limit is below 4,096 (F4; decision 0041). It provisions nothing: it creates no store and no record. G4's recovery is the only repair it makes. It applies signer K1 first, before either network starts, because the handshake signs with the consensus key (handshake I2); a key K1 does not authorize never reaches the network. It then opens the stores, checks their chain ID against genesis, and starts the engine. Missing or damaged stores or metadata stop it, so a lost record can never look like a fresh start. A lost or damaged signer record stops it (signer spec, Signer record, Open), and a lost journal retires the key (K1). A damaged journal stops it (signer K2), and a retired key never votes.
+- Proved by: unit tests `nofile_raised_or_refused`, `k1_runs_before_the_network`, `start_refuses_other_genesis`, `start_never_creates` (an installed directory with any store or record missing stops the node), `interrupted_init_leaves_nothing`; sim scenarios `m1_signer::retire_on_lost_signer_record_after_voting`, `damaged_journal_stays_stopped`, `retire_on_missing_partition`.
 
 D3. `scripts/devnet.sh n dir` runs `kestrel devnet init` only if `dir` does not exist, starts n `kestrel node start` processes from `dir` and the load client, and stops every process on exit. Run again with the same `dir`, it restarts the same devnet.
 - Proved by: CI job `devnet_smoke` (n = 4: transfers finalize within 60 s; one node is killed with kill -9 and restarted, and rejoins; the devnet stops and starts again, and resumes).
 
-D4. Validator links in the devnet use S3's hybrid handshake (handshake spec). The devnet script is built only once Commonware releases #6030 and #6031 (O-N1).
-- Proved by: D3's CI job.
+D4. Until S3 lands, the devnet's links use the handshake spec's interim transport B1–B3 (classical X25519 key exchange, the composite identity, loopback only). S3's hybrid handshake replaces it, and the devnet's keys are drawn again (decision 0054, D-2).
+- Proved by: D3's CI job; handshake `two_nodes_handshake_over_loopback`.
 
 ## Failure handling
 
@@ -149,7 +150,7 @@ Each rule names its proving tests.
 
 ## Open questions
 
-- **O-N1, settled (owner, 2026-12-12): (a).** M1 builds everything else under the deterministic simulation. The devnet script waits for the Commonware release with #6030 and #6031 and is built on S3's handshake. There are no exceptions to the hard rules. The conflict was real: the pinned stock link is X25519 SAKE only, and consensus V8 keeps the p2p identity verifier returning false until S3.
+- **O-N1, settled (owner, 2026-12-12): (a).** M1 builds everything else under the deterministic simulation. The devnet script waits for the Commonware release with #6030 and #6031 and is built on S3's handshake. There are no exceptions to the hard rules. (Superseded for the devnet by decision 0054: D4's interim transport, the owner's dated exception.) The conflict was real: the pinned stock link is X25519 SAKE only, and consensus V8 keeps the p2p identity verifier returning false until S3.
 
 ## Changelog
 
@@ -162,3 +163,4 @@ Each rule names its proving tests.
 - 2026-12-15 (M1 PR 7a; owner, decision 0052): clients use a separate ingress network for the transaction and proof channels (PS1, Definitions), and C2's bound is per network; T1 states the client's rule for new accounts and replacements.
 - 2026-12-15 (M1 PR 8a; owner, decision 0053): the sync channel carries Commonware resolver messages; C3 bounds serving by count across peers, not per peer, and drops the 5 s deadline; T6 names the channels where a malformed frame blocks its sender.
 - 2026-12-15 (M1 PR 9a; owner, decision 0054 D-1): D2's provisioning is signer K7, then the genesis from the exported keys, then K8's bind.
+- 2026-12-15 (M1 PR 9b; owner, decision 0054 D-2): D4 runs the devnet on the handshake spec's interim transport until S3 lands; O-N1's wait is lifted for the devnet.
