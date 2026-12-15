@@ -13,8 +13,8 @@
 //!   bound (C2, Scope), so this proves liveness, not memory; the flooders send within their
 //!   50 Mbps uplink. Member 3 also floods the sync channel (decision 0053, D-2, D-7): frames of
 //!   the channel's limit that do not decode, dropped without blocking it, and valid `State` and
-//!   `Blocks` requests at the channel's rate, which the members serve. No member serves more
-//!   than `SERVES_MAX` at once, and an honest member's sync request in the same window is served.
+//!   `Blocks` requests at the channel's rate, which the members answer (counted by the flooder's
+//!   request ids). An honest member's sync request is served while the flood still runs.
 
 use std::time::Duration;
 
@@ -29,7 +29,6 @@ use kestrel_node::channels::{
     quota,
 };
 use kestrel_node::sync::key::{Blocks, Key};
-use kestrel_node::sync::serve::SERVES_MAX;
 use kestrel_wallet::frame::{self, Kind, Status};
 
 use crate::coded::ingress;
@@ -183,7 +182,7 @@ fn m1_flooded_peer() {
         let consensus_max = limits.max_message();
         let ingress_max = limits.max_message_of(&INGRESS);
         let mut flooder = consensus_senders(&sim.oracle, &sim.validators.keys[3]).await;
-        let (mut sync_flood, _sync_in) = sim
+        let (mut sync_flood, mut sync_in) = sim
             .oracle
             .control(sim.validators.keys[3].clone())
             .register(SYNC, quota(SYNC))
@@ -210,38 +209,49 @@ fn m1_flooded_peer() {
                 count: u16::try_from(x.height + 1).unwrap_or(256).min(256),
             },
         ];
-        // The most sync serves any honest member held at once, sampled while the flood runs.
-        let servings: Vec<_> = (0..3)
-            .map(|i| sim.sync(i).expect("running").serving)
-            .collect();
-        let sampler = sim
-            .context
-            .child("serves")
-            .spawn(move |context| async move {
-                let mut most = 0;
-                for _ in 0..2_000 {
-                    most = servings
-                        .iter()
-                        .map(|s| s.in_flight())
-                        .fold(most, usize::max);
-                    context.sleep(Duration::from_millis(10)).await;
+        // The flooder's own replies, by request kind (State, Blocks), each tagged a response
+        // (CW `p2p/wire.rs:164`) to a valid request it sent: odd ids, the kind by `id / 2 % 2`.
+        let replied: std::sync::Arc<[std::sync::atomic::AtomicUsize; 2]> =
+            std::sync::Arc::default();
+        let reader = sim.context.child("replies").spawn({
+            let replied = replied.clone();
+            move |_| async move {
+                while let Ok((_, reply)) = commonware_p2p::Receiver::recv(&mut sync_in).await {
+                    let reply: &[u8] = reply.as_ref();
+                    let (Some(id), Some(1)) = (reply.get(..8), reply.get(8).copied()) else {
+                        continue;
+                    };
+                    let id = u64::from_be_bytes(id.try_into().unwrap_or_default()) % 8;
+                    if id % 2 == 1 {
+                        replied[usize::try_from(id / 2 % 2).unwrap_or(0)]
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
-                most
-            });
+            }
+        });
+        let flooding_sync = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
 
         let mut flooding = ingress::register(&sim.ingress, &ingress::clients()[2]).await;
         let flood = sim.context.child("flood").spawn({
             let honest = honest.clone();
+            let flooding_sync = flooding_sync.clone();
             move |context| async move {
                 // Frames the network took for at least one member: (consensus, ingress, sync).
                 let mut sent = (0usize, 0usize, 0usize);
                 for round in 0..40u32 {
-                    // The sync channel's rate, 16 a second: undecodable frames at the channel's
-                    // limit (a request whose tag is not one), and valid requests.
+                    // The sync channel's rate, 16 a second: undecodable frames (a request whose
+                    // tag is not one), one in eight at the channel's limit so the flood stays
+                    // within its 50 Mbps uplink (3 MiB a second to three members), and valid
+                    // requests.
                     for n in 0..8u64 {
                         let id = u64::from(round) * 8 + n;
                         let frame = if n % 2 == 0 {
-                            let mut frame = vec![0xee; SYNC_MAX];
+                            let len = if n == 0 && round % 2 == 0 {
+                                SYNC_MAX
+                            } else {
+                                64
+                            };
+                            let mut frame = vec![0xee; len];
                             frame[..8].copy_from_slice(&id.to_be_bytes());
                             frame
                         } else {
@@ -255,9 +265,11 @@ fn m1_flooded_peer() {
                         sent.2 += usize::from(!sync_flood.send(to, frame, false).is_empty());
                         context.sleep(Duration::from_millis(62)).await;
                     }
-                    if round % 4 == 0 {
+                    if round >= 20 && round % 4 == 0 {
                         // A small malformed vote, which Simplex decodes and blocks the sender
-                        // for (T6): it shows the flooder's frames reach the members. Frames of
+                        // for (T6): it shows the flooder's frames reach the members. Only in
+                        // the flood's second half: a block cuts every channel, the sync flood's
+                        // too. Frames of
                         // `MAX_MESSAGE` pass only the backfill channel's limit, and marshal's
                         // resolver drops a frame it cannot decode without blocking.
                         if let Some((_, (votes, _))) =
@@ -281,10 +293,34 @@ fn m1_flooded_peer() {
                     }
                     context.sleep(Duration::from_millis(4)).await;
                 }
+                flooding_sync.store(false, std::sync::atomic::Ordering::Relaxed);
                 sent
             }
         });
 
+        // An honest member's sync request, made as the flood starts, is served while it runs:
+        // within the flood's 20 s, though the resolver may first wait out `REQUEST_TIMEOUT`
+        // (10 s) on member 3, which never answers.
+        let fetch = sim.sync(1).expect("member 1").fetch;
+        let mut asked = fetch
+            .request(Key::Blocks { top: 1, count: 1 })
+            .expect("the request");
+        let reply = futures::future::select(
+            Box::pin(asked.next()),
+            Box::pin(sim.context.sleep(Duration::from_secs(30))),
+        );
+        let futures::future::Either::Left((Some(reply), _)) = reply.await else {
+            unreachable!("member 1's sync request was not served within 30 s")
+        };
+        assert!(
+            flooding_sync.load(std::sync::atomic::Ordering::Relaxed),
+            "member 1's sync request was served only after the flood"
+        );
+        let blocks = <Blocks as commonware_codec::DecodeExt<()>>::decode(reply.value.clone())
+            .expect("a blocks reply");
+        assert_eq!(blocks.0.len(), 1);
+        reply.accept();
+        drop(asked);
         // An honest client: a first send, and proof requests to member 0.
         let first = sim.spare_transfer(0, true);
         sim.submit(&first).await;
@@ -303,37 +339,16 @@ fn m1_flooded_peer() {
                 }
             }
         }
-        // An honest member's sync request in the same window is served.
-        let fetch = sim.sync(1).expect("member 1").fetch;
-        let mut asked = fetch
-            .request(Key::Blocks { top: 1, count: 1 })
-            .expect("the request");
-        let reply = futures::future::select(
-            Box::pin(asked.next()),
-            Box::pin(sim.context.sleep(Duration::from_secs(30))),
-        );
-        let futures::future::Either::Left((Some(reply), _)) = reply.await else {
-            unreachable!("member 1's sync request was not served within 30 s")
-        };
-        let blocks = <Blocks as commonware_codec::DecodeExt<()>>::decode(reply.value.clone())
-            .expect("a blocks reply");
-        assert_eq!(blocks.0.len(), 1);
-        reply.accept();
-        drop(asked);
         until_spare_nonce(&sim, 1, Duration::from_secs(20)).await;
         let sent = flood.await.expect("the flood");
-        let most_serves = sampler.await.expect("the sampler");
-        // The members served the flood's valid requests (CW's resolver counts each serve).
-        let served: u64 = commonware_runtime::Metrics::encode(&sim.context)
-            .lines()
-            .filter(|l| l.starts_with("coded_sync_resolver_serve_total") && l.contains("Success"))
-            .filter_map(|l| l.rsplit(' ').next()?.parse::<u64>().ok())
-            .sum();
+        reader.abort();
+        let replied = [0, 1].map(|i| replied[i].load(std::sync::atomic::Ordering::Relaxed));
+        // The members served the flood's valid requests of both kinds. At most `SERVES_MAX` at
+        // once holds by construction (`Permit::take`) and `serve_tests` (D-2).
         assert!(sent.2 > 0, "the sync flood sent nothing");
-        assert!(served > 0, "no member served a sync request");
         assert!(
-            most_serves <= SERVES_MAX,
-            "{most_serves} serves in flight at once"
+            replied[0] > 0 && replied[1] > 0,
+            "the flooder's valid requests were not served: (State, Blocks) {replied:?}"
         );
         // The floods went out: the consensus frames until the members blocked member 3 for a
         // frame that passed its channel's limit and failed to decode (T6).
@@ -346,9 +361,9 @@ fn m1_flooded_peer() {
         assert!(blocked > 0, "no member blocked the flooding member");
         let report = sim.finish(from, Duration::from_secs(2)).await;
         println!(
-            "m1_flooded_peer: frames sent (consensus, ingress, sync) {sent:?}; at most \
-             {most_serves} sync serves at once, {served} served; spare nonce {}; {proofs} of 40 proof requests \
-             answered with a proof\n{report}",
+            "m1_flooded_peer: frames sent (consensus, ingress, sync) {sent:?}; the flooder's \
+             (State, Blocks) requests answered {replied:?}; spare nonce {}; {proofs} of 40 proof \
+             requests answered with a proof\n{report}",
             spare_nonce(&sim, 0).await
         );
         assert!(

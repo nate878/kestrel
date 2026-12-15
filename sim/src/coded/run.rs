@@ -256,30 +256,6 @@ impl Coded {
         }
     }
 
-    /// Starts member `i` and, if it is not running within `limit`, aborts it as a kill would:
-    /// whether it started.
-    pub async fn start_within(&mut self, i: usize, limit: Duration) -> bool {
-        let (go, signal) = futures::channel::oneshot::channel();
-        let mut starting = self.launch(i, futures::FutureExt::shared(signal)).await;
-        let _ = go.send(());
-        let until = self.context.current() + limit;
-        loop {
-            starting = match starting.try_ready() {
-                Ok(Ok(node)) => {
-                    self.started(i, node);
-                    return true;
-                }
-                Ok(Err(stop)) => unreachable!("member {i} stopped while starting: {stop}"),
-                Err(starting) => *starting,
-            };
-            if self.context.current() >= until {
-                starting.abort().await;
-                return false;
-            }
-            self.context.sleep(Duration::from_millis(1)).await;
-        }
-    }
-
     /// Starts member `i` with its crash point armed: returns once it runs or halts at the
     /// point; a start that stops fails the run. A member halted before its engine runs is aborted here; one halted later
     /// runs on, and `kill` collects it.
@@ -465,8 +441,7 @@ impl Coded {
         }
     }
 
-    /// Member `i`'s store, while it runs.
-    /// Member `i`'s sync serving and requests, while it runs.
+    /// Member `i`'s sync requests and the rest of its load target, while it runs.
     pub fn sync(&self, i: usize) -> Option<crate::load::Target> {
         self.nodes[i].as_ref().map(|n| n.target.clone())
     }

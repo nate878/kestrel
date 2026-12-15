@@ -202,9 +202,7 @@ pub struct Target {
     pub key: ValidatorKey,
     pub store: StoreTask<Ns, EightCap, Sequential>,
     pub admission: Shared<Ns, ValidatorKey>,
-    /// The member's sync channel: its serving (for the scenarios' bound checks) and its
-    /// requests (decision 0053).
-    pub serving: kestrel_node::sync::serve::Serving<Ns, EightCap, Sequential>,
+    /// The member's sync requests (decision 0053).
     pub fetch: kestrel_node::sync::fetch::Fetch,
 }
 

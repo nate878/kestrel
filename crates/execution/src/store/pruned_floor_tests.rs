@@ -2,12 +2,10 @@
 //! test-only retention (archive sections of 4 heights, a pruning period of 8, `Kept` of 4)
 //! rather than in the sim.
 
-use super::handover_tests::{X, chain};
+use super::handover_tests::{Chain, X, chain};
 use super::{tests::*, *};
 use crate::state::Peer;
 use commonware_runtime::Supervisor as _;
-use commonware_storage::{merkle::Location, qmdb::sync::Request};
-use commonware_utils::NZU64;
 use std::sync::Arc;
 
 const KEPT: Kept = Kept::for_tests(4);
@@ -45,18 +43,32 @@ async fn hand_over_from(ctx: &Ctx, peer: Arc<TestStore>, b: u64, label: &str) ->
     store
 }
 
-/// D-6, the exact pruned floor: X's b is the peer's archive floor and the offer's s its state's
-/// sync boundary, both moved by its prune. The peer serves every block down to b and nothing
-/// below it, and the handover opens at X.
+/// The peer of `chain` committed only through `tip`.
+async fn peer_at(ctx: &Ctx, chain: &Chain, tip: u64, label: &str) -> TestStore {
+    let peer = TestStore::create_executed(
+        ctx.child("peer_at"),
+        &layout(label),
+        chain.blocks[0].clone(),
+    )
+    .await
+    .unwrap();
+    extend(peer, &chain.blocks[1..=tip as usize]).await
+}
+
+/// D-6, the exact pruned floor: the peer prunes by R3 at its tip, and X = that tip's b, from R3's
+/// own rule, is the peer's archive floor; the offer's s is its pruned sync boundary. The peer
+/// serves every block down to b and nothing below it, and the handover opens at X.
 #[test]
 fn handover_at_the_pruned_floor() {
     run(|ctx| async move {
         let chain = chain(&ctx, "floor", true).await;
-        let tip = X + 3;
-        let (peer, _) = chain.peer.prune_retained(tip, KEPT).await.unwrap();
-        let b = peer.archive.floor().unwrap();
+        let tip = X;
+        let peer = peer_at(&ctx, &chain, tip, "floor-short").await;
+        let (peer, _) = peer.prune_retained(tip, KEPT).await.unwrap();
+        let floor = peer.archive.floor().unwrap();
+        let b = retention(u64::MAX, tip, KEPT).b;
         assert!(b > 0, "the prune moved the archive's floor");
-        assert!(b <= retention(b, tip, KEPT).b, "b is one R3 allows at X");
+        assert_eq!(b, floor, "R3's b at X is the peer's archive floor");
         let (x, offer) = peer.sync_offer().await.unwrap();
         assert_eq!(x.height, tip);
         assert!(
@@ -71,27 +83,35 @@ fn handover_at_the_pruned_floor() {
     });
 }
 
-/// D-6, decision 0034's residual 1: once the peer prunes past an older X, what a sync to that X
-/// needs is no longer held: no reply, never an error, so the syncing node waits (D-10 bounds
-/// it). A sync to the newer X then succeeds.
+/// D-6, decision 0034's residual 1: a handover to an older X begins and syncs its state; the
+/// peer then prunes past that X, so the blocks it still needs are not held: no reply, never an
+/// error, and the handover waits (D-10 bounds it). A handover to the newer X then succeeds.
 #[test]
 fn sync_to_a_pruned_x_waits_and_a_newer_x_succeeds() {
     run(|ctx| async move {
         let chain = chain(&ctx, "past", true).await;
+        let old = 6;
+        let peer = peer_at(&ctx, &chain, old, "past-short").await;
+        let (x_old, offer) = peer.sync_offer().await.unwrap();
+        let b_old = retention(u64::MAX, old, KEPT).b;
+        let mut handover = Handover::begin(ctx.child("old"), &layout("node"), x_old, b_old, KEPT)
+            .await
+            .unwrap();
+        let peer = Arc::new(peer);
+        let source = Peer {
+            offer,
+            source: peer.clone(),
+        };
+        handover.sync_state(source).await.unwrap();
+        let wanted = handover.next().expect("blocks to backfill");
+        drop(handover);
+        let peer = Arc::into_inner(peer).expect("the only handle");
+        let peer = extend(peer, &chain.blocks[old as usize + 1..=X as usize + 3]).await;
         let tip = X + 3;
-        let old = 4;
-        let old_size = chain.peer.archive.size_at(old).await.unwrap().unwrap();
-        let old_start = chain.peer.state.retained().start;
-        let (peer, _) = chain.peer.prune_retained(tip, KEPT).await.unwrap();
+        let (peer, _) = peer.prune_retained(tip, KEPT).await.unwrap();
         let floor = peer.archive.floor().unwrap();
         assert!(floor > old, "the prune passed the older X");
-        let at_old = Request::Operations {
-            size: Location::new(old_size),
-            start: Location::new(old_start),
-            max_ops: NZU64!(1),
-        };
-        assert!(!peer.holds_request(&at_old).await.unwrap());
-        assert!(peer.backfill_block(old).await.unwrap().is_none());
+        assert!(peer.backfill_block(wanted).await.unwrap().is_none());
         let store = hand_over_from(&ctx, Arc::new(peer), floor, "node").await;
         assert_eq!(store.archive.sizes_held().end, tip + 1);
     });

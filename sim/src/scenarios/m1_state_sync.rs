@@ -101,11 +101,23 @@ fn young_chain(seed: u64) {
 
 fn restarts(seed: u64) {
     runner(seed, Duration::from_secs(400)).start(|context| async move {
-        let mut sim = running(context, seed).await;
+        let mut sim = Coded::new(
+            context,
+            Validators::equal(N),
+            Home::healthy(seed),
+            Load::FIRST_SENDS,
+        )
+        .await;
+        sim.start_all().await;
+        while tip(&sim, 0) < 60 {
+            sim.context.sleep(STEP).await;
+        }
         lose(&mut sim).await;
-        // Killed while it syncs: nothing it fetched is installed yet.
-        let started = sim.start_within(LOST, Duration::from_millis(100)).await;
-        assert!(!started, "the syncing start finished within 100 ms");
+        // Killed while it syncs, once it holds some state: nothing is installed yet.
+        let Err(starting) = sim.start_until(LOST, |sim| fetched(sim) > 0).await else {
+            unreachable!("the sync finished before it was killed")
+        };
+        starting.abort().await;
         sim.context.sleep(Duration::from_secs(1)).await;
         let restarted = ms(sim.context.current());
         sim.start(LOST).await;
@@ -113,13 +125,21 @@ fn restarts(seed: u64) {
         assert!(x > 0, "member {LOST} synced to genesis");
         let first = finalizes_after(&sim, restarted).await;
 
-        // Synced, it restarts as any member does.
+        // Synced, it commits past X (marshal installed X and delivers after it), then restarts
+        // as any member does.
+        while tip(&sim, LOST) <= x {
+            sim.context.sleep(STEP).await;
+        }
         let before = tip(&sim, LOST);
+        let serves = served(&sim);
+        assert!(serves > 0, "the first sync was served by no member");
         sim.kill(LOST).await;
         sim.context.sleep(Duration::from_secs(1)).await;
         let again = ms(sim.context.current());
         sim.start(LOST).await;
         assert!(tip(&sim, LOST) >= before, "the synced stores lost heights");
+        // It opened its own stores: no member served it a sync request.
+        assert_eq!(served(&sim), serves, "the restart synced again");
         let second = finalizes_after(&sim, again).await;
         sim.context.sleep(Duration::from_secs(2)).await;
         sim.check().await;
@@ -134,6 +154,15 @@ fn restarts(seed: u64) {
 /// metric.
 fn fetched(sim: &Coded) -> u64 {
     fetched_by(sim, LOST)
+}
+
+/// Sync requests every member has served, from CW's resolver metric.
+fn served(sim: &Coded) -> u64 {
+    commonware_runtime::Metrics::encode(&sim.context)
+        .lines()
+        .filter(|l| l.starts_with("coded_sync_resolver_serve_total") && l.contains("Success"))
+        .filter_map(|l| l.rsplit(' ').next()?.parse::<u64>().ok())
+        .sum()
 }
 
 /// As [`fetched`], for `member`.
@@ -194,7 +223,10 @@ fn limit(seed: u64) {
             .duration_since(started)
             .unwrap_or_default();
         assert!(stop.contains("30 minutes"), "{stop}");
-        assert!(waited >= SYNC_LIMIT, "stopped after {waited:?}");
+        assert!(
+            waited >= SYNC_LIMIT && waited < SYNC_LIMIT + Duration::from_secs(5),
+            "stopped after {waited:?}"
+        );
 
         // Restarted with its peers back, it resumes from what it stored.
         sim.start_all_but(LOST).await;
@@ -226,6 +258,10 @@ fn limit(seed: u64) {
             second.err().map(|_| ())
         );
         let again = most.get();
+        assert!(
+            again > 0,
+            "the restart fetched nothing it was seen fetching"
+        );
         let resumed = finalizes_after(&sim, restarted).await;
         sim.context.sleep(Duration::from_secs(2)).await;
         sim.check().await;
@@ -277,9 +313,14 @@ fn max_reply(seed: u64) {
         while tip(&sim, 0) < 40 {
             sim.context.sleep(STEP).await;
         }
-        let answered = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counts: Vec<_> = (0..2)
+            .map(|_| std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+            .collect();
         let mut fakes = Vec::new();
-        for (member, len) in [(OVER, SYNC_REPLY_MAX + 1), (EXACT, SYNC_REPLY_MAX)] {
+        for ((member, len), answered) in [(OVER, SYNC_REPLY_MAX + 1), (EXACT, SYNC_REPLY_MAX)]
+            .into_iter()
+            .zip(counts.iter().cloned())
+        {
             let key = sim.validators.keys[member].clone();
             let (mut replies, mut requests) = sim
                 .oracle
@@ -287,7 +328,6 @@ fn max_reply(seed: u64) {
                 .register(SYNC, quota(SYNC))
                 .await
                 .expect("register");
-            let answered = answered.clone();
             fakes.push(sim.context.child("fake").spawn(move |_| async move {
                 while let Ok((from, request)) = requests.recv().await {
                     let request: &[u8] = request.as_ref();
@@ -330,11 +370,13 @@ fn max_reply(seed: u64) {
         let blocked = sim.oracle.blocked().await.unwrap_or_default();
         let by =
             |member: usize| blocked.contains(&(syncs.clone(), sim.validators.keys[member].clone()));
-        let answered = answered.load(std::sync::atomic::Ordering::Relaxed);
+        let [over, exact] = [0, 1].map(|i| counts[i].load(std::sync::atomic::Ordering::Relaxed));
+        // Each fake answered: the oversized frames reached the transport's limit check.
         assert!(
-            answered >= 2,
-            "the fake members answered {answered} requests"
+            over >= 1 && exact >= 1,
+            "answers: over {over}, exact {exact}"
         );
+        let answered = over + exact;
         assert!(
             by(EXACT),
             "member {SYNCS} did not block member {EXACT} for its garbage reply"
