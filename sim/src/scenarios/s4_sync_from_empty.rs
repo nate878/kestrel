@@ -421,6 +421,6 @@ fn t13_sync_from_empty_storage() {
             "T13: synced to X = {} from b = {b}, killed twice, faulty peers refused, proofs verified",
             x.height
         );
-        sim.check();
+        sim.check().await;
     });
 }

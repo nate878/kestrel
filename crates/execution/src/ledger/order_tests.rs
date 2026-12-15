@@ -51,7 +51,7 @@ fn order_by_tip_per_byte() {
 }
 
 /// A sender's later nonce never comes before its earlier one, however high its tip; two
-/// transactions with one nonce come in arrival order, and each is offered once.
+/// transactions with one nonce and one tip come in arrival order, and each is offered once.
 #[test]
 fn order_keeps_nonces_consecutive() {
     let (a, b) = (wallet(1), wallet(2));
@@ -65,4 +65,21 @@ fn order_keeps_nonces_consecutive() {
     // transactions in arrival order.
     assert_eq!(order(&pool), [1, 2, 0, 3]);
     assert!(Order::new(&[]).next().is_none());
+}
+
+/// D-2 (decision 0052): at one nonce, a sender's transactions are offered by tip per byte,
+/// highest first, then by arrival, so a replacement with a higher tip is tried before the
+/// original it replaces, and the sender's place among senders is the replacement's.
+#[test]
+fn same_nonce_highest_tip_first() {
+    let (a, b) = (wallet(1), wallet(2));
+    let pool = vec![
+        tx(&a, 0, fresh(9), 1, 1, false),
+        tx(&b, 0, fresh(9), 1, 50, false),
+        tx(&a, 0, fresh(9), 2, 100, false),
+        tx(&a, 1, fresh(9), 1, 1, false),
+    ];
+    // a's replacement (100) heads a's queue and beats b (50); then a's original at nonce 0
+    // (skipped by the builder once the nonce is used), then b, then a's nonce 1 (1).
+    assert_eq!(order(&pool), [2, 1, 0, 3]);
 }

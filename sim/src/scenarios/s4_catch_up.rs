@@ -91,6 +91,6 @@ fn s4_offline_member_catches_up() {
             );
         }
         println!("S4 catch-up: members {late} and {held} executed to height {target} and agree");
-        sim.check();
+        sim.check().await;
     });
 }

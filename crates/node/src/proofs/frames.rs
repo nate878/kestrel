@@ -5,6 +5,7 @@
 use super::{Ingress, Reply};
 use commonware_runtime::{Clock, Supervisor};
 use commonware_utils::channel::oneshot;
+use kestrel_consensus::finalization::finalized_block;
 use kestrel_protocol::header::Header;
 use kestrel_wallet::frame::{self, Bundle, Kind, Status};
 use std::sync::atomic::Ordering;
@@ -75,13 +76,15 @@ impl<E: Clock + Supervisor> Ingress<E> {
     /// The frame answering `pending` with its job's `reply`. The bundle is left out only when
     /// the request named the anchor this proof uses; otherwise `certified` gives its
     /// finalization and committee record, which must be present exactly for a terminal
-    /// anchor. `None` sends nothing: a reply over its bound, or a committee record that does
-    /// not match the anchor, disables proof serving like a failed self-check (P5).
-    pub fn reply_frame(
+    /// anchor. With no finalization for the anchor (`None`), the answer is `busy` (storage Y6).
+    /// `None` sends nothing: a reply over its bound, a finalization that names another block,
+    /// or a committee record that does not match the anchor, disables proof serving like a
+    /// failed self-check (P5).
+    pub async fn reply_frame(
         &self,
         pending: Pending,
         reply: Reply,
-        certified: impl FnOnce(&Header) -> Certified,
+        certified: impl AsyncFnOnce(&Header) -> Option<Certified>,
     ) -> Option<Vec<u8>> {
         let request = pending.request;
         let (id, kind) = (request.id, request.query.kind());
@@ -94,10 +97,20 @@ impl<E: Clock + Supervisor> Ingress<E> {
                 let bundle = if request.named_anchor() == Some(&header.digest) {
                     None
                 } else {
-                    let Certified {
+                    let Some(Certified {
                         finalization,
                         committee,
-                    } = certified(&header);
+                    }) = certified(&header).await
+                    else {
+                        let status = Status::Busy;
+                        return self.encode(frame::Reply { id, status }, kind);
+                    };
+                    if finalized_block(&finalization) != Some(header.digest) {
+                        return self.refuse(format!(
+                            "the finalization sent with the anchor at height {} does not name it",
+                            header.height
+                        ));
+                    }
                     if committee.is_some() != terminal(&header) {
                         return self.refuse(format!(
                             "the anchor at height {} is {}a terminal header, and its bundle {} \

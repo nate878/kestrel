@@ -168,7 +168,7 @@ fn withheld_finality(seed: u64) {
 
         // Every member, the withholding ones included, keeps one chain to the end.
         sim.context.sleep(Duration::from_secs(30)).await;
-        sim.check();
+        sim.check().await;
         sim.agreed_tips().await;
     });
 }

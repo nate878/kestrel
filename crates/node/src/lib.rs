@@ -4,6 +4,7 @@ pub mod app;
 pub mod archives;
 pub mod block;
 pub mod channels;
+pub mod clients;
 pub mod clock;
 pub mod engine;
 pub mod limits;

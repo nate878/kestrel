@@ -22,7 +22,8 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 - **Client**: a non-validator peer that may only submit transactions and request proofs. In M1 it is the devnet's load client.
 - **Envelope hash**: SHA-256 over a transaction's exact bytes, signature included. It is used only to drop exact duplicates, never as an ID.
 - **Frame limit**: the largest frame a channel accepts. Commonware applies one message limit, `MAX_MESSAGE`, to every channel. The channel's own limit is checked when Kestrel takes the frame from the channel, before decoding.
-- **`max_peers`**: Commonware's `max_peers_per_set`. In M1 it is the committee plus 4 clients, at most 23, and the node tracks a single peer set.
+- **Networks**: the consensus network, whose peer set is the genesis committee, and the ingress network, a second instance of Commonware's authenticated p2p on its own port, whose peers are clients (decision 0052). Commonware accepts a connection only from a peer it tracks. In M1 a client is on the ingress network only if it is listed: the sim's run lists its clients, and the devnet's configuration lists up to 4 client keys with their loopback addresses (D1).
+- **`max_peers`**: Commonware's `max_peers_per_set`. It is 19 on the consensus network (D1's largest committee) and 4 on the ingress network, and each network tracks a single peer set.
 
 ## State and formats
 
@@ -39,7 +40,7 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 | proofs | requests 128 (storage P2); replies up to `REPLY_MAX` | 16/s, and 200/s across peers (storage P2) |
 | transactions | `TX_MAX` | 512/s |
 
-Commonware's own limits come from its size helpers (`max_encode_size`) under Kestrel's configuration. `MAX_MESSAGE` is the largest frame limit. A test computes all of them, so they cannot drift.
+Transactions and proofs are on the ingress network; the rest are on the consensus network. Commonware's own limits come from its size helpers (`max_encode_size`) under Kestrel's configuration. A network's `MAX_MESSAGE` is the largest frame limit of its channels. A test computes all of them, so they cannot drift.
 
 ## Rules
 
@@ -51,7 +52,7 @@ C1. Each Commonware component runs on its own channel, with the frame limit and 
 - A frame over its channel's limit is dropped undecoded.
 - Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
-C2. Every channel's burst is 1, except votes', which is 3: a member's own votes in one view (notarize, nullify, finalize), so CW's sender never drops one for its rate. Commonware's authenticated transport queues at most a burst of frames per peer for a channel, each at most `MAX_MESSAGE`. Queued input is therefore at most 10 × `max_peers` × `MAX_MESSAGE`, which must be within 320 MiB at `max_peers` = 23.
+C2. Every channel's burst is 1, except votes', which is 3: a member's own votes in one view (notarize, nullify, finalize), so CW's sender never drops one for its rate. Commonware's authenticated transport queues at most a burst of frames per peer for a channel, each at most its network's `MAX_MESSAGE`. Queued input is therefore at most, per network, the sum of its channels' bursts × `max_peers` × its `MAX_MESSAGE`: 8 × 19 × 1,364,224 bytes on the consensus network and 2 × 4 × 524,288 on the ingress network, 211,556,352 bytes in all, within 320 MiB.
 - Proved by: unit test `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); sim (M1 PR 6e): a healthy run drops no own vote at the sender's rate limit; CI job `devnet_smoke` (a flooding peer on real transport leaves the channel queues within the bound; process memory is measured separately in characterization).
 - **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound. There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
 
@@ -60,16 +61,16 @@ C3. A sync server answers one request per peer at a time. A reply not sent withi
 
 ### Peer set (PS)
 
-PS1. Validators take the consensus channels (votes, certificates, resolver, shards, backfill, sync) only from the genesis committee's keys. Clients use the transaction and proof channels only.
-- Proved by: sim scenario `m1_client_cannot_vote` (a client's frames on a consensus channel are dropped and it is blocked).
+PS1. The consensus network tracks only the genesis committee's keys, so a client cannot reach the consensus channels (votes, certificates, resolver, shards, backfill, sync). Clients use the ingress network, which carries only the transaction and proof channels (decision 0052).
+- Proved by: unit test `channels_distinct_and_bounded` (the two networks split the channels); sim scenario `m1_client_cannot_vote` (PR 7b: a client's votes and frames on the consensus network reach no member, and the chain finalizes).
 
 PS2. In M1, peer keys and loopback addresses come from the devnet's configuration (D1). Nothing is discovered.
 - Proved by: unit test `devnet_config_loopback_only`.
 
 ### Transactions (T)
 
-T1. In M1, the client sends each transaction to every validator. Validators never gossip transactions.
-- Proved by: sim scenario `m1_transfers_finalize`.
+T1. In M1, the client sends each transaction to every validator. Validators never gossip transactions. A client sends a new account's payments one at a time until the first, which carries its keys, is committed. It replaces an unconfirmed payment with another of the same nonce, so at most one of them commits.
+- Proved by: unit test `transaction_frame_reaches_the_pool`; sim scenarios `m1_transfers_finalize` and `m1_replace_by_nonce` (PR 7b).
 
 T2. Before any signature check, a validator checks a transaction against its published tip's state and drops one that:
 - fails to decode;
@@ -145,7 +146,6 @@ Each rule names its proving tests.
 
 ## Notes for other specs
 
-- **Storage P2:** the proof channel's queue is Commonware's, `max_peers` frames at burst 1, in place of P2's 256-frame backlog. P2's 128-byte check runs when Kestrel takes a frame from the channel, after Commonware has read it under `MAX_MESSAGE`. Both land with pull request 7.
 
 ## Open questions
 
@@ -159,3 +159,4 @@ Each rule names its proving tests.
 - 2026-12-14 (M1 PR 4b; owner): T2 names the verified-ID check, the index as what a `recent` may name, and the no-keys drop (decision 0039).
 - 2026-12-14 (owner, 6c Codex round 1): D2's start provisions nothing, and G4's recovery is its only repair (replaces "never creates or removes anything").
 - 2026-12-14 (M1 PR 6d; owner): the votes channel's burst is 3 (C2), so queued input is at most 10 × `max_peers` × `MAX_MESSAGE` (313,771,520 bytes at 23).
+- 2026-12-15 (M1 PR 7a; owner, decision 0052): clients use a separate ingress network for the transaction and proof channels (PS1, Definitions), and C2's bound is per network; T1 states the client's rule for new accounts and replacements.

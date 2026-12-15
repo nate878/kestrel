@@ -145,7 +145,7 @@ fn empty_cache(seed: u64) {
         sim.context.sleep(Duration::from_secs(5)).await;
         sim.votes.drop_finalizes(true);
         sim.context.sleep(Duration::from_secs(1)).await;
-        sim.check();
+        sim.check().await;
         sim.agreed_tips().await;
     });
 }

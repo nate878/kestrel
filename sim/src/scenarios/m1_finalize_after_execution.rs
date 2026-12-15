@@ -119,7 +119,7 @@ fn finalize_after_execution(seed: u64) {
         }
 
         sim.context.sleep(Duration::from_secs(2)).await;
-        sim.check();
+        sim.check().await;
         let tips = sim.agreed_tips().await;
         println!(
             "m1_finalize_after_execution: member {HELD} held {held}–{lifted} ms: {notarized} \

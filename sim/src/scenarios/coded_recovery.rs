@@ -99,7 +99,7 @@ fn late_join(seed: u64, late: Duration) {
             "T5 coded: {} blocks finalized before the join synced in {synced} ms; first finalization of a new block {first} ms after joining (the two overlap)",
             before.len()
         );
-        sim.check();
+        sim.check().await;
     });
 }
 
@@ -309,7 +309,7 @@ fn b2(seed: u64, holders: Holders) {
             }
             "rebuilt, finalized and stored everywhere".to_string()
         };
-        sim.check();
+        sim.check().await;
         sim.check_repair(end).await;
         println!("T6 B2 {holders:?}: view {view} (leader {leader}, killed {killed:?}) {outcome}");
     });

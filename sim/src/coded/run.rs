@@ -425,8 +425,7 @@ impl Coded {
         let to = ms(self.context.current());
         self.meter.close(self.context.current());
         self.context.sleep(tail).await;
-        self.settle().await;
-        self.check();
+        self.check().await;
         self.check_repair(to).await;
         self.report(from, to)
     }
@@ -494,8 +493,10 @@ impl Coded {
             .collect()
     }
 
-    /// The checks every scenario ends with (`harness::check_run`), every node honest.
-    pub fn check(&mut self) {
+    /// The checks every scenario ends with (`harness::check_run`), every node honest, once
+    /// every finalized block has been delivered somewhere (`settle`).
+    pub async fn check(&mut self) {
+        self.settle().await;
         for (i, node) in self.nodes.iter().enumerate() {
             if let Some(stop) = node.as_ref().and_then(CodedNode::stopped) {
                 unreachable!("node {i} stopped during the run: {stop}");

@@ -53,6 +53,6 @@ fn coded_stack_finalizes_loaded_blocks() {
                 "view {view}"
             );
         }
-        sim.check();
+        sim.check().await;
     });
 }

@@ -197,7 +197,7 @@ fn slow_member(flood: bool) -> Outcome {
             "a member timed out more than once in a slow-led view: {timeouts:?}"
         );
         assert!(!delays.is_empty(), "the slow member's votes reached no one");
-        sim.check();
+        sim.check().await;
         Outcome { summary, late }
     })
 }

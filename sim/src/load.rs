@@ -445,29 +445,3 @@ fn sign(
         tx
     }
 }
-
-/// The member's verifier: takes queued transfers through T3's budget into the pool, as PR 7's
-/// transaction channel will. It runs under the member's context and stops with it.
-pub fn verify(context: Ns, target: Target) -> Handle<()> {
-    use commonware_runtime::Spawner as _;
-    context.spawn(move |context| async move {
-        loop {
-            let progressed = {
-                let shared = target.store.shared();
-                let slot = shared.read().await;
-                let Some(store) = slot.as_ref() else {
-                    return;
-                };
-                let mut admission = target.admission.lock().await;
-                let mut progressed = false;
-                while let Ok(Some(_)) = admission.verify_next(store).await {
-                    progressed = true;
-                }
-                progressed || admission.queued() > 0
-            };
-            // Back sooner while the queue holds work the budget held back.
-            let wait = if progressed { 1 } else { 10 };
-            commonware_runtime::Clock::sleep(&context, Duration::from_millis(wait)).await;
-        }
-    })
-}

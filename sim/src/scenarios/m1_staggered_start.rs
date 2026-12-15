@@ -84,7 +84,7 @@ fn run(seed: u64, at: [u64; N]) -> Vec<Joined> {
         // run and the drain, stays in the checks.
         sim.votes.drop_finalizes(true);
         sim.context.sleep(Duration::from_secs(3)).await;
-        sim.check();
+        sim.check().await;
         joined
     })
 }

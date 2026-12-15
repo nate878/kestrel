@@ -1,5 +1,7 @@
 use super::*;
-use crate::channels::{BACKFILL, CERTIFICATES, RESOLVER, SHARDS, VOTES, quota};
+use crate::channels::{
+    BACKFILL, CERTIFICATES, PROOFS, RESOLVER, SHARDS, TRANSACTIONS, VOTES, quota,
+};
 use crate::pool::Admission;
 use crate::start::{self, start};
 use commonware_consensus::simplex::elector::{Elector as _, Terms};
@@ -109,6 +111,19 @@ async fn network(
     }
 }
 
+/// The client channels; one simulated network carries both in these tests.
+async fn clients(
+    oracle: &Oracle<ValidatorKey, Ctx>,
+    me: &ValidatorKey,
+) -> Clients<simulated::Sender<ValidatorKey, Ctx>, simulated::Receiver<ValidatorKey>> {
+    let control = oracle.control(me.clone());
+    let register = async |id| -> Channel { control.register(id, quota(id)).await.unwrap() };
+    Clients {
+        transactions: register(TRANSACTIONS).await,
+        proofs: register(PROOFS).await,
+    }
+}
+
 fn config(ctx: &Ctx) -> Config<Ctx> {
     let g = genesis(4, 1);
     Config {
@@ -140,6 +155,7 @@ fn engine_starts_and_restarts_from_genesis() {
                 member_key(seed),
                 config(&ctx),
                 network(&oracle, &me).await,
+                clients(&oracle, &me).await,
             )
             .await
             .unwrap();
@@ -186,6 +202,7 @@ fn engine_refuses_a_key_outside_the_committee() {
             member_key(99),
             config(&ctx),
             network(&oracle, &me).await,
+            clients(&oracle, &me).await,
         )
         .await;
         assert!(
@@ -217,6 +234,7 @@ fn engine_refuses_another_genesis() {
             member_key(1),
             other,
             network(&oracle, &me).await,
+            clients(&oracle, &me).await,
         )
         .await;
         assert!(
@@ -277,9 +295,91 @@ fn engine_task_panic_stops_the_runtime() {
             member_key(seed),
             config(&ctx),
             network(&oracle, &me).await,
+            clients(&oracle, &me).await,
         )
         .await
         .unwrap();
         ctx.sleep(Duration::from_secs(60)).await;
+    });
+}
+
+/// The engine serves the client channels (PS1; decision 0052): a client's transfer reaches the
+/// pool, and a proof request is answered through marshal. Alone, the member finalizes nothing,
+/// so marshal holds no finalization for the genesis tip: a request that needs the bundle is
+/// `busy` (storage Y6), and one naming the genesis anchor is served.
+#[test]
+fn engine_serves_clients() {
+    use commonware_p2p::{Recipients, Sender as _, simulated::Link};
+    use commonware_utils::Probability;
+    use kestrel_wallet::frame::{self, Digest, Kind, Query, Status};
+    deterministic::Runner::default().start(|ctx| async move {
+        let (running, oracle) = node(&ctx).await;
+        let (me, client) = (keys()[0].clone(), keys()[1].clone());
+        let link = Link {
+            latency: Duration::from_millis(10),
+            jitter: Duration::ZERO,
+            success_rate: Probability::new(1, 1).unwrap(),
+        };
+        oracle
+            .add_link(me.clone(), client.clone(), link.clone())
+            .await
+            .unwrap();
+        oracle
+            .add_link(client.clone(), me.clone(), link)
+            .await
+            .unwrap();
+        let seed = (1..=4)
+            .find(|&s| ValidatorKey::from(member_key(s).public_key()) == me)
+            .unwrap();
+        let config = config(&ctx);
+        let admission = config.admission.clone();
+        let _handle = engine(
+            ctx.child("serving"),
+            &running,
+            member_key(seed),
+            config,
+            network(&oracle, &me).await,
+            clients(&oracle, &me).await,
+        )
+        .await
+        .unwrap();
+        let mut peer = clients(&oracle, &client).await;
+        let chain = Chain::of(&genesis(4, 1).encode()).unwrap();
+        let tip = running.store.published().tip().header.digest;
+        let tx = crate::clients::tests::transfer(&chain, 0, tip);
+        peer.transactions
+            .0
+            .send(Recipients::One(me.clone()), tx.encode(), false);
+        let account = kestrel_execution::state::Key::new(*tx.sender.hash());
+        let request = |id, held| {
+            frame::Request {
+                id,
+                held,
+                query: Query::State {
+                    account: account.clone(),
+                },
+            }
+            .encode()
+        };
+        for (id, held) in [(1, Digest::from([0; 32])), (2, tip)] {
+            peer.proofs
+                .0
+                .send(Recipients::One(me.clone()), request(id, held), false);
+            let (_, reply) = peer.proofs.1.recv().await.unwrap();
+            let reply = frame::Reply::decode(reply.as_ref(), Kind::State).unwrap();
+            match id {
+                1 => assert_eq!(reply.status, Status::Busy),
+                _ => assert!(matches!(reply.status, Status::Proof { bundle: None, .. })),
+            }
+            ctx.sleep(Duration::from_millis(100)).await;
+        }
+        let pooled: Vec<_> = admission
+            .lock()
+            .await
+            .candidates()
+            .iter()
+            .map(|t| t.id())
+            .collect();
+        assert_eq!(pooled, vec![tx.id()]);
     });
 }
