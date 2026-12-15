@@ -1,0 +1,54 @@
+//! The consumer's routing (decision 0053, D-1): each delivery reaches the request waiting for
+//! its key, and its verdict is the resolver's `Outcome`.
+
+use super::*;
+use commonware_runtime::{Runner as _, deterministic};
+use commonware_utils::vec::NonEmptyVec;
+
+fn delivery(key: Key) -> Delivery<Key, ()> {
+    Delivery {
+        key,
+        subscribers: NonEmptyVec::new(((), tracing::Span::none())),
+    }
+}
+
+fn wait(routes: &Routes, key: Key) -> mpsc::Receiver<Reply> {
+    let (sender, replies) = mpsc::channel(1);
+    routes.0.lock().insert(key, sender);
+    replies
+}
+
+/// A reply reaches its key's request; accepting completes it, refusing blames the peer, and
+/// dropping it unjudged asks again. With no request waiting, the key is no longer needed; with
+/// an earlier reply still unread, the new one is asked again.
+#[test]
+fn routes_hand_each_reply_to_its_request() {
+    deterministic::Runner::default().start(|_| async move {
+        let mut routes = Routes::default();
+        let none = routes.deliver(delivery(Key::Pins(1)), Bytes::from_static(b"x"));
+        assert_eq!(none.await.unwrap(), Outcome::Ignored);
+
+        let mut replies = wait(&routes, Key::Pins(2));
+        let verdicts: Vec<_> = (0..3)
+            .map(|i| routes.deliver(delivery(Key::Pins(2)), Bytes::from(vec![i])))
+            .collect();
+        let [first, second, third] = <[_; 3]>::try_from(verdicts).ok().unwrap();
+        // The channel holds one reply: the second and third are asked again.
+        assert_eq!(second.await.unwrap(), Outcome::Unresolved);
+        assert_eq!(third.await.unwrap(), Outcome::Unresolved);
+        let reply = replies.recv().await.unwrap();
+        assert_eq!(reply.value, Bytes::from(vec![0]));
+        reply.refuse();
+        assert_eq!(first.await.unwrap(), Outcome::Invalid);
+
+        let accepted = routes.deliver(delivery(Key::Pins(2)), Bytes::new());
+        replies.recv().await.unwrap().accept();
+        assert_eq!(
+            accepted.await.unwrap(),
+            Outcome::Resolved(Resolution::Complete)
+        );
+        let dropped = routes.deliver(delivery(Key::Pins(2)), Bytes::new());
+        drop(replies.recv().await.unwrap());
+        assert_eq!(dropped.await.unwrap(), Outcome::Unresolved);
+    });
+}

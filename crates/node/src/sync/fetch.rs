@@ -5,7 +5,7 @@
 
 use super::key::Key;
 use bytes::Bytes;
-use commonware_resolver::{Consumer, Delivery, Resolver as _, p2p::Mailbox};
+use commonware_resolver::{Consumer, Delivery, Outcome, Resolution, Resolver as _, p2p::Mailbox};
 use commonware_utils::channel::{mpsc, oneshot};
 use commonware_utils::sync::Mutex;
 use kestrel_consensus::key::ValidatorKey;
@@ -14,27 +14,41 @@ use std::sync::Arc;
 
 type Waiting = Arc<Mutex<BTreeMap<Key, mpsc::Sender<Reply>>>>;
 
-/// A peer's reply to a request, to be judged by the requester.
+/// A peer's reply to a request, to be judged by the requester. Dropped unjudged, the key is
+/// asked again without crediting or blaming the peer (`Unresolved`).
 pub struct Reply {
     pub value: Bytes,
-    verdict: oneshot::Sender<bool>,
+    verdict: Option<oneshot::Sender<Outcome>>,
 }
 
 impl Reply {
     /// The reply is valid: the request is complete and its peer credited.
-    pub fn accept(self) {
-        let _ = self.verdict.send(true);
+    pub fn accept(mut self) {
+        self.judge(Outcome::Resolved(Resolution::Complete));
     }
 
     /// The reply is refused: its peer is blocked and the key asked of another. Never
     /// corruption (Y1–Y3).
-    pub fn refuse(self) {
-        let _ = self.verdict.send(false);
+    pub fn refuse(mut self) {
+        self.judge(Outcome::Invalid);
+    }
+
+    fn judge(&mut self, outcome: Outcome) {
+        if let Some(verdict) = self.verdict.take() {
+            let _ = verdict.send(outcome);
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.judge(Outcome::Unresolved);
     }
 }
 
 /// The resolver's consumer: hands each delivery to the request waiting for its key. With none
-/// waiting, the verdict is dropped, which retires the key without judging its peer.
+/// waiting, the key is no longer needed (`Ignored`: retired, its peer not judged); a request
+/// still holding an earlier reply gets this one retried (`Unresolved`: no credit or penalty).
 #[derive(Clone, Default)]
 pub struct Routes(Waiting);
 
@@ -42,12 +56,23 @@ impl Consumer for Routes {
     type Key = Key;
     type Value = Bytes;
     type Subscriber = ();
-    type Outcome = bool;
+    type Outcome = Outcome;
 
-    fn deliver(&mut self, delivery: Delivery<Key, ()>, value: Bytes) -> oneshot::Receiver<bool> {
+    fn deliver(&mut self, delivery: Delivery<Key, ()>, value: Bytes) -> oneshot::Receiver<Outcome> {
         let (verdict, outcome) = oneshot::channel();
-        if let Some(waiting) = self.0.lock().get(&delivery.key) {
-            let _ = waiting.try_send(Reply { value, verdict });
+        let Some(waiting) = self.0.lock().get(&delivery.key).cloned() else {
+            let _ = verdict.send(Outcome::Ignored);
+            return outcome;
+        };
+        let reply = Reply {
+            value,
+            verdict: Some(verdict),
+        };
+        match waiting.try_send(reply) {
+            Ok(()) => {}
+            // Dropping the reply asks again (`Unresolved`).
+            Err(mpsc::error::TrySendError::Full(_)) => {}
+            Err(mpsc::error::TrySendError::Closed(mut reply)) => reply.judge(Outcome::Ignored),
         }
         outcome
     }
@@ -98,7 +123,7 @@ pub struct Request {
 
 impl Request {
     /// The next peer's reply. After a refusal the resolver asks another peer, and its reply
-    /// comes here; `None` once the resolver has stopped.
+    /// comes here. It waits until some peer replies (decision 0053, D-1).
     pub async fn next(&mut self) -> Option<Reply> {
         self.replies.recv().await
     }
@@ -111,3 +136,7 @@ impl Drop for Request {
         let _ = self.fetch.mailbox.clone().retain(move |k, _| k != &key);
     }
 }
+
+#[cfg(test)]
+#[path = "fetch_tests.rs"]
+mod tests;
