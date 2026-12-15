@@ -296,6 +296,7 @@ pub async fn launch(
                     genesis: genesis.clone(),
                     votes: true,
                     charge: Some(probe.charge(node)),
+                    begin: start::Begin::Genesis,
                 },
             )
             .await;

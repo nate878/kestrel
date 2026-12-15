@@ -5,6 +5,7 @@
 //!   store and marshal's finalizations;
 //! - [`fetch::Fetch`] makes the node's own requests through it (PR 8b's syncing start).
 
+pub mod begin;
 pub mod fetch;
 pub mod key;
 #[cfg(test)]

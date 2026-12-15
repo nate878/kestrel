@@ -70,6 +70,7 @@ pub(super) async fn node(
             genesis: g.encode(),
             votes: false,
             charge: None,
+            begin: start::Begin::Genesis,
         },
     )
     .await

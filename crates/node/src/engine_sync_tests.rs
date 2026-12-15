@@ -275,10 +275,7 @@ fn refused_reply_blocks_the_peer() {
         };
         let last = operations.len() - 1;
         operations.swap(0, last);
-        let answers = [
-            Bytes::from_static(&[0xff; 8]),
-            tampered.encode(),
-        ];
+        let answers = [Bytes::from_static(&[0xff; 8]), tampered.encode()];
         // Each engine runs while its mailbox is held.
         let mut mailboxes = Vec::with_capacity(2);
         for (n, answer) in answers.iter().enumerate() {
@@ -373,4 +370,39 @@ impl Producer for Answer {
         let _ = sender.send(self.0.clone());
         receiver
     }
+}
+
+/// D-5: an offer reply that does not decode, or whose finalization does not verify under the
+/// genesis committee, is refused (its peer blocked); neither is corruption.
+#[test]
+fn offer_finalization_must_verify() {
+    use crate::sync::begin::checked_tip;
+    use crate::sync::key::Tip;
+    use kestrel_consensus::finalization::finalized_block;
+    use kestrel_consensus::scheme::CommitteeVerifier;
+    use kestrel_execution::store::testing::finalization;
+    use kestrel_execution::store::testing_chain::genesis;
+    deterministic::Runner::default().start(|mut ctx| async move {
+        let (running, _oracle) = node(&ctx).await;
+        let committee = kestrel_execution::genesis::admit(&genesis(4, 1)).unwrap();
+        let verifier = CommitteeVerifier::new(&running.chain_id, committee.committee());
+        assert!(checked_tip(Bytes::from_static(&[0; 8]), &verifier, &mut ctx).is_none());
+        let shared = running.store.shared();
+        let (x, offer) = shared.read().await.as_ref().unwrap().sync_offer();
+        let retained = shared
+            .read()
+            .await
+            .as_ref()
+            .unwrap()
+            .retained(x.height)
+            .await;
+        // A finalization naming the header, whose signatures are not the committee's.
+        let tip = Tip {
+            header: retained.unwrap().unwrap().header,
+            offer,
+            finalization: finalization(&x.digest),
+        };
+        assert_eq!(finalized_block(&tip.finalization), Some(x.digest));
+        assert!(checked_tip(tip.encode(), &verifier, &mut ctx).is_none());
+    });
 }
