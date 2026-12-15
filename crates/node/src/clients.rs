@@ -11,10 +11,12 @@
 //!   queued request's answer becomes a frame through `reply_frame`, whose bundle carries the
 //!   anchor's finalization from marshal, or answers `busy` while marshal holds none (Y6).
 //!   Each answer is awaited and its frame assembled inside a bounded set of [`WAITING`]
-//!   entries, so a slow lookup holds back no other client. Answers are sent before new frames
-//!   are read; while the set is full, the task reads no frame, and CW's channel drops arrivals
-//!   (C1). A reply over the client's quota is dropped by CW's sender, as CW's resolver drops
-//!   its own.
+//!   entries, so the loop itself never waits on a lookup. Two limits (Codex 7a round 3): marshal
+//!   answers lookups one at a time in its actor, so a slow archive read delays every later
+//!   bundle; and while the set is full, the task reads no frame, even one needing no lookup,
+//!   and CW's channel drops arrivals (C1). Answers are sent before new frames are read. A reply
+//!   over the client's outbound quota is dropped by CW's sender, as CW's resolver drops its
+//!   own.
 //!
 //! A store error, or a proof builder's halt, stops the node. Nothing here grows with network
 //! input.

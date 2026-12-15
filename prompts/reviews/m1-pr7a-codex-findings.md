@@ -1,6 +1,6 @@
 # M1 PR 7a: Codex findings
 
-Review budget: up to 3 rounds (network input bounds, a hard rule). Prompts and outputs: `m1-pr7a-codex-r1.md`, `m1-pr7a-codex-r1-output.md`, `m1-pr7a-codex-r2.md`, `m1-pr7a-codex-r2-output.md` (`codex exec -s read-only`, run locally; tests not run).
+Review budget: up to 3 rounds (network input bounds, a hard rule). Prompts and outputs: `m1-pr7a-codex-r1.md`, `m1-pr7a-codex-r1-output.md`, `m1-pr7a-codex-r2.md`, `m1-pr7a-codex-r2-output.md`, `m1-pr7a-codex-r3.md`, `m1-pr7a-codex-r3-output.md` (`codex exec -s read-only`, run locally; tests not run).
 
 ## Round 1: approve with fixes, no High
 
@@ -32,4 +32,18 @@ Round 1 changed behaviour (findings 1 and 2), so round 2 runs.
 Missing tests Codex listed: `answers_in_flight_bounded` still passing with the `WAITING` gate removed is expected, since ingress answers `busy` beyond its queue first; the gate guards answers awaiting assembly (`slow_lookup_holds_back_no_other_client`). The rest are as answered in round 1: real post-genesis evidence is 7b's `m1_proof_round_trip`.
 
 Round 3, the last of the budget, reviews the deletion.
+
+## Round 3 (last of the budget): approve with fixes, no High
+
+The round 2 High is resolved: one non-blocking `send` per reply, no held-reply path left.
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | Medium | Slow-lookup isolation is narrower than documented: marshal answers `GetFinalization` one at a time in its actor, and at 67 pending answers even requests needing no lookup wait or drop. | **Documented** (module docs, README, decision 0052). The suggested behaviour change (keep reading at saturation and answer `busy`) is not made: the review budget is spent, so it goes to the owner. |
+| 2 | Low | Decision 0052 D-4 overstated delivery: CW throttles requests inbound but drops replies outbound, so bunched replies can be lost even for a client that waits for each reply. | **Fixed** (D-4's text). |
+| 3 | Low | P5's test citation said "or none" where the test supplies malformed bytes. | **Fixed** ("or one that does not decode"); absence is `busy_without_finalization`'s. |
+
+Missing tests Codex listed (not added; the budget is spent): the 67 cap held through saturation of slow assemblies; post-genesis marshal bundles (7b's `m1_proof_round_trip`); each client task's failure isolated; unequal-size same-nonce candidates and the verifier budget through the channel.
+
+The budget (3 rounds) is used. No further round.
 
