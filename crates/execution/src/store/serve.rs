@@ -112,6 +112,24 @@ where
         }))
     }
 
+    /// Block `height` for a backfill reply (Y6.4): `None` above the published tip or below the
+    /// archive's durable floor; a block missing between them is corruption (R3), as for receipt
+    /// proofs.
+    pub async fn backfill_block(&self, height: u64) -> Result<Option<Retained>, Error> {
+        if height > self.applied.height {
+            return Ok(None);
+        }
+        match self.retained_at(height).await? {
+            Some(block) => Ok(Some(block)),
+            None if self.archive.floor().is_none_or(|f| height >= f) => {
+                Err(Error::Corrupt(format!(
+                    "the retained-block archive does not hold block {height}, between its floor and the tip"
+                )))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// The archive's block at `height`, as proof inputs see it.
     async fn retained_at(&self, height: u64) -> Result<Option<Retained>, Error> {
         #[cfg(test)]

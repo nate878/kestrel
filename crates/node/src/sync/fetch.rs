@@ -23,11 +23,20 @@ type Waiting = Arc<Mutex<BTreeMap<Key, (u64, mpsc::Sender<Reply>)>>>;
 pub struct Reply {
     pub value: Bytes,
     verdict: Option<oneshot::Sender<Outcome>>,
+    /// The request's route, closed on acceptance: CW retires its subscriber then.
+    route: (Waiting, Key, u64),
 }
 
 impl Reply {
-    /// The reply is valid: the request is complete and its peer credited.
+    /// The reply is valid: the request is complete and its peer credited. Its route closes, so
+    /// the request's `next()` ends and the key may be asked again.
     pub fn accept(mut self) {
+        let (waiting, key, id) = &self.route;
+        let mut waiting = waiting.lock();
+        if waiting.get(key).is_some_and(|(held, _)| held == id) {
+            waiting.remove(key);
+        }
+        drop(waiting);
         self.judge(Outcome::Resolved(Resolution::Complete));
     }
 
@@ -77,15 +86,16 @@ impl Consumer for Routes {
         value: Bytes,
     ) -> oneshot::Receiver<Outcome> {
         let (verdict, outcome) = oneshot::channel();
-        let waiting = match self.0.lock().get(&delivery.key) {
+        let (id, waiting) = match self.0.lock().get(&delivery.key) {
             Some((id, sender)) if delivery.subscribers.iter().any(|(s, _)| s == id) => {
-                sender.clone()
+                (*id, sender.clone())
             }
             _ => return outcome,
         };
         let reply = Reply {
             value,
             verdict: Some(verdict),
+            route: (self.0.clone(), delivery.key, id),
         };
         match waiting.try_send(reply) {
             Ok(()) => {}

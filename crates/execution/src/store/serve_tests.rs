@@ -184,7 +184,8 @@ fn prune_during_proof_job() {
 }
 
 /// A block from the floor through the tip that the archive does not hold is corruption, at the
-/// floor and at the tip (the anchor of every receipt request, and of state requests).
+/// floor and at the tip (the anchor of every receipt request, and of state requests), for proofs
+/// and for backfill replies (Y6.4).
 #[test]
 fn missing_retained_block_is_corrupt() {
     run(|ctx| async move {
@@ -201,6 +202,12 @@ fn missing_retained_block_is_corrupt() {
             store.receipt_inputs(8).await,
             Err(Error::Corrupt(_))
         ));
+        // A backfill reply too (Y6.4), at the durable floor itself.
+        assert!(matches!(
+            store.backfill_block(8).await,
+            Err(Error::Corrupt(_))
+        ));
+        assert!(store.backfill_block(9).await.unwrap().is_some());
         assert!(receipts_verify(&receipt(&store, 12).await, 12));
         store.hooks.hide_retained = Some(12);
         assert!(matches!(
@@ -215,8 +222,14 @@ fn missing_retained_block_is_corrupt() {
             store.state_inputs(&account(1)).await,
             Err(Error::Corrupt(_))
         ));
-        // Below the floor, a missing block is only expired.
+        assert!(matches!(
+            store.backfill_block(12).await,
+            Err(Error::Corrupt(_))
+        ));
+        // Below the floor, a missing block is only expired; above the tip there is none.
         store.hooks.hide_retained = None;
         assert_eq!(store.receipt_inputs(3).await.unwrap().err(), Some(Expired));
+        assert!(store.backfill_block(3).await.unwrap().is_none());
+        assert!(store.backfill_block(13).await.unwrap().is_none());
     });
 }

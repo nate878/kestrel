@@ -253,22 +253,19 @@ where
             Err(history::Error::Unavailable { .. }) => return Ok(None),
             Err(e) => return Err(read_error(Error::History(e))),
         },
-        // R3: the archive holds every block from its floor to the tip; above the tip nothing.
-        Key::Blocks { top, .. } if top > store.sync_offer().0.height => return Ok(None),
         Key::Blocks { top, count } => {
-            let floor = store.retained_from().unwrap_or(u64::MAX);
             // The count's prefix, at most `count`'s, then each block, newest first, while the
-            // reply fits and the archive's floor is not passed.
+            // reply fits. Above the tip and below the archive's durable floor there are none; a
+            // block missing between them is corruption (R3; `Store::backfill_block`).
             let mut size = usize::from(count).encode_size();
             let mut blocks = Blocks(Vec::new());
-            let lowest = top
-                .saturating_sub(u64::from(count).saturating_sub(1))
-                .max(floor);
+            let lowest = top.saturating_sub(u64::from(count).saturating_sub(1));
             for height in (lowest..=top).rev() {
-                let Some(block) = store.retained(height).await.map_err(read_error)? else {
-                    return Err(Stop::Corrupt(format!(
-                        "the retained-block archive lost block {height}, inside its floor {floor} and the tip"
-                    )));
+                let block = match store.backfill_block(height).await {
+                    Ok(Some(block)) => block,
+                    Ok(None) => break,
+                    Err(Error::Corrupt(why)) => return Err(Stop::Corrupt(why)),
+                    Err(e) => return Err(read_error(e)),
                 };
                 size += block_size(&block);
                 if size > VALUE_MAX {
