@@ -312,7 +312,7 @@ K6. `kestrel validator rotate-key`:
 4. only then writes the rotation authorization for the operator to sign offline.
 
 The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
-- Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_after_interrupted_retirement`, `rotate_key_from_unbound` (K5 removes UNBOUND with KEY), which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
+- Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_crash_after_first_sync`, `rotate_key_after_interrupted_retirement`, `rotate_key_from_unbound` (K5 removes UNBOUND with KEY), which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
 
 K7. **Provision.** On a partition holding no blob, the node draws a new key and writes KEY and UNBOUND in one write (Writes). It returns the public key and a handle on which alone K8 can run. No API imports a secret; the secret leaves the record only as the in-process signing key K1 step 6 gives the engine.
 - Proved by: `kestrel-signer` tests `provision_exports_only_the_public_key`, `provision_refuses_existing_record`, `provision_crash_at_each_sync` (missing or empty, or unbound), `unbound_without_key_is_corrupt`, `unbound_with_binding_is_corrupt`, `provision_and_bind_survive_one_damaged_copy`.

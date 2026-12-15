@@ -159,6 +159,32 @@ fn rotate_key_crash_before_record_sync() {
 }
 
 #[test]
+fn rotate_key_crash_after_first_sync() {
+    // The replacement's first sync landed: the newer copy holds the new key, bound and unvoted.
+    let (new, checkpoint) = {
+        let (new, checkpoint) =
+            deterministic::Runner::default().start_and_recover(|ctx| async move {
+                write_raw(
+                    &ctx,
+                    &[(1, key_value(&OLD)), (2, binding_value(CHAIN, 1, 3))],
+                )
+                .await;
+                let mut record = Record::open(ctx.child("record")).await.unwrap();
+                let new = record.stage_new_key(CHAIN).await.unwrap();
+                record.sync("first sync").await.unwrap();
+                new
+            });
+        (new, checkpoint)
+    };
+    after(checkpoint, move |_, record| async move {
+        assert_eq!(stored_public(&record), new);
+        assert_ne!(new, public(&OLD));
+        assert_eq!(record.binding(), Some(Binding::unvoted(CHAIN)));
+        assert!(!record.is_unbound());
+    });
+}
+
+#[test]
 fn rotate_key_after_interrupted_retirement() {
     // A stop between the retirement's two syncs: the older copy may still hold KEY.
     let checkpoint = stop_after(|mut record| async move {

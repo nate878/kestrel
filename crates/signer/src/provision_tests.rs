@@ -125,10 +125,18 @@ fn start_on_a_lone_key_still_retires() {
 /// What a restart finds: the record's state, or `None` for a missing record.
 type Found = Option<(bool, bool, Option<Binding>)>;
 
+/// K1's verdict after a restart: `Unbound`, `Vote` with the exported key, or anything else.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Unbound,
+    VotesWithExportedKey,
+    Other,
+    Missing,
+}
+
 /// Stops after `syncs` of provisioning's syncs (0, 1 or 2), or of the bind's (when `bind`).
-/// Returns what a restart finds, whether K1 then lets the key vote, and whether the key held is
-/// the one provisioning exported.
-fn stopped(syncs: usize, bind: bool) -> (Found, bool, bool) {
+/// Returns what a restart finds and K1's verdict on it.
+fn stopped(syncs: usize, bind: bool) -> (Found, Verdict) {
     let (public, checkpoint) =
         deterministic::Runner::default().start_and_recover(|ctx| async move {
             if bind {
@@ -147,11 +155,16 @@ fn stopped(syncs: usize, bind: bool) -> (Found, bool, bool) {
         match Record::open(ctx.child("reopen")).await {
             Ok(mut record) => {
                 let found = Some(read(&record));
-                let same = record.stored_public().unwrap() == public;
-                let votes = matches!(record.start(CHAIN, 0).await.unwrap(), Startup::Vote(_));
-                (found, votes, same)
+                let verdict = match record.start(CHAIN, 0).await.unwrap() {
+                    Startup::Unbound => Verdict::Unbound,
+                    Startup::Vote(key) if key.public_key() == public => {
+                        Verdict::VotesWithExportedKey
+                    }
+                    _ => Verdict::Other,
+                };
+                (found, verdict)
             }
-            Err(Error::Missing) => (None, false, false),
+            Err(Error::Missing) => (None, Verdict::Missing),
             Err(e) => unreachable!("{e}"),
         }
     })
@@ -161,9 +174,9 @@ fn stopped(syncs: usize, bind: bool) -> (Found, bool, bool) {
 fn provision_crash_at_each_sync() {
     // CW's init opens both copies; the first sync writes one, which then opens as the newer.
     let unbound = Some((true, true, None));
-    assert_eq!(stopped(0, false), (None, false, false));
-    assert_eq!(stopped(1, false), (unbound, false, true));
-    assert_eq!(stopped(2, false), (unbound, false, true));
+    assert_eq!(stopped(0, false), (None, Verdict::Missing));
+    assert_eq!(stopped(1, false), (unbound, Verdict::Unbound));
+    assert_eq!(stopped(2, false), (unbound, Verdict::Unbound));
 }
 
 #[test]
@@ -171,9 +184,9 @@ fn bind_crash_at_each_sync() {
     // Unbound or bound, never mixed; only bound votes, and with the exported key.
     let unbound = Some((true, true, None));
     let bound = Some((true, false, Some(Binding::unvoted(CHAIN))));
-    assert_eq!(stopped(0, true), (unbound, false, true));
-    assert_eq!(stopped(1, true), (bound, true, true));
-    assert_eq!(stopped(2, true), (bound, true, true));
+    assert_eq!(stopped(0, true), (unbound, Verdict::Unbound));
+    assert_eq!(stopped(1, true), (bound, Verdict::VotesWithExportedKey));
+    assert_eq!(stopped(2, true), (bound, Verdict::VotesWithExportedKey));
 }
 
 #[test]

@@ -26,3 +26,10 @@
 | M: the one-sync checks can pass without proving the first write landed. | **Fixed:** `stopped` asserts exact states at 0, 1 and 2 syncs, that the key held is the one exported, and whether K1 returns `Vote`. Provision: missing, then unbound, then unbound. Bind: unbound, then bound and votes, then bound and votes. |
 | M: the sim skips the approved pre-genesis ordering. | **Partly fixed:** each member's record is now provisioned and bound before its store is created. The run's genesis is still built from the committee's seed keys, and `provision_record` asserts that K7 drew exactly those keys. That K7's exported keys are what genesis is built from is init's property, proved in 9b-2 (`init_provisions_then_binds`). Building the sim's genesis from handles would mean reordering `Coded::new` around the network setup, for no extra coverage. |
 | L: the unknown-key test exercises a malformed UNBOUND. | **Fixed:** it uses key 4. |
+
+## Code round 2 (of 3): approve with fixes, with 1 Medium and 1 Low
+
+| Finding | Ruling |
+|---|---|
+| M: K6's recovery between its two syncs has no direct test. | **Fixed:** `rotate_key_crash_after_first_sync` stops after the replacement's first sync. Reopened, the record holds the fresh key, bound and unvoted. Named in K6's "Proved by". |
+| L: the crash test checks a weaker startup verdict than its comment claims. | **Fixed:** `stopped` returns K1's exact verdict: `Unbound`, `Vote` with the exported key's public key, any other verdict, or a missing record. |
