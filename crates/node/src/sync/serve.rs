@@ -8,10 +8,12 @@
 //!   `handle_serve`). CW does not tell the producer the requesting peer; its per-peer rate
 //!   (C1) holds each peer to one request every 62.5 ms.
 //! - **No reply** for what the member does not hold: an offer without marshal's finalization
-//!   of the tip (Y6's `busy`), a state request CW's database refuses (Y6.2), pins outside the
-//!   history's held range, blocks not retained.
+//!   of the tip (Y6's `busy`), a state request past or below what its database holds (Y6.2;
+//!   [`not_held`]), pins outside the history's held range, blocks above the tip or below the
+//!   archive's floor.
 //! - **A local store error** while reading what the request names stops the node, through the
-//!   receiver [`Serving::publish`] returns.
+//!   receiver [`Serving::publish`] returns, as does a block missing between the archive's floor
+//!   and the tip (R3): corruption is never a missing reply.
 
 use super::key::{Blocks, Key, Pins, Tip, VALUE_MAX, block_size};
 use crate::proofs::Shared;
@@ -26,7 +28,7 @@ use commonware_storage::{qmdb::sync::Source as _, translator::OrderedTranslator}
 use commonware_utils::{channel::oneshot, sync::Mutex};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use futures::future::BoxFuture;
-use kestrel_execution::{history, store::Error};
+use kestrel_execution::{history, state::QmdbError, store::Error};
 use std::sync::Arc;
 
 /// Sync requests served at once, from all peers together (network C3; decision 0053, D-2).
@@ -177,6 +179,32 @@ where
     }
 }
 
+/// Errors a peer's state request can cause on a sound database: a size past the database, a
+/// start or commit pruned since, a size whose last operation is not a commit, a location past
+/// CW's bounds. Any other error is the member's own (CW `qmdb/sync/source.rs`, `serve`).
+pub(super) fn not_held(e: &QmdbError) -> bool {
+    use commonware_storage::journal::Error as Journal;
+    use commonware_storage::merkle::Error as Merkle;
+    use commonware_storage::qmdb::Error as Qmdb;
+    matches!(
+        e,
+        Qmdb::Merkle(
+            Merkle::RangeOutOfBounds(_)
+                | Merkle::ElementPruned(_)
+                | Merkle::LocationOverflow(_)
+                | Merkle::LeafOutOfBounds(_)
+                | Merkle::InvalidSize(_)
+                | Merkle::Empty
+        ) | Qmdb::Journal(Journal::ItemPruned(_) | Journal::ItemOutOfRange(_))
+            | Qmdb::OperationPruned(_)
+            | Qmdb::HistoricalFloorPruned(_)
+            | Qmdb::NotCommitBoundary(_)
+            | Qmdb::BelowInactivityFloor(_)
+            | Qmdb::NoRetainedCommit(_)
+            | Qmdb::LocationOutOfBounds(_, _)
+    )
+}
+
 fn read_error(e: impl core::fmt::Display) -> Stop {
     Stop::Fatal(Fatal(format!("a sync serve's store read: {e}")))
 }
@@ -215,7 +243,8 @@ where
         }
         Key::State(request) => match store.serve(request).await {
             Ok((response, _)) => response.encode(),
-            Err(_) => return Ok(None),
+            Err(e) if not_held(&e) => return Ok(None),
+            Err(e) => return Err(read_error(e)),
         },
         // CW reads pins only below the history's leaf count; past it, nothing is held.
         Key::Pins(b) if b >= store.history().leaves() => return Ok(None),
@@ -224,15 +253,22 @@ where
             Err(history::Error::Unavailable { .. }) => return Ok(None),
             Err(e) => return Err(read_error(Error::History(e))),
         },
+        // R3: the archive holds every block from its floor to the tip; above the tip nothing.
+        Key::Blocks { top, .. } if top > store.sync_offer().0.height => return Ok(None),
         Key::Blocks { top, count } => {
+            let floor = store.retained_from().unwrap_or(u64::MAX);
             // The count's prefix, at most `count`'s, then each block, newest first, while the
-            // reply fits.
+            // reply fits and the archive's floor is not passed.
             let mut size = usize::from(count).encode_size();
             let mut blocks = Blocks(Vec::new());
-            let lowest = top.saturating_sub(u64::from(count).saturating_sub(1));
+            let lowest = top
+                .saturating_sub(u64::from(count).saturating_sub(1))
+                .max(floor);
             for height in (lowest..=top).rev() {
                 let Some(block) = store.retained(height).await.map_err(read_error)? else {
-                    break;
+                    return Err(Stop::Corrupt(format!(
+                        "the retained-block archive lost block {height}, inside its floor {floor} and the tip"
+                    )));
                 };
                 size += block_size(&block);
                 if size > VALUE_MAX {

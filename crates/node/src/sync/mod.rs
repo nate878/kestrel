@@ -79,10 +79,16 @@ where
         },
     );
     let (sender, receiver) = channel;
-    let handle = engine.start((sender, Framed::new(receiver, SYNC_MAX)));
+    let resolver = engine.start((sender, Framed::new(receiver, SYNC_MAX)));
+    let fetch = Fetch::new(mailbox, &routes);
+    // When the resolver stops, every waiting request ends rather than waiting forever.
+    let handle = context.child("watch").spawn(move |_| async move {
+        let _ = resolver.await;
+        routes.close();
+    });
     Sync {
         serving,
-        fetch: Fetch::new(mailbox, &routes),
+        fetch,
         handle,
     }
 }

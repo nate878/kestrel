@@ -163,15 +163,55 @@ fn no_store_no_reply() {
             max_ops: NZU64!(1),
         };
         assert!(serving.produce(Key::State(past)).await.is_err());
+        // A size whose last operation is not a commit: no reply.
+        let (_, offer) = store.read().await.as_ref().unwrap().sync_offer();
+        let short = Request::Operations {
+            size: Location::new(offer.range.end - 1),
+            start: Location::new(offer.range.start),
+            max_ops: NZU64!(1),
+        };
+        assert!(serving.produce(Key::State(short)).await.is_err());
+        assert!(
+            serving
+                .produce(Key::Blocks { top: 4, count: 1 })
+                .await
+                .is_err()
+        );
         let pins = Pins::decode(serving.produce(Key::Pins(2)).await.unwrap()).unwrap();
         assert!(!pins.0.is_empty());
-        assert!(
-            halted.try_recv().is_err(),
-            "a peer's request never stops the node"
-        );
+        let stopped = halted.try_recv().ok().map(|stop| stop.to_string());
+        assert_eq!(stopped, None, "a peer's request never stops the node");
 
         // A failed commit leaves the slot empty: no reply.
         store.write().await.take();
         assert!(serving.produce(Key::Pins(2)).await.is_err());
     });
+}
+
+/// Only the errors a peer's state request can cause on a sound database are "not held"; a
+/// corrupt or unreadable database stops the node (hard rule).
+#[test]
+fn serve_errors_split_peer_from_local() {
+    use commonware_storage::{journal, merkle};
+    use kestrel_execution::state::QmdbError;
+    let at = Location::new(5);
+    for refused in [
+        QmdbError::Merkle(merkle::Error::RangeOutOfBounds(at)),
+        QmdbError::Merkle(merkle::Error::ElementPruned(merkle::Position::new(5))),
+        QmdbError::Journal(journal::Error::ItemPruned(5)),
+        QmdbError::HistoricalFloorPruned(at),
+        QmdbError::OperationPruned(at),
+        QmdbError::NotCommitBoundary(at),
+        QmdbError::BelowInactivityFloor(at),
+    ] {
+        assert!(super::serve::not_held(&refused), "{refused}");
+    }
+    for local in [
+        QmdbError::DataCorrupted("a floor past its commit"),
+        QmdbError::Journal(journal::Error::Corruption("checksum".into())),
+        QmdbError::Journal(journal::Error::ChecksumMismatch(1, 2)),
+        QmdbError::Merkle(merkle::Error::Journal(journal::Error::ItemPruned(5))),
+    ] {
+        assert!(!super::serve::not_held(&local), "{local}");
+    }
 }
