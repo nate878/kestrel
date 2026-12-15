@@ -58,13 +58,18 @@ ROADMAP.md does not exist in the repository. The PR list in decision 0033 and ST
 - **What a replacement does under BP2 today:** see D-2.
 - The M2 wallet's `send` follows the same rule (STATUS 6b, carried to M2).
 
-## Owner decisions (for approval with this plan; recorded as decision 0052 in 7a)
+## Owner decisions (approved by the owner on 2026-12-15: D-1, D-2 and D-3; recorded as decision 0052 in 7a)
 
 - **D-1: clients use a separate ingress network.**
   - **What:** a second CW authenticated network, on its own port, carries the transaction and proof channels. The consensus network tracks only the genesis committee.
   - **Why:** it is the design's "separate, rate-limited ingress channel … it never carries votes" (design, Networking), and it gives PS1 from CW's own authentication. The single-network alternative (above) needs two Kestrel wrappers, and still sends every vote to clients.
   - **Spec change:** PS1's text, and C2's bound computed per network (below). Decision 0033's "needs no second network" was about C2's bound, and still holds. The second network is for PS1.
   - **PR 9:** the devnet configuration gains an ingress port per node (D1), and the ingress network uses S3's handshake like the consensus network (hard rule).
+  - **Who may connect (owner, 2026-12-15):** CW's authenticated p2p accepts only peers it tracks: a known key, and on the real transport a registered IP (`authenticated/lookup/mod.rs`, module docs; `actors/listener.rs:253-257`). The ingress network holds at most `CLIENT_PEERS` = 4 clients. In M1 a client gets on it only by being listed:
+    - **the sim:** the run's client keys are tracked on every member's ingress network, and each client tracks the members;
+    - **the devnet (PR 9):** `kestrel devnet init` writes up to 4 client keys with their loopback addresses into the configuration (D1). Each validator tracks them as CW secondary peers (accepted, never dialed), and each client dials the validators. Nothing is discovered (PS2).
+    - Nothing new is built for this in PR 7.
+  - **Open for M2:** how arbitrary wallets reach the chain. Unknown keys cannot connect to CW's authenticated p2p, and 4 slots do not serve a public. The design routes wallets through public nodes, so the questions are how a public node admits unknown wallets, and how public nodes get onto validators' ingress networks.
   - **M2:** public nodes connect to the ingress network. Its opt-in flag ("a validator can opt in") waits for a user who needs it.
   - **Alternative:** one network, with clients as CW's secondary peers, a receive filter on the five consensus channels, and a sender wrapper that turns `All` into the committee. Rejected: more Kestrel code, for a weaker separation.
 - **D-2: a replacement at the same nonce takes effect (BP2).**
@@ -72,7 +77,7 @@ ROADMAP.md does not exist in the repository. The PR list in decision 0033 and ST
   - **Proposed:** at one nonce, BP2 offers a sender's highest tip per byte first, then the earliest arrival. This is `Order::new`'s sort key, (nonce, `Priority`) in place of (nonce, arrival). Block validity does not change. It is the leader's choice, and the loser still leaves the pool when the nonce passes it.
   - **Spec change:** BP2, one clause (below).
   - **Alternative:** keep BP2. Replacement is then only a retry for a payment that was dropped everywhere, which is all the load generator needs. A wallet could not raise its tip to get a stuck payment through.
-  - **Recommendation:** proposed. Otherwise "replace" does nothing while the original is still pooled.
+  - **Approved (owner, 2026-12-15):** the proposed order. One change to the sort key plus BP2's clause; block validity is unchanged.
 - **D-3: the sim's load client sends over the ingress network.**
   - One client peer per run sends each transfer to every running member's transaction channel (T1).
   - Deleted: `load.rs`'s direct `Admission::receive` and the sim's per-member verify task (decision 0048). The node's verifier task replaces it.
@@ -191,5 +196,6 @@ Two PRs, stacked. Each builds and passes on its own.
 - **PR 9:** the binary's two networks (consensus and ingress ports in D1's configuration, S3's handshake on both), and the devnet's load client.
 - **M2:**
   - the wallet's `send` under T1's client rule, and its E2 check of the bundle's finalization;
+  - admitting arbitrary wallets (D-1's open question);
   - public nodes on the ingress network, and the validator's opt-in flag.
 - **M3:** committee records in proof bundles, for terminal anchors.
