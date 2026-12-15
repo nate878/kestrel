@@ -236,7 +236,7 @@ impl Coded {
         &mut self,
         i: usize,
         until: impl Fn(&Self) -> bool,
-    ) -> Result<Result<(), String>, node::Starting> {
+    ) -> Result<Result<(), String>, Box<node::Starting>> {
         let (go, signal) = futures::channel::oneshot::channel();
         let mut starting = self.launch(i, futures::FutureExt::shared(signal)).await;
         let _ = go.send(());
@@ -250,7 +250,7 @@ impl Coded {
                 Err(starting) => *starting,
             };
             if until(self) {
-                return Err(starting);
+                return Err(Box::new(starting));
             }
             self.context.sleep(Duration::from_millis(1)).await;
         }
