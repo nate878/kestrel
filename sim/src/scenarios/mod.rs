@@ -18,6 +18,7 @@ mod m1_signer;
 mod m1_staggered_start;
 mod m1_stall_recover;
 mod m1_stall_restart;
+mod m1_state_sync;
 mod m1_transfers_finalize;
 mod m1_withheld_finality;
 mod s4_catch_up;

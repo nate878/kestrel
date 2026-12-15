@@ -139,9 +139,8 @@ impl<E> Ns<E> {
     fn partition(&self, partition: &str) -> String {
         let kept = partition == kestrel_signer::PARTITION || partition.starts_with("voter-");
         match self.member.lost.load(Ordering::Relaxed) {
-            0 => format!("{}{partition}", self.prefix),
             _ if kept => format!("{}{partition}", self.prefix),
-            n => format!("{}g{n}-{partition}", self.prefix),
+            n => format!("{}{partition}", generation(&self.prefix, n)),
         }
     }
 }
@@ -149,6 +148,14 @@ impl<E> Ns<E> {
 /// Member `i`'s prefix, as the probes outside the node spell it (`durable.rs`).
 pub fn prefix(i: usize) -> String {
     format!("m{i}-")
+}
+
+/// The prefix of a member's stores and marshal's data after `lost` losses (`Member::lost`).
+pub fn generation(prefix: &str, lost: u32) -> String {
+    match lost {
+        0 => prefix.to_string(),
+        n => format!("{prefix}g{n}-"),
+    }
 }
 
 impl<E: Supervisor> Supervisor for Ns<E> {

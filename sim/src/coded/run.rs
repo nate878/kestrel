@@ -20,7 +20,7 @@ use kestrel_protocol::tx::Transaction;
 use crate::coded::gate::Gate;
 use crate::coded::ingress;
 use crate::coded::node::{self, CodedNode, CodedReporter, Spec, Task};
-use crate::coded::ns::Member;
+use crate::coded::ns::{self, Member};
 use crate::coded::probe::{Costs, Probe};
 use crate::coded::votes::Votes;
 use crate::coded::{Commit, chain, durable};
@@ -121,13 +121,18 @@ impl Coded {
         let ledger = Ledger::default();
         let tasks: Arc<Mutex<Vec<Option<Task>>>> = Arc::new(Mutex::new(vec![None; n]));
         let trip: Arc<Mutex<Option<Trip>>> = Arc::default();
-        // B3 at every finalize-vote release: marshal's synced cache holds the block.
+        let members: Vec<Member> = (0..n).map(|_| Member::default()).collect();
+        // B3 at every finalize-vote release: marshal's synced cache holds the block, under the
+        // member's current generation.
         let probe = {
             let (context, tasks, trip) =
                 (Arc::new(context.child("b3")), tasks.clone(), trip.clone());
+            let lost: Vec<_> = members.iter().map(|m| m.lost.clone()).collect();
             move |node: usize, view: View, payload: &Commit| {
                 let block = payload.block();
-                let durable = durable::holds(&context, node, view, &block);
+                let losses = lost[node].load(core::sync::atomic::Ordering::Relaxed);
+                let member = ns::generation(&ns::prefix(node), losses);
+                let durable = durable::holds(&context, &member, view, &block);
                 if let Some(t) = trip.lock().as_mut()
                     && t.node == node
                     && view >= t.from
@@ -159,7 +164,6 @@ impl Coded {
             votes.clone(),
             arrivals.clone(),
         );
-        let members: Vec<Member> = (0..n).map(|_| Member::default()).collect();
         let mut genesis_digest = None;
         for (i, member) in members.iter().enumerate() {
             genesis_digest =
@@ -224,6 +228,30 @@ impl Coded {
         let node = starting.ready().await?;
         self.started(i, node);
         Ok(())
+    }
+
+    /// Starts member `i` and, if it is not running within `limit`, aborts it as a kill would:
+    /// whether it started.
+    pub async fn start_within(&mut self, i: usize, limit: Duration) -> bool {
+        let (go, signal) = futures::channel::oneshot::channel();
+        let mut starting = self.launch(i, futures::FutureExt::shared(signal)).await;
+        let _ = go.send(());
+        let until = self.context.current() + limit;
+        loop {
+            starting = match starting.try_ready() {
+                Ok(Ok(node)) => {
+                    self.started(i, node);
+                    return true;
+                }
+                Ok(Err(stop)) => unreachable!("member {i} stopped while starting: {stop}"),
+                Err(starting) => *starting,
+            };
+            if self.context.current() >= until {
+                starting.abort().await;
+                return false;
+            }
+            self.context.sleep(Duration::from_millis(1)).await;
+        }
     }
 
     /// Starts member `i` with its crash point armed: returns once it runs or halts at the

@@ -9,8 +9,8 @@ use std::time::Duration;
 use commonware_consensus::types::View;
 use commonware_runtime::{Clock as _, Runner as _};
 
-use crate::coded::durable;
 use crate::coded::run::Coded;
+use crate::coded::{durable, ns};
 use crate::committee::Validators;
 use crate::harness::runner;
 use crate::ledger::D;
@@ -45,13 +45,19 @@ fn b3_coded_kill_at_finalize_release_keeps_the_block() {
             "view {view}: block not durable at the finalize's release"
         );
         assert!(
-            durable::reopen(&sim.context, VICTIM, &block, &sim.validators.keys[0]).await,
+            durable::reopen(
+                &sim.context,
+                &ns::prefix(VICTIM),
+                &block,
+                &sim.validators.keys[0]
+            )
+            .await,
             "view {view}: the reopened caches lost the block"
         );
         // The probe can say no: a block this member never stored.
         assert!(!durable::holds(
             &sim.context,
-            VICTIM,
+            &ns::prefix(VICTIM),
             view,
             &D::from([7; 32])
         ));
