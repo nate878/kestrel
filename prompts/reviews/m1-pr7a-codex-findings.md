@@ -1,6 +1,6 @@
 # M1 PR 7a: Codex findings
 
-Review budget: up to 3 rounds (network input bounds, a hard rule). Prompts and outputs: `m1-pr7a-codex-r1.md`, `m1-pr7a-codex-r1-output.md` (`codex exec -s read-only`, run locally; tests not run).
+Review budget: up to 3 rounds (network input bounds, a hard rule). Prompts and outputs: `m1-pr7a-codex-r1.md`, `m1-pr7a-codex-r1-output.md`, `m1-pr7a-codex-r2.md`, `m1-pr7a-codex-r2-output.md` (`codex exec -s read-only`, run locally; tests not run).
 
 ## Round 1: approve with fixes, no High
 
@@ -19,3 +19,17 @@ Missing tests Codex listed:
 - The budget exhausted through the channel, and unequal-size same-nonce candidates: T3's budget is `verification_budget`'s (admission), unchanged here; `same_nonce_highest_tip_first` ranks by `Priority`, the tip-per-byte comparison `order_by_tip_per_byte` already covers at unequal sizes.
 
 Round 1 changed behaviour (findings 1 and 2), so round 2 runs.
+
+## Round 2: reject (one High)
+
+| # | Severity | Finding | Outcome |
+| --- | --- | --- | --- |
+| 1 | High | A held reply (D-4) could retry without bound: a fresh reply for the same client could take the quota's token before the held one woke, and each denial scheduled another attempt. | **Fixed by deleting D-4.** D-4 was 7a's own mechanism, not yet approved, and drew a Medium (round 1) then a High (round 2). Rather than add per-client queues and retry caps, replies go through CW's `send` again, which drops a recipient over its rate, as CW's resolver accepts. Removed with it: `pace`, `try_send`, the held set, `Ingress::last_check` (a reply now leaves right after `reply_frame`'s own last check), and the tests `one_clients_backlog_does_not_delay_another` and `disabled_while_held_answers_busy`. `answers_in_flight_bounded` now asserts one answer per client after release (CW drops the rest). Decision 0052 D-4 records the trade-off for the owner. |
+| 2 | Medium | Assembling a reply inline (marshal's `GetFinalization`, an archive read) stalled the whole proof channel. | **Fixed.** Each queued request's answer is awaited and its frame assembled inside the bounded set of awaited answers (`WAITING`), so the loop only reads frames and sends. Test `slow_lookup_holds_back_no_other_client`: with marshal's first lookup never returning, another client's proof still arrives. Control: with the set capped at 1, it hangs. No timeout on the lookup: a stuck lookup holds one of the 67 entries, and marshal not answering is a node that has stopped anyway. |
+| 3 | Low | A proof built before the store slot emptied can be sent after. | **Answered.** The proof was built from one consistent read at the published tip and self-checked (P1, P5); the engine stops the node on the store's error. Nothing wrong is sent. |
+| 4 | Low | Network C2 implied per-peer queue slots. | **Fixed.** C2: one mailbox per channel, shared by all peers, of burst × `max_peers` frames (CW `authenticated/channels.rs:216-226`). The byte total is unchanged. |
+
+Missing tests Codex listed: `answers_in_flight_bounded` still passing with the `WAITING` gate removed is expected, since ingress answers `busy` beyond its queue first; the gate guards answers awaiting assembly (`slow_lookup_holds_back_no_other_client`). The rest are as answered in round 1: real post-genesis evidence is 7b's `m1_proof_round_trip`.
+
+Round 3, the last of the budget, reviews the deletion.
+

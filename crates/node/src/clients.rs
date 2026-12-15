@@ -10,12 +10,11 @@
 //! - **Proofs:** each frame goes to the proof ingress. An immediate answer is sent at once. A
 //!   queued request's answer becomes a frame through `reply_frame`, whose bundle carries the
 //!   anchor's finalization from marshal, or answers `busy` while marshal holds none (Y6).
-//!   Answers are sent before new frames are read, and at most [`WAITING`] are awaited: while
-//!   that many are, the task reads no frame, and CW's channel drops arrivals at its burst (C1).
-//!   A reply over its client's quota on the channel is held until the quota allows it
-//!   ([`pace`]) instead of being dropped by CW's sender, while the task serves other clients;
-//!   held replies count within [`WAITING`]. Every reply passes P5's disabled check just
-//!   before it leaves.
+//!   Each answer is awaited and its frame assembled inside a bounded set of [`WAITING`]
+//!   entries, so a slow lookup holds back no other client. Answers are sent before new frames
+//!   are read; while the set is full, the task reads no frame, and CW's channel drops arrivals
+//!   (C1). A reply over the client's quota is dropped by CW's sender, as CW's resolver drops
+//!   its own.
 //!
 //! A store error, or a proof builder's halt, stops the node. Nothing here grows with network
 //! input.
@@ -25,7 +24,7 @@ use crate::channels::{Framed, Limits};
 use crate::proofs::{self, Certified, Ingress, Received, Service};
 use crate::start::{RT0_HEIGHTS, Stop};
 use crate::store::{Fatal, StoreTask};
-use commonware_p2p::{CheckedSender as _, Receiver, Recipients, Sender};
+use commonware_p2p::{Receiver, Recipients, Sender};
 use commonware_parallel::Strategy;
 use commonware_runtime::telemetry::metrics::{Counter, MetricsExt as _};
 use commonware_runtime::{Clock, Spawner, Supervisor};
@@ -37,7 +36,7 @@ use futures::{FutureExt as _, pin_mut};
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_execution::store::Published;
 use kestrel_protocol::header::Header;
-use std::time::SystemTime;
+use std::sync::Arc;
 
 /// How long the verifier sleeps while transactions wait on the budget: its refill granularity
 /// (2,000 checks a second, burst 2).
@@ -45,9 +44,9 @@ pub const REFILL: Duration = Duration::from_millis(1);
 /// How long the verifier sleeps with an empty queue: a transaction waits at most this long for
 /// its check to start, against a block every 50 ms or more (BP1).
 pub const IDLE: Duration = Duration::from_millis(10);
-/// The proof answers awaited, and replies held for their clients' quota, at once: every queued
-/// job, every job being built, and one more. Ingress answers `busy` beyond its queue (P3), so
-/// this bound only holds the task back while answers or held replies wait to be sent.
+/// The proof answers awaited at once, each with its frame's assembly: every queued job, every
+/// job being built, and one answered but not yet sent. Ingress answers `busy` beyond its queue
+/// (P3), so this bound only holds the task back while answers wait to be assembled or sent.
 pub const WAITING: usize = proofs::QUEUE + proofs::BUILDERS + 1;
 
 /// The ingress network's two channels (PS1; decision 0052).
@@ -103,7 +102,7 @@ where
     let published = store.published();
     let answers = context
         .child("proof_answers")
-        .spawn(move |context| answer(context, requests, reply, ingress, published, finalization));
+        .spawn(move |_| answer(requests, reply, ingress, published, finalization));
     let ended = |name: &'static str| {
         move |ended: Result<Stop, commonware_runtime::Error>| {
             ended.unwrap_or_else(|e| Stop::Corrupt(format!("{name} ended: {e}")))
@@ -193,20 +192,11 @@ where
     }
 }
 
-/// What the proof task handles next.
-enum Event<M, A> {
-    /// A reply its client's quota held back, now due.
-    Due(ValidatorKey, Vec<u8>),
-    /// A queued request's answer.
-    Answered(A),
-    /// A frame from the channel.
-    Frame(M),
-}
-
-/// P2–P5 and Y6 on the proof channel.
+/// P2–P5 and Y6 on the proof channel. Each queued request's answer is awaited, and its frame
+/// assembled (marshal's finalization lookup included), inside the bounded set of awaited
+/// answers, so the loop itself only reads frames and sends.
 async fn answer<E, S, R, F, Fut>(
-    context: E,
-    mut frames: Framed<R>,
+    frames: Framed<R>,
     mut sender: S,
     ingress: Ingress<E>,
     published: Published,
@@ -219,11 +209,13 @@ where
     F: Fn(u64) -> Fut,
     Fut: Future<Output = Option<Vec<u8>>>,
 {
+    let mut frames = frames;
+    let ingress = Arc::new(ingress);
+    let finalization = Arc::new(finalization);
     let mut waiting = FuturesUnordered::new();
-    let mut paced = FuturesUnordered::new();
     loop {
         let event = {
-            let full = waiting.len() + paced.len() >= WAITING;
+            let full = waiting.len() >= WAITING;
             let next = async {
                 if full {
                     future::pending().await
@@ -237,23 +229,15 @@ where
                     None => future::pending().await,
                 }
             };
-            let due = async {
-                match paced.next().await {
-                    Some(due) => due,
-                    None => future::pending().await,
-                }
-            };
-            pin_mut!(next, answered, due);
-            // Replies due and answers ready go out before the next frame is read.
-            match future::select(due, future::select(answered, next)).await {
-                Either::Left(((peer, frame), _)) => Event::Due(peer, frame),
-                Either::Right((Either::Left((answered, _)), _)) => Event::Answered(answered),
-                Either::Right((Either::Right((frame, _)), _)) => Event::Frame(frame),
+            pin_mut!(next, answered);
+            // An answer ready is sent before the next frame is read.
+            match future::select(answered, next).await {
+                Either::Left((answered, _)) => Either::Right(answered),
+                Either::Right((frame, _)) => Either::Left(frame),
             }
         };
         let (peer, reply) = match event {
-            Event::Due(peer, frame) => (peer, frame),
-            Event::Frame(Ok((peer, frame))) => {
+            Either::Left(Ok((peer, frame))) => {
                 // RT0's bound, the one the retention task prunes to; a block pruned after
                 // admission is `expired` from inside the job (P4).
                 let b = published.tip().header.height.saturating_sub(RT0_HEIGHTS);
@@ -261,76 +245,34 @@ where
                     Received::Dropped => continue,
                     Received::Answer(bytes) => (peer, bytes),
                     Received::Queued(mut pending) => {
+                        let (ingress, finalization) = (ingress.clone(), finalization.clone());
                         waiting.push(async move {
-                            let reply = pending.answer().await;
-                            (peer, pending, reply)
+                            // `None`: the proof failed the node's own check (P5), or the
+                            // builders stopped and their halt stops the node.
+                            let reply = pending.answer().await?;
+                            let certified = async |header: &Header| {
+                                let finalization = (*finalization)(header.height).await?;
+                                // M1 has one epoch, so no anchor past genesis is terminal
+                                // (decision 0033).
+                                Some(Certified {
+                                    finalization,
+                                    committee: None,
+                                })
+                            };
+                            let frame = ingress.reply_frame(pending, reply, certified).await?;
+                            Some((peer, frame))
                         });
                         continue;
                     }
                 }
             }
-            Event::Frame(Err(_)) => return Stop::Corrupt("the proof channel closed".into()),
-            Event::Answered((peer, pending, Some(reply))) => {
-                let certified = async |header: &Header| {
-                    let finalization = finalization(header.height).await?;
-                    // M1 has one epoch, so no anchor past genesis is terminal (decision 0033).
-                    Some(Certified {
-                        finalization,
-                        committee: None,
-                    })
-                };
-                match ingress.reply_frame(pending, reply, certified).await {
-                    Some(bytes) => (peer, bytes),
-                    None => continue,
-                }
-            }
-            // No answer: the proof failed the node's own check (P5), or the builders stopped
-            // and their halt stops the node.
-            Event::Answered((_, _, None)) => continue,
+            Either::Left(Err(_)) => return Stop::Corrupt("the proof channel closed".into()),
+            Either::Right(Some(answered)) => answered,
+            Either::Right(None) => continue,
         };
-        // P5's flag, checked again just before the reply leaves.
-        let Some(reply) = ingress.last_check(reply) else {
-            continue;
-        };
-        if let Err((at, reply)) = try_send(&mut sender, &peer, reply) {
-            paced.push(pace(&context, at, peer, reply));
-        }
-    }
-}
-
-/// Sends `frame` to `peer` if the channel's quota allows it now; otherwise gives it back with
-/// the time it will. CW's `send` would drop it instead.
-fn try_send<S>(
-    sender: &mut S,
-    peer: &ValidatorKey,
-    frame: Vec<u8>,
-) -> Result<(), (SystemTime, Vec<u8>)>
-where
-    S: Sender<PublicKey = ValidatorKey>,
-{
-    match sender.check(Recipients::One(peer.clone())) {
-        Ok(checked) => {
-            let _ = checked.send(frame, false);
-            Ok(())
-        }
-        Err(at) => Err((at, frame)),
-    }
-}
-
-/// A reply held for its client's quota (D-4): due at `at`, when the task tries it again. Each
-/// answers one request the client sent under the same quota (C1), and the held replies count
-/// within [`WAITING`], so one client's backlog neither grows without bound nor holds back the
-/// others' replies.
-fn pace<E: Clock>(
-    context: &E,
-    at: SystemTime,
-    peer: ValidatorKey,
-    frame: Vec<u8>,
-) -> impl Future<Output = (ValidatorKey, Vec<u8>)> + use<E> {
-    let due = context.sleep_until(at);
-    async move {
-        due.await;
-        (peer, frame)
+        // A reply over the client's quota is dropped, as CW's resolver drops its own: each
+        // answers one request the client sent under the same quota (C1).
+        let _ = sender.send(Recipients::One(peer), reply, false);
     }
 }
 

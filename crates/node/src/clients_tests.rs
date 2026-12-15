@@ -130,12 +130,11 @@ async fn register(
 /// Serves `node`'s client channels, with marshal's finalization for every height naming the
 /// published tip (the store stays at genesis here).
 async fn serving(ctx: &Ctx, node: &Node) -> commonware_runtime::Handle<Stop> {
-    serving_until(ctx, node, usize::MAX).await
+    serving_stalled(ctx, node, false).await
 }
 
-/// As [`serving`], but marshal's `bad`-th lookup (from 0) names another block, which disables
-/// proof serving (P5).
-async fn serving_until(ctx: &Ctx, node: &Node, bad: usize) -> commonware_runtime::Handle<Stop> {
+/// As [`serving`]; with `stall`, marshal's first lookup never returns.
+async fn serving_stalled(ctx: &Ctx, node: &Node, stall: bool) -> commonware_runtime::Handle<Stop> {
     let channels = register(&node.oracle, &node.me).await;
     let store = node.running.store.clone();
     let admission = node.admission.clone();
@@ -144,9 +143,13 @@ async fn serving_until(ctx: &Ctx, node: &Node, bad: usize) -> commonware_runtime
     ctx.child("clients").spawn(move |context| async move {
         let limits = Limits::compute(&peers(0).0);
         let finalization = move |_| {
-            let n = lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let named = if n == bad { [0xbb; 32].into() } else { tip };
-            async move { Some(naming(&named)) }
+            let first = lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+            async move {
+                if stall && first {
+                    futures::future::pending::<()>().await;
+                }
+                Some(naming(&tip))
+            }
         };
         serve(context, store, admission, channels, &limits, finalization).await
     })
@@ -273,8 +276,9 @@ fn proof_round_trip_on_the_channel() {
 }
 
 /// P3 and the awaited answers' bound: while the store is held by a writer, the two builders
-/// and the queue take 66 requests and the rest are answered `busy` at once; once it is
-/// released, each of the 66 gets its answer.
+/// and the queue take 66 requests and the rest are answered `busy` at once. Once it is
+/// released, the 66 answers come out together, and each client's quota (16 a second, burst 1)
+/// lets one through at once: CW's sender drops the rest, as CW's resolver accepts.
 #[test]
 fn answers_in_flight_bounded() {
     deterministic::Runner::default().start(|ctx| async move {
@@ -323,7 +327,6 @@ fn answers_in_flight_bounded() {
         }
         assert_eq!(busy, total - accepted);
         drop(held);
-        // One reply per client every 62.5 ms (the channel's quota): about 17 each.
         ctx.sleep(Duration::from_millis(1_500)).await;
         let mut answered = 0;
         for client in &mut clients {
@@ -331,7 +334,7 @@ fn answers_in_flight_bounded() {
                 answered += 1;
             }
         }
-        assert_eq!(answered, accepted);
+        assert_eq!(answered, 4);
     });
 }
 
@@ -361,83 +364,33 @@ fn client_tasks_stop_on_store_failure() {
     });
 }
 
-/// D-4: replies over one client's quota are held while the task serves others. With 20 of one
-/// client's answers released together, which its quota sends over about 1.2 s, another
-/// client's answer still leaves at once.
+/// Codex 7a round 2: a reply's frame is assembled inside the bounded set of awaited answers, so
+/// a marshal lookup that never returns holds back no other client's reply.
 #[test]
-fn one_clients_backlog_does_not_delay_another() {
+fn slow_lookup_holds_back_no_other_client() {
     deterministic::Runner::default().start(|ctx| async move {
         let node = node(&ctx, 2).await;
-        let _serving = serving(&ctx, &node).await;
+        let _serving = serving_stalled(&ctx, &node, true).await;
         let mut a = register(&node.oracle, &node.clients[0]).await;
         let mut b = register(&node.oracle, &node.clients[1]).await;
-        let shared = node.running.store.shared();
-        let held = shared.write().await;
-        for id in 0..20 {
-            a.proofs
-                .0
-                .send(Recipients::One(node.me.clone()), state_request(id), false);
-            ctx.sleep(Duration::from_millis(63)).await;
-        }
+        a.proofs
+            .0
+            .send(Recipients::One(node.me.clone()), state_request(1), false);
+        ctx.sleep(Duration::from_millis(50)).await;
         b.proofs
             .0
-            .send(Recipients::One(node.me.clone()), state_request(99), false);
-        ctx.sleep(Duration::from_millis(50)).await;
-        let released = ctx.current();
-        drop(held);
+            .send(Recipients::One(node.me.clone()), state_request(2), false);
         let (_, reply) = b.proofs.1.recv().await.unwrap();
-        let waited = ctx.current().duration_since(released).unwrap();
-        assert!(waited < Duration::from_millis(100), "{waited:?}");
-        assert_eq!(frame::Reply::id(reply.as_ref()), Some(99));
-        let mut from_a = 0;
-        while from_a < 20 {
-            a.proofs.1.recv().await.unwrap();
-            from_a += 1;
-        }
-        let drained = ctx.current().duration_since(released).unwrap();
-        assert!(drained > Duration::from_secs(1), "{drained:?}");
-    });
-}
-
-/// P5 after a held reply: proof serving disabled while replies wait for their client's quota
-/// turns every one of them into `busy`. Ten answers are released together; the first leaves at
-/// once, the fifth's finalization names another block (nothing sent, serving disabled), and
-/// the other eight leave as `busy`.
-#[test]
-fn disabled_while_held_answers_busy() {
-    deterministic::Runner::default().start(|ctx| async move {
-        let node = node(&ctx, 1).await;
-        let _serving = serving_until(&ctx, &node, 4).await;
-        let mut client = register(&node.oracle, &node.clients[0]).await;
-        let shared = node.running.store.shared();
-        let held = shared.write().await;
-        for id in 0..10 {
-            client
-                .proofs
-                .0
-                .send(Recipients::One(node.me.clone()), state_request(id), false);
-            ctx.sleep(Duration::from_millis(63)).await;
-        }
-        drop(held);
-        let mut statuses = Vec::new();
-        for _ in 0..9 {
-            let (_, reply) = client.proofs.1.recv().await.unwrap();
-            statuses.push(
-                frame::Reply::decode(reply.as_ref(), frame::Kind::State)
-                    .unwrap()
-                    .status,
-            );
-        }
-        assert!(
-            matches!(statuses[0], Status::Proof { .. }),
-            "{:?}",
-            statuses[0]
-        );
-        assert!(
-            statuses[1..].iter().all(|s| *s == Status::Busy),
-            "{statuses:?}"
-        );
+        let reply = frame::Reply::decode(reply.as_ref(), frame::Kind::State).unwrap();
+        assert_eq!(reply.id, 2);
+        assert!(matches!(
+            reply.status,
+            Status::Proof {
+                bundle: Some(_),
+                ..
+            }
+        ));
         ctx.sleep(Duration::from_secs(1)).await;
-        assert!(client.proofs.1.recv().now_or_never().is_none());
+        assert!(a.proofs.1.recv().now_or_never().is_none());
     });
 }
