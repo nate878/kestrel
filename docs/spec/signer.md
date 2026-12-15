@@ -82,7 +82,7 @@ Commonware `Metadata` writes each sync to the older of two checksummed copies (C
 | --- | --- | --- | --- |
 | 1 | KEY | `suite: u16` ‖ `len: u16` ‖ `secret: [u8; len]`. For suite `0x0001` (MLDSA44-Ed25519-SHA512, provisional until the crypto registry), `len = 64` and `secret` = RFC 10073 §4 SerializePrivateKey (ML-DSA seed 32 ‖ Ed25519 private key 32). | K6, together with BINDING; K7, together with UNBOUND |
 | 2 | BINDING | `chain_id: [u8; 32]` ‖ `voted: u8` (0 = no vote yet, 1 = voted) ‖ `last_voted_epoch: u64` (0 when `voted = 0`) | K6 and K8 (`voted = 0`), K3 (`voted = 1`) |
-| 3 | UNBOUND | empty | K7; removed by K8 |
+| 3 | UNBOUND | empty | K7; removed by K8 or K5 |
 
 No other keys exist.
 - **No record:** a node that does not vote. Whether a node votes is its configuration; a voter's record is never empty (decision 0040).
@@ -313,11 +313,11 @@ K6. `kestrel validator rotate-key`:
 The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
 - Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_after_interrupted_retirement`, `rotate_key_from_unbound` (K5 removes UNBOUND with KEY), which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
 
-K7. **Provision.** On a partition holding no blob, the node draws a new key and writes KEY and UNBOUND in one write (Writes). It returns only the public key. No API takes a secret or returns one, so a key is never imported.
-- Proved by: `kestrel-signer` tests `provision_exports_only_the_public_key`, `provision_refuses_existing_record`, `unbound_without_key_is_corrupt`, `unbound_with_binding_is_corrupt`.
+K7. **Provision.** On a partition holding no blob, the node draws a new key and writes KEY and UNBOUND in one write (Writes). It returns the public key and a handle on which alone K8 can run. No API imports a secret; the secret leaves the record only as the in-process signing key K1 step 6 gives the engine.
+- Proved by: `kestrel-signer` tests `provision_exports_only_the_public_key`, `provision_refuses_existing_record`, `provision_crash_at_each_sync` (missing or empty, or unbound), `unbound_without_key_is_corrupt`, `unbound_with_binding_is_corrupt`; `every_write_survives_one_damaged_copy` covers K7 and K8.
 
-K8. **Bind.** Only provisioning calls `bind(c)`, on the record K7 made there, with c the chain ID of the genesis that names its key (network D2). On KEY with UNBOUND, one write removes UNBOUND and writes BINDING = (`c`, 0, 0) (Writes). Any other record is refused, and nothing is written. An interrupted provisioning is discarded whole, never resumed, so there is no rerun.
-- Proved by: `kestrel-signer` tests `bind_writes_binding_once`, `bind_refuses_any_other_record`, `bind_crash_at_each_sync` (the record reads back as unbound or bound, never mixed); network `interrupted_init_leaves_nothing`.
+K8. **Bind.** `bind(c)` exists only on K7's handle, so a reopened record cannot be bound; c is the chain ID of the genesis that names the key (network D2). One write removes UNBOUND and writes BINDING = (`c`, 0, 0) (Writes).
+- Proved by: `kestrel-signer` tests `bind_writes_binding_once`, `bind_crash_at_each_sync` (unbound or bound, never mixed), and the `compile_fail` doctest `reopened_record_cannot_bind`; network `interrupted_init_leaves_nothing`.
 
 ### Rotation
 
@@ -416,10 +416,10 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 
 - **AR1:** storage that acknowledges a flush and later loses the data, including a WSL2 host that does not pass flushes to the drive. No software test detects it (design, Security model).
 - **AR2:** a copy of the key voting on another machine has no local signal until M3 brings on-chain evidence (K4). Before that, A1 alone holds. Reassess with proof of possession before M5.
-- **AR3:** a rollback that K1 cannot see, caused by restoring a backup, a filesystem or VM/WSL snapshot, or by AR1, after which the node is started without the wizard. Two cases:
+- **AR3:** a rollback that K1 cannot see, caused by restoring a backup, a filesystem or VM/WSL snapshot, or by AR1, after which the node is started without the wizard. Three cases:
   - the signer record and the journal are rolled back together, to any earlier point and in any epoch, with or without the handoff records;
   - the current epoch's journal alone is rolled back to an earlier, non-empty state within the epoch BINDING records;
-  - a record restored to its unbound state after the key voted, then bound again outside provisioning (K8 forbids it).
+  - a record restored to its unbound state after the key voted: it stops at K1 step 0, and K8 cannot bind it again.
 
   K1 compares the journal only with the signer record, and Kestrel keeps no durable record outside the data directory, so the restored pair looks consistent. This breaks A1. The hard rule "a restored or copied consensus key is retired" is enforced by the wizard, which always makes a new key, not by detection. The guides say to restore a validator only through the wizard and never to snapshot-roll-back its data directory (decision 0005).
 - **AR4:** the journal is deleted or lost after the first durable vote of an epoch and before BINDING records it, at K3's write or, after a stop inside that window, at the next start (K1 step 6). K1 then sees an older BINDING and starts with an empty journal. The window is one `Metadata` sync once per epoch, plus the time until the next start if the node stops inside it; it no longer extends past that start (decision 0046).
@@ -455,7 +455,7 @@ P3. **A2's flush latency on Linux.** A2's latency subcheck (64 × (append 4 KiB,
 | T2 Restore from backup | Back up a running validator's data directory, run on, then restore it: (a) through the wizard; (b) started directly in a later epoch; (c) started directly in the same epoch. | K6 (a: a new key, the old one never signs); AR3 documented (b, c: not detected) |
 | T3 Two machines, one key | Copy the signer record and journal to a second machine and start both. Before M3, record the conflicting votes and check that peers block the equivocator; from M3, expect K4 retirement. | D4, K4, AR2 |
 | T4 Whole-committee power loss | Cut power to all validators within 100 ms; restart together and in random order. | J2, J3, D1, K0, A1 |
-| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same epoch and in an earlier epoch, with and without the handoff records. | K1: a to an earlier epoch or to an empty partition (step 5 retires); b in either epoch (safe start, the journal is intact). AR3 documented: a within the same epoch to a non-empty prefix; c in every case (not detected). |
+| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same epoch and in an earlier epoch, with and without the handoff records. | K1: a to an earlier epoch or to an empty partition (step 5 retires); b in either epoch (safe start, the journal is intact), or to its unbound state (step 0 stops). AR3 documented: a within the same epoch to a non-empty prefix; c in every case (not detected). |
 | T6 Windows host under WSL2 | Host sleep mid-view, then wake after 10 s, 10 min and across an epoch boundary; `wsl --shutdown` mid-view; host power cut. | J2, A1, K0, K1; voter clock-jump rule (design) |
 | T8 Flush test | Each A2 check fails one at a time, on Linux and in WSL2 (including a data directory under `/mnt/c`). | A2 |
 | T9 Rotation | A valid rotation, every R1 rejection, a second rotation replacing a pending one, a key reused after retirement. | R1–R4 |

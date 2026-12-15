@@ -29,9 +29,9 @@
 
 - **D-1: signer provisioning (9a; signer spec change, for the owner first).**
   - **The record gains key 3, `UNBOUND`, whose value is empty.** KEY with `UNBOUND` is a provisioned key that is not yet bound.
-  - **K7 `provision`:** on an empty partition it draws the key and writes KEY and `UNBOUND` in one write (Writes). It returns only the public key. An existing record is refused.
-  - **K8 `bind(c)`:** on KEY with `UNBOUND`, one write removes `UNBOUND` and writes BINDING = (c, 0, 0). If the record already holds KEY with BINDING (c, 0, 0), the call does nothing (a rerun after a crash). Anything else is refused.
-  - **K1 gains step 0:** `UNBOUND` stops the node with "this key is not bound to a chain yet", and the node does not retire the key. An unbound key has never signed: the only signing path is K1 step 6, which needs BINDING.
+  - **K7 `provision`:** on an empty partition it draws the key and writes KEY and `UNBOUND` in one write (Writes). It returns the public key and a handle. An existing record is refused.
+  - **K8 `bind(c)`:** only on K7's handle. One write removes `UNBOUND` and writes BINDING = (c, 0, 0). An interrupted provisioning is discarded whole, never resumed (spec round 1).
+  - **K1 gains step 0:** `UNBOUND` stops the node with "this key is not bound to a chain yet", and the node does not retire the key. Only K1 step 6 starts the engine.
   - **Open gains two corruptions:** `UNBOUND` without KEY, and `UNBOUND` with BINDING.
   - **No API takes a secret.** The README states this as an invariant.
   - **Deleted:** decision 0051's D-2, the sim's queued draw (`Member::draw` and the generator's queue). The sim provisions, builds genesis from the exported keys, then binds, as the devnet does.
@@ -107,7 +107,7 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 
 ## Review Focus
 
-1. **A crash between `bind`'s two syncs, then init again:** init removes the staging directory and provisions afresh; a bound record is never bound again (K8). Tests: 9a `bind_refuses_any_other_record`, `bind_crash_at_each_sync`.
+1. **A crash between `bind`'s two syncs, then init again:** init removes the staging directory and provisions afresh; a bound record is never bound again (K8). Tests: 9a `reopened_record_cannot_bind`, `bind_crash_at_each_sync`.
 2. **Ctrl-C or a crash during `wallet create`** after the words are shown but before the file is committed: no half-written wallet, and the next `create` starts over. Test: 9c-2 `create_interrupted_leaves_no_wallet`.
 3. **A wrong passphrase, or a truncated or tampered wallet file:** refused, with no partial output. Tampering is reported as corruption, not as a wrong passphrase. Tests: 9c-2 `wrong_passphrase_refused`, `tampered_wallet_is_corrupt`.
 4. **The devnet wiped and re-initialised under a wallet:** X1's message, then a fresh history. Old receipts are never shown as this chain's. Test: 9c-1 `new_chain_starts_fresh_history`.
@@ -133,8 +133,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 
 **Interfaces:**
 - Produces:
-  - `Record::provision(context, partition) -> Result<CompositePublicKey, Error>`
-  - `Record::bind(&mut self, chain_id: ChainId) -> Result<(), Error>`
+  - `Record::provision(context) -> Result<Provisioned<E>, Error>`; `Provisioned::public_key(&self) -> CompositePublicKey`
+  - `Provisioned::bind(self, chain_id: [u8; 32]) -> Result<(), Error>`, the only way to bind (spec round 2)
   - `Start::Unbound`, K1's step-0 outcome.
 - Replaced: provisioning's `Record::create` followed by `new_key(chain_id)` (`retire.rs:44`). K6 (`rotate-key`) keeps `new_key`.
 
@@ -143,11 +143,13 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
   - `provision_refuses_existing_record`;
   - `unbound_record_never_starts`: K1 returns `Unbound` and the journal stays empty;
   - `bind_writes_binding_once`;
-  - `bind_refuses_any_other_record`;
   - `rotate_key_from_unbound`;
   - `unbound_with_binding_is_corrupt`;
   - `unbound_without_key_is_corrupt`;
-  - `bind_crash_at_each_sync`.
+  - `bind_crash_at_each_sync`;
+  - `provision_crash_at_each_sync`;
+  - `reopened_record_cannot_bind` (`compile_fail` doctest);
+  - `every_write_survives_one_damaged_copy`, extended to K7 and K8.
 - [ ] Implement until they pass. Then run `cargo nextest run -p kestrel-signer` and clippy.
 
 ### Task 3: the sim provisions like the devnet
@@ -155,7 +157,7 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 **Files:**
 - Modify: `sim/src/coded/node.rs` (`provision_record`), `sim/src/coded/ns.rs` (delete the draw queue) and `sim/src/validators.rs`, which builds its keys from `provision`.
 
-- [ ] Delete `Member::draw` and the generator's queue. Build genesis from the public keys `provision` returns, then call `bind`.
+- [ ] Delete `Member::draw` and the generator's queue. Build genesis from the public keys `provision` returns, then call `bind`. Adapt `sim/src/scenarios/s5_power_loss/record.rs`'s K6 case, which uses the queued draw today: the rotated key need not be known in advance.
 - [ ] Run `cargo nextest run -p kestrel-sim`, alone. Expected: as before, with no scenario changed.
 
 ---
@@ -226,7 +228,7 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 - Create: `crates/cli/src/devnet.rs`.
 
 **Interfaces:**
-- Consumes: 9a's `Record::provision` and `bind`; `Store::create`; `kestrel_protocol::genesis::{Genesis, chain_id}`; and the test phrase's account keys (`kdf`).
+- Consumes: 9a's `Record::provision` and `Provisioned::bind`; `Store::create`; `kestrel_protocol::genesis::{Genesis, chain_id}`; and the test phrase's account keys (`kdf`).
 - Produces: `<dir>/devnet.json`, `<dir>/genesis`, `<dir>/node-<i>/` and `<dir>/clients/client-<k>.key`, and the line `~/.kestrel/devnet` (D-4).
 
 - [ ] Write tests first:
