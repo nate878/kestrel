@@ -75,3 +75,20 @@ The watchdog races CW's monotonic `sleep(SYNC_STALL)` against that signal and ne
 - **Medium:** `InvalidResponse` is local.
 - **Rules:** added: first-time-only for the offer and pins. Removed: the wall-clock deadline, `touch` and `progressed`.
 - **#104** was merged with `main` after #103 merged. Two moved tests took main's newer version.
+
+## Round 3, the last (`m1-pr8b-codex-r3.md`; output `m1-pr8b-codex-r3-output.md`): reject, 1 High, 2 Medium, 1 Low. Stopped: round budget used; third round in a row with a High on the deadline
+
+- **Closed, per Codex:**
+  - `stalled` reads no clock and uses CW's tokio sleep;
+  - `InvalidResponse` is local;
+  - backfill signals after its batch is durable;
+  - the merge kept main's tests.
+- **High, confirmed:** a first offer signals at `checked_tip` (`begin.rs:154`), before Y1's root, witness, range and D-8 checks (`state/sync.rs:254-255`).
+  - An offer that fails those checks still restarts the deadline, and uses up the first-offer signal.
+  - Not fixed. Proposed: expose Y1's offer checks (`check_offer`, `last_commit`) and run them in `join` before signalling.
+- **Medium:** state progress can count operations CW already holds. On a pruned partial resume, CW asks for the boundary again and discards the operation it already holds (`qmdb/sync/engine.rs:370-400, 512-520`).
+  - Codex marks a repeatable peer-only loop as unverified.
+  - Not fixed. Proposed: count state progress against the engine's journal bounds, or count only operations past the highest seen.
+- **Medium:** pins signal only once `finish` has succeeded, though the history check passed long before.
+  - Not fixed. Proposed: signal when the history sync accepts them, inside `finish`.
+- **Low:** the bytes metric leaves out offers and pins.
