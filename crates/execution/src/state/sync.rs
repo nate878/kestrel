@@ -62,6 +62,18 @@ pub struct Offer {
     pub range: Range<u64>,
 }
 
+/// Decodes a peer's encoded response to `request` (Y1.3): at most the operations it asked for,
+/// each in the state's codec. `None` for anything else; the window and CW's engine check the
+/// rest.
+pub fn read_response(
+    request: &Request<Family>,
+    value: impl commonware_codec::Buf,
+) -> Option<Response<Family, Op, Digest>> {
+    use commonware_codec::Decode as _;
+    let max_ops = usize::try_from(request.max_ops().get()).ok()?;
+    Response::decode_cfg(value, &(max_ops, ((), value_codec()))).ok()
+}
+
 /// What a sync runs from: an offer and the CW source that serves its requests (through the
 /// node's resolver, whichever peer it picks).
 pub struct Peer<S> {

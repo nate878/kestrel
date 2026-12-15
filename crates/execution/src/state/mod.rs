@@ -66,7 +66,7 @@ pub(crate) use config::COMPRESSION;
 pub use config::{PINNED, StorageParams};
 pub use sync::{
     BUFFERED_BYTES_MAX, BUFFERED_OPS_MAX, CHUNK_OPS, FETCH_BATCH, OP_MAX, OUTSTANDING, Offer, Op,
-    Peer, REQUEST_TIMEOUT, Reject, SyncError, WINDOW, Witness,
+    Peer, REQUEST_TIMEOUT, Reject, SyncError, WINDOW, Witness, read_response,
 };
 
 /// Bitmap chunk size N (root-relevant).

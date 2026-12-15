@@ -461,3 +461,7 @@ where
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "engine_sync_tests.rs"]
+mod sync_tests;

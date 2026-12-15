@@ -12,6 +12,7 @@ mod key_tests;
 pub mod serve;
 #[cfg(test)]
 mod serve_tests;
+pub mod source;
 
 use crate::channels::{Framed, SYNC_MAX};
 use commonware_p2p::{Blocker, Provider, Receiver, Sender};

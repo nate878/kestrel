@@ -88,8 +88,6 @@ pub(super) enum Fault {
     BadPins,
     /// The last commit's proof claims one leaf more.
     LeafCount,
-    /// Never answers.
-    Stall,
     /// Answers each request after 5 s.
     Slow,
     /// Answers honestly, counting the operations it serves.
@@ -223,7 +221,6 @@ impl Source for Faulty {
             .calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.fault {
-            Fault::Stall => futures_pending().await,
             Fault::FailAfter(n) if call >= n => return Err(QmdbError::KeyNotFound),
             Fault::GreedyBoundary if matches!(request, Request::Boundary { .. }) => {
                 self.context
@@ -329,11 +326,6 @@ impl Source for Faulty {
         }
         Ok((response, None))
     }
-}
-
-/// A future that never completes.
-pub(super) async fn futures_pending() {
-    core::future::pending::<()>().await
 }
 
 pub(super) async fn sync_from<P>(
