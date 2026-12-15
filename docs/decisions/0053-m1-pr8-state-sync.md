@@ -32,6 +32,10 @@ Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadlin
   - **Only real progress resets it:** newly accepted state operations, a newly written block batch, and the offer or pins accepted the first time. A repeated or redundant valid reply does not, so no peer can keep a sync alive forever.
   - The progress metrics count every kind on the same signal.
   - CW's "no response satisfied a request" (`InvalidResponse`) is local: the source runs CW's own check before the engine.
+- **D-10 (owner, 2026-12-15, on 8b's Codex round 3; supersedes D-9 and its refinement): one total limit per syncing start.** The progress deadline drew a High in three rounds in a row (process rule 3), so it is replaced by the simpler bound. `SYNC_LIMIT` is 30 minutes, raced against CW's monotonic sleep (`tokio/runtime.rs:711-713`). On expiry the start stops with a clear sync error. The operator restarts it, and the sync resumes from what is already stored (Y1.5, Y5; 8c's `m1_state_sync_restarts`).
+  - The progress signal and its reset rules are deleted.
+  - The progress metrics stay for operators and drive nothing. Their bytes cover offers, state, blocks and pins.
+  - `InvalidResponse` stays local.
 
 ## Alternatives considered
 - Kestrel's own request ids, timeouts, retries and peer choice on the sync channel: CW's resolver written again.
@@ -43,6 +47,6 @@ Rules: removed Y1.5's retries and peer limit (2), C3's per-peer rule and deadlin
 - Proving the pruned floor only in unit tests (D-6): decision 0033 names it in the sim.
 
 ## Consequences
-- A sync that no peer serves stops after 10 minutes without a valid reply (D-9); operators see it stall in the metrics before that.
+- A syncing start that has not finished in 30 minutes stops with a sync error (D-10). A sync too large to finish in 30 minutes needs restarts, each resuming from what is stored. PR 10 measures sync speed (D-3). Operators see a stall in the metrics before the limit.
 - Revisit D-2's bound if PR 10's serve times approach 187.5 ms, and D-3's batch if sync is too slow.
 - M2 decides how a public node fetches finalizations below X (D-4).

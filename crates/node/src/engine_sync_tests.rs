@@ -444,12 +444,12 @@ fn offer_finalization_must_verify() {
     });
 }
 
-/// D-9: a syncing start whose peers never answer stops with the sync error once 10 minutes
-/// pass without a valid reply; it does not wait forever.
+/// D-9 (superseded by D-10): a syncing start that has not finished within `SYNC_LIMIT` (30
+/// minutes) stops with the sync error, whatever arrived; here its peers never answer.
 #[test]
 fn sync_start_without_answers_stops() {
     use crate::start::Stop;
-    use crate::sync::begin::{SYNC_STALL, join};
+    use crate::sync::begin::{SYNC_LIMIT, join};
     use kestrel_execution::store::testing::layout;
     use kestrel_execution::store::testing_chain::genesis;
     deterministic::Runner::default().start(|ctx| async move {
@@ -467,80 +467,34 @@ fn sync_start_without_answers_stops() {
                 &g,
                 &lost.fetch,
             )),
-            Box::pin(ctx.sleep(SYNC_STALL + Duration::from_secs(60))),
+            Box::pin(ctx.sleep(SYNC_LIMIT + Duration::from_secs(60))),
         );
         let futures::future::Either::Left((Err(Stop::Sync(why)), _)) = joined.await else {
             unreachable!("the syncing start did not stop")
         };
-        assert!(why.contains("10 minutes"), "{why}");
+        assert!(why.contains("30 minutes"), "{why}");
         let waited = ctx.current().duration_since(started).unwrap();
-        assert!(waited >= SYNC_STALL, "{waited:?}");
-    });
-}
-
-/// D-9: only real progress restarts the deadline. A peer that keeps resending the same valid
-/// offer and pins (each accepted once) still lets it expire, 10 minutes after the first.
-#[test]
-fn repeated_offers_and_pins_do_not_reset_the_deadline() {
-    use crate::sync::begin::{SYNC_STALL, stalled};
-    deterministic::Runner::default().start(|ctx| async move {
-        let progress = Progress::new(&ctx.child("progress"));
-        let resend = progress.clone();
-        let _peer = ctx.child("peer").spawn(move |ctx| async move {
-            loop {
-                ctx.sleep(Duration::from_secs(30)).await;
-                resend.offer(ctx.current());
-                resend.pins(ctx.current());
-            }
-        });
-        let started = ctx.current();
-        let watched = futures::future::select(
-            Box::pin(stalled(&ctx, progress.subscribe())),
-            Box::pin(ctx.sleep(SYNC_STALL * 2)),
-        );
         assert!(
-            matches!(watched.await, futures::future::Either::Left(_)),
-            "the deadline never expired"
-        );
-        let waited = ctx.current().duration_since(started).unwrap();
-        let due = SYNC_STALL + Duration::from_secs(30);
-        assert!(
-            waited >= due && waited < due + Duration::from_secs(1),
+            waited >= SYNC_LIMIT && waited < SYNC_LIMIT + Duration::from_secs(1),
             "{waited:?}"
         );
     });
 }
 
-/// D-9: new state operations and newly written blocks each restart the deadline, and the
-/// metrics count every kind of progress.
+/// D-1: the progress metrics count every kind of accepted reply, offers and pins included,
+/// for operators; they no longer drive any deadline (D-9 superseded).
 #[test]
-fn real_progress_resets_the_deadline() {
-    use crate::sync::begin::{SYNC_STALL, stalled};
+fn progress_metrics_count_every_kind() {
     deterministic::Runner::default().start(|ctx| async move {
         let progress = Progress::new(&ctx.child("progress"));
-        let feed = progress.clone();
-        let _peer = ctx.child("peer").spawn(move |ctx| async move {
-            for n in 0..6 {
-                ctx.sleep(SYNC_STALL / 2).await;
-                if n % 2 == 0 {
-                    feed.state(ctx.current(), 129, 1_000);
-                } else {
-                    feed.blocks(ctx.current(), 256, 2_000);
-                }
-            }
-        });
-        let started = ctx.current();
-        stalled(&ctx, progress.subscribe()).await;
-        let waited = ctx.current().duration_since(started).unwrap();
-        // Progress every 5 minutes for 30 minutes, then 10 quiet minutes.
-        let due = SYNC_STALL * 4;
-        assert!(
-            waited >= due && waited < due + Duration::from_secs(1),
-            "{waited:?}"
-        );
+        ctx.sleep(Duration::from_secs(1)).await;
+        progress.offer(ctx.current(), 300);
+        progress.state(ctx.current(), 129, 1_000);
+        progress.blocks(ctx.current(), 256, 2_000);
+        progress.pins(ctx.current(), 64);
         let (operations, bytes, last) = progress.read();
-        assert_eq!((operations, bytes), (3 * 129, 3 * 1_000 + 3 * 2_000));
-        assert_eq!(progress.blocks_written(), 3 * 256);
+        assert_eq!((operations, bytes), (129, 300 + 1_000 + 2_000 + 64));
+        assert_eq!(progress.blocks_written(), 256);
         assert!(last > 0);
     });
 }
