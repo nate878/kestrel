@@ -72,6 +72,7 @@ fn two_nodes_handshake_over_loopback() {
                 &peers,
                 8,
                 1_024,
+                None,
             )
             .unwrap();
             let channel = net.register(CHANNEL, crate::channels::quota(VOTES));
@@ -196,9 +197,9 @@ fn oversized_peer_set_refused() {
             secondary: vec![public(3)],
         };
         let signer = || HandshakeSigner::new(key(1)).unwrap();
-        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
+        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024, None);
         assert!(refused.is_err());
-        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 3, 1_024).is_ok());
+        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 3, 1_024, None).is_ok());
     });
 }
 
@@ -216,9 +217,94 @@ fn occupied_port_refused() {
             secondary: Vec::new(),
         };
         let signer = || HandshakeSigner::new(key(1)).unwrap();
-        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
+        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024, None);
         assert!(refused.err().unwrap().contains("in use"));
         drop(held);
-        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 2, 1_024).is_ok());
+        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 2, 1_024, None).is_ok());
+    });
+}
+
+/// PR 10b: a client links every node quickly. CW's dialer dials one peer per tick, so at
+/// `local`'s 500 ms the fourth of four nodes cannot link before 1.5 s; at
+/// `CLIENT_DIAL_FREQUENCY` all four take a few ticks and their handshakes (a loopback
+/// measurement with a wide margin, once every listener is bound).
+#[test]
+fn client_links_four_nodes_within_a_second() {
+    use crate::channels::{INGRESS_PEERS, TRANSACTIONS};
+    set_process_chain(CHAIN).unwrap();
+    let client_key = public(9);
+    let nodes: Vec<(u8, SocketAddr)> = (1..=4).map(|s| (s, free())).collect();
+    tokio::Runner::default().start(|context| async move {
+        let mut receivers = Vec::new();
+        let mut keep = Vec::new();
+        for &(seed, listen) in &nodes {
+            let peers = Peers {
+                listen,
+                primary: vec![(public(seed), listen)],
+                secondary: vec![client_key.clone()],
+            };
+            let signer = HandshakeSigner::new(key(seed)).unwrap();
+            let (mut net, oracle) = network(
+                context.child("node").with_attribute("seed", seed),
+                signer,
+                &CHAIN,
+                &peers,
+                INGRESS_PEERS,
+                1_024,
+                None,
+            )
+            .unwrap();
+            let (_, receiver) = net.register(TRANSACTIONS, quota(TRANSACTIONS));
+            receivers.push(receiver);
+            keep.push((oracle, net.start()));
+        }
+        // Each node's listener is bound before the timer starts (Codex 10b): a refused early
+        // dial would spend the node's 1 s reservation cooldown, which is not what this measures.
+        for &(_, listen) in &nodes {
+            while std::net::TcpStream::connect(listen).is_err() {
+                context.sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let limits = Limits::compute(&client_key);
+        let started = std::time::Instant::now();
+        let mut client = client(
+            &context,
+            HandshakeSigner::new(key(9)).unwrap(),
+            &CHAIN,
+            &limits,
+            &nodes
+                .iter()
+                .map(|&(s, a)| (public(s), a))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let mut linked = [false; 4];
+        let deadline = started + Duration::from_secs(10);
+        while linked.iter().any(|l| !l)
+            && let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+        {
+            for (i, &(seed, _)) in nodes.iter().enumerate() {
+                if !linked[i] {
+                    let _ =
+                        client
+                            .transactions
+                            .0
+                            .send(Recipients::One(public(seed)), vec![1], false);
+                }
+            }
+            for (i, receiver) in receivers.iter_mut().enumerate() {
+                if !linked[i]
+                    && recv_within(&context, receiver, left.min(Duration::from_millis(10)))
+                        .await
+                        .unwrap()
+                        .is_some()
+                {
+                    linked[i] = true;
+                }
+            }
+        }
+        let took = started.elapsed();
+        assert!(linked.iter().all(|l| *l), "a node never linked: {linked:?}");
+        assert!(took < Duration::from_secs(1), "took {took:?}");
     });
 }
