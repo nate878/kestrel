@@ -1,0 +1,61 @@
+# 0054: M1 PR 9 takes the wallet CLI, and the devnet runs before S3
+
+Date: 2026-12-15
+Status: accepted (owner, 2026-12-15): the scope change, then the PR 9 plan (`docs/superpowers/plans/2026-12-15-m1-pr9-wallet-cli-and-devnet.md`, #106) with its D-1 to D-8 and two conditions (below).
+
+## Context
+Decision 0033 planned M1's PR 9 as the devnet alone (`kestrel devnet init`, `kestrel node start`, the load client and `scripts/devnet.sh`), built only after S3's handshake lands. That needs a Commonware release containing #6030 and #6031. Those PRs merged on 2026-12-09, but no release contains them yet (the latest is still v2026.11.0). The wallet commands were M2's.
+
+The owner changed the scope on 2026-12-15, after PR 8:
+- **PR 9 adds the wallet CLI, pulled forward from M2.** It is for the local devnet only, which can be wiped.
+- **PR 9 has three parts:**
+  - **9a:** signer provisioning before genesis.
+  - **9b:** `kestrel devnet init`, `kestrel node start` and `scripts/devnet.sh` (network D1–D4) on Commonware's current transport. S3 stays parked until Commonware releases #6030 and #6031; it is then swapped in, and the devnet's keys are regenerated.
+  - **9c:** the wallet CLI as in the design's CLI section:
+    - `wallet create` / `restore`, `receive`, `send`, `balance`, `history`;
+    - the global flags `--json`, `--verbose`, `--node` and `--trust-node`;
+    - `kestrel help <command>` with examples;
+    - addresses always printed in full, in groups of four;
+    - calm output, and verification that is silent unless it fails (wallet-trust spec).
+- **Out of scope:** stake and delegate (M3), checkpoints (F2), and validator setup (M5).
+- **Principles:** Commonware first, delete before add, and a lean spec.
+- **PR 10's measurement** moves to after 9b, on the real devnet.
+
+## Decision
+- **9a is specified first.** The owner's preferred direction (decision 0051, Consequences) becomes a signer spec change, brought for the owner's approval before any 9a code:
+  - provisioning generates the key inside the record as unbound and exports only the public key;
+  - one later write binds the chain ID;
+  - there is no signing while the key is unbound;
+  - there is no import API.
+- **9b runs the devnet on Commonware v2026.11.0's transport.** That is SAKE with the validator's composite identity, X25519 key exchange and ChaCha20-Poly1305. The hybrid ML-KEM key exchange (S3) comes with the Commonware release. That is a dated exception to the hard rule "Transport" for the loopback devnet only. It replaces network D4's wait and O-N1's (a) for the devnet. The plan's D-2 states the exception exactly, and the root `CLAUDE.md` changes only with the owner's approval.
+- **When S3 lands**, the devnet is wiped and its keys are regenerated. No devnet key or wallet file outlives the swap.
+- **9c builds the wallet-trust spec's M2 wallet rules** that the commands need, against the devnet's single epoch.
+- **PR 10** (characterization) runs after 9b, on the real devnet, and does not wait for 9c.
+- **Decision 0033's PR list** is amended here and not rewritten. Item 9 is this decision's PR 9; item 10 follows 9b.
+
+### Owner approval of the plan (2026-12-15, on #106)
+- **Approved as written** (the owner's items 1, 2, 5, 6 and 7):
+  - D-1, signer provisioning;
+  - D-2, the transport, with D-3's devnet files;
+  - D-6, the new dependencies;
+  - D-7, what 9c leaves out;
+  - D-8, the PR split.
+- **The `CLAUDE.md` exception is approved:** classical X25519 on loopback devnets only, ending when S3 lands.
+- **D-4 is approved with a guard** (item 3):
+  - the path that trusts this machine's devnet exists only in builds with the CLI's `devnet` cargo feature;
+  - CI's `release_has_no_devnet` fails if a release build of the CLI resolves that feature. It is the same check as `release_has_no_test_utils`, applied per package;
+  - every wallet output in devnet mode is labelled `DEVNET`, `--json` included.
+- **D-5's key derivation is approved with a floor** (item 4): PBKDF2-HMAC-SHA512 with at least 210,000 iterations (OWASP). The count is a named constant, `PASSPHRASE_ITERATIONS`, and the test `passphrase_iterations_pinned` pins it.
+
+## Alternatives considered
+- **Wait for the Commonware release before any devnet:** no date exists, and the wallet then has nothing real to talk to.
+- **A classical-identity devnet** (Commonware's Ed25519 identity): this breaks the signature hard rule as well as the transport one. The composite identity costs only the handshake spec's I1–I3, which do not depend on #6030.
+- **A wallet only for the simulation:** it would not exercise files, a real terminal, real processes or a restart.
+
+## Consequences
+- M1 now ends with a usable wallet on the local devnet. M2 adds the faucet, a public node and admitting arbitrary wallets (decision 0052).
+- **Spec changes, each for the owner's approval in its own PR:**
+  - signer (9a);
+  - network D1 and D4, and handshake I1–I3 brought into force (9b);
+  - wallet-trust X1 for the devnet's chain (9c).
+- **Until S3 lands,** devnet traffic between processes on one PC has classical confidentiality only. Its identities are still composite-signed.
