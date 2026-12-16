@@ -2834,11 +2834,13 @@ name = "kestrel-wallet"
 version = "0.1.0"
 dependencies = [
  "commonware-codec",
+ "commonware-consensus",
  "commonware-cryptography",
  "commonware-parallel",
  "commonware-runtime",
  "commonware-storage",
  "commonware-utils",
+ "kestrel-consensus",
  "kestrel-crypto",
  "kestrel-execution",
  "kestrel-protocol",
