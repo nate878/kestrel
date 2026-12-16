@@ -101,6 +101,18 @@ async fn init<E: commonware_storage::Context>(context: E) -> Result<Store<E>, Er
         })
 }
 
+/// The committed record, if any: the partition holds no key, or exactly the record's.
+fn record<E: commonware_storage::Context>(store: &Store<E>) -> Result<Option<&Vec<u8>>, Error> {
+    let mut keys = store.keys();
+    match (keys.next(), keys.next()) {
+        (None, _) => Ok(None),
+        (Some(k), None) if *k == U64::new(RECORD) => Ok(store.get(k)),
+        _ => Err(Error::Corrupt(format!(
+            "{PARTITION} holds keys other than the one record"
+        ))),
+    }
+}
+
 /// Puts the sealed record without syncing: nothing is durable until the caller syncs.
 pub(crate) async fn stage<E>(
     mut context: E,
@@ -114,7 +126,7 @@ where
     let mut salt = [0u8; SALT_LEN];
     context.fill_bytes(&mut salt);
     let mut store = init(context).await?;
-    if store.get(&U64::new(RECORD)).is_some() {
+    if record(&store)?.is_some() {
         return Err(Error::Exists);
     }
     let spending = spending.seed();
@@ -182,16 +194,21 @@ impl Keys {
         E: commonware_storage::Context + rand_core::CryptoRng,
     {
         let (store, address) = stage(context, passphrase, spending, recovery).await?;
-        store.sync().await.map_err(|source| Error::Metadata {
+        // Two syncs: CW writes each to the other copy, so both hold the record and a damaged
+        // copy is recovered from the other, never read as an empty store (W2's revocation
+        // commits; signer K5 step 2).
+        let save = |source| Error::Metadata {
             op: "save the wallet's keys",
             source,
-        })?;
+        };
+        let store = store.sync().await.map_err(save)?;
+        store.sync().await.map_err(save)?;
         Ok(address)
     }
 
     /// Whether a wallet's record is committed here.
     pub async fn exists<E: commonware_storage::Context>(context: E) -> Result<bool, Error> {
-        Ok(init(context).await?.keys().next().is_some())
+        Ok(record(&init(context).await?)?.is_some())
     }
 
     /// Opens the committed record under `passphrase`.
@@ -200,18 +217,7 @@ impl Keys {
         passphrase: &str,
     ) -> Result<Self, Error> {
         let store = init(context).await?;
-        let mut keys = store.keys().map(|k| k.as_ref().to_vec());
-        let record = match (keys.next(), keys.next()) {
-            (None, _) => return Err(Error::NoWallet),
-            (Some(k), None) if k == RECORD.to_be_bytes() => store
-                .get(&U64::new(RECORD))
-                .ok_or_else(|| Error::Corrupt("the record is missing".into()))?,
-            _ => {
-                return Err(Error::Corrupt(format!(
-                    "{PARTITION} holds keys other than the one record"
-                )));
-            }
-        };
+        let record = record(&store)?.ok_or(Error::NoWallet)?;
         if record.len() != RECORD_LEN || &record[..MAGIC.len()] != MAGIC {
             return Err(Error::Corrupt("the record is not a wallet's".into()));
         }

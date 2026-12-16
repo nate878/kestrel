@@ -5,7 +5,8 @@
 //! `~/.kestrel/wallet`, an owner-only directory (`kestrel_wallet::keys`).
 
 use std::fs::File;
-use std::io::{self, BufRead as _, BufReader, Write};
+use std::io::{self, IsTerminal as _, Read, Write};
+use std::os::fd::AsFd as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -46,7 +47,7 @@ fn fail(what: impl std::fmt::Display) -> Error {
 }
 
 /// Reads the answer to a prompt; `hidden`, without echo.
-pub type Ask<'a> = Box<dyn FnMut(&str, bool) -> io::Result<String> + 'a>;
+pub type Ask<'a> = Box<dyn FnMut(&str, bool) -> io::Result<Zeroizing<String>> + 'a>;
 
 /// Where prompts and the words go, and how answers are read.
 pub struct Term<'a> {
@@ -54,46 +55,73 @@ pub struct Term<'a> {
     pub ask: Ask<'a>,
 }
 
+/// The longest answer read: a phrase is at most 512 bytes (crypto K1).
+const ANSWER_MAX: usize = 1_024;
+
+/// One line, read a byte at a time (no read-ahead buffer keeps a copy) into a zeroizing buffer
+/// that never grows, so no copy of a secret is left behind in Kestrel's code (crypto Z1).
+fn read_line_raw(input: &mut impl Read) -> io::Result<Zeroizing<String>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(ANSWER_MAX));
+    let mut byte = Zeroizing::new([0u8; 1]);
+    while input.read(&mut *byte)? == 1 && byte[0] != b'\n' {
+        if line.len() == ANSWER_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the answer is too long",
+            ));
+        }
+        line.push(byte[0]);
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    String::from_utf8(std::mem::take(&mut *line))
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            drop(Zeroizing::new(e.into_bytes()));
+            io::Error::new(io::ErrorKind::InvalidData, "the answer is not UTF-8")
+        })
+}
+
 impl Term<'static> {
-    /// The controlling terminal, if there is one.
+    /// The controlling terminal, if there is one: hidden answers through `rpassword` (its
+    /// buffer zeroizes itself), the others unbuffered.
     fn tty() -> Option<Self> {
         let out = std::fs::OpenOptions::new()
             .write(true)
             .open("/dev/tty")
             .ok()?;
         let mut prompt_out = out.try_clone().ok()?;
-        let mut input = BufReader::new(File::open("/dev/tty").ok()?);
+        let mut input = File::open("/dev/tty").ok()?;
         Some(Self {
             out: Box::new(out),
             ask: Box::new(move |prompt, hidden| {
                 if hidden {
-                    return rpassword::prompt_password(prompt);
+                    return rpassword::prompt_password(prompt).map(Zeroizing::new);
                 }
                 write!(prompt_out, "{prompt}")?;
                 prompt_out.flush()?;
-                let mut line = String::new();
-                input.read_line(&mut line)?;
-                Ok(line.trim_end_matches(['\r', '\n']).to_string())
+                read_line_raw(&mut input)
             }),
         })
     }
 
-    /// For scripts: prompts on standard error, answers from standard input, one per line.
-    fn stdin() -> Self {
-        Self {
+    /// For scripts: prompts on standard error, answers from standard input, one per line, read
+    /// unbuffered from its descriptor.
+    fn stdin() -> io::Result<Self> {
+        let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        Ok(Self {
             out: Box::new(io::stderr()),
-            ask: Box::new(|prompt, _hidden| {
+            ask: Box::new(move |prompt, _hidden| {
                 eprint!("{prompt}");
-                let mut line = String::new();
-                io::stdin().lock().read_line(&mut line)?;
-                Ok(line.trim_end_matches(['\r', '\n']).to_string())
+                read_line_raw(&mut input)
             }),
-        }
+        })
     }
 }
 
 impl Term<'_> {
-    fn ask(&mut self, prompt: &str, hidden: bool) -> Result<String, Error> {
+    fn ask(&mut self, prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Error> {
         (self.ask)(prompt, hidden).map_err(|e| fail(format!("Cannot read your answer: {e}.")))
     }
 
@@ -110,7 +138,8 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         let mut stdout = io::stdout().lock();
         match command {
             Command::Create => {
-                let mut term = Term::tty().ok_or_else(|| {
+                let tty = io::stdin().is_terminal().then(Term::tty).flatten();
+                let mut term = tty.ok_or_else(|| {
                     fail("kestrel wallet create needs a terminal, to show the 24 words. In a script, use kestrel wallet restore.")
                 })?;
                 create(&dir, &mut term, &mut stdout, json, &mut |bytes| {
@@ -119,7 +148,12 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 })
             }
             Command::Restore => {
-                let mut term = Term::tty().unwrap_or_else(Term::stdin);
+                // A script's piped answers are used even when a terminal is there.
+                let mut term = match io::stdin().is_terminal().then(Term::tty).flatten() {
+                    Some(term) => term,
+                    None => Term::stdin()
+                        .map_err(|e| fail(format!("Cannot read standard input: {e}.")))?,
+                };
                 restore(&dir, &mut term, &mut stdout, json)
             }
         }
@@ -141,13 +175,23 @@ fn wallet_dir() -> Result<PathBuf, Error> {
 
 /// Creates `dir` (and `~/.kestrel`) owner-only if missing. It must exist before the runtime
 /// starts, which then makes it durable (decision 0054).
+/// An existing `dir` must be a real directory (not a link) that only its owner can open.
 pub fn prepare(dir: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::DirBuilderExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)
-        .map_err(|e| fail(format!("Cannot create {}: {e}.", dir.display())))
+        .map_err(|e| fail(format!("Cannot create {}: {e}.", dir.display())))?;
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|e| fail(format!("Cannot read {}: {e}.", dir.display())))?;
+    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(fail(format!(
+            "{} must be a directory only you can open (chmod 700 {0}). Nothing was changed.",
+            dir.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Runs `f` on CW's runtime with its storage in `dir`.
@@ -223,16 +267,21 @@ fn new_phrase(
     entropy(&mut *bytes)?;
     let phrase = Phrase::from_entropy(&bytes).map_err(|e| fail(format!("{e}.")))?;
     let words: Vec<&str> = phrase.as_str().split(' ').collect();
-    let mut shown = Zeroizing::new(format!(
-        "\nWrite down the 24 words of {what}, in order.\nThey are shown only now. Anyone who has them can spend from this wallet.\n\n"
-    ));
-    for (row, chunk) in words.chunks(4).enumerate() {
-        for (col, word) in chunk.iter().enumerate() {
-            shown.push_str(&format!("{:>4}. {word:<9}", row * 4 + col + 1));
+    // Written straight to the terminal, with no copy of the words in between.
+    let shown = (|| -> io::Result<()> {
+        write!(
+            term.out,
+            "\nWrite down the 24 words of {what}, in order.\nThey are shown only now. Anyone who has them can spend from this wallet.\n\n"
+        )?;
+        for (row, chunk) in words.chunks(4).enumerate() {
+            for (col, word) in chunk.iter().enumerate() {
+                write!(term.out, "{:>4}. {word:<9}", row * 4 + col + 1)?;
+            }
+            writeln!(term.out)?;
         }
-        shown.push('\n');
-    }
-    term.show(&shown)?;
+        term.out.flush()
+    })();
+    shown.map_err(|e| fail(format!("Cannot write to the terminal: {e}.")))?;
     term.ask("\nPress Enter when you have written them down.", false)?;
     // Clear the screen before asking for words back.
     term.show("\x1b[2J\x1b[H")?;
@@ -240,7 +289,7 @@ fn new_phrase(
     entropy(&mut pick)?;
     let first = usize::from(pick[0]) % 8;
     for at in [first, first + 8, first + 16] {
-        let answer = Zeroizing::new(term.ask(&format!("Word {}: ", at + 1), false)?);
+        let answer = term.ask(&format!("Word {}: ", at + 1), true)?;
         if answer.trim() != words[at] {
             return Err(fail(format!(
                 "That is not word {}. Nothing was saved; run kestrel wallet create again.",
@@ -252,7 +301,7 @@ fn new_phrase(
 }
 
 fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
-    let text = Zeroizing::new(term.ask(prompt, true)?);
+    let text = term.ask(prompt, true)?;
     Phrase::parse(&text).map_err(|e| {
         fail(format!(
             "That is not a valid 24-word phrase ({e}). Nothing was saved."
@@ -261,15 +310,16 @@ fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
 }
 
 fn yes(term: &mut Term<'_>, prompt: &str) -> Result<bool, Error> {
-    Ok(matches!(
-        term.ask(prompt, false)?.trim(),
-        "y" | "Y" | "yes" | "Yes"
-    ))
+    match term.ask(prompt, false)?.trim() {
+        "y" | "Y" | "yes" | "Yes" => Ok(true),
+        "" | "n" | "N" | "no" | "No" => Ok(false),
+        _ => Err(fail("Answer y or n. Nothing was saved.")),
+    }
 }
 
 fn passphrase(term: &mut Term<'_>) -> Result<Zeroizing<String>, Error> {
-    let first = Zeroizing::new(term.ask("Passphrase for this wallet: ", true)?);
-    let second = Zeroizing::new(term.ask("The same passphrase again: ", true)?);
+    let first = term.ask("Passphrase for this wallet: ", true)?;
+    let second = term.ask("The same passphrase again: ", true)?;
     if first.is_empty() {
         return Err(fail("The passphrase cannot be empty. Nothing was saved."));
     }

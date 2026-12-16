@@ -2,7 +2,7 @@
 
 use commonware_runtime::{Runner as _, Supervisor as _, deterministic};
 use commonware_storage::metadata::{Config, Metadata};
-use commonware_utils::sequence::U64;
+use commonware_utils::sequence::{FixedBytes, U64};
 use kestrel_crypto::kdf::Phrase;
 
 use super::*;
@@ -188,5 +188,147 @@ fn keys_debug_redacted() {
             .unwrap();
         let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
         assert_eq!(format!("{keys:?}"), "Keys([redacted])");
+    });
+}
+
+/// Runs `f` on a tokio runtime whose storage is `dir`, so tests can damage the files.
+fn on_disk<F, Fut, T>(dir: &std::path::Path, f: F) -> T
+where
+    F: FnOnce(commonware_runtime::tokio::Context) -> Fut + Send + 'static,
+    Fut: Future<Output = T> + Send,
+    T: Send + 'static,
+{
+    std::fs::create_dir_all(dir).unwrap();
+    let config = commonware_runtime::tokio::Config::new().with_storage_directory(dir);
+    commonware_runtime::tokio::Runner::new(config).start(f)
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("kestrel-keys-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn create_on_disk(dir: &std::path::Path) {
+    on_disk(dir, |ctx| async move {
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        Keys::create(ctx, "pass", &phrase, None).await.unwrap();
+    });
+}
+
+fn flip_last_byte(path: &std::path::Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    *bytes.last_mut().unwrap() ^= 0xff;
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Both Metadata copies hold the record, so one damaged copy (its checksum fails) is recovered
+/// from the other, never read as an empty store.
+#[test]
+fn damaged_copy_recovers_from_other() {
+    for copy in 0..2 {
+        let dir = scratch(&format!("copy{copy}"));
+        create_on_disk(&dir);
+        let mut copies: Vec<_> = std::fs::read_dir(dir.join(PARTITION))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        copies.sort();
+        assert_eq!(copies.len(), 2);
+        flip_last_byte(&copies[copy]);
+        let address = on_disk(&dir, |ctx| async move {
+            Keys::open(ctx, "pass").await.unwrap().address().unwrap()
+        });
+        assert_eq!(address.encode(), vector_address(0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Both copies damaged is corruption, and a create refuses rather than replacing the wallet.
+#[test]
+fn both_copies_damaged_is_corrupt() {
+    let dir = scratch("both");
+    create_on_disk(&dir);
+    for copy in std::fs::read_dir(dir.join(PARTITION)).unwrap() {
+        flip_last_byte(&copy.unwrap().path());
+    }
+    let (open, create) = on_disk(&dir, |ctx| async move {
+        let open = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        let phrase = Phrase::parse(LEGAL_WINNER).unwrap();
+        let create = Keys::create(ctx.child("create"), "pass", &phrase, None)
+            .await
+            .err()
+            .unwrap();
+        (open, create)
+    });
+    assert!(matches!(open, Error::Corrupt(_)), "{open}");
+    assert!(matches!(create, Error::Corrupt(_)), "{create}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A partition holding any key but the one record is corruption for create, exists and open.
+#[test]
+fn foreign_key_is_corrupt() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let mut meta = Metadata::<_, U64, Vec<u8>>::init(
+            ctx.child("put"),
+            Config {
+                partition: PARTITION.into(),
+                codec_config: ((0..=RECORD_LEN).into(), ()),
+            },
+        )
+        .await
+        .unwrap();
+        meta.put(U64::new(9), vec![1]);
+        drop(meta.sync().await.unwrap());
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        let create = Keys::create(ctx.child("create"), "pass", &phrase, None).await;
+        assert!(matches!(create, Err(Error::Corrupt(_))), "{create:?}");
+        let exists = Keys::exists(ctx.child("exists")).await;
+        assert!(matches!(exists, Err(Error::Corrupt(_))), "{exists:?}");
+        let open = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        assert!(matches!(open, Error::Corrupt(_)), "{open}");
+    });
+}
+
+/// A create that stops after the first of its two syncs has a wallet.
+#[test]
+fn create_after_one_sync_opens() {
+    let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        let (store, _) = stage(ctx.child("create"), "pass", &phrase, None)
+            .await
+            .unwrap();
+        let _ = store.sync().await.unwrap();
+    });
+    deterministic::Runner::from(checkpoint).start(|ctx| async move {
+        let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
+        assert_eq!(keys.address().unwrap().encode(), vector_address(0));
+    });
+}
+
+/// The record `create` writes opens under exactly `PASSPHRASE_ITERATIONS`, not one fewer.
+#[test]
+fn production_record_uses_pinned_count() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        Keys::create(ctx.child("create"), "pass", &phrase, None)
+            .await
+            .unwrap();
+        let record = read_record(ctx.child("read")).await;
+        let (aad, rest) = record.split_at(AAD_LEN);
+        let (body, tag) = rest.split_at(PLAIN_LEN);
+        let tag = FixedBytes::<TAG_LEN>::new(tag.try_into().unwrap());
+        let salt = &aad[MAGIC.len() + 1..];
+        for (count, opens) in [
+            (PASSPHRASE_ITERATIONS, true),
+            (PASSPHRASE_ITERATIONS - 1, false),
+        ] {
+            let mut plain = body.to_vec();
+            let opened = cipher("pass", salt, count)
+                .open(aad, &mut plain, &tag)
+                .is_some();
+            assert_eq!(opened, opens, "{count}");
+        }
     });
 }
