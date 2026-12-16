@@ -53,13 +53,13 @@ enum Command {
     Balance,
     /// Send KSTL: confirms the full address and fee, then waits for verified finality.
     #[command(
-        after_help = "Examples:\n  kestrel send 5 k1q7sl3gcsrpcyle0t66x00q0p0gz6u6lt7hxgrhaed6y3rqj7mzunqmrn7p3\n  kestrel send 0.25 k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3"
+        after_help = "Examples:\n  kestrel send            (asks for the address and the amount)\n  kestrel send 5 k1q7sl3gcsrpcyle0t66x00q0p0gz6u6lt7hxgrhaed6y3rqj7mzunqmrn7p3\n  kestrel send 0.25 k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3"
     )]
     Send {
-        /// The amount in KSTL, such as 5 or 0.25.
-        amount: String,
-        /// The address, with or without the spaces between its groups.
-        #[arg(required = true, num_args = 1..)]
+        /// The amount in KSTL, such as 5 or 0.25 (asked for at a terminal when missing).
+        amount: Option<String>,
+        /// The address, with or without the spaces between its groups (asked for when missing).
+        #[arg(num_args = 0..)]
         address: Vec<String>,
     },
     /// List the payments this wallet sent, each verified.
@@ -115,6 +115,9 @@ fn main() -> ExitCode {
     let node = None;
     let json = cli.json;
     output::set_json(json);
+    // `dialoguer` and `indicatif` paint through `console`: only where ours would (NO_COLOR).
+    console::set_colors_enabled(Stream::Out.colour());
+    console::set_colors_enabled_stderr(Stream::Err.colour());
     let Some(command) = cli.command else {
         return finish(status::home(json, node), json);
     };
@@ -122,7 +125,9 @@ fn main() -> ExitCode {
         Command::Status => finish(status::status(json, node), json),
         Command::Receive => finish(account::receive(json), json),
         Command::Balance => finish(account::balance(json, node), json),
-        Command::Send { amount, address } => finish(send::run(json, node, &amount, &address), json),
+        Command::Send { amount, address } => {
+            finish(send::run(json, node, amount.as_deref(), &address), json)
+        }
         Command::History => finish(account::history(json, node), json),
         Command::Wallet(command) => wallet::run(command, json),
         Command::Devnet(command) => devnet_cmd::run(command),
