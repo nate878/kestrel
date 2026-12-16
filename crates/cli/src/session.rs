@@ -304,29 +304,62 @@ impl Session {
         account: &Address,
         wait: Duration,
     ) -> Result<State, Stop> {
-        let key = Key::new(*account.hash());
         self.failures.retain(|f| f.bad_data);
         for node in self.order() {
-            let query = Query::State {
-                account: key.clone(),
-            };
-            let attempt = match self.ask(node, query, base.digest, wait).await? {
-                Reply::Silent => Attempt::Skip("did not answer".into()),
-                Reply::Rejected(why) => Attempt::Bad(why),
-                Reply::Answer(Answer::State { proof, anchor }) => {
-                    self.check_state(base, &key, *proof, anchor)?
-                }
-                Reply::Answer(Answer::Busy) => Attempt::Skip("is busy".into()),
-                Reply::Answer(Answer::Expired) => Attempt::Skip("has no such data".into()),
-                Reply::Answer(_) => Attempt::Bad("refused the request".into()),
-            };
-            match attempt {
-                Attempt::Ok(state) => return Ok(state),
-                Attempt::Skip(why) => self.fail(node, why, false),
-                Attempt::Bad(why) => self.bad_node(node, why),
+            match self.state_of(node, base, account, wait).await? {
+                Ok(state) => return Ok(state),
+                // A bad node is already recorded (P1); anything else is skipped this time.
+                Err(why) if !self.bad.contains(&node) => self.fail(node, why, false),
+                Err(_) => {}
             }
         }
         Err(self.all_failed())
+    }
+
+    /// Whether `node`'s data failed a check in this command (P1).
+    pub fn is_bad(&self, node: usize) -> bool {
+        self.bad.contains(&node)
+    }
+
+    /// How many nodes this command may ask.
+    pub fn nodes(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// S1 from one named node, for `status` and the home screen (plan P-4): the verified
+    /// state, or why that node gave none. A node whose data fails a check is marked bad (P1).
+    pub async fn state_of(
+        &mut self,
+        node: usize,
+        base: &Anchor,
+        account: &Address,
+        wait: Duration,
+    ) -> Result<Result<State, String>, Stop> {
+        if self.bad.contains(&node) {
+            return Ok(Err("sent data that failed verification".into()));
+        }
+        let key = Key::new(*account.hash());
+        let query = Query::State {
+            account: key.clone(),
+        };
+        let attempt = match self.ask(node, query, base.digest, wait).await? {
+            Reply::Silent => Attempt::Skip("did not answer".into()),
+            Reply::Rejected(why) => Attempt::Bad(why),
+            Reply::Answer(Answer::State { proof, anchor }) => {
+                self.check_state(base, &key, *proof, anchor)?
+            }
+            Reply::Answer(Answer::Busy) => Attempt::Skip("is busy".into()),
+            Reply::Answer(Answer::Expired) => Attempt::Skip("has no such data".into()),
+            Reply::Answer(_) => Attempt::Bad("refused the request".into()),
+        };
+        Ok(match attempt {
+            Attempt::Ok(state) => Ok(state),
+            Attempt::Skip(why) => Err(why),
+            Attempt::Bad(why) => {
+                self.bad_node(node, why.clone());
+                Err(why)
+            }
+        })
     }
 
     fn bad_node(&mut self, node: usize, why: String) {

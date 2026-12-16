@@ -325,6 +325,10 @@ criteria = "safe-to-deploy"
 version = "1.0.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.comfy-table]]
+version = "8.0.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.commonware-actor]]
 version = "2026.11.0"
 criteria = "safe-to-deploy"
@@ -1651,6 +1655,14 @@ criteria = "safe-to-deploy"
 
 [[exemptions.unicode-ident]]
 version = "1.0.27"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-segmentation]]
+version = "1.14.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.unicode-width]]
+version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.universal-hash]]
