@@ -72,3 +72,14 @@ Verbatim in `m1-pr9c1-codex-r2-output.md`. Confirmed fixed: the cancelled-commit
 - `unexpected_key_is_corrupt` and `stored_anchor_rechecked` (failed first: `Fresh` and `Resumed`);
 - the store on CW's journal: `uncommitted_object_discarded`, `damaged_object_is_corrupt` (a truncated and a tampered data blob), `reset_discards_old_objects`. Control: with `init_at_most` replaced by `init`, four store tests fail.
 - `commit(self, ..) -> Result<Self, _>`: a failed or cancelled commit leaves no store to read (by construction). The anchor bundle is the fixed-size header then the finalization, with no length prefix.
+
+## Code round 3 (of 3, the budget): approve with fixes, no High
+
+Verbatim in `m1-pr9c1-codex-r3-output.md`. Codex confirmed the journal and Metadata order keeps the last durable state across a power cut under pinned CW's crash model, X1d's empty index before the capped open, `commit(self)`, exact decoders, no disk-reachable Kestrel panic, and `load_anchor`. All fixed; no further round (budget used).
+
+| Finding | Ruling |
+|---|---|
+| M: some W3 damage stops as `Error::Journal` (CW's `Codec`, `Runtime(BlobCorrupt)`, `ItemPruned`); `size()` can equal the count with a missing prefix. | **Fixed:** recovery maps every journal error but the machine's I/O failures to `Corrupt`, and requires `bounds() == 0..count`. Test `structural_damage_is_corrupt` (a damaged blob header, a missing data blob, emptied offsets; failed first on the header case). |
+| L: the B1 test passes with the early check deleted. | **Fixed:** a well-formed four-member finalization padded past its bound is refused with zero bytes allocated. Control: with the check removed it allocates 7,453 bytes and fails. |
+| L: the discard tests read only the capped view. | **Fixed:** both reopen the raw journal uncapped and check its end; the suffix test also checks the anchor and balance. |
+| L: W1–W3 leave the devnet layout implicit. | **Fixed:** W1 gives key 2's 186 bytes, key 3's entries and the object bound; W3 says a cut in the Metadata sync recovers one whole copy, and that X1d's reset is the one discard of committed objects. |

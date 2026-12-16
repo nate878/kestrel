@@ -109,4 +109,11 @@ fn verify_finalization_bounds_by_committee() {
         allocated < bound,
         "allocated {allocated} bytes, the 4-member bound is {bound}"
     );
+
+    // A well-formed four-member finalization padded past that bound is refused before any
+    // decoding: nothing is allocated.
+    let mut padded = finalization((0, 5), 4, [9; 32], &signed());
+    padded.resize(bound + 1, 0);
+    let (verified, allocated) = allocated_during(|| verify_finalization(&padded, &four));
+    assert_eq!((verified, allocated), (None, 0));
 }

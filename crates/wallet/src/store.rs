@@ -126,6 +126,27 @@ fn journal_err(op: &'static str) -> impl FnOnce(JournalError) -> Error {
     }
 }
 
+/// Recovering committed objects (W3): only a failure of the machine's I/O is an error to retry;
+/// anything CW finds wrong with the stored bytes or their layout is corruption.
+fn recovery_err(op: &'static str) -> impl FnOnce(JournalError) -> Error {
+    use commonware_runtime::Error as Rt;
+    move |source| match source {
+        JournalError::Runtime(
+            Rt::ReadFailed
+            | Rt::WriteFailed
+            | Rt::Aborted
+            | Rt::Timeout
+            | Rt::PartitionCreationFailed(_)
+            | Rt::BlobAlreadyOpen(..)
+            | Rt::BlobOpenFailed(..)
+            | Rt::BlobResizeFailed(..)
+            | Rt::BlobSyncFailed(..)
+            | Rt::Io(_),
+        ) => Error::Journal { op, source },
+        source => corrupt(format!("{OBJECTS}: {source}")),
+    }
+}
+
 fn meta_err(op: &'static str) -> impl FnOnce(MetaError) -> Error {
     move |source| match source {
         MetaError::Corruption(detail) => corrupt(format!("{PARTITION}: {detail}")),
@@ -206,11 +227,11 @@ impl<E: commonware_storage::Context> WalletStore<E> {
             index.len() as u64,
         )
         .await
-        .map_err(journal_err("open the wallet's objects"))?;
-        if journal.size() != index.len() as u64 {
+        .map_err(recovery_err("open the wallet's objects"))?;
+        let bounds = journal.bounds();
+        if bounds != (0..index.len() as u64) {
             return Err(corrupt(format!(
-                "{OBJECTS} holds {} of its {} committed objects",
-                journal.size(),
+                "{OBJECTS} holds objects {bounds:?}, not the {} committed",
                 index.len()
             )));
         }
@@ -302,7 +323,7 @@ impl<E: commonware_storage::Context> WalletStore<E> {
             .journal
             .read(i as u64)
             .await
-            .map_err(journal_err("read the wallet's objects"))?;
+            .map_err(recovery_err("read the wallet's objects"))?;
         if Sha256::hash(&[&bytes]) != self.index[i].1 {
             return Err(corrupt(format!(
                 "{OBJECTS} object {i} does not match its digest"

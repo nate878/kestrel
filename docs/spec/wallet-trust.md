@@ -285,6 +285,7 @@ A devnet build pins none of these; it takes its chain from the machine's current
   - 3, the object index: the list of (kind, SHA-256 digest, origin) of every committed object, in journal order, each digest once.
 - **Objects**: anchor bundles (the header, then its finalization), committee records, checkpoints and saved proofs, in a Commonware contiguous variable journal, partition `wallet-objects`. Object i of the index is at journal position i.
 - Any other Metadata key is corruption (W3).
+- **On the devnet** (X1c) only keys 2 and 3 exist. Key 2 is exactly 186 bytes: `chain_id`, A's digest, K's digest, k (u64), `origin` and the suspended flag (zero under M2's one committee), the anchor bundle's digest (zero for the genesis anchor), then a flag and an optional (height, balance) pair (both u64, zero when absent). Key 3 is a u32 count, at most 4,096, then each entry as kind (1 anchor, 2 proof) ‖ digest ‖ zero origin. An object is at most `REPLY_MAX` bytes.
 
 ## Rules
 
@@ -520,10 +521,13 @@ The Metadata sync is the single commit point. Nothing is shown as verified, and 
 W3. **Recovery on start:**
 - both Metadata copies invalid is corruption, and the wallet stops (CW `storage/src/metadata/storage.rs:104-112`);
 - the journal is opened with at most the index's count of objects (Commonware's `init_at_most`, which durably discards the rest: they were never committed). Fewer objects than the index counts, an object that does not decode or does not hash to its digest, or a stored anchor bundle that E4 does not accept from the genesis anchor, is corruption, and the wallet stops, naming it;
-- a store whose commit failed or was cancelled is gone: the command stops, and the next one reopens it.
+- a store whose commit failed or was cancelled is gone: the command stops, and the next one reopens it;
+- a cut during the Metadata sync recovers one complete copy, the old state or the new one (Commonware's two copies).
+
+X1d's reset is the one case that discards committed objects: they are the old chain's.
 
 The wallet never falls back to the pinned state silently. The way out is a phrase restore (RT6).
-- Proved by: T7; `kestrel-wallet` tests `uncommitted_object_discarded`, `damaged_object_is_corrupt`, `unexpected_key_is_corrupt`, `stored_anchor_rechecked`, `both_copies_corrupt_stops`.
+- Proved by: T7; `kestrel-wallet` tests `uncommitted_object_discarded`, `damaged_object_is_corrupt`, `structural_damage_is_corrupt`, `unexpected_key_is_corrupt`, `stored_anchor_rechecked`, `both_copies_corrupt_stops`.
 
 ### Chains and restarts (X)
 

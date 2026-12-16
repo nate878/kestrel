@@ -164,6 +164,37 @@ fn damaged_object_is_corrupt() {
     }
 }
 
+/// W3: structural damage CW reports in its own terms (a damaged blob header, a missing data
+/// blob, damaged offsets) is `Error::Corrupt`, never an I/O error or a shorter store.
+#[test]
+fn structural_damage_is_corrupt() {
+    for damage in ["header", "missing", "offsets"] {
+        let dir = scratch(damage);
+        fill(&dir, 0);
+        let data = object_blobs(&dir).pop().unwrap();
+        match damage {
+            "header" => {
+                let mut bytes = std::fs::read(&data).unwrap();
+                bytes[0] ^= 0xff;
+                std::fs::write(&data, bytes).unwrap();
+            }
+            "missing" => std::fs::remove_file(&data).unwrap(),
+            _ => {
+                let offsets = dir.join(format!("{OBJECTS}_offsets-blobs"));
+                for blob in std::fs::read_dir(offsets).unwrap() {
+                    std::fs::write(blob.unwrap().path(), b"").unwrap();
+                }
+            }
+        }
+        let pins = chain(0).pins;
+        let err = run(&dir, move |ctx| async move {
+            WalletStore::open(ctx, &pins).await.err().unwrap()
+        });
+        assert!(matches!(err, Error::Corrupt { .. }), "{damage}: {err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 /// W2/W3: objects appended and synced but never committed (a stop before the Metadata sync)
 /// are discarded at the next open, and the committed state is unchanged.
 #[test]
@@ -177,13 +208,22 @@ fn uncommitted_object_discarded() {
         let (journal, _) = store.journal.append(&b"stray".to_vec()).await.unwrap();
         journal.sync().await.unwrap();
     });
-    let (opened, size, proofs) = run(&dir, move |ctx| async move {
+    let (opened, anchor, balance, proofs) = run(&dir, move |ctx| async move {
         let (store, opened) = WalletStore::open(ctx, &pins).await.unwrap();
         let proofs = store.objects(Kind::Proof).await.unwrap();
-        (opened, store.journal.size(), proofs)
+        (opened, *store.anchor(), store.balance(), proofs)
     });
     assert_eq!(opened, Opened::Resumed);
-    assert_eq!((size, proofs), (2, vec![b"proof".to_vec()]));
+    assert_eq!(anchor.header.height, 7);
+    assert_eq!((balance, proofs), (Some((7, 42)), vec![b"proof".to_vec()]));
+    // The discard is durable: the journal opened without a cap ends at the committed count.
+    let end = run(&dir, |ctx| async move {
+        Objects::<_>::init(ctx.child("objects"), objects_config())
+            .await
+            .unwrap()
+            .bounds()
+    });
+    assert_eq!(end, 0..2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -198,6 +238,13 @@ fn reset_discards_old_objects() {
         store.journal.size()
     });
     assert_eq!(size, 0);
+    let end = run(&dir, |ctx| async move {
+        Objects::<_>::init(ctx.child("objects"), objects_config())
+            .await
+            .unwrap()
+            .bounds()
+    });
+    assert_eq!(end, 0..0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
