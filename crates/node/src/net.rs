@@ -1,6 +1,7 @@
-//! The devnet's two real networks (network PS1, PS2, D4; handshake B1–B2; decision 0054, D-2):
+//! The devnet's two real networks (network PS1, PS2, D1, D4; handshake B1–B2; decision 0054):
 //! Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and
-//! CUPS V1, classical X25519, loopback only. The consensus network tracks the committee; the
+//! CUPS V1, classical X25519: on loopback, or (`Peers::public`, a devnet build only) on any
+//! address with CW's IP check off. The consensus network tracks the committee; the
 //! ingress network tracks the node itself and, as secondaries (accepted, never dialed), the
 //! devnet's clients (decision 0052). Each retains one peer set (network C2).
 
@@ -38,12 +39,17 @@ pub type Oracle = lookup::Oracle<ValidatorKey>;
 
 /// Where one network listens and whom it tracks.
 pub struct Peers {
-    /// This node's listening address (loopback).
+    /// This node's listening address: loopback, or all interfaces on a public devnet.
     pub listen: SocketAddr,
-    /// Peers it dials and accepts: the committee, with their addresses on this network.
-    pub primary: Vec<(ValidatorKey, SocketAddr)>,
+    /// Peers it dials and accepts: the committee, with their addresses on this network (an IP
+    /// address, or a name CW resolves at each dial).
+    pub primary: Vec<(ValidatorKey, Address)>,
     /// Peers it only accepts: the devnet's clients, on the ingress network.
     pub secondary: Vec<ValidatorKey>,
+    /// Beyond loopback (network D1; only a devnet build sets it, through `Devnet::load`): any
+    /// address, and CW's IP check off, since behind NAT or DNS a peer's source address is
+    /// unknown; every peer is still authenticated by its key and the peer set (PS1, I1–I3).
+    pub public: bool,
 }
 
 /// Both networks, started, with their channels.
@@ -114,7 +120,7 @@ pub(crate) fn built() -> usize {
     BUILT.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// One `lookup` network on loopback, tracking `peers` as its only set.
+/// One `lookup` network, tracking `peers` as its only set: on loopback unless `peers.public`.
 pub(crate) fn network<E>(
     context: E,
     signer: HandshakeSigner,
@@ -129,7 +135,12 @@ where
 {
     #[cfg(test)]
     BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    if !peers.listen.ip().is_loopback() || peers.primary.iter().any(|(_, a)| !a.ip().is_loopback())
+    if !peers.public
+        && (!peers.listen.ip().is_loopback()
+            || peers
+                .primary
+                .iter()
+                .any(|(_, a)| !matches!(a, Address::Symmetric(s) if s.ip().is_loopback())))
     {
         return Err("a devnet network listens and dials on loopback only (network D1)".into());
     }
@@ -153,12 +164,9 @@ where
     if let Some(every) = dial_frequency {
         config.dial_frequency = every;
     }
+    config.bypass_ip_check = peers.public;
     let (network, mut oracle) = lookup::Network::new(context, config);
-    let primary = peers
-        .primary
-        .iter()
-        .map(|(k, a)| (k.clone(), Address::from(*a)))
-        .collect::<Vec<_>>();
+    let primary = peers.primary.clone();
     // A client has no address of its own: secondaries are only accepted, never dialed.
     let unspecified = SocketAddr::from(([127, 0, 0, 1], 0));
     let secondary = peers
@@ -241,24 +249,27 @@ pub struct ClientNetwork<E: Spawner + Clock + Metrics> {
     pub handle: commonware_runtime::Handle<()>,
 }
 
-/// Starts a client's ingress network to `nodes` (each node's key and ingress address).
+/// Starts a client's ingress network to `nodes` (each node's key and ingress address); with
+/// `public` (a devnet build), nodes may be beyond loopback.
 pub fn client<E>(
     context: &E,
     signer: HandshakeSigner,
     chain: &ChainId,
     limits: &Limits,
-    nodes: &[(ValidatorKey, SocketAddr)],
+    nodes: &[(ValidatorKey, Address)],
+    public: bool,
 ) -> Result<ClientNetwork<E>, String>
 where
     E: Spawner + Clock + Metrics + Supervisor + RNetwork + Resolver + CryptoRng,
 {
     let listen = SocketAddr::from(([127, 0, 0, 1], 0));
     let mut primary = nodes.to_vec();
-    primary.push((signer.public_key(), listen));
+    primary.push((signer.public_key(), Address::Symmetric(listen)));
     let peers = Peers {
         listen,
         primary,
         secondary: Vec::new(),
+        public,
     };
     let (mut net, oracle) = network(
         context.child("client"),

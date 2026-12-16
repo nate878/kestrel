@@ -79,7 +79,8 @@ pub fn select(home: &Path) -> Result<Selected, String> {
     if !dir.is_absolute() || text.trim_end_matches('\n').contains('\n') {
         return Err(format!("{} is not a devnet's path.", path.display()));
     }
-    let devnet = Devnet::load(&dir).map_err(|e| format!("The current devnet: {e}."))?;
+    // Compiled only in a devnet build, which may run beyond loopback (network D1).
+    let devnet = Devnet::load(&dir, true).map_err(|e| format!("The current devnet: {e}."))?;
     // The file init writes, whatever `devnet.json` names: the node list never chooses the
     // trust root (X1b).
     let genesis = read_plain_file(&dir.join(crate::devnet::GENESIS))

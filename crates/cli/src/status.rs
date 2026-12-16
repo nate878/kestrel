@@ -89,7 +89,7 @@ async fn survey(
             address: chain
                 .nodes
                 .get(i)
-                .map(|(_, a)| a.to_string())
+                .map(|(_, a)| kestrel_node::config::shown(a))
                 .unwrap_or_default(),
             result,
         });

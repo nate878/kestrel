@@ -16,6 +16,7 @@ fn devnet() -> Devnet {
         nodes: (0..4)
             .map(|i| NodeEntry {
                 key: public(i + 1),
+                host: None,
                 consensus: 30_000 + u16::from(i),
                 ingress: 31_000 + u16::from(i),
             })
@@ -25,14 +26,26 @@ fn devnet() -> Devnet {
 }
 
 #[test]
-fn devnet_config_loopback_only() {
+fn release_build_refuses_public_address() {
+    loopback_devnet_loads();
+    let mut public = devnet();
+    public.nodes[3].host = Some("203.0.113.7".into());
+    assert!(public.check(false).err().unwrap().contains("not loopback"));
+    assert!(public.check(true).is_ok());
+    // A literal loopback host is loopback.
+    let mut local = devnet();
+    local.nodes[0].host = Some("127.0.0.1".into());
+    assert!(local.check(false).is_ok() && !local.public());
+}
+
+fn loopback_devnet_loads() {
     let dir = std::env::temp_dir().join(format!("kestrel-config-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("genesis"), b"a genesis body").unwrap();
     let devnet = devnet();
     std::fs::write(dir.join(FILE), devnet.to_json()).unwrap();
-    let loaded = Devnet::load(&dir).unwrap();
+    let loaded = Devnet::load(&dir, false).unwrap();
     assert_eq!(loaded, devnet);
     // A node whose directory is missing is refused, so the runtime never creates one (Codex
     // round 3).
@@ -44,10 +57,18 @@ fn devnet_config_loopback_only() {
     assert_eq!(node.data, dir.join("node-2"));
     for peers in [&node.consensus, &node.ingress] {
         assert!(peers.listen.ip().is_loopback());
-        assert!(peers.primary.iter().all(|(_, a)| a.ip().is_loopback()));
+        assert!(
+            peers
+                .primary
+                .iter()
+                .all(|(_, a)| a.egress_ip().is_loopback())
+        );
     }
     assert_eq!(node.consensus.primary.len(), 4);
-    assert_eq!(node.ingress.primary, vec![(public(3), loopback(31_002))]);
+    assert_eq!(
+        node.ingress.primary,
+        vec![(public(3), loopback(31_002).into())]
+    );
     assert_eq!(node.ingress.secondary.len(), 4);
     assert!(node.consensus.secondary.is_empty());
     assert!(loaded.node(&dir, 4).is_err());
@@ -83,4 +104,40 @@ fn duplicate_ports_refused() {
     let mut devnet = self::devnet();
     devnet.nodes[2].consensus = devnet.nodes[0].consensus;
     assert!(Devnet::parse(&devnet.to_json()).is_err());
+}
+
+/// Hosts are kept per node, in order, and round-trip through `devnet.json`; ports may repeat on
+/// different hosts, never on one.
+#[test]
+fn devnet_hosts_in_node_order() {
+    let mut devnet = devnet();
+    for (i, n) in devnet.nodes.iter_mut().enumerate() {
+        n.host = Some(if i < 3 {
+            "192.168.1.20".into()
+        } else {
+            "203.0.113.7".into()
+        });
+        n.consensus = 30_000 + 2 * u16::try_from(i % 3).unwrap();
+        n.ingress = n.consensus + 1;
+    }
+    let parsed = Devnet::parse(&devnet.to_json()).unwrap();
+    assert_eq!(parsed, devnet);
+    assert!(parsed.public());
+    let mut clash = devnet.clone();
+    clash.nodes[1].consensus = clash.nodes[0].ingress;
+    assert!(Devnet::parse(&clash.to_json()).is_err());
+    // IPv4 only: no names (Codex M2-1a round 2), and 127.0.0.1 the only loopback literal.
+    for bad in ["", "a b", "[::1]", "pc.example", "localhost", "127.0.0.2"] {
+        assert!(!valid_host(bad), "{bad:?}");
+    }
+    assert!(valid_host("192.168.1.20") && valid_host("127.0.0.1"));
+    assert_eq!(
+        shown(&dial(Some("192.168.1.20"), 30_000).unwrap()),
+        "192.168.1.20:30000"
+    );
+    assert_eq!(dial(None, 30_000).unwrap(), loopback(30_000).into());
+    // A node with a host has its ingress at its port + 1.
+    let mut apart = devnet.clone();
+    apart.nodes[0].ingress = apart.nodes[0].consensus + 2;
+    assert!(Devnet::parse(&apart.to_json()).is_err());
 }
