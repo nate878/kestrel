@@ -72,7 +72,7 @@ Its length is 43 + role_len.
 | --- | --- | --- | --- | --- | --- | --- |
 | `tx` | `0x0001` | Account spending | The chain | 45 | hedged | M2 |
 | `vote` | `0x0001` | Validator consensus | The chain | 47 | deterministic | M1 |
-| `handshake` | `0x0001` | Validator consensus | The chain | 52 | deterministic | S3 |
+| `handshake` | `0x0001` | Validator consensus | The chain | 52 | deterministic | S3 (identity in force from M1 PR 9b, handshake I1–I4) |
 | `payment-request` | `0x0001` | Account spending | The chain | 58 | hedged | M2 |
 | `authority-rotate` | `0x0101` | Validator authority | The chain | 59 | deterministic | M3 |
 | `checkpoint` | `0x0101` | Checkpoint key C | The chain | 53 | deterministic | M3 |

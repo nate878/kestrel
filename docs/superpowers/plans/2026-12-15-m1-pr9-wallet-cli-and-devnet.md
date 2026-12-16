@@ -40,7 +40,7 @@
   - **Both networks** run on CW's `authenticated::lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` (SAKE `Version::V1`).
   - **Identity:**
     - the composite key under role `handshake`, both halves verified (handshake I1–I3, brought into force now; consensus V8's "always false" is deleted);
-    - SAKE's namespace is `KESTREL-P2P` ‖ chain ID ‖ protocol version.
+    - SAKE's namespace is ctx(handshake, chain_id), which holds the chain ID and protocol version, ‖ a suite label of its own (handshake B2; spec round 1).
   - **Key exchange is X25519 only.** That is the exception, for loopback only (D1 refuses other addresses), until the Commonware release with #6030 and #6031. S3 then replaces only the key exchange, and the devnet is wiped and regenerated (decision 0054).
   - **Root `CLAUDE.md`:** the "Transport" hard rule gains one dated line naming this exception. The line is the owner's edit to approve, in 9b's PR.
 - **D-3: devnet files (9b; network D1).**
