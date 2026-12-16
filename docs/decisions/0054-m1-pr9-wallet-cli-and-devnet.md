@@ -119,6 +119,13 @@ The owner changed the scope on 2026-12-15, after PR 8:
   Colour is used only on a terminal, and never with `NO_COLOR`. `--json` is unchanged. X1e's label becomes the header line; with `--json` it stays `DEVNET`.
 - **Applied under the owner's standing rule (Codex 9c-4 round 1, its High):** a wallet with no passphrase is not stored as plain seed bytes. Such a record lived in a plain `Vec` in Kestrel's code and in CW `Metadata`'s map, against crypto Z1. CW's `Secret<T>` has no codec, so a zeroizing value would be a new mechanism. Version 0x02 instead seals the same record under the empty passphrase with one PBKDF2 iteration. This deletes the plaintext path, keeps one record layout and one decoder, and leaves no seed byte outside a zeroizing buffer. It gives no secrecy beyond the owner-only directory, which is what the owner chose. **For the owner:** confirm this reading of "stored unencrypted".
 
+### Owner direction after PR 9 (2026-12-16): M1's finish and M2's core
+- **Plan:** `docs/superpowers/plans/2026-12-16-m1-finish-and-m2-core.md`: M1 PR 10 (the loopback test, `send`'s speed, install, macOS, CLI polish round 2) and M2 PR 1 (validators on the owner's PC and MacBook over the internet). Built straight through, stacked, stopping only for a decision, a process-rule-3 High or the end.
+- **Classical key exchange on any devnet address (owner).** Devnet builds (the CLI's `devnet` feature) may use B1's classical X25519 key exchange on any address, test keys only, until S3 lands. Authentication stays composite (post-quantum, I1–I3). A release build refuses any non-loopback devnet address. This widens the loopback exception above; the root `CLAUDE.md` exception changes with it.
+- **New dependencies approved (owner) if small and widely used,** after `cargo vet` and `cargo deny`: a prompt library (`inquire` or `dialoguer`), `indicatif`, `comfy-table`, and small published crates for PCP/NAT-PMP and UPnP-IGD port mapping.
+- **Moving a validator (owner):** `kestrel devnet export <i> <file>` and `import <file>`, owner-only, the signer record included, never in git; the same for a wallet's client key and devnet selector. The plan's P-8 builds it as a move (the source's copy is removed), under the signer rule that a copied key is never reused.
+- **After this plan (owner):** a relay for carrier-grade NAT, token creation and staking.
+
 ### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
 - `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.
 - `lookup/network.rs:217`: `union(namespace, STREAM_SUFFIX)`.

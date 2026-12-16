@@ -2,7 +2,15 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** M1 PR 9 (9c-4 last: the wallet's look), the devnet and the wallet CLI (decision 0054; plan #106). The scope changed on 2026-12-15: PR 9 takes the wallet CLI from M2, and the devnet runs on Commonware's current transport until S3. The owner is building 9a → 9c-3 stacked, without waiting for merges.
+**Next step (owner direction, 2026-12-16; decision 0054):** M1 PR 10 then M2 PR 1, per the plan `docs/superpowers/plans/2026-12-16-m1-finish-and-m2-core.md` (plan PR, for the owner), built stacked without waiting for merges.
+- **PR 10 (M1 finish):** 10a the flaky `net::tests::two_nodes_handshake_over_loopback` (root cause: its retry loops count iterations, not time), 10b `send`'s time (owner saw 1.8–2.0 s), 10c `scripts/install.sh`, 10d macOS CI, 10e and 10f CLI polish round 2.
+- **M2 PR 1 (M2 core):** validators on the owner's PC and MacBook over the internet: `--host`, devnet-only classical exchange on any address, port mapping and `kestrel node check`, `devnet export`/`import`, `kestrel faucet`, the "PC + MacBook validators" guide.
+- **After that (owner):** a relay for carrier-grade NAT, token creation, staking.
+- **Nightly 2026-12-16 (for triage):** `m1_stall_recover` failed: certifications missed their deadline (member 1, view 430; member 5, view 429), run 49819699613.
+
+**PR 9 is done:** #106–#114 merged on 2026-12-16. Its record follows.
+
+**PR 9 detail:** M1 PR 9 (9c-4 last: the wallet's look), the devnet and the wallet CLI (decision 0054; plan #106). The scope changed on 2026-12-15: PR 9 takes the wallet CLI from M2, and the devnet runs on Commonware's current transport until S3. The owner is building 9a → 9c-3 stacked, without waiting for merges.
 - **9a (#107, stacked on #106): built.** Signer provisioning before genesis: K7 `provision` (the key is drawn inside the record, unbound, and only its public key leaves), K8 `bind` on that handle only, and K1 step 0 stops an unbound key. Codex: spec 2/2 and code 3/3 rounds used, all fixed or answered. Sim 80/80.
 - **9b-2 (branch `m1/pr9b2-devnet`, stacked on #109): built.** `kestrel devnet init <dir> --validators n` (network D1, D2: provision, genesis from the exported keys, bind, stores; staged beside `dir`, renamed last), the hidden load client (`kestrel devnet load`: 300 transfers a second from the test phrase's accounts 1–64 over client 0) and flood client (`kestrel devnet flood`, for C2), `scripts/devnet.sh` (D3), `scripts/devnet-smoke.sh` and the CI job `devnet_smoke`. `kestrel-wallet::tx` is the one transfer builder (the sim's load uses it); `node::net::client` is a client's ingress network.
   - **Local devnet run (n = 4, release):** about 20 blocks a second, about 300 transfers committed a second. `devnet-smoke.sh` passes in 70 s: transfers within 10 s; node 3 killed with kill -9 and restarted rejoins; a full stop and start resumes; under a flood of 512 KiB frames (about 1,550 a second) the devnet keeps committing, peak node RSS 68 MB (bound 1 GiB).
