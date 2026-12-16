@@ -8,3 +8,14 @@
 | M: `Random` leaves signing undefined before the chain is set. | **Fixed:** I2 signs exactly I1's message. A `Random` signer signs under the process chain, or under the all-zero chain ID while none is set, which no genesis hashes to. No Kestrel path constructs one. |
 | L: two cutoff phrases; B3 has no evidence; B2's bytes differ from plan D-2; CUPS V1 is not pinned. | **Fixed:** "until S3 lands" throughout, and CUPS V1 is named. B3 cites network D1 (fresh keys, and refusal of an existing directory). Plan D-2 now gives B2's layout: ctx(handshake, chain_id), which holds the chain ID and version, plus a suite label of its own. |
 | L: repeated rules and stale wait text. | **Fixed:** O-N1 is shortened to a pointer. crypto's `handshake` row notes that the identity is in force from 9b. STATUS's wait text is updated when #105 merges (ledger). |
+
+## Spec round 2 (of 2, the last): reject, with 1 High, 1 Medium and 2 Lows. Stopped under process rule 3.
+
+The High is in network D2's start order again, the second round in a row there. The work stops, and the design goes to the owner with a simpler option. Nothing below is fixed yet.
+
+| Finding | Status |
+|---|---|
+| H: D2 blocks the syncing start (decision 0053 D-5, PR 9's `--sync`). The handshake needs a key K1 authorized; K1 step 3 retires on a chain mismatch; and with the stores lost there is no store to check the configured genesis against before K1. | **Waiting for the owner.** Options are in STATUS and in the report. |
+| M: the zero-chain fallback for `Random` signers; permanent rejection is unverified. | Waiting; it depends on the High's outcome. |
+| L: B3's evidence misses the reset guarantee. | Waiting. |
+| L: D4 duplicates B1–B3; O-N1's verifier wording; CW citations in I1–I2. | Waiting. |
