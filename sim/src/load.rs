@@ -202,6 +202,8 @@ pub struct Target {
     pub key: ValidatorKey,
     pub store: StoreTask<Ns, EightCap, Sequential>,
     pub admission: Shared<Ns, ValidatorKey>,
+    /// The member's sync requests (decision 0053).
+    pub fetch: kestrel_node::sync::fetch::Fetch,
 }
 
 /// The load client's transaction sender on the ingress network.

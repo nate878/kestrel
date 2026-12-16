@@ -50,6 +50,8 @@ mod input;
 #[cfg(test)]
 mod prune_tests;
 #[cfg(test)]
+mod pruned_floor_tests;
+#[cfg(test)]
 mod real_refusal_tests;
 #[cfg(test)]
 mod real_tests;
