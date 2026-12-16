@@ -94,6 +94,14 @@ The owner changed the scope on 2026-12-15, after PR 8:
   - `runtime/src/tokio/runtime.rs:433-441` with `storage/mod.rs:55-68`: at startup, on Linux, the runtime flushes the storage directory's whole filesystem (`syncfs`). The CLI therefore creates the storage directory before starting the runtime, and the CLI is Linux-only (above).
 - **Standing rule for the rest of PR 9 (owner):** a process-rule-3 stop whose simpler design uses Commonware, deletes code, and touches only the wallet, the CLI or the devnet (not consensus, signing, the signer record, node storage or any wire format) is applied, recorded here and in the findings file as "applied under the owner's standing rule", and the work continues. Anything else, or a simpler design that is not clear, still stops.
 
+### Owner rulings on 9c-3 (2026-12-16)
+- **Amounts:** each is shown with the fewest decimals it needs, at least two, aligned on the decimal point (`Amount  5.00 KSTL` over `Fee     0.002762 KSTL`). There is no shared decimal count.
+- **The address is stored in clear:** W4's `wallet-keys` partition holds the address hash as key 2, beside the sealed record and committed by the same syncs. `receive`, `balance` and `history` ask no passphrase; only `send` does. Opening the keys checks that they derive that address.
+- **P3's re-check in `history`, "if small": not built in M1.** It needs a new wallet object kind (a pending send), a networked `history`, and a block-by-block receipt search with no bound, since nodes keep no account index. RT0's index (M2) makes it one query, so it moves to M2 with incoming payments. Until then P3's line says `Check kestrel balance before sending again.`
+- **Incoming payments in `history`: M2,** with RT0's account index and its new query kind (a wire-format change).
+- **`devnet init` prints the command** that copies `~/.kestrel/devnet` to a second `HOME`.
+- **`--trust-node` and `--verbose` are not in M1,** and not in the help.
+
 ### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
 - `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.
 - `lookup/network.rs:217`: `union(namespace, STREAM_SUFFIX)`.

@@ -1,7 +1,8 @@
 //! Wallet keys at rest (decision 0054 D-5; crypto K5). The two seeds, the spending phrase's and
 //! the recovery phrase's (the same phrase's when there is no separate one), are sealed under a
 //! passphrase in one record of CW `Metadata` partition `wallet-keys`, whose sync is the one
-//! commit point. The wallet holds one account: index 0 on the testnet (D-7).
+//! commit point. The account's address is beside it in clear (key 2), so the commands that only
+//! read the chain need no passphrase (owner, 2026-12-16). The wallet holds one account: index 0 on the testnet (D-7).
 //!
 //! Record (175 bytes): `"KESTREL-WALLET"` ‖ version 0x01 ‖ salt (16) ‖ ciphertext (128) ‖ tag
 //! (16). The key is PBKDF2-HMAC-SHA512(passphrase, salt, [`PASSPHRASE_ITERATIONS`]) (K5),
@@ -27,6 +28,8 @@ pub const PARTITION: &str = "wallet-keys";
 /// The owner's floor (OWASP; decision 0054): never lower.
 pub const PASSPHRASE_ITERATIONS: u32 = 210_000;
 const RECORD: u64 = 1;
+/// The account's 32-byte address hash, in clear.
+const ADDRESS: u64 = 2;
 const MAGIC: &[u8; 14] = b"KESTREL-WALLET";
 const VERSION: u8 = 0x01;
 const SALT_LEN: usize = 16;
@@ -101,14 +104,25 @@ async fn init<E: commonware_storage::Context>(context: E) -> Result<Store<E>, Er
         })
 }
 
-/// The committed record, if any: the partition holds no key, or exactly the record's.
-fn record<E: commonware_storage::Context>(store: &Store<E>) -> Result<Option<&Vec<u8>>, Error> {
-    let mut keys = store.keys();
-    match (keys.next(), keys.next()) {
-        (None, _) => Ok(None),
-        (Some(k), None) if *k == U64::new(RECORD) => Ok(store.get(k)),
+/// The committed record and address, if any: the partition holds no key, or exactly those two.
+fn record<E: commonware_storage::Context>(
+    store: &Store<E>,
+) -> Result<Option<(&Vec<u8>, Address)>, Error> {
+    let keys: Vec<_> = store.keys().take(3).collect();
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let (record, address) = (U64::new(RECORD), U64::new(ADDRESS));
+    match (keys.len(), store.get(&record), store.get(&address)) {
+        (2, Some(sealed), Some(hash)) => {
+            let hash: [u8; 32] = hash
+                .as_slice()
+                .try_into()
+                .map_err(|_| Error::Corrupt("the address is not 32 bytes".into()))?;
+            Ok(Some((sealed, Address::from_hash(hash))))
+        }
         _ => Err(Error::Corrupt(format!(
-            "{PARTITION} holds keys other than the one record"
+            "{PARTITION} does not hold exactly the record and the address"
         ))),
     }
 }
@@ -140,8 +154,10 @@ where
         PASSPHRASE_ITERATIONS,
     )?;
     let keys = Keys { spending, recovery };
+    let address = keys.address()?;
     store.put(U64::new(RECORD), record);
-    Ok((store, keys.address()?))
+    store.put(U64::new(ADDRESS), address.hash().to_vec());
+    Ok((store, address))
 }
 
 /// The record for `spending` and `recovery` under `passphrase`, `salt` and `iterations`.
@@ -211,13 +227,22 @@ impl Keys {
         Ok(record(&init(context).await?)?.is_some())
     }
 
-    /// Opens the committed record under `passphrase`.
+    /// The account's address, read in clear without the passphrase.
+    pub async fn address_only<E: commonware_storage::Context>(
+        context: E,
+    ) -> Result<Address, Error> {
+        let store = init(context).await?;
+        Ok(record(&store)?.ok_or(Error::NoWallet)?.1)
+    }
+
+    /// Opens the committed record under `passphrase`. The address in clear must be the one the
+    /// seeds derive, or the wallet is corrupt.
     pub async fn open<E: commonware_storage::Context>(
         context: E,
         passphrase: &str,
     ) -> Result<Self, Error> {
         let store = init(context).await?;
-        let record = record(&store)?.ok_or(Error::NoWallet)?;
+        let (record, address) = record(&store)?.ok_or(Error::NoWallet)?;
         if record.len() != RECORD_LEN || &record[..MAGIC.len()] != MAGIC {
             return Err(Error::Corrupt("the record is not a wallet's".into()));
         }
@@ -242,10 +267,14 @@ impl Keys {
             bytes.copy_from_slice(&plain[at..at + SEED_LEN]);
             MasterSeed::from_bytes(&bytes)
         };
-        Ok(Self {
+        let keys = Self {
             spending: seed(0),
             recovery: seed(SEED_LEN),
-        })
+        };
+        if keys.address()? != address {
+            return Err(Error::Corrupt("the address does not match the keys".into()));
+        }
+        Ok(keys)
     }
 
     /// The account's address: its spending key and its recovery key's fingerprint (crypto A1).
@@ -256,6 +285,17 @@ impl Keys {
             &self.spending_key()?.public_key(),
             &recovery.public_key(),
         ))
+    }
+
+    /// The account's keys as its first transaction carries them (decision 0039): the spending
+    /// public key and the recovery key's fingerprint.
+    pub fn tx_keys(&self) -> Result<kestrel_protocol::tx::Keys, Error> {
+        let recovery =
+            account_recovery_key(&self.recovery, Network::Testnet, ACCOUNT).map_err(Error::Key)?;
+        Ok(kestrel_protocol::tx::Keys {
+            public_key: *self.spending_key()?.public_key().as_bytes(),
+            recovery: kestrel_crypto::address::fingerprint(&recovery.public_key()),
+        })
     }
 
     /// The account's composite spending key.

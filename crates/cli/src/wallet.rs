@@ -17,7 +17,7 @@ use kestrel_crypto::kdf::Phrase;
 use kestrel_wallet::keys::Keys;
 use zeroize::Zeroizing;
 
-use crate::output::group;
+use crate::output::{Stream, group};
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -47,11 +47,11 @@ fn fail(what: impl std::fmt::Display) -> Error {
 }
 
 /// Reads the answer to a prompt; `hidden`, without echo.
-pub type Ask<'a> = Box<dyn FnMut(&str, bool) -> io::Result<Zeroizing<String>> + 'a>;
+pub type Ask<'a> = Box<dyn FnMut(&str, bool) -> io::Result<Zeroizing<String>> + Send + 'a>;
 
 /// Where prompts and the words go, and how answers are read.
 pub struct Term<'a> {
-    pub out: Box<dyn Write + 'a>,
+    pub out: Box<dyn Write + Send + 'a>,
     pub ask: Ask<'a>,
 }
 
@@ -84,13 +84,25 @@ fn read_line_raw(input: &mut impl Read) -> io::Result<Zeroizing<String>> {
 }
 
 impl Term<'static> {
+    /// The terminal when standard input is one; otherwise a script's answers, one per line
+    /// on standard input, even when a terminal is there.
+    pub fn answers() -> Result<Self, Error> {
+        if io::stdin().is_terminal() {
+            Term::tty().ok_or_else(|| fail("Cannot open the terminal (/dev/tty)."))
+        } else {
+            Term::stdin().map_err(|e| fail(format!("Cannot read standard input: {e}.")))
+        }
+    }
+
     /// The controlling terminal, if there is one: hidden answers through `rpassword` (its
     /// buffer zeroizes itself), the others unbuffered.
     fn tty() -> Option<Self> {
-        let out = std::fs::OpenOptions::new()
+        let mut out = std::fs::OpenOptions::new()
             .write(true)
             .open("/dev/tty")
             .ok()?;
+        // In a devnet build the terminal's first text is the label (X1e).
+        write!(out, "{}", Stream::Tty.label()).ok()?;
         let mut prompt_out = out.try_clone().ok()?;
         let mut input = File::open("/dev/tty").ok()?;
         Some(Self {
@@ -113,7 +125,7 @@ impl Term<'static> {
         Ok(Self {
             out: Box::new(io::stderr()),
             ask: Box::new(move |prompt, _hidden| {
-                eprint!("{prompt}");
+                Stream::Err.write(prompt)?;
                 read_line_raw(&mut input)
             }),
         })
@@ -121,7 +133,7 @@ impl Term<'static> {
 }
 
 impl Term<'_> {
-    fn ask(&mut self, prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Error> {
+    pub fn ask(&mut self, prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Error> {
         (self.ask)(prompt, hidden).map_err(|e| fail(format!("Cannot read your answer: {e}.")))
     }
 
@@ -135,7 +147,7 @@ impl Term<'_> {
 
 pub fn run(command: Command, json: bool) -> ExitCode {
     let result = wallet_dir().and_then(|dir| {
-        let mut stdout = io::stdout().lock();
+        let mut stdout = crate::output::Labelled(Stream::Out);
         match command {
             Command::Create => {
                 let tty = io::stdin().is_terminal().then(Term::tty).flatten();
@@ -147,57 +159,51 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                         .map_err(|e| fail(format!("Cannot draw randomness: {e}.")))
                 })
             }
-            Command::Restore => {
-                // A script's piped answers are used even when a terminal is there.
-                let mut term = if io::stdin().is_terminal() {
-                    Term::tty().ok_or_else(|| fail("Cannot open the terminal (/dev/tty)."))?
-                } else {
-                    Term::stdin().map_err(|e| fail(format!("Cannot read standard input: {e}.")))?
-                };
-                restore(&dir, &mut term, &mut stdout, json)
-            }
+            Command::Restore => restore(&dir, &mut Term::answers()?, &mut stdout, json),
         }
     });
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
-        }
-    }
+    crate::finish(result.map_err(crate::account::Failed::from), json)
 }
 
 /// `~/.kestrel/wallet`.
-fn wallet_dir() -> Result<PathBuf, Error> {
+pub fn wallet_dir() -> Result<PathBuf, Error> {
     let home = std::env::var_os("HOME").ok_or_else(|| fail("HOME is not set."))?;
     Ok(PathBuf::from(home).join(".kestrel").join("wallet"))
 }
 
-/// Creates `dir` (and `~/.kestrel`) owner-only if missing. It must exist before the runtime
-/// starts, which then makes it durable (decision 0054).
 /// Creates `~/.kestrel` and then `dir` in it, each owner-only if missing, never through a
 /// link. Each must be a directory owned by this user: `dir` only it can open, `~/.kestrel` only
-/// it can change, so nobody else can swap `dir`.
+/// it can change, so nobody else can swap `dir`. It must exist before the runtime starts, which
+/// then makes it durable (decision 0054).
 pub fn prepare(dir: &Path) -> Result<(), Error> {
+    if let Some(parent) = dir.parent() {
+        prepare_parent(parent)?;
+    }
+    own_dir(dir, 0o077)
+}
+
+/// Creates `~/.kestrel` owner-only if missing; it must be this user's, only it can change.
+pub fn prepare_parent(path: &Path) -> Result<(), Error> {
+    own_dir(path, 0o022)
+}
+
+fn own_dir(path: &Path, forbidden: u32) -> Result<(), Error> {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     let uid = unsafe { libc::geteuid() };
-    for (path, forbidden) in [(dir.parent(), 0o022), (Some(dir), 0o077)] {
-        let Some(path) = path else { continue };
-        match std::fs::DirBuilder::new().mode(0o700).create(path) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-                return Err(fail(format!("Cannot create {}: {e}.", path.display())));
-            }
-            _ => {}
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            return Err(fail(format!("Cannot create {}: {e}.", path.display())));
         }
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| fail(format!("Cannot read {}: {e}.", path.display())))?;
-        if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & forbidden != 0 {
-            return Err(fail(format!(
-                "{} must be your own directory, only you can change (chmod 700 {0}). Nothing was changed.",
-                path.display()
-            )));
-        }
+        _ => {}
+    }
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| fail(format!("Cannot read {}: {e}.", path.display())))?;
+    if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & forbidden != 0 {
+        return Err(fail(format!(
+            "{} must be your own directory, only you can change (chmod 700 {0}). Nothing was changed.",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -356,7 +362,10 @@ fn print_address(
     address: &Address,
 ) -> Result<(), Error> {
     let text = if json {
-        format!("{{\"address\":\"{}\"}}\n", address.encode())
+        format!(
+            "{}\n",
+            crate::output::json(serde_json::json!({ "address": address.encode() }))
+        )
     } else {
         format!(
             "{headline}\nYour address:\n  {}\n",

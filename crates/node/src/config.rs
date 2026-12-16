@@ -85,7 +85,7 @@ fn port(v: &Value, what: &str) -> Result<u16, String> {
 
 /// Reads the regular file at `path`, never through a link: it is opened once, without
 /// following one, and checked on that descriptor.
-fn read_plain_file(path: &Path) -> Result<Vec<u8>, String> {
+pub fn read_plain_file(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     let mut file = std::fs::OpenOptions::new()

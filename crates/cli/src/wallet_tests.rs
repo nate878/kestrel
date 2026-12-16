@@ -1,8 +1,8 @@
 //! `wallet create` and `wallet restore` (plan Task 11; decision 0054 D-5).
 
-use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc as Rc;
+use std::sync::Mutex as RefCell;
 
 use super::*;
 
@@ -25,7 +25,7 @@ struct Screen(Rc<RefCell<Vec<u8>>>);
 
 impl std::io::Write for Screen {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(buf);
+        self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -36,7 +36,7 @@ impl std::io::Write for Screen {
 
 impl Screen {
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.borrow()).into_owned()
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
 
@@ -46,7 +46,7 @@ struct Script<F: FnMut(&str, &str) -> String> {
     answer: Rc<RefCell<F>>,
 }
 
-impl<F: FnMut(&str, &str) -> String + 'static> Script<F> {
+impl<F: FnMut(&str, &str) -> String + Send + 'static> Script<F> {
     fn new(answer: F) -> Self {
         Self {
             shown: Screen::default(),
@@ -59,7 +59,7 @@ impl<F: FnMut(&str, &str) -> String + 'static> Script<F> {
         Term {
             out: Box::new(self.shown.clone()),
             ask: Box::new(move |prompt, _hidden| {
-                Ok(Zeroizing::new((answer.borrow_mut())(
+                Ok(Zeroizing::new((answer.lock().unwrap())(
                     prompt,
                     &screen.text(),
                 )))

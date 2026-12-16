@@ -1,0 +1,120 @@
+//! The machine's current devnet (wallet-trust X1a, X1b, X1e; decision 0054 D-4), compiled only
+//! with the CLI's `devnet` feature: `~/.kestrel/devnet` holds one line, the directory of the
+//! devnet `kestrel devnet init` made last. A wallet command reads it once, at its start; the
+//! devnet's genesis file, read once, is all it trusts.
+
+use std::fs::File;
+use std::io::Write as _;
+use std::os::fd::AsRawFd as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+use kestrel_crypto::composite::CompositeSigningKey;
+use kestrel_node::config::{Devnet, read_plain_file};
+
+/// The selector's name in `~/.kestrel`.
+const SELECTOR: &str = "devnet";
+/// A selector is one path: at most this long.
+const SELECTOR_MAX: usize = 4_096;
+/// The wallets' client key (decision 0052: client 1).
+pub const WALLET_CLIENT: usize = 1;
+
+/// What one command uses of the selected devnet. The genesis bytes are the ones read once at
+/// the start; nothing re-reads the selector or the genesis later (X1a).
+pub struct Selected {
+    pub devnet: Devnet,
+    pub genesis: Vec<u8>,
+    pub client: CompositeSigningKey,
+    /// The exclusive lock on client key 1, held for the command's whole run (X1e).
+    pub lock: File,
+}
+
+/// `~/.kestrel/devnet` under `home`.
+pub fn selector(home: &Path) -> PathBuf {
+    home.join(".kestrel").join(SELECTOR)
+}
+
+/// Records `dir` as the machine's current devnet: written beside the selector, then renamed
+/// over it, so a reader sees the old line or the new one.
+pub fn record(home: &Path, dir: &Path) -> Result<(), String> {
+    let dir =
+        std::fs::canonicalize(dir).map_err(|e| format!("cannot resolve {}: {e}", dir.display()))?;
+    let path = selector(home);
+    let parent = path.parent().unwrap_or(home);
+    crate::wallet::prepare_parent(parent).map_err(|e| e.to_string())?;
+    let line = dir
+        .to_str()
+        .ok_or_else(|| format!("{} is not a UTF-8 path", dir.display()))?;
+    let staged = parent.join(format!(".{SELECTOR}.{}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)
+        .map_err(|e| format!("cannot write {}: {e}", staged.display()))?;
+    file.write_all(format!("{line}\n").as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", staged.display()))?;
+    std::fs::rename(&staged, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        format!("cannot write {}: {e}", path.display())
+    })
+}
+
+/// Reads the selector under `home` once, then the devnet it names: a devnet holding
+/// `init-unfinished` is refused (network D1), its genesis is read once, and client key 1 is
+/// locked, or the command is refused while another holds it.
+pub fn select(home: &Path) -> Result<Selected, String> {
+    let path = selector(home);
+    let bytes = read_plain_file(&path).map_err(|_| {
+        "No devnet on this machine yet. Create one with scripts/devnet.sh 4 <dir>, then try again."
+            .to_string()
+    })?;
+    if bytes.len() > SELECTOR_MAX {
+        return Err(format!("{} is not a devnet's path.", path.display()));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{} is not a devnet's path.", path.display()))?;
+    let dir = PathBuf::from(text.trim_end_matches('\n'));
+    if !dir.is_absolute() || text.trim_end_matches('\n').contains('\n') {
+        return Err(format!("{} is not a devnet's path.", path.display()));
+    }
+    let devnet = Devnet::load(&dir).map_err(|e| format!("The current devnet: {e}."))?;
+    // The file init writes, whatever `devnet.json` names: the node list never chooses the
+    // trust root (X1b).
+    let genesis = read_plain_file(&dir.join(crate::devnet::GENESIS))
+        .map_err(|e| format!("The current devnet: {e}."))?;
+    let lock = lock_client(&dir)?;
+    let client = crate::devnet::client_key(&dir, WALLET_CLIENT)
+        .map_err(|e| format!("The current devnet: {e}."))?;
+    Ok(Selected {
+        devnet,
+        genesis,
+        client,
+        lock,
+    })
+}
+
+/// X1e: an exclusive, non-blocking lock on the devnet's `clients/client-1.key`.
+pub fn lock_client(dir: &Path) -> Result<File, String> {
+    let path = crate::devnet::client_key_path(dir, WALLET_CLIENT);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("Cannot open {}: {e}.", path.display()))?;
+    // SAFETY: `flock` on a descriptor this function owns, with constant flags.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            "Another wallet command is running on this devnet.".into()
+        } else {
+            format!("Cannot lock {}: {e}.", path.display())
+        });
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+#[path = "devnet_trust_tests.rs"]
+mod tests;

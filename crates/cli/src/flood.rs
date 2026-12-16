@@ -53,7 +53,7 @@ pub fn run(dir: &Path, client: usize) -> Result<(), String> {
                     sent += channel.send(Recipients::All, frame.clone(), false).len();
                 }
                 if context.current().duration_since(since).unwrap_or_default() >= REPORT {
-                    println!("flood: {sent} frames sent");
+                    crate::output::out(&format!("flood: {sent} frames sent"));
                     (sent, since) = (0, context.current());
                 }
                 context.sleep(Duration::from_micros(100)).await;

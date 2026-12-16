@@ -24,6 +24,8 @@ use kestrel_protocol::genesis::{EPOCH_LENGTH_M1, Genesis, GenesisAccount, chain_
 use kestrel_protocol::tx::Keys;
 use zeroize::Zeroizing;
 
+/// The genesis file's name in a devnet directory; the wallet reads only this one (X1b).
+pub const GENESIS: &str = "genesis";
 /// The published test phrase (crypto vectors `kdf.json`): the devnet's accounts, so test
 /// balances are reproducible (D1). Never a validator's key.
 pub const TEST_PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
@@ -168,7 +170,7 @@ pub(crate) fn stage(dir: &Path, n: usize) -> Result<Devnet, String> {
         clients.push(draw_client(dir, k)?);
     }
     let devnet = Devnet {
-        genesis: "genesis".into(),
+        genesis: GENESIS.into(),
         nodes: keys
             .into_iter()
             .enumerate()

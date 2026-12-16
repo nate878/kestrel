@@ -15,6 +15,12 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# The local devnet's wallet path (wallet-trust X1a–X1e; decision 0054 D-4): `~/.kestrel/devnet`,
+# its writer in `devnet init`, and the `DEVNET` labels. Never in a release build (CI's
+# `release_has_no_devnet`).
+devnet = []
+
 [dependencies]
 # Parsing and `kestrel help <command>` with examples (decision 0054, D-6).
 clap = { version = "4.6.10", features = ["derive"] }
@@ -32,6 +38,10 @@ kestrel-signer = { path = "../signer" }
 kestrel-wallet = { path = "../wallet" }
 # `geteuid`, to check the wallet directory's owner.
 libc = "0.2.191"
+# `kestrel receive`'s QR code, rendered as text (decision 0054, D-6).
+qrcode = { version = "0.14.1", default-features = false }
 # Reads the passphrase and the phrases without echo (decision 0054, D-6).
 rpassword = "7.5.5"
+# `--json` output.
+serde_json = "1"
 zeroize = "1.9.2"
