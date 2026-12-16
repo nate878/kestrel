@@ -11,8 +11,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 
-use commonware_p2p::{Address, Ingress};
-use commonware_utils::hostname::Hostname;
+use commonware_p2p::Address;
 use std::path::{Path, PathBuf};
 
 use kestrel_consensus::key::ValidatorKey;
@@ -31,19 +30,19 @@ pub const FILE: &str = "devnet.json";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeEntry {
     pub key: ValidatorKey,
-    /// An IPv4 address or a DNS name; `None` is loopback.
+    /// An IPv4 address; `None` is loopback.
     pub host: Option<String>,
     pub consensus: u16,
     pub ingress: u16,
 }
 
 /// Whether `host` is an IPv4 address (of loopback, only `127.0.0.1`, where a loopback node
-/// listens) or a DNS name as Commonware's `Hostname` validates it, in lower case.
+/// listens). DNS names are not accepted: Commonware's resolver bounds neither its answers nor
+/// its lookups still running after a dial times out (Codex M2-1a round 2; network input rule),
+/// so a name waits for the owner (decision 0054).
 pub fn valid_host(host: &str) -> bool {
-    match host.parse::<Ipv4Addr>() {
-        Ok(ip) => !ip.is_loopback() || ip == Ipv4Addr::LOCALHOST,
-        Err(_) => host == host.to_ascii_lowercase() && Hostname::new(host).is_ok(),
-    }
+    host.parse::<Ipv4Addr>()
+        .is_ok_and(|ip| !ip.is_loopback() || ip == Ipv4Addr::LOCALHOST)
 }
 
 /// Whether `host` (none: loopback) is the loopback address.
@@ -51,29 +50,23 @@ pub fn is_loopback(host: Option<&str>) -> bool {
     host.is_none_or(|h| h.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()))
 }
 
-/// What a peer dials for `host` at `port` (network D1): loopback without a host, the address
-/// for an IPv4 literal, else the name, which Commonware resolves at each dial (CW
-/// `types.rs` `Ingress::resolve`), so a bad name delays only that peer and a changed address
-/// needs no restart. The egress side is unused: a public devnet has CW's IP check off.
+/// What a peer dials for `host` at `port` (network D1): loopback without a host, else the
+/// IPv4 address. Nothing is resolved.
 pub fn dial(host: Option<&str>, port: u16) -> Result<Address, String> {
-    let Some(host) = host else {
-        return Ok(Address::Symmetric(loopback(port)));
+    let ip = match host {
+        None => Ipv4Addr::LOCALHOST,
+        Some(h) => h
+            .parse::<Ipv4Addr>()
+            .map_err(|_| format!("{h:.64} is not an IPv4 address"))?,
     };
-    if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return Ok(Address::Symmetric(SocketAddr::from((ip, port))));
-    }
-    let host = Hostname::new(host).map_err(|e| format!("{host:.64}: {e:?}"))?;
-    Ok(Address::Asymmetric {
-        ingress: Ingress::Dns { host, port },
-        egress: SocketAddr::from(([0, 0, 0, 0], 0)),
-    })
+    Ok(Address::Symmetric(SocketAddr::from((ip, port))))
 }
 
-/// An address as a person reads it: `ip:port` or `name:port`.
+/// An address as a person reads it: `ip:port`.
 pub fn shown(address: &Address) -> String {
-    match address.ingress() {
-        Ingress::Socket(a) => a.to_string(),
-        Ingress::Dns { host, port } => format!("{}:{port}", host.as_str()),
+    match address {
+        Address::Symmetric(a) => a.to_string(),
+        other => format!("{:?}", other.ingress()),
     }
 }
 
@@ -219,18 +212,25 @@ impl Devnet {
                         let h = v.as_str().ok_or("a host is not a string")?;
                         if !valid_host(h) {
                             return Err(format!(
-                                "{h:.64} is not an IPv4 address (127.0.0.1 for loopback) or a lower-case host name"
+                                "{h:.64} is not an IPv4 address (127.0.0.1 for loopback)"
                             ));
                         }
                         Some(h.to_string())
                     }
                 };
-                Ok(NodeEntry {
+                let entry = NodeEntry {
                     key: key(&n["key"])?,
                     host,
                     consensus: port(&n["consensus"], "consensus")?,
                     ingress: port(&n["ingress"], "ingress")?,
-                })
+                };
+                // A node with a host uses its port and the next (network D1), as init writes.
+                if entry.host.is_some() && entry.consensus.checked_add(1) != Some(entry.ingress) {
+                    return Err(
+                        "a node with a host has its ingress at its consensus port + 1".into(),
+                    );
+                }
+                Ok(entry)
             })
             .collect::<Result<Vec<_>, String>>()?;
         // No two listeners share a port on one host (no host: loopback).

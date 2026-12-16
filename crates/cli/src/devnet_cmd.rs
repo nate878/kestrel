@@ -12,7 +12,7 @@ use clap::Subcommand;
 pub enum Command {
     /// Create a devnet of <VALIDATORS> nodes in <DIR>, a new directory.
     #[command(
-        after_help = "Examples:\n  kestrel devnet init ./devnet --validators 4\n  kestrel devnet init ./devnet --validators 4 --host pc.example:30000 --host pc.example:30002 --host pc.example:30004 --host mac.example:30000"
+        after_help = "Examples:\n  kestrel devnet init ./devnet --validators 4\n  kestrel devnet init ./devnet --validators 4 --host 203.0.113.5:30000 --host 203.0.113.5:30002 --host 203.0.113.5:30004 --host 198.51.100.7:30000"
     )]
     Init {
         /// Where to create it; it must not exist.
@@ -20,8 +20,8 @@ pub enum Command {
         /// How many validators: 4, 7, 10, 13, 16 or 19.
         #[arg(long)]
         validators: usize,
-        /// Node i's host and port (once per node, in order): IPv4 or a DNS name; the port is
-        /// its consensus port and the next is its ingress. Without it, every node is on this
+        /// Node i's host and port (once per node, in order): an IPv4 address; the port is
+        /// its consensus port and the next is its ingress. IPv4 only. Without it, every node is on this
         /// computer. Beyond loopback in a devnet build only.
         #[arg(long = "host", value_name = "HOST:PORT")]
         hosts: Vec<String>,

@@ -97,7 +97,7 @@ pub fn client_key(dir: &Path, k: usize) -> Result<CompositeSigningKey, String> {
 /// Creates the devnet of `n` validators in `dir`, which must not exist.
 /// Each node's host (`None`: loopback) and consensus port; its ingress port is the next one
 /// (network D1). Without `hosts`, loopback at the fixed bases. Checked before anything is
-/// created: one `host:port` per node, IPv4 or a DNS name, ports 1 to 65,534, no overlapping
+/// created: one `host:port` per node, an IPv4 address, ports 1 to 65,534, no overlapping
 /// pair on one host, and (in a build without the `devnet` feature) loopback only.
 pub fn endpoints(n: usize, hosts: &[String]) -> Result<Vec<(Option<String>, u16, u16)>, String> {
     use kestrel_node::config::{is_loopback, valid_host};
@@ -120,8 +120,6 @@ pub fn endpoints(n: usize, hosts: &[String]) -> Result<Vec<(Option<String>, u16,
         let (host, port) = typed
             .rsplit_once(':')
             .ok_or_else(|| format!("{typed}: give host:port, such as pc.example:30000"))?;
-        // Names compare in lower case, so one host's ports are checked together.
-        let host = &host.to_ascii_lowercase();
         let port: u16 = port
             .parse()
             .ok()
@@ -131,7 +129,7 @@ pub fn endpoints(n: usize, hosts: &[String]) -> Result<Vec<(Option<String>, u16,
             })?;
         if !valid_host(host) {
             return Err(format!(
-                "{typed}: the host must be an IPv4 address (127.0.0.1 for loopback) or a host name"
+                "{typed}: the host must be an IPv4 address (127.0.0.1 for loopback); host names are not supported yet"
             ));
         }
         if !crate::output::devnet() && !is_loopback(Some(host)) {

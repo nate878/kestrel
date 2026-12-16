@@ -113,7 +113,7 @@ fn devnet_hosts_in_node_order() {
     let mut devnet = devnet();
     for (i, n) in devnet.nodes.iter_mut().enumerate() {
         n.host = Some(if i < 3 {
-            "pc.example".into()
+            "192.168.1.20".into()
         } else {
             "203.0.113.7".into()
         });
@@ -126,22 +126,18 @@ fn devnet_hosts_in_node_order() {
     let mut clash = devnet.clone();
     clash.nodes[1].consensus = clash.nodes[0].ingress;
     assert!(Devnet::parse(&clash.to_json()).is_err());
-    for bad in ["", "-x", "a b", "a/b", "[::1]"] {
+    // IPv4 only: no names (Codex M2-1a round 2), and 127.0.0.1 the only loopback literal.
+    for bad in ["", "a b", "[::1]", "pc.example", "localhost", "127.0.0.2"] {
         assert!(!valid_host(bad), "{bad:?}");
     }
-    assert!(valid_host("my-pc.example.org") && valid_host("192.168.1.20"));
-    // Only 127.0.0.1 among loopback literals (where a loopback node listens); names in lower
-    // case, with valid labels (Codex M2-1a).
-    for bad in ["127.0.0.2", "PC.example", "a..b", "a-.example"] {
-        assert!(!valid_host(bad), "{bad:?}");
-    }
+    assert!(valid_host("192.168.1.20") && valid_host("127.0.0.1"));
     assert_eq!(
         shown(&dial(Some("192.168.1.20"), 30_000).unwrap()),
         "192.168.1.20:30000"
     );
     assert_eq!(dial(None, 30_000).unwrap(), loopback(30_000).into());
-    // A name is dialed as a name: Commonware resolves it at each dial.
-    let named = dial(Some("pc.example"), 30_000).unwrap();
-    assert!(matches!(named.ingress(), Ingress::Dns { .. }));
-    assert_eq!(shown(&named), "pc.example:30000");
+    // A node with a host has its ingress at its port + 1.
+    let mut apart = devnet.clone();
+    apart.nodes[0].ingress = apart.nodes[0].consensus + 2;
+    assert!(Devnet::parse(&apart.to_json()).is_err());
 }
