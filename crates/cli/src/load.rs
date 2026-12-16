@@ -77,8 +77,8 @@ struct Load {
     senders: Vec<Sender>,
     transactions: Channel<tokio::Context>,
     proofs: lookup::Sender<ValidatorKey, tokio::Context>,
-    /// Request id → (sender index, when it was sent).
-    outstanding: BTreeMap<u32, (usize, SystemTime)>,
+    /// Request id → (the node asked, sender index, when it was sent).
+    outstanding: BTreeMap<u32, (ValidatorKey, usize, SystemTime)>,
     next_id: u32,
     /// Each node's tip, as its last reply showed it, and when.
     tips: BTreeMap<ValidatorKey, (u64, Digest, SystemTime)>,
@@ -174,7 +174,7 @@ impl Load {
         let committed: u64 = self
             .senders
             .iter()
-            .filter_map(|s| Some(s.committed? - s.first?))
+            .filter_map(|s| s.committed?.checked_sub(s.first?))
             .sum();
         let height = self.tips.values().map(|(h, ..)| *h).max().unwrap_or(0);
         println!("load: {committed} transfers committed, height {height}");
@@ -182,7 +182,7 @@ impl Load {
 
     fn expire(&mut self, now: SystemTime) {
         self.outstanding
-            .retain(|_, (_, sent)| now.duration_since(*sent).unwrap_or_default() < EXPIRY);
+            .retain(|_, (_, _, sent)| now.duration_since(*sent).unwrap_or_default() < EXPIRY);
     }
 
     /// Asks each node, in turn, for the next account's state, `POLLS` a second per node.
@@ -202,9 +202,10 @@ impl Load {
                     account: Key::new(*self.senders[i].account.address.hash()),
                 },
             };
-            if let Ok(checked) = self.proofs.check(Recipients::One(node)) {
+            if let Ok(checked) = self.proofs.check(Recipients::One(node.clone())) {
                 let _ = checked.send(request.encode(), false);
-                self.outstanding.insert(id, (i, self.context.current()));
+                self.outstanding
+                    .insert(id, (node.clone(), i, self.context.current()));
             }
         }
         self.polled = self.polled.max(due);
@@ -214,7 +215,15 @@ impl Load {
     /// replying node's tip as `recent`. Anything else is dropped.
     fn answer(&mut self, from: &ValidatorKey, frame: &[u8]) {
         let Some(id) = Reply::id(frame) else { return };
-        let Some((i, _)) = self.outstanding.remove(&id) else {
+        // Only the node asked answers a request.
+        if self
+            .outstanding
+            .get(&id)
+            .is_none_or(|(asked, ..)| asked != from)
+        {
+            return;
+        }
+        let Some((_, i, _)) = self.outstanding.remove(&id) else {
             return;
         };
         let Ok(Reply {
@@ -240,7 +249,12 @@ impl Load {
             return;
         };
         let now = self.context.current();
-        if self.tips.get(from).is_none_or(|(h, ..)| header.height > *h) {
+        // An equal height refreshes the tip's time: a node that answers stays live.
+        if self
+            .tips
+            .get(from)
+            .is_none_or(|(h, ..)| header.height >= *h)
+        {
             self.tips
                 .insert(from.clone(), (header.height, header.digest, now));
         }
@@ -305,7 +319,7 @@ impl Load {
                 sender.since = now;
             }
             let window = if sender.has_keys { WINDOW } else { 1 };
-            if sender.next - committed >= window {
+            if sender.next.saturating_sub(committed) >= window || sender.next == u64::MAX {
                 continue;
             }
             let transfer = Transfer {

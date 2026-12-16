@@ -12,9 +12,7 @@ use super::*;
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("kestrel-devnet-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    if let Ok(s) = staging(&dir) {
-        let _ = std::fs::remove_dir_all(s);
-    }
+    let _ = remove_stale_staging(&dir);
     dir
 }
 
@@ -102,4 +100,30 @@ fn init_draws_fresh_identities() {
     assert!(init(&a, 4).unwrap_err().contains("exists"));
     std::fs::remove_dir_all(&a).unwrap();
     std::fs::remove_dir_all(&b).unwrap();
+}
+
+/// Codex round 1, High: the devnet directory is owner-only, so no other user can read a
+/// signer record's key copies, whatever the umask.
+#[test]
+fn devnet_dir_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("mode");
+    init(&dir, 4).unwrap();
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Codex round 1, High: a staging directory is never a devnet a node starts from, and each
+/// init stages in its own directory.
+#[test]
+fn staging_is_not_startable() {
+    let dir = scratch("staged");
+    let staged = staging(&dir).unwrap();
+    stage(&staged, 4).unwrap();
+    let devnet = Devnet::load(&staged).unwrap();
+    assert!(devnet.node(&staged, 0).is_err());
+    let mark = format!("{}{}", kestrel_node::config::STAGING, std::process::id());
+    assert!(staged.to_string_lossy().ends_with(&mark));
+    std::fs::remove_dir_all(&staged).unwrap();
 }

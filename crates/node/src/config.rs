@@ -16,6 +16,10 @@ use serde_json::{Value, json};
 
 use crate::net::Peers;
 
+/// What marks `kestrel devnet init`'s staging directories (`.<name>.staging-<pid>`): never a
+/// devnet a node starts from (network D1).
+pub const STAGING: &str = ".staging-";
+
 /// The configuration's file name in a devnet directory.
 pub const FILE: &str = "devnet.json";
 
@@ -169,6 +173,16 @@ impl Devnet {
             .nodes
             .get(index)
             .ok_or_else(|| format!("the devnet has no node {index}"))?;
+        if dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains(STAGING))
+        {
+            return Err(format!(
+                "{} is an unfinished devnet init; run init again",
+                dir.display()
+            ));
+        }
         let data = dir.join(format!("node-{index}"));
         // The runtime would create a missing storage directory: a node runs only from the one
         // init provisioned (network D2).

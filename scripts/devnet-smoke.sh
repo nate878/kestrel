@@ -53,9 +53,12 @@ echo "1. transfers committed: $(committed)"
 # 2. kill -9 one node, restart it, and it rejoins.
 kill -9 "$(cat "$dir/logs/node-3.pid")"
 sleep 5
-before=$(highest)
 "$KESTREL" node start "$dir" 3 >>"$dir/logs/node-3.log" 2>&1 &
 restarted=$!
+# The others' reports from after the restart: above anything node 3 had stored when killed,
+# so passing them takes commits made since (heights are reported every 10 s).
+sleep 12
+before=$(highest)
 rejoined() { [ "$(height 3)" -gt "$before" ]; }
 within 60 rejoined || fail "node 3 did not commit past height $before within 60 s of its restart"
 echo "2. node 3 rejoined at height $(height 3) (others were at $before)"
@@ -79,7 +82,9 @@ for _ in $(seq 30); do
   sleep 1
   kill -0 "$flooder" 2>/dev/null || fail "the flooding client stopped: $(cat "$dir/logs/flood.log")"
   for i in 0 1 2 3; do
-    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$(cat "$dir/logs/node-$i.pid")/status" 2>/dev/null || echo 0)
+    pid=$(cat "$dir/logs/node-$i.pid")
+    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null) || fail "node $i is not running"
+    [ -n "$rss" ] || fail "node $i is not running"
     peak=$(( rss > peak ? rss : peak ))
   done
 done

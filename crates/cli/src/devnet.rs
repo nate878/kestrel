@@ -92,13 +92,41 @@ pub fn client_key(dir: &Path, k: usize) -> Result<CompositeSigningKey, String> {
         .map_err(|e| format!("{} does not hold a key: {e:?}", path.display()))
 }
 
-/// The staging directory beside `dir`, which an interrupted init leaves and the next removes.
-fn staging(dir: &Path) -> Result<PathBuf, String> {
-    let name = dir
-        .file_name()
+fn plain_name(dir: &Path) -> Result<&str, String> {
+    dir.file_name()
         .and_then(|n| n.to_str())
-        .ok_or("the devnet directory needs a plain name")?;
-    Ok(dir.with_file_name(format!(".{name}.staging")))
+        .ok_or_else(|| "the devnet directory needs a plain name".into())
+}
+
+/// This init's staging directory beside `dir`: its own, by process, so two inits never share
+/// one. An interrupted init leaves it; the next init removes it.
+fn staging(dir: &Path) -> Result<PathBuf, String> {
+    let name = plain_name(dir)?;
+    let staging = kestrel_node::config::STAGING;
+    Ok(dir.with_file_name(format!(".{name}{staging}{}", std::process::id())))
+}
+
+/// Removes the staging directories earlier inits of `dir` left.
+fn remove_stale_staging(dir: &Path) -> Result<(), String> {
+    let prefix = format!(".{}{}", plain_name(dir)?, kestrel_node::config::STAGING);
+    let parent = match dir.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with(&prefix))
+        {
+            std::fs::remove_dir_all(entry.path())
+                .map_err(|e| format!("cannot remove {}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Creates the devnet of `n` validators in `dir`, which must not exist.
@@ -114,6 +142,7 @@ pub fn init(dir: &Path, n: usize) -> Result<Devnet, String> {
             dir.display()
         ));
     }
+    remove_stale_staging(dir)?;
     let staging = staging(dir)?;
     let devnet = stage(&staging, n)?;
     std::fs::rename(&staging, dir)
@@ -127,8 +156,18 @@ pub(crate) fn stage(staging: &Path, n: usize) -> Result<Devnet, String> {
         std::fs::remove_dir_all(staging)
             .map_err(|e| format!("cannot remove {}: {e}", staging.display()))?;
     }
-    std::fs::create_dir_all(staging.join("clients"))
-        .map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+    // Owner-only, so no other user can read a signer record's key copies, whatever the umask
+    // the runtime's storage creates its files under. The rename keeps the mode.
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        for d in [staging.to_path_buf(), staging.join("clients")] {
+            builder
+                .create(&d)
+                .map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+        }
+    }
 
     // Each node in its own runtime: provision, export the public key, wait for the genesis,
     // bind, create the stores.
