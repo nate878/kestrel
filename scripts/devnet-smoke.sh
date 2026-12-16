@@ -9,6 +9,8 @@
 #    sends 5 KSTL to wallet B (a second HOME, BIP-39's "legal winner" phrase), and both see it
 #    verified; a `devnet.json` naming another devnet's nodes verifies nothing (wallet-trust
 #    X1b, `devnet_node_list_untrusted`);
+# 5. on an idle devnet (nodes only, no load: empty blocks), five sends each finalize: an empty
+#    block before the payment's is skipped, not taken for a bad node (Codex 9c-3 round 1);
 # 4. a client flooding every node's ingress channels with frames of the network's
 #    `MAX_MESSAGE` for 30 s (network C2) leaves the devnet committing, and no node's resident
 #    memory above `RSS_MAX_KB` (C2's queues are at most 212,604,928 bytes; the rest is margin).
@@ -69,7 +71,8 @@ to=$(HOME=$b "$KESTREL" receive --json | grep -o '"address":"[^"]*"' | cut -d'"'
 sent=$(printf '%s\n' pass y | "$KESTREL" send 5 "$to" --json 2>&1) || fail "kestrel send failed: $sent"
 grep -q '"finalized":true' <<<"$sent" || fail "the payment was not finalized: $sent"
 grep -q '"balance":5000000000' <(HOME=$b "$KESTREL" balance --json) || fail "wallet B's balance is not 5 KSTL"
-grep -q '"verified":true' <("$KESTREL" history --json) || fail "wallet A's history has no verified payment"
+tx=$(grep -o '"tx":"[0-9a-f]*"' <<<"$sent")
+grep -q "$tx" <("$KESTREL" history --json) || fail "wallet A's history does not list the payment $tx"
 other=$work/other mixed=$work/mixed
 mkdir -p "$work/c/.kestrel"
 HOME=$work/c "$KESTREL" devnet init "$other" --validators 4 >/dev/null
@@ -123,4 +126,18 @@ flooded() { [ "$(highest)" -gt "$flooding" ]; }
 within 30 flooded || fail "the devnet stopped committing under the flood (height $flooding)"
 grep -q 'flood: [1-9][0-9]* frames sent' "$dir/logs/flood.log" || fail "the flooding client sent nothing"
 echo "4. under the flood ($(grep -o 'flood: [0-9]* frames sent' "$dir/logs/flood.log" | tail -n 1) in its last 10 s): height $flooding -> $(highest), peak node RSS $peak kB"
+
+# 5. An idle devnet: nodes only, so most blocks are empty.
+stop_devnet
+pids=()
+for i in 0 1 2 3; do "$KESTREL" node start "$dir" "$i" >>"$dir/logs/node-$i.log" 2>&1 & pids+=("$!"); done
+idle_from=$(highest)
+idle() { [ "$(highest)" -gt "$idle_from" ]; }
+within 60 idle || { kill "${pids[@]}"; fail "the idle devnet did not commit past height $idle_from"; }
+for n in 1 2 3 4 5; do
+  out=$(printf '%s\n' pass y | "$KESTREL" send 0.1 "$to" --json 2>&1) && grep -q '"finalized":true' <<<"$out" \
+    || { kill "${pids[@]}"; fail "send $n on the idle devnet: $out"; }
+done
+kill "${pids[@]}"; wait "${pids[@]}" 2>/dev/null || true
+echo "5. idle devnet: five sends finalized"
 echo "devnet_smoke passed"

@@ -118,10 +118,15 @@ pub async fn store(
     let (store, opened) = WalletStore::open(context.child("trust"), pins)
         .await
         .map_err(|e| Failed::from(format!("Cannot open the wallet's chain data: {e}.")))?;
-    if opened == Opened::Reset && !json {
-        output::out(
-            "The devnet was re-initialised: this is a new chain, and its history starts empty.",
-        );
+    if opened == Opened::Reset {
+        let notice =
+            "The devnet was re-initialised: this is a new chain, and its history starts empty.";
+        // With --json, stdout holds only the command's object.
+        if json {
+            output::err(notice)
+        } else {
+            output::out(notice)
+        }
     }
     Ok(store)
 }
@@ -301,8 +306,9 @@ pub fn history(json: bool, node: Option<usize>) -> Result<(), Failed> {
                 .iter()
                 .map(|e| {
                     json!({
-                        "direction": if e.fields.sender == *me.hash() { "sent" } else { "received" },
+                        "direction": direction(&e.fields, &me),
                         "verified": true,
+                        "type": e.fields.tx_type,
                         "status": e.fields.status,
                         "amount": e.fields.amount,
                         "fee": e.fields.fee_paid,
@@ -336,10 +342,14 @@ fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
     );
     let width = sent.iter().map(|a| a.chars().count()).max().unwrap_or(0);
     for ((e, amount), fee) in entries.iter().zip(&sent).zip(&fees) {
-        let sent = e.fields.sender == *me.hash();
-        let what = match (e.fields.status, sent) {
-            (0, true) => paint(stream, Colour::Green, "Sent ✓    "),
-            (0, false) => paint(stream, Colour::Green, "Received ✓"),
+        let what = match (e.fields.status, direction(&e.fields, me)) {
+            (_, "other") => paint(
+                stream,
+                Colour::Red,
+                &format!("Type {:>4}", e.fields.tx_type),
+            ),
+            (0, "sent") => paint(stream, Colour::Green, "Sent ✓    "),
+            (0, _) => paint(stream, Colour::Green, "Received ✓"),
             (code, _) => paint(stream, Colour::Red, &format!("Failed ({code:>2})")),
         };
         lines.push(format!(
@@ -354,6 +364,19 @@ fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
     lines.push(String::new());
     lines.push("Payments to this wallet are not listed yet; your balance includes them.".into());
     lines.join("\n")
+}
+
+/// H2: a transfer this account sent or received; anything else is shown as what it is.
+fn direction(fields: &Fields, me: &Address) -> &'static str {
+    if fields.tx_type != kestrel_protocol::tx::TRANSFER {
+        "other"
+    } else if fields.sender == *me.hash() {
+        "sent"
+    } else if fields.recipient == *me.hash() {
+        "received"
+    } else {
+        "other"
+    }
 }
 
 pub fn hex(bytes: &[u8]) -> String {

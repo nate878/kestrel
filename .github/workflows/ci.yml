@@ -152,6 +152,7 @@ jobs:
           set -euo pipefail
           export HOME=$(mktemp -d)
           target/release/kestrel devnet init "$HOME/net" --validators 4
+          [ ! -e "$HOME/.kestrel/devnet" ] || { echo "::error::the release build's init wrote ~/.kestrel/devnet"; exit 1; }
           mkdir -p "$HOME/.kestrel"
           echo "$HOME/net" >"$HOME/.kestrel/devnet"
           before=$(stat -c '%Y %s' "$HOME/.kestrel/devnet")

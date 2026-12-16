@@ -64,3 +64,35 @@ fn history_labels() {
     );
     assert!(history_text(&[], &me, Stream::Out).starts_with("No payments sent"));
 }
+
+/// H2: "Sent ✓" and "Received ✓" only for a transfer this account sent or received; any other
+/// receipt is shown as what it is.
+#[test]
+fn failed_or_non_transfer_receipt_not_received() {
+    let me = Address::from_hash([1; 32]);
+    let other = Address::from_hash([2; 32]);
+    let fields = |tx_type, sender: &Address, recipient: &Address| Fields {
+        tx_id: [9; 32],
+        status: 0,
+        tx_type,
+        sender: *sender.hash(),
+        sender_nonce: 0,
+        fee_paid: 1,
+        recipient: *recipient.hash(),
+        amount: 1,
+        reference: 0,
+    };
+    let transfer = kestrel_protocol::tx::TRANSFER;
+    assert_eq!(direction(&fields(transfer, &me, &other), &me), "sent");
+    assert_eq!(direction(&fields(transfer, &other, &me), &me), "received");
+    assert_eq!(direction(&fields(transfer, &other, &other), &me), "other");
+    assert_eq!(direction(&fields(7, &me, &other), &me), "other");
+    let entry = Entry {
+        fields: fields(7, &me, &other),
+        height: 1,
+        time_ms: 0,
+    };
+    let text = history_text(&[entry], &me, Stream::Out);
+    assert!(text.contains("Type    7"), "{text}");
+    assert!(!text.contains('✓'), "{text}");
+}

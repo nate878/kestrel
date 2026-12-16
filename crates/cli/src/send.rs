@@ -12,13 +12,14 @@ use commonware_runtime::Supervisor as _;
 use kestrel_crypto::address::Address;
 use kestrel_execution::ledger::execute::cost;
 use kestrel_protocol::receipts::Fields;
+use kestrel_protocol::tx::TRANSFER;
 use kestrel_wallet::store::{Change, Kind};
 use kestrel_wallet::tx::Transfer;
 use serde_json::json;
 
 use crate::account::{self, Failed, hex};
 use crate::output::{self, Colour, Stream, amounts, group, paint};
-use crate::session::{Found, Session};
+use crate::session::{Found, Lookup, Session};
 use crate::wallet::{self, Term};
 
 /// P3: how long `send` waits for the receipt.
@@ -119,9 +120,11 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
             )));
         }
         output::out(&confirmation(&to, amount, fee));
+        let asked = Instant::now();
         if !yes(&mut term)? {
             return Err(Failed::from("Nothing was sent.".to_string()));
         }
+        session.exclude(asked.elapsed());
         let tx = transfer
             .sign(&signing, &chain.params)
             .map_err(|e| Failed::from(format!("Cannot sign the payment: {e}.")))?;
@@ -165,22 +168,22 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
             output::out(&output::json(json!({
                 "tx": hex(&tx_id),
                 "status": fields.status,
-                "finalized": fields.status == 0,
+                "finalized": fields.status == 0 && fields.tx_type == TRANSFER,
                 "seconds": (seconds * 10.0).round() / 10.0,
                 "height": height,
                 "amount": amount,
                 "fee": fields.fee_paid,
                 "to": to.encode(),
             })));
-        } else if fields.status == 0 {
+        } else if fields.status == 0 && fields.tx_type == TRANSFER {
             output::out(&format!(
                 "{} Finalized in {seconds:.1} s",
                 paint(Stream::Out, Colour::Green, "✓")
             ));
         } else {
             return Err(Failed::from(format!(
-                "The payment was finalized but failed (status {}); only its fee was charged.",
-                fields.status
+                "The payment was finalized but failed (status {}, type {}); only its fee was charged.",
+                fields.status, fields.tx_type
             )));
         }
         Ok(())
@@ -262,9 +265,13 @@ async fn wait(
                 });
             }
             progress.show(started);
-            let Some(found) = session.receipt(base, height, index, held.as_ref()).await? else {
-                session.sleep(POLL).await;
-                continue;
+            let found = match session.receipt(base, height, index, held.as_ref()).await? {
+                Lookup::Found(found) => *found,
+                Lookup::Absent => break,
+                Lookup::NotYet => {
+                    session.sleep(POLL).await;
+                    continue;
+                }
             };
             if Fields::decode(&found.verified.receipt).is_some_and(|f| f.tx_id == *tx_id) {
                 return Ok(Waited {

@@ -67,6 +67,16 @@ pub struct Found {
     pub leaf_count: u32,
 }
 
+/// What a receipt request found.
+pub enum Lookup {
+    Found(Box<Found>),
+    /// A node holds the block and has no receipt at that index (an empty block, or past its
+    /// last receipt). Not trusted: at worst a payment is reported unconfirmed (H3, P3).
+    Absent,
+    /// No node could serve it yet.
+    NotYet,
+}
+
 /// What became of one request.
 enum Reply {
     /// No answer within the wait.
@@ -363,14 +373,14 @@ impl Session {
 
     /// H1 kind 0: receipt `index` of the block at `height`, verified on a block anchor accepted
     /// by E4 above `base`. `held` is that block's anchor once known, so its bundle is not sent
-    /// again. `Ok(None)` when no node could serve it yet.
+    /// again.
     pub async fn receipt(
         &mut self,
         base: &Anchor,
         height: u64,
         index: u32,
         held: Option<&(Anchor, Vec<u8>)>,
-    ) -> Result<Option<Found>, Stop> {
+    ) -> Result<Lookup, Stop> {
         self.failures.retain(|f| f.bad_data);
         let order = self.order();
         if order.is_empty() {
@@ -390,15 +400,21 @@ impl Session {
                 Reply::Answer(Answer::Expired) => {
                     Attempt::Skip("does not hold that block yet".into())
                 }
+                Reply::Answer(Answer::Invalid) => return Ok(Lookup::Absent),
                 Reply::Answer(_) => Attempt::Bad("refused the request".into()),
             };
             match attempt {
-                Attempt::Ok(found) => return Ok(Some(found)),
+                Attempt::Ok(found) => return Ok(Lookup::Found(Box::new(found))),
                 Attempt::Skip(why) => self.fail(node, why, false),
                 Attempt::Bad(why) => self.bad_node(node, why),
             }
         }
-        Ok(None)
+        Ok(Lookup::NotYet)
+    }
+
+    /// Leaves `waited` out of the command's 60 s (B2): the time a person took to answer.
+    pub fn exclude(&mut self, waited: Duration) {
+        self.started += waited;
     }
 
     fn check_receipt(

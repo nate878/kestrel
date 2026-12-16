@@ -80,7 +80,9 @@ pub fn select(home: &Path) -> Result<Selected, String> {
         return Err(format!("{} is not a devnet's path.", path.display()));
     }
     let devnet = Devnet::load(&dir).map_err(|e| format!("The current devnet: {e}."))?;
-    let genesis = read_plain_file(&dir.join(&devnet.genesis))
+    // The file init writes, whatever `devnet.json` names: the node list never chooses the
+    // trust root (X1b).
+    let genesis = read_plain_file(&dir.join(crate::devnet::GENESIS))
         .map_err(|e| format!("The current devnet: {e}."))?;
     let lock = lock_client(&dir)?;
     let client = crate::devnet::client_key(&dir, WALLET_CLIENT)

@@ -91,3 +91,23 @@ fn missing_selector_says_what_to_do() {
     let e = select(&root).err().unwrap();
     assert!(e.starts_with("No devnet on this machine yet."), "{e}");
 }
+
+/// X1b: `devnet.json` chooses only whom to ask; a genesis file it names is never the trust root.
+#[test]
+fn node_list_cannot_choose_genesis() {
+    let root = scratch("genesis");
+    let (home, dir) = devnet(&root, "a");
+    let (_, other) = devnet(&root, "b");
+    std::fs::copy(other.join("genesis"), dir.join("planted")).unwrap();
+    let config = dir.join("devnet.json");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    json["genesis"] = "planted".into();
+    std::fs::write(&config, serde_json::to_vec(&json).unwrap()).unwrap();
+    record(&home, &dir).unwrap();
+    let selected = select(&home).unwrap();
+    assert_eq!(
+        selected.genesis,
+        std::fs::read(dir.join("genesis")).unwrap()
+    );
+}
