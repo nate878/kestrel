@@ -3,6 +3,7 @@
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
 **Next step (owner direction, 2026-12-16; decision 0054):** M1 PR 10 then M2 PR 1, per the plan `docs/superpowers/plans/2026-12-16-m1-finish-and-m2-core.md` (plan PR, for the owner), built stacked without waiting for merges.
+- **10a (branch `m1/pr10a-loopback-test`, stacked on #115): built.** `two_nodes_handshake_over_loopback`'s two retry loops now run to a monotonic deadline (10 s window; control until both arrive or 30 s). Under `stress-ng --cpu 20`: 18 of 50 passed before, 50 of 50 after. Node 118 tests pass; Clippy clean.
 - **PR 10 (M1 finish):** 10a the flaky `net::tests::two_nodes_handshake_over_loopback` (root cause: its retry loops count iterations, not time), 10b `send`'s time (owner saw 1.8–2.0 s), 10c `scripts/install.sh`, 10d macOS CI, 10e and 10f CLI polish round 2.
 - **M2 PR 1 (M2 core):** validators on the owner's PC and MacBook over the internet: `--host`, devnet-only classical exchange on any address, port mapping and `kestrel node check`, `devnet export`/`import`, `kestrel faucet`, the "PC + MacBook validators" guide.
 - **After that (owner):** a relay for carrier-grade NAT, token creation, staking.

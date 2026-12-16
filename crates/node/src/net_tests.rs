@@ -71,9 +71,12 @@ fn two_nodes_handshake_over_loopback() {
         let ((mut from_c, _), _c, _hc) = start(3, c, CHAIN, me_and((3, c), (2, b)));
         let ((mut from_d, _), _d, _hd) = start(4, d, OTHER, me_and((4, d), (2, b)));
 
-        // Each sender retries until its frame is accepted or 10 s pass; only A's arrives.
+        // Each sender retries for the whole 10 s window (a monotonic deadline, not a count of
+        // iterations: while A's frames arrive at once an iteration takes microseconds, which
+        // ended the window early on CI); only A's arrives.
         let mut got = Vec::new();
-        for _ in 0..100 {
+        let window = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < window {
             for (sender, tag) in [(&mut from_a, 1u8), (&mut from_c, 3), (&mut from_d, 4)] {
                 let _ = sender.send(Recipients::One(public(2)), vec![tag], false);
             }
@@ -107,11 +110,11 @@ fn two_nodes_handshake_over_loopback() {
         );
         let ((mut c_to_e, _), _c2, _hc2) = start(3, c2, CHAIN, me_and((3, c2), (5, e)));
         let ((mut d_to_e, _), _d2, _hd2) = start(4, d2, CHAIN, me_and((4, d2), (5, e)));
+        // Until both arrive, or 30 s pass (a monotonic deadline: C's frames arriving at once
+        // must not use up D's time to dial; CI runs 49715420507 and 49695620563).
         let mut from = std::collections::BTreeSet::new();
-        for _ in 0..100 {
-            if from.len() == 2 {
-                break;
-            }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while from.len() < 2 && std::time::Instant::now() < deadline {
             for (sender, tag) in [(&mut c_to_e, 3u8), (&mut d_to_e, 4)] {
                 let _ = sender.send(Recipients::One(public(5)), vec![tag], false);
             }
