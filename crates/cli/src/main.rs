@@ -72,6 +72,9 @@ enum Command {
     /// Run a node (on Windows, under WSL2).
     #[command(subcommand)]
     Node(node::Command),
+    /// Print the shell completion script for <SHELL>, for scripts/install.sh.
+    #[command(hide = true)]
+    Completions { shell: clap_complete::Shell },
 }
 
 fn main() -> ExitCode {
@@ -110,6 +113,35 @@ fn main() -> ExitCode {
         Command::Wallet(command) => wallet::run(command, json),
         Command::Devnet(command) => devnet_cmd::run(command),
         Command::Node(command) => node::run(command),
+        Command::Completions { shell } => completions(shell),
+    }
+}
+
+/// The completion script, raw on stdout: it is code, so X1e's label is a shell comment.
+fn completions(shell: clap_complete::Shell) -> ExitCode {
+    use clap::CommandFactory as _;
+    use std::io::Write as _;
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "kestrel", &mut script);
+    let script = labelled_script(&String::from_utf8_lossy(&script));
+    let mut out = std::io::stdout().lock();
+    match out.write_all(script.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// X1e's label as a comment, after a first `#compdef` line: zsh reads only the first line for
+/// its tag (Codex 10c).
+fn labelled_script(script: &str) -> String {
+    let label = if output::devnet() {
+        "# Kestrel · DEVNET\n"
+    } else {
+        "# Kestrel\n"
+    };
+    match script.split_once('\n') {
+        Some((first, rest)) if first.starts_with("#compdef") => format!("{first}\n{label}{rest}"),
+        _ => format!("{label}{script}"),
     }
 }
 
@@ -137,6 +169,21 @@ pub fn finish(result: Result<(), Failed>, json: bool) -> ExitCode {
 mod tests {
     use super::*;
     use clap::CommandFactory as _;
+
+    /// zsh's tag stays on the first line; the label follows it (Codex 10c).
+    #[test]
+    fn completion_scripts_keep_zsh_tag_first() {
+        for shell in [clap_complete::Shell::Zsh, clap_complete::Shell::Bash] {
+            let mut raw = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "kestrel", &mut raw);
+            let script = labelled_script(&String::from_utf8_lossy(&raw));
+            let mut lines = script.lines();
+            if shell == clap_complete::Shell::Zsh {
+                assert_eq!(lines.next(), Some("#compdef kestrel"));
+            }
+            assert!(lines.next().is_some_and(|l| l.starts_with("# Kestrel")));
+        }
+    }
 
     /// `kestrel help <command>` shows examples for every command a person runs.
     #[test]
