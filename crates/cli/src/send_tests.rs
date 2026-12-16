@@ -43,10 +43,15 @@ fn send_accepts_grouped_address() {
 fn send_confirms_full_address_and_fee() {
     let to = Address::decode(ACCOUNT_0).unwrap();
     assert_eq!(
-        confirmation(&to, 5 * UNIT, 2_762_000),
-        "To      k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3\n\
-         Amount  5.00 KSTL\n\
-         Fee     0.002762 KSTL"
+        confirmation(crate::ui::Plain, &to, 5 * UNIT, 2_762_000, 60),
+        format!(
+            "  ── Send {}\n\n  \
+             To      k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6\n          \
+             lt7h xgrh aed6 y3rq j7mz unqm rn7p 3\n  \
+             Amount  5.00 KSTL\n  \
+             Fee     0.002762 KSTL\n",
+            "─".repeat(50)
+        )
     );
 }
 

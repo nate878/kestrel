@@ -331,9 +331,9 @@ impl Session {
 
     fn bad_node(&mut self, node: usize, why: String) {
         if why == "is on a different chain" {
-            crate::output::err(&format!(
-                "{} is on a different chain; skipped.",
-                self.name(node)
+            crate::output::err(&crate::ui::warn(
+                crate::ui::Ink::of(crate::output::Stream::Err),
+                &format!("{} is on a different chain; skipped.", self.name(node)),
             ));
         }
         self.fail(node, why, true);

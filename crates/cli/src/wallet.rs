@@ -17,7 +17,8 @@ use kestrel_crypto::kdf::Phrase;
 use kestrel_wallet::keys::Keys;
 use zeroize::Zeroizing;
 
-use crate::output::{Stream, group};
+use crate::output::Stream;
+use crate::ui;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -53,6 +54,8 @@ pub type Ask<'a> = Box<dyn FnMut(&str, bool) -> io::Result<Zeroizing<String>> + 
 pub struct Term<'a> {
     pub out: Box<dyn Write + Send + 'a>,
     pub ask: Ask<'a>,
+    /// Whether what is shown is painted.
+    pub ink: ui::Ink,
 }
 
 /// The longest answer read: a phrase is at most 512 bytes (crypto K1).
@@ -63,7 +66,21 @@ const ANSWER_MAX: usize = 1_024;
 fn read_line_raw(input: &mut impl Read) -> io::Result<Zeroizing<String>> {
     let mut line = Zeroizing::new(Vec::with_capacity(ANSWER_MAX));
     let mut byte = Zeroizing::new([0u8; 1]);
-    while input.read(&mut *byte)? == 1 && byte[0] != b'\n' {
+    loop {
+        if input.read(&mut *byte)? != 1 {
+            // The end of the input before any answer: no answer will come (a prompt that asks
+            // again must not loop on it).
+            if line.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "no more answers",
+                ));
+            }
+            break;
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
         if line.len() == ANSWER_MAX {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -106,6 +123,7 @@ impl Term<'static> {
         let mut prompt_out = out.try_clone().ok()?;
         let mut input = File::open("/dev/tty").ok()?;
         Some(Self {
+            ink: ui::Ink::of(Stream::Tty),
             out: Box::new(out),
             ask: Box::new(move |prompt, hidden| {
                 if hidden {
@@ -123,7 +141,9 @@ impl Term<'static> {
     fn stdin() -> io::Result<Self> {
         let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
         Ok(Self {
-            out: Box::new(io::stderr()),
+            ink: ui::Ink::of(Stream::Err),
+            // Labelled as standard error is (X1e).
+            out: Box::new(crate::output::Labelled(Stream::Err)),
             ask: Box::new(move |prompt, _hidden| {
                 Stream::Err.write(prompt)?;
                 read_line_raw(&mut input)
@@ -134,10 +154,11 @@ impl Term<'static> {
 
 impl Term<'_> {
     pub fn ask(&mut self, prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Error> {
-        (self.ask)(prompt, hidden).map_err(|e| fail(format!("Cannot read your answer: {e}.")))
+        (self.ask)(&ui::prompt(prompt), hidden)
+            .map_err(|e| fail(format!("Cannot read your answer: {e}.")))
     }
 
-    fn show(&mut self, text: &str) -> Result<(), Error> {
+    pub fn show(&mut self, text: &str) -> Result<(), Error> {
         self.out
             .write_all(text.as_bytes())
             .and_then(|()| self.out.flush())
@@ -232,6 +253,11 @@ fn refuse_existing(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// The section's rule, after the header the terminal's first text carries.
+fn section(term: &mut Term<'_>, title: &str) -> Result<(), Error> {
+    term.show(&format!("{}\n\n", ui::rule(term.ink, title, ui::width())))
+}
+
 pub fn create(
     dir: &Path,
     term: &mut Term<'_>,
@@ -240,16 +266,24 @@ pub fn create(
     entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     refuse_existing(dir)?;
-    let spending = new_phrase(term, entropy, "your wallet")?;
+    // All randomness is drawn before any word is shown, so none can fail after.
+    let mut draws = Zeroizing::new([[0u8; 32]; 2]);
+    let mut picks = [0u8; 2];
+    for draw in draws.iter_mut() {
+        entropy(draw)?;
+    }
+    entropy(&mut picks)?;
+    section(term, "New wallet")?;
+    let spending = new_phrase(term, &draws[0], picks[0], "your wallet")?;
     let recovery = yes(
         term,
-        "\nCreate a separate recovery phrase? It can take the account back if your 24 words are lost or stolen. [y/n] ",
+        "Add a separate recovery phrase? It takes the account back if your words are lost or stolen. [y/n] ",
     )?
-    .then(|| new_phrase(term, entropy, "your recovery phrase"))
+    .then(|| new_phrase(term, &draws[1], picks[1], "your recovery phrase"))
     .transpose()?;
     let passphrase = passphrase(term)?;
     let address = save(dir, passphrase, spending, recovery)?;
-    print_address(stdout, json, "Wallet created.", &address)
+    print_address(stdout, json, "Wallet created", &address)
 }
 
 pub fn restore(
@@ -259,6 +293,7 @@ pub fn restore(
     json: bool,
 ) -> Result<(), Error> {
     refuse_existing(dir)?;
+    section(term, "Restore wallet")?;
     let spending = read_phrase(term, "Your 24 words: ")?;
     let recovery = yes(
         term,
@@ -268,40 +303,51 @@ pub fn restore(
     .transpose()?;
     let passphrase = passphrase(term)?;
     let address = save(dir, passphrase, spending, recovery)?;
-    print_address(stdout, json, "Wallet restored.", &address)
+    print_address(stdout, json, "Wallet restored", &address)
 }
 
-/// A fresh phrase, shown once in numbered rows of four, then three of its words asked back.
+/// A fresh phrase, shown once in a numbered grid; then, in a release build, three of its words
+/// asked back unless the person says they stored them (a devnet build skips the check).
 fn new_phrase(
     term: &mut Term<'_>,
-    entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), Error>,
+    bytes: &[u8; 32],
+    pick: u8,
     what: &str,
 ) -> Result<Phrase, Error> {
-    let mut bytes = Zeroizing::new([0u8; 32]);
-    entropy(&mut *bytes)?;
-    let phrase = Phrase::from_entropy(&bytes).map_err(|e| fail(format!("{e}.")))?;
+    let phrase = Phrase::from_entropy(bytes).map_err(|e| fail(format!("{e}.")))?;
     let words: Vec<&str> = phrase.as_str().split(' ').collect();
+    let width = ui::width();
+    let ink = term.ink;
+    term.show(&format!(
+        "{}\n{}\n\n",
+        ui::wrap(
+            &format!("Write down the 24 words of {what}, in order."),
+            2,
+            width
+        ),
+        ui::note(
+            ink,
+            "They are shown only now. Anyone who has them can spend from this wallet.",
+            width
+        ),
+    ))?;
     // Written straight to the terminal, with no copy of the words in between.
-    let shown = (|| -> io::Result<()> {
-        write!(
-            term.out,
-            "\nWrite down the 24 words of {what}, in order.\nThey are shown only now. Anyone who has them can spend from this wallet.\n\n"
-        )?;
-        for (row, chunk) in words.chunks(4).enumerate() {
-            for (col, word) in chunk.iter().enumerate() {
-                write!(term.out, "{:>4}. {word:<9}", row * 4 + col + 1)?;
-            }
-            writeln!(term.out)?;
-        }
-        term.out.flush()
-    })();
-    shown.map_err(|e| fail(format!("Cannot write to the terminal: {e}.")))?;
-    term.ask("\nPress Enter when you have written them down.", false)?;
-    // Clear the screen before asking for words back.
-    term.show("\x1b[2J\x1b[H")?;
-    let mut pick = [0u8; 1];
-    entropy(&mut pick)?;
-    let first = usize::from(pick[0]) % 8;
+    ui::write_words(&mut term.out, &words)
+        .map_err(|e| fail(format!("Cannot write to the terminal: {e}.")))?;
+    term.show("\n")?;
+    term.ask("Press Enter when you have written them down ", false)?;
+    // Clear the screen before anything else, the header again at its top.
+    term.show(&format!("\x1b[2J\x1b[H{}", Stream::Tty.first_text()))?;
+    section(term, "New wallet")?;
+    if crate::output::devnet()
+        || yes(
+            term,
+            "Skip check? Only if you've stored the words safely [y/n] ",
+        )?
+    {
+        return Ok(phrase);
+    }
+    let first = usize::from(pick) % 8;
     for at in [first, first + 8, first + 16] {
         let answer = term.ask(&format!("Word {}: ", at + 1), true)?;
         if answer.trim() != words[at] {
@@ -323,36 +369,70 @@ fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
     })
 }
 
+/// y or n; anything else asks again (the end of a script's answers stops).
 fn yes(term: &mut Term<'_>, prompt: &str) -> Result<bool, Error> {
-    match term.ask(prompt, false)?.trim() {
-        "y" | "Y" => Ok(true),
-        "n" | "N" => Ok(false),
-        _ => Err(fail("Answer y or n. Nothing was saved.")),
+    loop {
+        match term.ask(prompt, false)?.trim() {
+            "y" | "Y" => return Ok(true),
+            "n" | "N" => return Ok(false),
+            _ => term.show(&format!("{}\n", ui::warn(term.ink, "Answer y or n.")))?,
+        }
     }
 }
 
-fn passphrase(term: &mut Term<'_>) -> Result<Zeroizing<String>, Error> {
-    let first = term.ask("Passphrase for this wallet: ", true)?;
-    let second = term.ask("The same passphrase again: ", true)?;
-    if first.is_empty() {
-        return Err(fail("The passphrase cannot be empty. Nothing was saved."));
+/// The wallet's passphrase, or none (owner, 2026-12-16). A devnet build never asks: its
+/// wallet is unsealed. A release build asks; Enter on an empty one warns and asks to continue
+/// (n asks again); a mismatch asks again. Nothing already shown is ever discarded.
+fn passphrase(term: &mut Term<'_>) -> Result<Option<Zeroizing<String>>, Error> {
+    if crate::output::devnet() {
+        return Ok(None);
     }
-    if first != second {
-        return Err(fail("The passphrases do not match. Nothing was saved."));
+    let ink = term.ink;
+    loop {
+        let first = term.ask("Passphrase (Enter for none): ", true)?;
+        if first.is_empty() {
+            term.show(&format!(
+                "{}\n",
+                ui::warn(
+                    ink,
+                    "No passphrase: anyone with access to this computer can spend from this wallet."
+                )
+            ))?;
+            if yes(term, "Continue? [y/n] ")? {
+                return Ok(None);
+            }
+            continue;
+        }
+        if *term.ask("Same passphrase again: ", true)? == *first {
+            return Ok(Some(first));
+        }
+        term.show(&format!(
+            "{}\n",
+            ui::warn(ink, "The passphrases do not match. Try again.")
+        ))?;
     }
-    Ok(first)
 }
 
 fn save(
     dir: &Path,
-    passphrase: Zeroizing<String>,
+    passphrase: Option<Zeroizing<String>>,
     spending: Phrase,
     recovery: Option<Phrase>,
 ) -> Result<Address, Error> {
     with_runtime(dir, move |ctx| async move {
-        Keys::create(ctx, &passphrase, &spending, recovery.as_ref()).await
+        Keys::create(
+            ctx,
+            passphrase.as_deref().map(String::as_str),
+            &spending,
+            recovery.as_ref(),
+        )
+        .await
     })?
-    .map_err(|e| fail(format!("Cannot save the wallet: {e}.")))
+    .map_err(|e| {
+        fail(format!(
+            "Cannot save the wallet: {e}. Your words still hold the account: run kestrel wallet restore with them."
+        ))
+    })
 }
 
 fn print_address(
@@ -367,9 +447,11 @@ fn print_address(
             crate::output::json(serde_json::json!({ "address": address.encode() }))
         )
     } else {
+        let ink = ui::Ink::of(Stream::Out);
         format!(
-            "{headline}\nYour address:\n  {}\n",
-            group(&address.encode())
+            "\n{}\n\n{}\n",
+            ui::ok(ink, headline),
+            ui::field_address("Address", 7, &address.encode(), ui::width())
         )
     };
     stdout

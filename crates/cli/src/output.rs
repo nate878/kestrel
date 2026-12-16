@@ -1,6 +1,7 @@
 //! The CLI's output style (`crates/cli/README.md`): addresses in full in groups of four,
 //! amounts aligned on their decimal point, colour only on a terminal without `NO_COLOR`, and in
-//! a devnet build the `DEVNET` label first on every stream (wallet-trust X1e).
+//! a devnet build the header `Kestrel · DEVNET` first on every stream (wallet-trust X1e). The
+//! look itself is `ui`'s.
 
 use std::io::{self, IsTerminal as _, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,7 +47,7 @@ pub fn amount(units: u64) -> String {
     amounts(&[units]).remove(0)
 }
 
-fn thousands(n: u64) -> String {
+pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -159,6 +160,27 @@ pub enum Stream {
 }
 
 static OUT_LABELLED: AtomicBool = AtomicBool::new(false);
+/// `--json`: the label stays the bare `DEVNET` line, with no header (owner: JSON unchanged).
+static JSON: AtomicBool = AtomicBool::new(false);
+
+/// Records `--json` for the labels; set once, after parsing.
+pub fn set_json(json: bool) {
+    JSON.store(json, Ordering::SeqCst);
+}
+
+/// The header every text stream starts with, then a blank line: `Kestrel · DEVNET` in a
+/// devnet build (X1e), `Kestrel` otherwise; dim on a terminal.
+pub fn header(stream: Stream) -> String {
+    let title = if devnet() {
+        "Kestrel · DEVNET"
+    } else {
+        "Kestrel"
+    };
+    format!(
+        "  {}\n\n",
+        crate::ui::paint(crate::ui::Ink::of(stream), crate::ui::Style::Dim, title)
+    )
+}
 static ERR_LABELLED: AtomicBool = AtomicBool::new(false);
 /// Every stream that is a terminal shares one label: they all reach the same screen.
 static TERMINAL_LABELLED: AtomicBool = AtomicBool::new(false);
@@ -179,10 +201,12 @@ impl Stream {
             && std::env::var_os("TERM").is_none_or(|t| t != "dumb")
     }
 
-    /// The `DEVNET` line, once per stream, before its first text (X1e); empty otherwise.
-    pub fn label(self) -> &'static str {
-        if !devnet() {
-            return "";
+    /// The stream's first text (X1e): the header in text, or with `--json` the `DEVNET` line in
+    /// a devnet build and nothing otherwise. Once per stream; terminals share one.
+    pub fn label(self) -> String {
+        let json = JSON.load(Ordering::SeqCst);
+        if json && !devnet() {
+            return String::new();
         }
         let flag = if self.is_terminal() {
             &TERMINAL_LABELLED
@@ -192,11 +216,23 @@ impl Stream {
             &ERR_LABELLED
         };
         if flag.swap(true, Ordering::SeqCst) {
-            ""
-        } else if self.colour() {
-            "\x1b[1;33mDEVNET\x1b[0m\n"
+            String::new()
         } else {
-            "DEVNET\n"
+            self.first_text()
+        }
+    }
+
+    /// What [`Stream::label`] writes first, whether or not it was written: after the screen is
+    /// cleared, it is written again.
+    pub fn first_text(self) -> String {
+        if JSON.load(Ordering::SeqCst) {
+            if devnet() {
+                format!("{DEVNET}\n")
+            } else {
+                String::new()
+            }
+        } else {
+            header(self)
         }
     }
 
@@ -238,27 +274,6 @@ pub fn out(text: &str) {
 /// Prints a line on standard error.
 pub fn err(text: &str) {
     let _ = Stream::Err.write(&format!("{text}\n"));
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Colour {
-    Green,
-    Yellow,
-    Red,
-}
-
-/// `text` in a colour when `stream` takes colour: green for ✓, yellow for marks, red for
-/// failures.
-pub fn paint(stream: Stream, colour: Colour, text: &str) -> String {
-    if !stream.colour() {
-        return text.to_owned();
-    }
-    let code = match colour {
-        Colour::Green => "32",
-        Colour::Yellow => "33",
-        Colour::Red => "31",
-    };
-    format!("\x1b[{code}m{text}\x1b[0m")
 }
 
 /// One JSON object for `--json`, with `"network": "DEVNET"` in a devnet build (X1e).

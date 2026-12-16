@@ -12,6 +12,7 @@ mod node;
 mod output;
 mod send;
 mod session;
+mod ui;
 mod wallet;
 
 use clap::{Parser, Subcommand};
@@ -74,6 +75,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Known before parsing, so help and parse errors are labelled for the mode asked (X1e).
+    output::set_json(std::env::args_os().any(|a| a == "--json"));
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -98,6 +101,7 @@ fn main() -> ExitCode {
     #[cfg(not(feature = "devnet"))]
     let node = None;
     let json = cli.json;
+    output::set_json(json);
     match cli.command {
         Command::Receive => finish(account::receive(json), json),
         Command::Balance => finish(account::balance(json, node), json),
@@ -118,7 +122,11 @@ pub fn finish(result: Result<(), Failed>, json: bool) -> ExitCode {
             if json {
                 output::err(&output::json(serde_json::json!({ "error": failed.text })));
             } else {
-                output::err(&failed.text);
+                output::err(&ui::error(
+                    ui::Ink::of(Stream::Err),
+                    &failed.text,
+                    ui::width(),
+                ));
             }
             ExitCode::from(failed.code)
         }

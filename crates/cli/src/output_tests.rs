@@ -79,12 +79,27 @@ fn utc_dates() {
     assert_eq!(utc(1_797_343_331_000), "2026-12-15 14:02 UTC");
 }
 
-/// X1e: a devnet build's JSON carries the network, and each stream's first text the label;
-/// any other build carries neither.
+/// X1e: each text stream's first text is the header, `Kestrel · DEVNET` in a devnet build,
+/// then a blank line; once per stream.
 #[test]
 fn devnet_outputs_labelled() {
+    // Captured by the test harness, neither stream is a terminal: no colour.
+    let title = if devnet() {
+        "Kestrel · DEVNET"
+    } else {
+        "Kestrel"
+    };
+    assert_eq!(Stream::Out.label(), format!("  {title}\n\n"));
+    assert_eq!(Stream::Out.label(), "");
+    assert_eq!(Stream::Err.label(), format!("  {title}\n\n"));
+}
+
+/// X1e with `--json`, unchanged: a devnet build's JSON carries the network, and each stream's
+/// first text the bare `DEVNET` line; any other build carries neither.
+#[test]
+fn devnet_json_labelled() {
+    set_json(true);
     let value = json(serde_json::json!({ "balance": 1 }));
-    // Captured by the test harness, neither stream is a terminal.
     if devnet() {
         assert_eq!(value, r#"{"balance":1,"network":"DEVNET"}"#);
         assert_eq!(Stream::Out.label(), "DEVNET\n");

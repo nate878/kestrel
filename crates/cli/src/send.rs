@@ -18,8 +18,9 @@ use kestrel_wallet::tx::Transfer;
 use serde_json::json;
 
 use crate::account::{self, Failed, hex};
-use crate::output::{self, Colour, Stream, amounts, group, paint};
+use crate::output::{self, Stream, amounts};
 use crate::session::{Found, Lookup, Session};
+use crate::ui::{self, Ink, Style, paint};
 use crate::wallet::{self, Term};
 
 /// P3: how long `send` waits for the receipt.
@@ -44,13 +45,14 @@ pub fn parse_address(words: &[String]) -> Result<Address, Failed> {
 }
 
 /// The confirmation: the full address in groups of four, the amount and the fee aligned.
-pub fn confirmation(to: &Address, amount: u64, fee: u64) -> String {
+pub fn confirmation(ink: Ink, to: &Address, amount: u64, fee: u64, width: usize) -> String {
     let shown = amounts(&[amount, fee]);
     format!(
-        "To      {}\nAmount  {}\nFee     {}",
-        group(&to.encode()),
-        shown[0],
-        shown[1]
+        "{}\n\n{}\n{}\n{}\n",
+        ui::rule(ink, "Send", width),
+        ui::field_address("To", 6, &to.encode(), width),
+        ui::field("Amount", 6, &shown[0]),
+        ui::field("Fee", 6, &shown[1]),
     )
 }
 
@@ -72,9 +74,14 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
     let mut chain = crate::chain::select(&account::home()?, node)?;
     let dir = wallet::wallet_dir()?;
     let mut term = Term::answers()?;
-    let passphrase = term.ask("Passphrase: ", true)?;
     wallet::with_runtime(&dir, move |ctx| async move {
-        let keys = account::unlock(&ctx, &passphrase).await?;
+        let passphrase = if account::sealed(&ctx).await? {
+            Some(term.ask("Passphrase: ", true)?)
+        } else {
+            None
+        };
+        let keys = account::unlock(&ctx, passphrase.as_deref().map(String::as_str)).await?;
+        drop(passphrase);
         let me = account::address(&keys)?;
         let key_error = |e| Failed::from(format!("Cannot open the wallet: {e}."));
         let signing = keys.spending_key().map_err(key_error)?;
@@ -119,7 +126,13 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
                 output::amount(total)
             )));
         }
-        output::out(&confirmation(&to, amount, fee));
+        output::out(&confirmation(
+            Ink::of(Stream::Out),
+            &to,
+            amount,
+            fee,
+            ui::width(),
+        ));
         let asked = Instant::now();
         if !yes(&mut term)? {
             return Err(Failed::from("Nothing was sent.".to_string()));
@@ -177,8 +190,11 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
             })));
         } else if fields.status == 0 && fields.tx_type == TRANSFER {
             output::out(&format!(
-                "{} Finalized in {seconds:.1} s",
-                paint(Stream::Out, Colour::Green, "✓")
+                "\n{}",
+                ui::ok(
+                    Ink::of(Stream::Out),
+                    &format!("Finalized in {seconds:.1} s")
+                )
             ));
         } else {
             return Err(Failed::from(format!(
@@ -307,8 +323,15 @@ impl Progress {
     fn show(&self, started: Instant) {
         if self.on {
             let _ = Stream::Out.write(&format!(
-                "\r\x1b[2KWaiting for verified finality… {:.1} s",
-                started.elapsed().as_secs_f64()
+                "\r\x1b[2K  {}",
+                paint(
+                    Ink::of(Stream::Out),
+                    Style::Dim,
+                    &format!(
+                        "Waiting for verified finality… {:.1} s",
+                        started.elapsed().as_secs_f64()
+                    )
+                )
             ));
         }
     }

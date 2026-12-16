@@ -24,12 +24,9 @@ fn scripted_restore_never_shows_words() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(answers.as_bytes())
-            .unwrap();
+        // A command may stop before reading every answer (a devnet build asks no passphrase;
+        // an existing wallet is refused first): a closed pipe is not a failure.
+        let _ = child.stdin.take().unwrap().write_all(answers.as_bytes());
         let out = child.wait_with_output().unwrap();
         let (stdout, stderr) = (
             String::from_utf8(out.stdout).unwrap(),
