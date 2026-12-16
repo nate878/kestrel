@@ -73,6 +73,14 @@ fn upgrader(signer: HandshakeSigner) -> Upgrader {
     )
 }
 
+/// How often a client's dialer dials its next node. CW's dialer dials one peer per tick, so at
+/// `local`'s 500 ms a wallet linked its fourth node 1.5 s after starting, and its first
+/// requests waited on unlinked nodes (PR 10b: about 1.6 s of a 2 s `send`). Clients only:
+/// nodes keep CW's 500 ms (at 50 ms, nodes dialing each other at once churned their links and
+/// the devnet slowed from about 20 blocks a second to 3). Each peer is still dialed at most once
+/// per `peer_connection_cooldown` (1 s).
+pub const CLIENT_DIAL_FREQUENCY: Duration = Duration::from_millis(50);
+
 /// One `lookup` network's configuration: CW's local defaults, B2's namespace, and one retained
 /// peer set of at most `max_peers` (the node itself counted, as CW counts it), so each channel's
 /// mailbox holds its burst × `max_peers` frames, as network C2 computes.
@@ -114,6 +122,7 @@ pub(crate) fn network<E>(
     peers: &Peers,
     max_peers: usize,
     max_message: usize,
+    dial_frequency: Option<Duration>,
 ) -> Result<(lookup::Network<E, Upgrader>, Oracle), String>
 where
     E: Spawner + Clock + Metrics + Supervisor + RNetwork + Resolver + CryptoRng,
@@ -140,7 +149,10 @@ where
     // (Another process may still take it before CW binds; then CW's panic stops the node.)
     std::net::TcpListener::bind(peers.listen)
         .map_err(|e| format!("cannot listen on {}: {e} (in use?)", peers.listen))?;
-    let config = config(signer, chain, peers.listen, max_peers, max_message)?;
+    let mut config = config(signer, chain, peers.listen, max_peers, max_message)?;
+    if let Some(every) = dial_frequency {
+        config.dial_frequency = every;
+    }
     let (network, mut oracle) = lookup::Network::new(context, config);
     let primary = peers
         .primary
@@ -182,6 +194,7 @@ where
         consensus,
         CONSENSUS_PEERS,
         limits.max_message(),
+        None,
     )?;
     let mut register = |id| net.register(id, quota(id));
     let (votes, certificates, resolver, backfill, shards, sync) = (
@@ -199,6 +212,7 @@ where
         ingress,
         INGRESS_PEERS,
         limits.max_message_of(&INGRESS),
+        None,
     )?;
     let transactions = client_net.register(TRANSACTIONS, quota(TRANSACTIONS));
     let proofs = client_net.register(PROOFS, quota(PROOFS));
@@ -253,6 +267,7 @@ where
         &peers,
         CONSENSUS_PEERS + 1,
         limits.max_message_of(&INGRESS),
+        Some(CLIENT_DIAL_FREQUENCY),
     )?;
     let transactions = net.register(TRANSACTIONS, quota(TRANSACTIONS));
     let proofs = net.register(PROOFS, quota(PROOFS));
