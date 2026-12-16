@@ -56,11 +56,48 @@ fn k1_runs_before_the_network() {
                 secondary: Vec::new(),
             },
         };
-        run(context, node, |_| {}).await
+        let stop = run(context, node, |_| {}).await;
+        // While the runtime still runs every task it started: neither port is bound.
+        TcpListener::bind(("127.0.0.1", consensus)).unwrap();
+        TcpListener::bind(("127.0.0.1", ingress)).unwrap();
+        stop
     });
     assert!(matches!(stop, Stop::Unbound), "{stop}");
-    // Neither port was ever bound.
-    TcpListener::bind(("127.0.0.1", consensus)).unwrap();
-    TcpListener::bind(("127.0.0.1", ingress)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Network PS2 before the networks start: every configured consensus peer is a genesis
+/// committee member, and this node's entry is the key K1 authorized.
+#[test]
+fn config_keys_must_match_the_committee() {
+    let g = genesis(4, 1).encode().to_vec();
+    let signing = |seed: u8| {
+        CompositeSigningKey::from_bytes(&[seed; 64], CompositePurpose::ValidatorConsensus).unwrap()
+    };
+    let public =
+        |seed: u8| -> kestrel_consensus::key::ValidatorKey { signing(seed).public_key().into() };
+    let node = |me: u8, peers: &[u8]| Node {
+        index: 0,
+        data: std::env::temp_dir(),
+        chain: kestrel_protocol::genesis::chain_id(&g),
+        genesis: g.clone(),
+        key: public(me),
+        consensus: Peers {
+            listen: loopback(30_000),
+            primary: peers
+                .iter()
+                .map(|&s| (public(s), loopback(30_000)))
+                .collect(),
+            secondary: Vec::new(),
+        },
+        ingress: Peers {
+            listen: loopback(31_000),
+            primary: Vec::new(),
+            secondary: Vec::new(),
+        },
+    };
+    // The test genesis's members are seeds 1–4.
+    assert!(committee_matches(&node(1, &[1, 2, 3, 4]), &signing(1)).is_ok());
+    assert!(committee_matches(&node(2, &[1, 2, 3, 4]), &signing(1)).is_err());
+    assert!(committee_matches(&node(1, &[1, 2, 3, 9]), &signing(1)).is_err());
 }

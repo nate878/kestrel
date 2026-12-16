@@ -142,6 +142,11 @@ impl Devnet {
             .get(index)
             .ok_or_else(|| format!("the devnet has no node {index}"))?;
         let path = dir.join(&self.genesis);
+        let kind = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if !kind.is_file() {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
         let genesis =
             std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let chain = kestrel_protocol::genesis::chain_id(&genesis);
@@ -149,11 +154,6 @@ impl Devnet {
             .nodes
             .iter()
             .map(|n| (n.key.clone(), loopback(n.consensus)))
-            .collect();
-        let ingress = self
-            .nodes
-            .iter()
-            .map(|n| (n.key.clone(), loopback(n.ingress)))
             .collect();
         Ok(Node {
             index,
@@ -166,9 +166,10 @@ impl Devnet {
                 primary: consensus,
                 secondary: Vec::new(),
             },
+            // Validators do not meet on the ingress network: only clients dial in.
             ingress: Peers {
                 listen: loopback(me.ingress),
-                primary: ingress,
+                primary: vec![(me.key.clone(), loopback(me.ingress))],
                 secondary: self.clients.clone(),
             },
         })

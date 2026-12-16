@@ -39,8 +39,9 @@ fn devnet_config_loopback_only() {
     for peers in [&node.consensus, &node.ingress] {
         assert!(peers.listen.ip().is_loopback());
         assert!(peers.primary.iter().all(|(_, a)| a.ip().is_loopback()));
-        assert_eq!(peers.primary.len(), 4);
     }
+    assert_eq!(node.consensus.primary.len(), 4);
+    assert_eq!(node.ingress.primary, vec![(public(3), loopback(31_002))]);
     assert_eq!(node.ingress.secondary.len(), 4);
     assert!(node.consensus.secondary.is_empty());
     assert!(loaded.node(&dir, 4).is_err());
@@ -51,5 +52,12 @@ fn devnet_config_loopback_only() {
     assert!(Devnet::parse(&outside).is_err());
     let no_port = devnet.to_json().replace("30000", "0");
     assert!(Devnet::parse(&no_port).is_err());
+    // A genesis that is a link, even to a file inside the directory, is refused.
+    #[cfg(unix)]
+    {
+        std::fs::rename(dir.join("genesis"), dir.join("body")).unwrap();
+        std::os::unix::fs::symlink(dir.join("body"), dir.join("genesis")).unwrap();
+        assert!(loaded.node(&dir, 0).is_err());
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

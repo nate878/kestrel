@@ -82,6 +82,8 @@ pub const CONSENSUS_PEERS: usize = 19;
 /// The ingress network's `max_peers`: M1's clients, each listed in the configuration
 /// (decision 0052).
 pub const CLIENT_PEERS: usize = 4;
+/// The ingress network's `max_peers` as CW counts it: the clients and the node itself.
+pub const INGRESS_PEERS: usize = CLIENT_PEERS + 1;
 
 /// The votes channel's burst: a member's own votes in one view to one peer (notarize, nullify,
 /// finalize), so CW's sender never drops one for its rate (owner, 2026-12-14; decision 0047).
@@ -173,7 +175,7 @@ impl Limits {
                 .map(|&channel| burst(channel) as usize * peers * max)
                 .sum()
         };
-        network(&CONSENSUS_NETWORK, CONSENSUS_PEERS) + network(&INGRESS, CLIENT_PEERS)
+        network(&CONSENSUS_NETWORK, CONSENSUS_PEERS) + network(&INGRESS, INGRESS_PEERS)
     }
 
     /// A network's `MAX_MESSAGE`: the largest frame limit of its `channels`, CW's one message

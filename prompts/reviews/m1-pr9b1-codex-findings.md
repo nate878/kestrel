@@ -26,3 +26,14 @@ The High is in network D2's start order again, the second round in a row there. 
 - **The Medium is fixed:** I2 signs I1's message deterministically. A `Random` signer with no process chain signs under the all-zero chain ID, which I3 now refuses as a process chain. New tests: `random_signer_unset_chain_verifies_nowhere`, and `process_chain_set_once`, which also refuses all zeros.
 - **L (B3's evidence) is fixed:** D1 says that init refuses an existing directory. New test `init_draws_fresh_identities`: two inits share no consensus or client key.
 - **L (duplicates and citations) is fixed:** D4 is a pointer to B1–B3. The CW citations moved from I1–I3 to decision 0054.
+
+## Code round 1 (of 3): reject, with 2 Highs, 3 Mediums and 1 Low
+
+| Finding | Ruling |
+|---|---|
+| H: receive queues exceed C2's 320 MiB. CW retains 4 peer sets by default, and every channel's mailbox is sized for all of them. | **Fixed:** `net::config` sets `tracked_peer_sets` = 1. The ingress network tracks only the node itself, with the clients as secondaries; validators do not meet there. C2's arithmetic counts the node itself on ingress, as CW does: `INGRESS_PEERS` = 5, 212,604,928 bytes. `queues_within_c2` ties the real configuration to C2's numbers. The C2 text, the README and `message_limits_cover_every_kind` are updated. |
+| H: Windows CI builds a command that is Unix-only. | **Fixed:** `kestrel node` and its module are `cfg(unix)`; on Windows the node runs under WSL2. Not checked locally (no Windows target installed); CI checks it. |
+| M: the consensus allowlist trusts keys from disk without checking them. | **Fixed:** before either network starts, `committee_matches` checks that every configured consensus peer is a genesis committee member, and that this node's entry is K1's key. Test: `config_keys_must_match_the_committee`. |
+| M: an oversized configuration panics in CW's `track`. | **Fixed:** `network` counts the distinct peers, the node itself included, and returns an error. Test: `oversized_peer_set_refused`. |
+| M: the K1 test can miss an early bind. | **Fixed:** the ports are probed while the runtime still runs every task it started. |
+| L: the genesis file could be reached through a symlink. | **Fixed:** the genesis must be a regular file, not a link (`symlink_metadata`). This is tested on Unix. |

@@ -96,3 +96,41 @@ fn two_nodes_handshake_over_loopback() {
         );
     });
 }
+
+/// Network C2 on the real transport: each network retains one peer set of the size C2 computes
+/// with, so every channel's mailbox is its burst × that many frames.
+#[test]
+fn queues_within_c2() {
+    use crate::channels::{CONSENSUS_PEERS, INGRESS_PEERS, QUEUED_MAX};
+    set_process_chain(CHAIN).unwrap();
+    let limits = Limits::compute(&public(1));
+    for (peers, max) in [
+        (CONSENSUS_PEERS, limits.max_message()),
+        (INGRESS_PEERS, limits.max_message_of(&INGRESS)),
+    ] {
+        let signer = HandshakeSigner::new(key(1)).unwrap();
+        let config = config(signer, &CHAIN, free(), peers, max).unwrap();
+        assert_eq!(config.tracked_peer_sets.get(), 1);
+        assert_eq!(config.max_peers_per_set.get(), peers);
+    }
+    assert!(limits.queued() <= QUEUED_MAX, "{}", limits.queued());
+}
+
+/// More distinct peers than the network's `max_peers` (the node itself counted) is a
+/// configuration error, not CW's panic.
+#[test]
+fn oversized_peer_set_refused() {
+    set_process_chain(CHAIN).unwrap();
+    tokio::Runner::default().start(|context| async move {
+        let listen = free();
+        let peers = Peers {
+            listen,
+            primary: vec![(public(1), listen), (public(2), free())],
+            secondary: vec![public(3)],
+        };
+        let signer = || HandshakeSigner::new(key(1)).unwrap();
+        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
+        assert!(refused.is_err());
+        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 3, 1_024).is_ok());
+    });
+}

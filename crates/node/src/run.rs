@@ -33,6 +33,30 @@ pub fn layout() -> Layout<EightCap, Sequential> {
     }
 }
 
+/// Every consensus peer in the configuration is a genesis committee member, and this node's
+/// entry is the key K1 authorized: the networks admit no one else (network PS2).
+fn committee_matches(node: &Node, signing: &CompositeSigningKey) -> Result<(), String> {
+    let genesis = kestrel_protocol::genesis::Genesis::decode(&node.genesis)
+        .map_err(|e| format!("the genesis: {e:?}"))?;
+    let members = genesis
+        .members()
+        .map_err(|e| format!("the genesis committee: {e:?}"))?;
+    let is_member = |key: &kestrel_consensus::key::ValidatorKey| {
+        members
+            .iter()
+            .any(|m| m.public_key.as_slice() == key.as_ref())
+    };
+    if node.key.as_ref() != signing.public_key().as_bytes().as_slice() {
+        return Err("this node's configured key is not the key its signer record holds".into());
+    }
+    if let Some((key, _)) = node.consensus.primary.iter().find(|(k, _)| !is_member(k)) {
+        return Err(format!(
+            "the configuration names a peer outside the genesis committee: {key}"
+        ));
+    }
+    Ok(())
+}
+
 /// How often `report` hears the committed height.
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 
@@ -62,7 +86,10 @@ pub async fn run(
     let Some(signing) = running.key.take() else {
         return Stop::Genesis("a devnet node votes, but K1 returned no key".into());
     };
-    // 3. The networks, under the key K1 authorized.
+    // 3. The networks, under the key K1 authorized, tracking only the genesis committee.
+    if let Err(e) = committee_matches(&node, &signing) {
+        return Stop::Genesis(e);
+    }
     if let Err(e) = set_process_chain(node.chain) {
         return Stop::Genesis(format!("the process chain: {e:?}"));
     }

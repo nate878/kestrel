@@ -1,13 +1,14 @@
 //! The devnet's two real networks (network PS1, PS2, D4; handshake B1–B2; decision 0054, D-2):
 //! Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and
 //! CUPS V1, classical X25519, loopback only. The consensus network tracks the committee; the
-//! ingress network tracks the committee and, as secondaries (accepted, never dialed), the
-//! devnet's clients (decision 0052).
+//! ingress network tracks the node itself and, as secondaries (accepted, never dialed), the
+//! devnet's clients (decision 0052). Each retains one peer set (network C2).
 
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use commonware_cryptography::Signer as _;
 use commonware_cryptography::chacha20_poly1305::ChaCha20Poly1305;
 use commonware_p2p::authenticated::lookup;
 use commonware_p2p::{Address, AddressableManager as _, AddressableTrackedPeers};
@@ -21,7 +22,7 @@ use kestrel_crypto::context::ChainId;
 use rand_core::CryptoRng;
 
 use crate::channels::{
-    BACKFILL, CERTIFICATES, CLIENT_PEERS, CONSENSUS_PEERS, INGRESS, Limits, PROOFS, RESOLVER,
+    BACKFILL, CERTIFICATES, CONSENSUS_PEERS, INGRESS, INGRESS_PEERS, Limits, PROOFS, RESOLVER,
     SHARDS, SYNC, TRANSACTIONS, VOTES, quota,
 };
 
@@ -72,7 +73,31 @@ fn upgrader(signer: HandshakeSigner) -> Upgrader {
     )
 }
 
-/// One `lookup` network on loopback under B2's namespace, tracking `peers` as set 0.
+/// One `lookup` network's configuration: CW's local defaults, B2's namespace, and one retained
+/// peer set of at most `max_peers` (the node itself counted, as CW counts it), so each channel's
+/// mailbox holds its burst × `max_peers` frames, as network C2 computes.
+pub(crate) fn config(
+    signer: HandshakeSigner,
+    chain: &ChainId,
+    listen: SocketAddr,
+    max_peers: usize,
+    max_message: usize,
+) -> Result<lookup::Config<Upgrader>, String> {
+    let max_message = u32::try_from(max_message).map_err(|e| format!("frame limit: {e}"))?;
+    let max_peers = NonZeroUsize::new(max_peers).ok_or("no peers")?;
+    let mut config = lookup::Config::local(
+        upgrader(signer),
+        &interim_namespace(chain),
+        listen,
+        max_peers,
+        max_message,
+        NonZeroUsize::new(1_024).ok_or("mailbox")?,
+    );
+    config.tracked_peer_sets = NonZeroUsize::MIN;
+    Ok(config)
+}
+
+/// One `lookup` network on loopback, tracking `peers` as its only set.
 pub(crate) fn network<E>(
     context: E,
     signer: HandshakeSigner,
@@ -88,16 +113,19 @@ where
     {
         return Err("a devnet network listens and dials on loopback only (network D1)".into());
     }
-    let max_message = u32::try_from(max_message).map_err(|e| format!("frame limit: {e}"))?;
-    let max_peers = NonZeroUsize::new(max_peers).ok_or("no peers")?;
-    let config = lookup::Config::local(
-        upgrader(signer),
-        &interim_namespace(chain),
-        peers.listen,
-        max_peers,
-        max_message,
-        NonZeroUsize::new(1_024).ok_or("mailbox")?,
-    );
+    let mut distinct: Vec<&ValidatorKey> = peers.primary.iter().map(|(k, _)| k).collect();
+    distinct.extend(peers.secondary.iter());
+    let me = signer.public_key();
+    distinct.push(&me);
+    distinct.sort();
+    distinct.dedup();
+    if distinct.len() > max_peers {
+        return Err(format!(
+            "{} peers, more than this network's {max_peers}",
+            distinct.len()
+        ));
+    }
+    let config = config(signer, chain, peers.listen, max_peers, max_message)?;
     let (network, mut oracle) = lookup::Network::new(context, config);
     let primary = peers
         .primary
@@ -154,7 +182,7 @@ where
         signer,
         chain,
         ingress,
-        CONSENSUS_PEERS + CLIENT_PEERS,
+        INGRESS_PEERS,
         limits.max_message_of(&INGRESS),
     )?;
     let transactions = client_net.register(TRANSACTIONS, quota(TRANSACTIONS));
