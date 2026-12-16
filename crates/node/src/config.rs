@@ -16,6 +16,10 @@ use serde_json::{Value, json};
 
 use crate::net::Peers;
 
+/// The file `kestrel devnet init` writes first and removes last: a devnet directory holding it is
+/// unfinished, and nothing loads it (network D1, D2).
+pub const UNFINISHED: &str = "init-unfinished";
+
 /// The configuration's file name in a devnet directory.
 pub const FILE: &str = "devnet.json";
 
@@ -107,6 +111,18 @@ impl Devnet {
         let path = dir.join(FILE);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        // Checked after the read: init writes the configuration after the marker and removes the
+        // marker last, so a configuration read with no marker present after it is complete.
+        match std::fs::symlink_metadata(dir.join(UNFINISHED)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => {
+                return Err(format!(
+                    "{} is an unfinished devnet init: remove it and run init again",
+                    dir.display()
+                ));
+            }
+            Err(e) => return Err(format!("cannot check {}: {e}", dir.display())),
+        }
         Self::parse(&text)
     }
 

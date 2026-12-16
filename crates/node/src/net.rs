@@ -217,6 +217,53 @@ where
     })
 }
 
+/// A devnet client's ingress network (decision 0052): it dials every node's ingress listener
+/// under its client key and carries only the transaction and proof channels. Its own listener
+/// is on an ephemeral loopback port; nodes never dial a client.
+pub struct ClientNetwork<E: Spawner + Clock + Metrics> {
+    pub transactions: Channel<E>,
+    pub proofs: Channel<E>,
+    pub oracle: Oracle,
+    pub handle: commonware_runtime::Handle<()>,
+}
+
+/// Starts a client's ingress network to `nodes` (each node's key and ingress address).
+pub fn client<E>(
+    context: &E,
+    signer: HandshakeSigner,
+    chain: &ChainId,
+    limits: &Limits,
+    nodes: &[(ValidatorKey, SocketAddr)],
+) -> Result<ClientNetwork<E>, String>
+where
+    E: Spawner + Clock + Metrics + Supervisor + RNetwork + Resolver + CryptoRng,
+{
+    let listen = SocketAddr::from(([127, 0, 0, 1], 0));
+    let mut primary = nodes.to_vec();
+    primary.push((signer.public_key(), listen));
+    let peers = Peers {
+        listen,
+        primary,
+        secondary: Vec::new(),
+    };
+    let (mut net, oracle) = network(
+        context.child("client"),
+        signer,
+        chain,
+        &peers,
+        CONSENSUS_PEERS + 1,
+        limits.max_message_of(&INGRESS),
+    )?;
+    let transactions = net.register(TRANSACTIONS, quota(TRANSACTIONS));
+    let proofs = net.register(PROOFS, quota(PROOFS));
+    Ok(ClientNetwork {
+        transactions,
+        proofs,
+        oracle,
+        handle: net.start(),
+    })
+}
+
 #[cfg(test)]
 #[path = "net_tests.rs"]
 mod tests;

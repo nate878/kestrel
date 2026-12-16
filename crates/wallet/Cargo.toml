@@ -19,6 +19,7 @@ workspace = true
 commonware-codec = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
+kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
 kestrel-protocol = { path = "../protocol" }
 

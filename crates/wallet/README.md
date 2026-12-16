@@ -20,6 +20,8 @@ Vectors: `vectors/state-proof-*.json` (S1: present, absent between neighbours, a
 
 Frame vectors: `vectors/proof-frames.json` (each request kind; the dropped and `invalid` requests of P2; each status; a bundle present and omitted; a terminal anchor with its committee record; a reply one byte over the cap). `regenerate_frame_vectors` rewrites it, only with a spec change.
 
+`tx` (execution spec, Transactions): `Transfer { sender, nonce, recent, keys, to, amount, tip }`, the one transfer builder the sim's load, the devnet's load client and `send` share. `unsigned(params)` fills the chain ID and the fee cap (the chain's fee per byte), with the reference equal to the nonce; `sign(key, params)` signs it under role `tx`, hedged with the system's randomness (the sim signs `unsigned` with its seeded randomness instead).
+
 ## Invariants
 
 - The wallet verifies everything itself from a pinned checkpoint; it trusts no server.
