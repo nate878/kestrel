@@ -1,0 +1,373 @@
+//! `kestrel wallet create` and `kestrel wallet restore` (plan Task 11; decision 0054 D-5).
+//!
+//! The words are shown on the terminal only, never on the command's output (text or `--json`),
+//! in a log or in an error. The wallet's keys are sealed under a passphrase in
+//! `~/.kestrel/wallet`, an owner-only directory (`kestrel_wallet::keys`).
+
+use std::fs::File;
+use std::io::{self, IsTerminal as _, Read, Write};
+use std::os::fd::AsFd as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::Subcommand;
+use commonware_runtime::{Runner as _, tokio};
+use kestrel_crypto::address::Address;
+use kestrel_crypto::kdf::Phrase;
+use kestrel_wallet::keys::Keys;
+use zeroize::Zeroizing;
+
+use crate::output::group;
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Create a new wallet. Shows its 24 words once, asks for three of them back, then offers a
+    /// separate recovery phrase.
+    #[command(after_help = "Example:\n  kestrel wallet create")]
+    Create,
+    /// Restore a wallet from its 24 words (and its separate recovery phrase, if it has one).
+    #[command(
+        after_help = "Examples:\n  kestrel wallet restore\n  printf '%s\\n' \"$WORDS\" n \"$PASS\" \"$PASS\" | kestrel wallet restore"
+    )]
+    Restore,
+}
+
+/// A message for the person running the command.
+#[derive(Debug)]
+pub struct Error(String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn fail(what: impl std::fmt::Display) -> Error {
+    Error(what.to_string())
+}
+
+/// Reads the answer to a prompt; `hidden`, without echo.
+pub type Ask<'a> = Box<dyn FnMut(&str, bool) -> io::Result<Zeroizing<String>> + 'a>;
+
+/// Where prompts and the words go, and how answers are read.
+pub struct Term<'a> {
+    pub out: Box<dyn Write + 'a>,
+    pub ask: Ask<'a>,
+}
+
+/// The longest answer read: a phrase is at most 512 bytes (crypto K1).
+const ANSWER_MAX: usize = 1_024;
+
+/// One line, read a byte at a time (no read-ahead buffer keeps a copy) into a zeroizing buffer
+/// that never grows, so no copy of a secret is left behind in Kestrel's code (crypto Z1).
+fn read_line_raw(input: &mut impl Read) -> io::Result<Zeroizing<String>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(ANSWER_MAX));
+    let mut byte = Zeroizing::new([0u8; 1]);
+    while input.read(&mut *byte)? == 1 && byte[0] != b'\n' {
+        if line.len() == ANSWER_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the answer is too long",
+            ));
+        }
+        line.push(byte[0]);
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    String::from_utf8(std::mem::take(&mut *line))
+        .map(Zeroizing::new)
+        .map_err(|e| {
+            drop(Zeroizing::new(e.into_bytes()));
+            io::Error::new(io::ErrorKind::InvalidData, "the answer is not UTF-8")
+        })
+}
+
+impl Term<'static> {
+    /// The controlling terminal, if there is one: hidden answers through `rpassword` (its
+    /// buffer zeroizes itself), the others unbuffered.
+    fn tty() -> Option<Self> {
+        let out = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/tty")
+            .ok()?;
+        let mut prompt_out = out.try_clone().ok()?;
+        let mut input = File::open("/dev/tty").ok()?;
+        Some(Self {
+            out: Box::new(out),
+            ask: Box::new(move |prompt, hidden| {
+                if hidden {
+                    return rpassword::prompt_password(prompt).map(Zeroizing::new);
+                }
+                write!(prompt_out, "{prompt}")?;
+                prompt_out.flush()?;
+                read_line_raw(&mut input)
+            }),
+        })
+    }
+
+    /// For scripts: prompts on standard error, answers from standard input, one per line, read
+    /// unbuffered from its descriptor.
+    fn stdin() -> io::Result<Self> {
+        let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        Ok(Self {
+            out: Box::new(io::stderr()),
+            ask: Box::new(move |prompt, _hidden| {
+                eprint!("{prompt}");
+                read_line_raw(&mut input)
+            }),
+        })
+    }
+}
+
+impl Term<'_> {
+    fn ask(&mut self, prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Error> {
+        (self.ask)(prompt, hidden).map_err(|e| fail(format!("Cannot read your answer: {e}.")))
+    }
+
+    fn show(&mut self, text: &str) -> Result<(), Error> {
+        self.out
+            .write_all(text.as_bytes())
+            .and_then(|()| self.out.flush())
+            .map_err(|e| fail(format!("Cannot write to the terminal: {e}.")))
+    }
+}
+
+pub fn run(command: Command, json: bool) -> ExitCode {
+    let result = wallet_dir().and_then(|dir| {
+        let mut stdout = io::stdout().lock();
+        match command {
+            Command::Create => {
+                let tty = io::stdin().is_terminal().then(Term::tty).flatten();
+                let mut term = tty.ok_or_else(|| {
+                    fail("kestrel wallet create needs a terminal, to show the 24 words. In a script, use kestrel wallet restore.")
+                })?;
+                create(&dir, &mut term, &mut stdout, json, &mut |bytes| {
+                    getrandom::fill(bytes)
+                        .map_err(|e| fail(format!("Cannot draw randomness: {e}.")))
+                })
+            }
+            Command::Restore => {
+                // A script's piped answers are used even when a terminal is there.
+                let mut term = if io::stdin().is_terminal() {
+                    Term::tty().ok_or_else(|| fail("Cannot open the terminal (/dev/tty)."))?
+                } else {
+                    Term::stdin().map_err(|e| fail(format!("Cannot read standard input: {e}.")))?
+                };
+                restore(&dir, &mut term, &mut stdout, json)
+            }
+        }
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `~/.kestrel/wallet`.
+fn wallet_dir() -> Result<PathBuf, Error> {
+    let home = std::env::var_os("HOME").ok_or_else(|| fail("HOME is not set."))?;
+    Ok(PathBuf::from(home).join(".kestrel").join("wallet"))
+}
+
+/// Creates `dir` (and `~/.kestrel`) owner-only if missing. It must exist before the runtime
+/// starts, which then makes it durable (decision 0054).
+/// Creates `~/.kestrel` and then `dir` in it, each owner-only if missing, never through a
+/// link. Each must be a directory owned by this user: `dir` only it can open, `~/.kestrel` only
+/// it can change, so nobody else can swap `dir`.
+pub fn prepare(dir: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    for (path, forbidden) in [(dir.parent(), 0o022), (Some(dir), 0o077)] {
+        let Some(path) = path else { continue };
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(fail(format!("Cannot create {}: {e}.", path.display())));
+            }
+            _ => {}
+        }
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| fail(format!("Cannot read {}: {e}.", path.display())))?;
+        if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & forbidden != 0 {
+            return Err(fail(format!(
+                "{} must be your own directory, only you can change (chmod 700 {0}). Nothing was changed.",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Runs `f` on CW's runtime with its storage in `dir`.
+pub fn with_runtime<F, Fut, T>(dir: &Path, f: F) -> Result<T, Error>
+where
+    F: FnOnce(tokio::Context) -> Fut + Send + 'static,
+    Fut: Future<Output = T> + Send,
+    T: Send + 'static,
+{
+    prepare(dir)?;
+    let config = tokio::Config::new().with_storage_directory(dir);
+    Ok(tokio::Runner::new(config).start(f))
+}
+
+fn refuse_existing(dir: &Path) -> Result<(), Error> {
+    let exists = with_runtime(dir, |ctx| async move { Keys::exists(ctx).await })?
+        .map_err(|e| fail(format!("{e}.")))?;
+    if exists {
+        return Err(fail(format!(
+            "A wallet already exists in {}. Nothing was changed.",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+pub fn create(
+    dir: &Path,
+    term: &mut Term<'_>,
+    stdout: &mut dyn Write,
+    json: bool,
+    entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    refuse_existing(dir)?;
+    let spending = new_phrase(term, entropy, "your wallet")?;
+    let recovery = yes(
+        term,
+        "\nCreate a separate recovery phrase? It can take the account back if your 24 words are lost or stolen. [y/n] ",
+    )?
+    .then(|| new_phrase(term, entropy, "your recovery phrase"))
+    .transpose()?;
+    let passphrase = passphrase(term)?;
+    let address = save(dir, passphrase, spending, recovery)?;
+    print_address(stdout, json, "Wallet created.", &address)
+}
+
+pub fn restore(
+    dir: &Path,
+    term: &mut Term<'_>,
+    stdout: &mut dyn Write,
+    json: bool,
+) -> Result<(), Error> {
+    refuse_existing(dir)?;
+    let spending = read_phrase(term, "Your 24 words: ")?;
+    let recovery = yes(
+        term,
+        "Does this wallet have a separate recovery phrase? [y/n] ",
+    )?
+    .then(|| read_phrase(term, "Your recovery phrase's 24 words: "))
+    .transpose()?;
+    let passphrase = passphrase(term)?;
+    let address = save(dir, passphrase, spending, recovery)?;
+    print_address(stdout, json, "Wallet restored.", &address)
+}
+
+/// A fresh phrase, shown once in numbered rows of four, then three of its words asked back.
+fn new_phrase(
+    term: &mut Term<'_>,
+    entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), Error>,
+    what: &str,
+) -> Result<Phrase, Error> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    entropy(&mut *bytes)?;
+    let phrase = Phrase::from_entropy(&bytes).map_err(|e| fail(format!("{e}.")))?;
+    let words: Vec<&str> = phrase.as_str().split(' ').collect();
+    // Written straight to the terminal, with no copy of the words in between.
+    let shown = (|| -> io::Result<()> {
+        write!(
+            term.out,
+            "\nWrite down the 24 words of {what}, in order.\nThey are shown only now. Anyone who has them can spend from this wallet.\n\n"
+        )?;
+        for (row, chunk) in words.chunks(4).enumerate() {
+            for (col, word) in chunk.iter().enumerate() {
+                write!(term.out, "{:>4}. {word:<9}", row * 4 + col + 1)?;
+            }
+            writeln!(term.out)?;
+        }
+        term.out.flush()
+    })();
+    shown.map_err(|e| fail(format!("Cannot write to the terminal: {e}.")))?;
+    term.ask("\nPress Enter when you have written them down.", false)?;
+    // Clear the screen before asking for words back.
+    term.show("\x1b[2J\x1b[H")?;
+    let mut pick = [0u8; 1];
+    entropy(&mut pick)?;
+    let first = usize::from(pick[0]) % 8;
+    for at in [first, first + 8, first + 16] {
+        let answer = term.ask(&format!("Word {}: ", at + 1), true)?;
+        if answer.trim() != words[at] {
+            return Err(fail(format!(
+                "That is not word {}. Nothing was saved; run kestrel wallet create again.",
+                at + 1
+            )));
+        }
+    }
+    Ok(phrase)
+}
+
+fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
+    let text = term.ask(prompt, true)?;
+    Phrase::parse(&text).map_err(|e| {
+        fail(format!(
+            "That is not a valid 24-word phrase ({e}). Nothing was saved."
+        ))
+    })
+}
+
+fn yes(term: &mut Term<'_>, prompt: &str) -> Result<bool, Error> {
+    match term.ask(prompt, false)?.trim() {
+        "y" | "Y" => Ok(true),
+        "n" | "N" => Ok(false),
+        _ => Err(fail("Answer y or n. Nothing was saved.")),
+    }
+}
+
+fn passphrase(term: &mut Term<'_>) -> Result<Zeroizing<String>, Error> {
+    let first = term.ask("Passphrase for this wallet: ", true)?;
+    let second = term.ask("The same passphrase again: ", true)?;
+    if first.is_empty() {
+        return Err(fail("The passphrase cannot be empty. Nothing was saved."));
+    }
+    if first != second {
+        return Err(fail("The passphrases do not match. Nothing was saved."));
+    }
+    Ok(first)
+}
+
+fn save(
+    dir: &Path,
+    passphrase: Zeroizing<String>,
+    spending: Phrase,
+    recovery: Option<Phrase>,
+) -> Result<Address, Error> {
+    with_runtime(dir, move |ctx| async move {
+        Keys::create(ctx, &passphrase, &spending, recovery.as_ref()).await
+    })?
+    .map_err(|e| fail(format!("Cannot save the wallet: {e}.")))
+}
+
+fn print_address(
+    stdout: &mut dyn Write,
+    json: bool,
+    headline: &str,
+    address: &Address,
+) -> Result<(), Error> {
+    let text = if json {
+        format!("{{\"address\":\"{}\"}}\n", address.encode())
+    } else {
+        format!(
+            "{headline}\nYour address:\n  {}\n",
+            group(&address.encode())
+        )
+    };
+    stdout
+        .write_all(text.as_bytes())
+        .map_err(|e| fail(format!("Cannot write the output: {e}.")))
+}
+
+#[cfg(test)]
+#[path = "wallet_tests.rs"]
+mod tests;

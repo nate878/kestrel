@@ -30,4 +30,8 @@ kestrel-node = { path = "../node" }
 kestrel-protocol = { path = "../protocol" }
 kestrel-signer = { path = "../signer" }
 kestrel-wallet = { path = "../wallet" }
+# `geteuid`, to check the wallet directory's owner.
+libc = "0.2.191"
+# Reads the passphrase and the phrases without echo (decision 0054, D-6).
+rpassword = "7.5.5"
 zeroize = "1.9.2"

@@ -18,13 +18,22 @@ workspace = true
 [dependencies]
 commonware-codec = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
+# CW's `Random`, to draw the key record's cipher from a transcript (decision 0054 D-5).
+commonware-math = "=2026.11.0"
+# The objects journal's page cache (wallet-trust W1).
+commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
+commonware-utils = "=2026.11.0"
+kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
 kestrel-protocol = { path = "../protocol" }
+# The key record's salt comes from the runtime's generator (D-5).
+rand_core = { version = "0.10.1", default-features = false }
+zeroize = "1.9.2"
 
 [dev-dependencies]
+commonware-consensus = "=2026.11.0"
 commonware-parallel = "=2026.11.0"
 commonware-runtime = { version = "=2026.11.0", features = ["test-utils"] }
-commonware-utils = "=2026.11.0"
 serde_json = "1"

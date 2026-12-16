@@ -2,7 +2,7 @@
 
 Owns light-client verification, wallet keys and payment requests.
 
-**Spec:** `docs/spec/wallet-trust.md` (S1, H1, B1, and Proof request and reply so far); `docs/spec/storage.md` (Q5's absence forms).
+**Spec:** `docs/spec/wallet-trust.md` (E1, E2, E4 under the genesis committee, S1, H1, B1, B2, W1–W3, X1, X1a–X1e, and Proof request and reply so far); `docs/spec/storage.md` (Q5's absence forms).
 
 ## Public interface
 
@@ -20,11 +20,26 @@ Vectors: `vectors/state-proof-*.json` (S1: present, absent between neighbours, a
 
 Frame vectors: `vectors/proof-frames.json` (each request kind; the dropped and `invalid` requests of P2; each status; a bundle present and omitted; a terminal anchor with its committee record; a reply one byte over the cap). `regenerate_frame_vectors` rewrites it, only with a spec change.
 
+`anchor` (wallet-trust E1, E2, E4; M2's one epoch, L = 2⁶³; X1a):
+- `Pins::new(genesis_body, genesis_header)`: the only trust root. Its `chain_id` and committee come from the body (P5, W1); the header must be the body's genesis header in every field the body fixes (chain, height and epoch 0, time, zero parent and context, the empty transaction, receipt and history roots, the committee record's hash). Its state root comes from the genesis state, which the caller derives with a store (protocol P5).
+- `Anchor::genesis(&pins)`; `Anchor::accept(&pins, header, finalization) -> Result<Option<Anchor>, Reject>`: E1 (the pinned chain first, so another chain is `OtherChain`), then lower heights refused (`Lower`), the anchor itself a no-op (`None`), then E2 (`kestrel_consensus::finalization::verify_finalization`, epoch 0, the header's block), then a verified second digest at the anchor's height is `Alarm` (C5), a time not above the anchor's is `Lower`, and a terminal header is `Terminal` (M3).
+
+`store` (wallet-trust W1–W3, X1, X1c, X1d):
+- `WalletStore::open(context, &pins) -> (WalletStore, Opened::{Fresh, Resumed, Reset})`: CW `Metadata` partition `wallet-trust` (key 2, the chain state; key 3, the object index; never key 1, the network state, which a devnet wallet does not have; any other key is corruption) and a CW contiguous variable journal `wallet-objects`, object i at position i. The journal opens with `init_at_most(count)`, so objects never committed are discarded. Another chain's state is replaced by this chain's genesis state with an empty index, committed before `open` returns (X1d). The context's storage directory must exist before the runtime starts (CW syncs it then).
+- `commit(self, Change { anchor, balance, objects }) -> Result<Self, _>`: W2's order (append, journal sync, then the Metadata sync, the commit point). A failed or cancelled commit consumes the store. `objects(kind)` reads each committed object and checks its digest.
+- Recovery (W3): both Metadata copies invalid (CW's check), fewer objects than the index counts, an object damaged or not matching its digest, a value that does not decode, or a stored anchor bundle that E4 refuses from the genesis anchor is `Error::Corrupt`, naming it.
+
+`keys` (wallet-trust W4; crypto K5; decision 0054 D-5): `Keys::create(context, passphrase, &spending, Option<&recovery>) -> Address` seals both seeds in CW `Metadata` partition `wallet-keys` with one sync, refusing an existing wallet; `Keys::open(context, passphrase)` (`NoWallet`, `WrongPassphrase`, `Corrupt`); `Keys::exists`; `address()` and `spending_key()` for the one account, index 0 on the testnet. `PASSPHRASE_ITERATIONS` = 210,000, the owner's floor. `Keys` formats as `[redacted]`.
+
+`budget` (wallet-trust B2, P1): `Budget::charge(bytes, composite)`, `request_timeout(now_ms)` (10 s per request within 60 s per command), `Exceeded`'s text is B2's; `first_verified(nodes, attempt)` tries at most 8 nodes, each once, and stops at once when a budget runs out.
+
 `tx` (execution spec, Transactions): `Transfer { sender, nonce, recent, keys, to, amount, tip }`, the one transfer builder the sim's load, the devnet's load client and `send` share. `unsigned(params)` fills the chain ID and the fee cap (the chain's fee per byte), with the reference equal to the nonce; `sign(key, params)` signs it under role `tx`, hedged with the system's randomness (the sim signs `unsigned` with its seeded randomness instead).
 
 ## Invariants
 
-- The wallet verifies everything itself from a pinned checkpoint; it trusts no server.
+- The wallet verifies everything itself from its pins (the genesis, on the devnet); it trusts no node or server.
+- An alarm needs a quorum's verified finalization: no node raises it alone.
+- Nothing a change holds is shown before its Metadata sync (W2); a stored chain other than the pinned one is never shown (X1d).
 - Every decoder checks its B1 bound before reading, reads exactly and refuses trailing bytes. No input panics a decoder or a verifier.
 - A state proof verifies only for the account asked for, and only if scheme 1 binds its QMDB root to the header's `state_root`.
 - A receipt proof verifies only for the block asked for. A kind-0 proof verifies only when its header is the accepted anchor; a kind-1 proof only through the anchor's history root at exactly the anchor's height, for a header below it.

@@ -143,6 +143,26 @@ impl fmt::Debug for Phrase {
 /// The 64-byte BIP-39 seed. Zeroized on drop.
 pub struct MasterSeed(pub(crate) Zeroizing<[u8; 64]>);
 
+impl MasterSeed {
+    /// The seed's bytes, to keep it encrypted at rest (K5). Never log them.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 64]> {
+        self.0.clone()
+    }
+
+    /// A seed kept at rest (K5).
+    pub fn from_bytes(bytes: &[u8; 64]) -> Self {
+        Self(Zeroizing::new(*bytes))
+    }
+}
+
+/// K5: the key that encrypts seeds at rest, PBKDF2-HMAC-SHA512(passphrase, salt, iterations)'s
+/// first 32 bytes. The caller fixes the iteration count and draws the salt.
+pub fn passphrase_key(passphrase: &str, salt: &[u8], iterations: u32) -> Zeroizing<[u8; 32]> {
+    let mut key = Zeroizing::new([0u8; 32]);
+    pbkdf2::pbkdf2_hmac::<Sha512>(passphrase.as_bytes(), salt, iterations, &mut *key);
+    key
+}
+
 impl fmt::Debug for MasterSeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("MasterSeed([redacted])")

@@ -42,6 +42,8 @@ All formats are fixed now, because validators write them into headers and storag
 | M4 | Nothing new in the wallet's trust rules; signed releases and coordinated restart (X2) | Signed releases |
 | M4–M5 | Old receipt proofs through `history_root` (H1 kind 1); 7-day history and phrase restore (RT6); the receipt-sum warning over older history (H5) | 7-day retention and serving (RT1–RT5) |
 
+M1 PR 9 builds the M2 wallet column for the local devnet only, under its single epoch (X1a–X1e; decision 0054).
+
 In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Nonce advanced; payment unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
 
 ## Definitions
@@ -273,13 +275,17 @@ It is followed by an SLH-DSA signature under `ctx(trust-update, 0³²)`: at most
 - from M3, the latest checkpoint at build time;
 - the list of public nodes (at most 8).
 
+A devnet build pins none of these; it takes its chain from the machine's current devnet (X1a–X1e).
+
 ### Wallet storage (W1)
 
 - **Commonware `Metadata` partition `wallet-trust`.** It keeps two checksummed copies and writes the older one on each sync (CW `storage/src/metadata/mod.rs:23-30`). Keys:
   - 1, network state: `generation`, `seq`, `authority` (R or B), `checkpoint_key` and the `seq` that installed it, and the revoked key set. It survives chain resets;
   - 2, chain state for the pinned `chain_id`: the anchor state (A's digest, K's digest, k, `origin`, suspended flag), the recorded checkpoint, the adopted checkpoint (if any), and the latest verified balance per account (H5);
-  - 3, the object index: the sorted list of (kind, digest, origin) of every committed object.
-- **Objects**: anchor bundles, committee records, checkpoints and saved proofs. Each is a file named by the lowercase hex SHA-256 of its bytes.
+  - 3, the object index: the list of (kind, SHA-256 digest, origin) of every committed object, in journal order, each digest once.
+- **Objects**: anchor bundles (the header, then its finalization), committee records, checkpoints and saved proofs, in a Commonware contiguous variable journal, partition `wallet-objects`. Object i of the index is at journal position i.
+- Any other Metadata key is corruption (W3).
+- **On the devnet** (X1c) only keys 2 and 3 exist. Key 2 is exactly 186 bytes: `chain_id`, A's digest, K's digest, k (u64), `origin` and the suspended flag (zero under M2's one committee), the anchor bundle's digest (zero for the genesis anchor), then a flag and an optional (height, balance) pair (both u64, zero when absent). Key 3 is a u32 count, at most 4,096, then each entry as kind (1 anchor, 2 proof) ‖ digest ‖ zero origin. An object is at most `REPLY_MAX` bytes.
 
 ## Rules
 
@@ -500,10 +506,10 @@ RT6. A wallet restored from its phrase alone gets back its balance and the avail
 
 ### Wallet storage and the commit point (W)
 
-W1. The layout above: one Commonware `Metadata` partition and content-addressed object files.
+W1. The layout above: one Commonware `Metadata` partition and one Commonware journal of objects. Commonware makes every file and directory durable.
 
 W2. **Commit point.** Every change to trust state, anchors or saved proofs commits in this order:
-1. write each new object to a temporary file, sync it, rename it to its digest, and sync the directory;
+1. append each new object to the journal (an object already committed is not appended again), and sync the journal;
 2. write the updated Metadata keys, including the new object index;
 3. sync the Metadata.
 
@@ -514,11 +520,17 @@ The Metadata sync is the single commit point. Nothing is shown as verified, and 
 
 W3. **Recovery on start:**
 - both Metadata copies invalid is corruption, and the wallet stops (CW `storage/src/metadata/storage.rs:104-112`);
-- an indexed object that is missing, or whose bytes do not hash to its name, is corruption, and the wallet stops, naming the file;
-- object files not in the index were never committed, and are deleted.
+- the journal is opened with at most the index's count of objects (Commonware's `init_at_most`, which durably discards the rest: they were never committed). Fewer objects than the index counts, an object that does not decode or does not hash to its digest, or a stored anchor bundle that E4 does not accept from the genesis anchor, is corruption, and the wallet stops, naming it;
+- a store whose commit failed or was cancelled is gone: the command stops, and the next one reopens it;
+- a cut during the Metadata sync recovers one complete copy, the old state or the new one (Commonware's two copies).
+
+X1d's reset is the one case that discards committed objects: they are the old chain's.
 
 The wallet never falls back to the pinned state silently. The way out is a phrase restore (RT6).
-- Proved by: T7.
+- Proved by: T7; `kestrel-wallet` tests `uncommitted_object_discarded`, `damaged_object_is_corrupt`, `structural_damage_is_corrupt`, `unexpected_key_is_corrupt`, `stored_anchor_rechecked`, `both_copies_corrupt_stops`.
+
+W4. **Wallet keys at rest** (decision 0054 D-5). The spending phrase's seed and the recovery phrase's (the spending phrase's when there is none) are one 175-byte record, the only key of Commonware `Metadata` partition `wallet-keys`: `"KESTREL-WALLET"` ‖ version 0x01 ‖ a fresh 16-byte salt ‖ the 128 seed bytes sealed by Commonware's `ChaCha20Poly1305` ‖ its tag, with the first 31 bytes as associated data. The cipher is `Cipher::random` of a transcript (namespace `KESTREL-WALLET-KEYS`) holding crypto K5's key with 210,000 iterations, `PASSPHRASE_ITERATIONS`. The record commits with two syncs, so both Metadata copies hold it and one damaged copy is recovered from the other (as W2's revocation commits). A wallet is never replaced while its record reads. If Commonware's recovery loses the record (a crash between the syncs, then damage to the one copy), the store reads as empty: accepted for M1 (owner, decision 0054), since the phrase restores the same address and no funds are lost. Another length, magic, version or key is corruption; a record that does not open is a wrong passphrase.
+- Proved by: `kestrel-wallet` tests `restore_matches_kdf_vector`, `wrong_passphrase_refused`, `tampered_wallet_is_corrupt`, `create_interrupted_leaves_no_wallet`, `create_after_one_sync_opens`, `damaged_copy_recovers_from_other`, `both_copies_damaged_is_corrupt`, `foreign_key_is_corrupt`, `passphrase_iterations_pinned`, `production_record_uses_pinned_count`, `existing_wallet_kept`.
 
 ### Chains and restarts (X)
 
@@ -530,6 +542,21 @@ A binary that pins a new `chain_id` (a testnet reset) starts:
 
 The old chain's saved proofs stay readable and are marked "previous chain". Payment requests for the old chain are refused.
 - Proved by: `kestrel-wallet` tests `other_chain_refused`, `reset_starts_fresh_chain_state`, `revocation_survives_chain_reset`.
+
+X1a. **The local devnet** (decision 0054 D-4). Only a build with the CLI's `devnet` feature compiles this path: the writer, the reader and the dispatch of `~/.kestrel/devnet`, the line naming the machine's current devnet. Each command reads that line once, at its start, and trusts only that devnet's genesis file, read once: `chain_id`, L, epoch 0's committee and the genesis header are derived from its body as a node derives them (protocol P5). The command's store, every verification and every output are that `chain_id`'s. A devnet holding `init-unfinished` is refused (network D1).
+- Proved by: `kestrel-cli` tests `devnet_pins_current_devnet`, `selector_change_mid_command_ignored`, `unfinished_devnet_refused`, `no_feature_ignores_selector` (a build without the feature, with the line present, pins nothing); CI job `release_has_no_devnet` (fails if the release build of `kestrel-cli` resolves the feature, and runs that binary against a populated `~/.kestrel/devnet`, which it neither reads nor writes).
+
+X1b. `devnet.json` and client key 1 only choose whom to ask: `--node <i>` names node i; without it, nodes 0 to 7 are tried in order (P1, B2); key 1, listed in `devnet.json`, is the wallet's ingress identity (network D1). A node is never trusted (A1), so a mismatch fails the connection or verification, and nothing is shown as verified.
+- Proved by: `kestrel-cli` test `devnet_node_list_untrusted` (a `devnet.json` naming another devnet's nodes: nothing verified).
+
+X1c. A devnet build has no network state (W1 key 1): it skips A5 and runs no A3–A6 or C1–C6. E4, and C5's alarm on a second digest at the anchor's height, apply unchanged.
+- Proved by: `kestrel-wallet` tests `devnet_starts_without_network_state`, `devnet_same_height_conflict_alarms`.
+
+X1d. A re-initialised devnet, at the same path or another, has a new `chain_id`. The wallet then replaces its chain state (W1 key 2) with the new chain's, from the genesis anchor, and, unlike X1, keeps nothing of the old chain: it commits an empty index (W2), so W3 discards the old chain's objects. That commit precedes any output, which says `The devnet was re-initialised: this is a new chain, and its history starts empty.`
+- Proved by: `kestrel-wallet` test `new_chain_starts_fresh_history` (a re-init at the same path, with a cached anchor, balance and receipts: none is shown afterwards).
+
+X1e. A devnet build labels every output, whatever the command's outcome: text on stdout or stderr starts with the line `DEVNET` (help, parse errors and prompts included), and each `--json` object has `"network": "DEVNET"`. A wallet command holds an exclusive, non-blocking lock on the devnet's `clients/client-1.key` for its whole run, so a second one, under any `HOME`, is refused: `Another wallet command is running on this devnet.`
+- Proved by: `kestrel-cli` tests `devnet_outputs_labelled` (each command's success and error output, a parse error included), `second_wallet_command_refused` (two processes under different `HOME`s).
 
 X2. **Coordinated restart: specified in M4.** It will use the reserved `release-genesis` role. Until then a halted testnet is reset (X1).
 
@@ -579,6 +606,7 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 
 **Assumptions:**
 - the binary the user runs is authentic (release signing is M4);
+- a devnet build also trusts its user's files: whoever can write `~/.kestrel/devnet` or the devnet directory chooses its chain (X1a);
 - B is never compromised, and R's pre-signed revocation survives;
 - while a committee's stake is bonded, more than two-thirds of its weight is honest;
 - from M3, the accountability invariant C0;
@@ -695,3 +723,6 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - a terminal anchor's bundle carries its committee record.
 - 2026-12-12: scheme 1's key is the account's tagged balance-leaf key, not the account hash (execution spec A2, decision 0035). The state-proof vectors are regenerated.
 - 2026-12-14 (execution BV2, decision 0050): J bounds how far a certified time can run ahead of true time; a lag only shortens C3's window.
+- 2026-12-15 (M1 PR 9c-1; decision 0054 D-4 and the owner's rulings): X1a–X1e, the local devnet's chain: only the genesis file is trusted, once per command; no network state; a re-init keeps nothing of the old chain; every output is labelled `DEVNET`; one wallet command at a time per devnet.
+- 2026-12-15 (9c-1 Codex code round 2, process rule 3; owner): W1–W3 keep objects in a Commonware journal, not files; W3 accepts only keys 2 and 3, re-checks the stored anchor through E4, and drops a store whose commit failed.
+- 2026-12-15 (M1 PR 9c-2; decision 0054 D-5): W4, the wallet's keys at rest.

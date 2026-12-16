@@ -246,3 +246,35 @@ fn kdf_domain_separation() {
     assert_eq!(rec.purpose(), crate::slh::SlhPurpose::AccountRecovery);
     assert_eq!(auth.purpose(), crate::slh::SlhPurpose::ValidatorAuthority);
 }
+
+/// K5: the passphrase key is PBKDF2-HMAC-SHA512's first 32 bytes (vectors from Python's
+/// `hashlib.pbkdf2_hmac`).
+#[test]
+fn passphrase_key_matches_pbkdf2() {
+    assert_eq!(
+        hex(&*passphrase_key("password", b"salt", 1)),
+        "867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252"
+    );
+    let salt: Vec<u8> = (0..16).collect();
+    assert_eq!(
+        hex(&*passphrase_key(
+            "correct horse battery staple",
+            &salt,
+            210_000
+        )),
+        "b5f3fa7459cc14b9bce1eac5142fe1583cdbe9f02300f080b3446f24b8aee716"
+    );
+}
+
+/// K5: a seed kept at rest gives back the same keys.
+#[test]
+fn master_seed_round_trips() {
+    let seed = Phrase::parse(ABANDON_ART).unwrap().seed();
+    let back = MasterSeed::from_bytes(&seed.to_bytes());
+    let key = |s: &MasterSeed| {
+        account_spending_key(s, Network::Testnet, 0)
+            .unwrap()
+            .public_key()
+    };
+    assert_eq!(key(&seed), key(&back));
+}

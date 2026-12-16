@@ -49,3 +49,38 @@ pub fn finalized_block(bytes: &[u8]) -> Option<Digest> {
         Finalization::<Scheme, CodedCommitment>::decode_cfg(Copying(bytes), &MAX_ADMITTED).ok()?;
     Some(finalization.proposal.payload.block())
 }
+
+/// What a verified finalization names: its round's epoch and its block (wallet-trust E2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Finalized {
+    pub epoch: u64,
+    pub block: Digest,
+}
+
+/// `bytes` as one finalization for `committee`'s size, within CW's `max_encode_size` for it
+/// before anything is decoded (wallet-trust B1), whose certificate verifies under `committee`
+/// (V5: distinct members, weight at least Q, every signature), or `None`. The wallet's E2 calls
+/// it; the caller checks the epoch and the block against the header.
+pub fn verify_finalization(
+    bytes: &[u8],
+    committee: &crate::scheme::CommitteeVerifier,
+) -> Option<Finalized> {
+    use commonware_cryptography::certificate::Verifier as _;
+    let n = committee.certificate_codec_config();
+    if bytes.len()
+        > Finalization::<Scheme, CodedCommitment>::max_encode_size(u32::try_from(n).ok()?)
+    {
+        return None;
+    }
+    let finalization =
+        Finalization::<Scheme, CodedCommitment>::decode_cfg(Copying(bytes), &n).ok()?;
+    // Kestrel's verifier draws no randomness (V5), so a fixed generator serves CW's signature.
+    let mut rng = commonware_utils::rng::TestRng::new(0);
+    let strategy = commonware_parallel::Sequential;
+    finalization
+        .verify(&mut rng, committee, &strategy)
+        .then(|| Finalized {
+            epoch: finalization.proposal.round.epoch().get(),
+            block: finalization.proposal.payload.block(),
+        })
+}
