@@ -34,13 +34,13 @@ use commonware_storage::translator::EightCap;
 use commonware_utils::sync::Mutex;
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_crypto::address::Address;
-use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey, SIGNATURE_LEN};
+use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
 use kestrel_crypto::context::{CompositeContext, CompositeRole};
 use kestrel_execution::ledger::execute::{Params, View};
 use kestrel_node::app::Shared;
 use kestrel_node::store::StoreTask;
 use kestrel_protocol::genesis::GenesisAccount;
-use kestrel_protocol::tx::{Keys, Transaction, Transfer};
+use kestrel_protocol::tx::{Keys, Transaction};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 
@@ -413,6 +413,8 @@ pub async fn submit(
     send_to_each(context, sender, &to, &tx.encode()).await;
 }
 
+/// `kestrel-wallet`'s transfer (the one copy), signed hedged with `rng` so the run stays
+/// reproducible.
 #[allow(clippy::too_many_arguments)]
 fn sign(
     key: &CompositeSigningKey,
@@ -426,26 +428,19 @@ fn sign(
     tip: u64,
     rng: &mut StdRng,
 ) -> Transaction {
-    {
-        let mut tx = Transaction {
-            chain_id: params.chain_id,
-            sender,
-            nonce,
-            recent,
-            max_fee_per_byte: params.fee_per_byte,
-            tip,
-            keys,
-            transfer: Transfer {
-                recipient: to,
-                amount,
-                reference: nonce,
-            },
-            signature: [0; SIGNATURE_LEN],
-        };
-        let context = CompositeContext::new(CompositeRole::Tx, &tx.chain_id);
-        tx.signature = key
-            .sign_hedged_for_test(&context, &tx.message(), rng)
-            .expect("an account key signs transfers");
-        tx
+    let mut tx = kestrel_wallet::tx::Transfer {
+        sender,
+        nonce,
+        recent,
+        keys,
+        to,
+        amount,
+        tip,
     }
+    .unsigned(params);
+    let context = CompositeContext::new(CompositeRole::Tx, &tx.chain_id);
+    tx.signature = key
+        .sign_hedged_for_test(&context, &tx.message(), rng)
+        .expect("an account key signs transfers");
+    tx
 }
