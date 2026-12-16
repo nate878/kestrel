@@ -11,13 +11,20 @@ use clap::Subcommand;
 #[derive(Subcommand)]
 pub enum Command {
     /// Create a devnet of <VALIDATORS> nodes in <DIR>, a new directory.
-    #[command(after_help = "Example:\n  kestrel devnet init ./devnet --validators 4")]
+    #[command(
+        after_help = "Examples:\n  kestrel devnet init ./devnet --validators 4\n  kestrel devnet init ./devnet --validators 4 --host pc.example:30000 --host pc.example:30002 --host pc.example:30004 --host mac.example:30000"
+    )]
     Init {
         /// Where to create it; it must not exist.
         dir: PathBuf,
         /// How many validators: 4, 7, 10, 13, 16 or 19.
         #[arg(long)]
         validators: usize,
+        /// Node i's host and port (once per node, in order): IPv4 or a DNS name; the port is
+        /// its consensus port and the next is its ingress. Without it, every node is on this
+        /// computer. Beyond loopback in a devnet build only.
+        #[arg(long = "host", value_name = "HOST:PORT")]
+        hosts: Vec<String>,
     },
     /// Send test transfers to the devnet in <DIR> until stopped.
     #[command(hide = true)]
@@ -29,7 +36,11 @@ pub enum Command {
 
 pub fn run(command: Command) -> ExitCode {
     match command {
-        Command::Init { dir, validators } => match crate::devnet::init(&dir, validators) {
+        Command::Init {
+            dir,
+            validators,
+            hosts,
+        } => match crate::devnet::init(&dir, validators, &hosts) {
             Ok(devnet) => {
                 let (ink, width) = (Ink::of(Stream::Out), ui::width());
                 out(&format!(

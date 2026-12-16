@@ -22,6 +22,8 @@ pub struct Chain {
     pub nodes: Vec<(ValidatorKey, SocketAddr)>,
     /// Each of `nodes`' number in the devnet (`--node <i>` keeps one).
     pub numbers: Vec<usize>,
+    /// Whether the nodes may be beyond loopback (network D1: a devnet build's public devnet).
+    pub public: bool,
     /// The wallets' client key, the command's ingress identity (network D1); taken by the
     /// session that uses it.
     pub client: Option<CompositeSigningKey>,
@@ -36,10 +38,9 @@ pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
     let selected = crate::devnet_trust::select(home)?;
     let mut nodes: Vec<(ValidatorKey, SocketAddr)> = selected
         .devnet
-        .nodes
-        .iter()
-        .map(|n| (n.key.clone(), kestrel_node::config::loopback(n.ingress)))
-        .collect();
+        .ingress_addresses()
+        .map_err(|e| format!("The current devnet: {e}."))?;
+    let public = selected.devnet.public();
     if let Some(i) = node {
         if i >= nodes.len() {
             return Err(format!(
@@ -59,6 +60,7 @@ pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
         params,
         nodes,
         numbers,
+        public,
         client: Some(selected.client),
         _lock: selected.lock,
     })

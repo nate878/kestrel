@@ -48,11 +48,13 @@ fn k1_runs_before_the_network() {
                 listen: loopback(consensus),
                 primary: vec![(me.clone(), loopback(consensus))],
                 secondary: Vec::new(),
+                public: false,
             },
             ingress: Peers {
                 listen: loopback(ingress),
                 primary: vec![(me, loopback(ingress))],
                 secondary: Vec::new(),
+                public: false,
             },
         };
         let stop = run(context, node, |_| {}).await;
@@ -92,11 +94,13 @@ fn config_keys_must_match_the_committee() {
                 .map(|&s| (public(s), loopback(30_000)))
                 .collect(),
             secondary: Vec::new(),
+            public: false,
         },
         ingress: Peers {
             listen: loopback(31_000),
             primary: Vec::new(),
             secondary: Vec::new(),
+            public: false,
         },
     };
     // The test genesis's members are seeds 1–4.

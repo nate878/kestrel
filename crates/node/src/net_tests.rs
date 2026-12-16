@@ -63,6 +63,7 @@ fn two_nodes_handshake_over_loopback() {
                 listen,
                 primary,
                 secondary: Vec::new(),
+                public: false,
             };
             let signer = HandshakeSigner::new(key(seed)).unwrap();
             let (mut net, oracle) = network(
@@ -157,6 +158,7 @@ fn queues_within_c2() {
         listen,
         primary: vec![(public(1), listen)],
         secondary: Vec::new(),
+        public: false,
     };
     let (consensus, ingress) = (peers(free()), peers(free()));
     tokio::Runner::default().start(|context| async move {
@@ -195,6 +197,7 @@ fn oversized_peer_set_refused() {
             listen,
             primary: vec![(public(1), listen), (public(2), free())],
             secondary: vec![public(3)],
+            public: false,
         };
         let signer = || HandshakeSigner::new(key(1)).unwrap();
         let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024, None);
@@ -215,6 +218,7 @@ fn occupied_port_refused() {
             listen,
             primary: vec![(public(1), listen)],
             secondary: Vec::new(),
+            public: false,
         };
         let signer = || HandshakeSigner::new(key(1)).unwrap();
         let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024, None);
@@ -242,6 +246,7 @@ fn client_links_four_nodes_within_a_second() {
                 listen,
                 primary: vec![(public(seed), listen)],
                 secondary: vec![client_key.clone()],
+                public: false,
             };
             let signer = HandshakeSigner::new(key(seed)).unwrap();
             let (mut net, oracle) = network(
@@ -276,6 +281,7 @@ fn client_links_four_nodes_within_a_second() {
                 .iter()
                 .map(|&(s, a)| (public(s), a))
                 .collect::<Vec<_>>(),
+            false,
         )
         .unwrap();
         let mut linked = [false; 4];
@@ -306,5 +312,69 @@ fn client_links_four_nodes_within_a_second() {
         let took = started.elapsed();
         assert!(linked.iter().all(|l| *l), "a node never linked: {linked:?}");
         assert!(took < Duration::from_secs(1), "took {took:?}");
+    });
+}
+
+/// This computer's LAN IPv4 address, if it has one (the address a UDP socket would send from;
+/// nothing is sent).
+fn lan_ip() -> Option<std::net::Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Network D1, handshake B1: on a public devnet two nodes listen on all interfaces and meet at
+/// this computer's LAN address; without `public` the same peers are refused.
+#[test]
+fn two_nodes_handshake_over_lan() {
+    let Some(ip) = lan_ip() else {
+        eprintln!("no LAN address: skipped");
+        return;
+    };
+    set_process_chain(CHAIN).unwrap();
+    let port = |p: SocketAddr| SocketAddr::from((ip, p.port()));
+    let (a, b) = (free(), free());
+    tokio::Runner::default().start(|context| async move {
+        let start = |seed: u8, me: SocketAddr, other: (u8, SocketAddr), beyond: bool| {
+            let peers = Peers {
+                listen: SocketAddr::from(([0, 0, 0, 0], me.port())),
+                primary: vec![(public(seed), port(me)), (public(other.0), port(other.1))],
+                secondary: Vec::new(),
+                public: beyond,
+            };
+            network(
+                context.child("lan").with_attribute("seed", seed),
+                HandshakeSigner::new(key(seed)).unwrap(),
+                &CHAIN,
+                &peers,
+                8,
+                1_024,
+                None,
+            )
+        };
+        assert!(
+            start(1, a, (2, b), false).is_err(),
+            "release: loopback only"
+        );
+        let (mut net_a, _oa) = start(1, a, (2, b), true).unwrap();
+        let (mut net_b, _ob) = start(2, b, (1, a), true).unwrap();
+        let (mut from_a, _) = net_a.register(CHANNEL, quota(VOTES));
+        let (_, mut at_b) = net_b.register(CHANNEL, quota(VOTES));
+        let (_ha, _hb) = (net_a.start(), net_b.start());
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut arrived = false;
+        while !arrived
+            && let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+        {
+            let _ = from_a.send(Recipients::One(public(2)), vec![7], false);
+            arrived = recv_within(&context, &mut at_b, left)
+                .await
+                .unwrap()
+                .is_some_and(|(from, frame)| from == public(1) && frame == [7]);
+        }
+        assert!(arrived, "A's frame never arrived over the LAN address {ip}");
     });
 }

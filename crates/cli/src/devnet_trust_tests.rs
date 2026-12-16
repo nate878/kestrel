@@ -16,7 +16,7 @@ fn devnet(root: &Path, name: &str) -> (PathBuf, PathBuf) {
     let home = root.join(format!("home-{name}"));
     std::fs::create_dir_all(&home).unwrap();
     let dir = root.join(name);
-    crate::devnet::init(&dir, 4).unwrap();
+    crate::devnet::init(&dir, 4, &[]).unwrap();
     record(&home, &dir).unwrap();
     (home, dir)
 }
@@ -26,7 +26,7 @@ fn devnet_pins_current_devnet() {
     let root = scratch("pins");
     let (home, dir) = devnet(&root, "a");
     let selected = select(&home).unwrap();
-    let devnet = Devnet::load(&dir).unwrap();
+    let devnet = Devnet::load(&dir, true).unwrap();
     assert_eq!(
         selected.genesis,
         std::fs::read(dir.join(&devnet.genesis)).unwrap()
@@ -45,7 +45,7 @@ fn selector_change_mid_command_ignored() {
     let (home, _) = devnet(&root, "a");
     let selected = select(&home).unwrap();
     let other = root.join("b");
-    crate::devnet::init(&other, 4).unwrap();
+    crate::devnet::init(&other, 4, &[]).unwrap();
     record(&home, &other).unwrap();
     let (pins, _) = crate::chain::pins(&selected.genesis).unwrap();
     let after = select(&home);

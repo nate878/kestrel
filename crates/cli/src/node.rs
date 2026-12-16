@@ -30,7 +30,7 @@ fn start(dir: PathBuf, index: usize) -> ExitCode {
         crate::output::err(&format!("node {index} cannot start: {refused}"));
         return ExitCode::FAILURE;
     }
-    let node = match Devnet::load(&dir).and_then(|d| d.node(&dir, index)) {
+    let node = match Devnet::load(&dir, crate::output::devnet()).and_then(|d| d.node(&dir, index)) {
         Ok(node) => node,
         Err(e) => {
             crate::output::err(&format!("node {index} cannot start: {e}"));

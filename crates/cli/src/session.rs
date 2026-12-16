@@ -135,7 +135,7 @@ impl Session {
             proofs,
             oracle,
             handle,
-        } = net::client(&context, signer, &chain_id, &limits, &nodes)
+        } = net::client(&context, signer, &chain_id, &limits, &nodes, chain.public)
             .map_err(|e| format!("Cannot start the network: {e}."))?;
         Ok(Self {
             context,

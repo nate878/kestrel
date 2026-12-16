@@ -28,7 +28,7 @@ use kestrel_execution::ledger::records::BalanceLeaf;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::state::Key;
 use kestrel_node::channels::Limits;
-use kestrel_node::config::{Devnet, loopback};
+use kestrel_node::config::Devnet;
 use kestrel_node::net::{self, Channel};
 use kestrel_protocol::header::Header;
 use kestrel_wallet::frame::{Kind, Query, Reply, Request, Status};
@@ -90,7 +90,7 @@ struct Load {
 
 /// Runs the load against the devnet in `dir` until it stops.
 pub fn run(dir: &Path) -> Result<(), String> {
-    let devnet = Devnet::load(dir)?;
+    let devnet = Devnet::load(dir, crate::output::devnet())?;
     let genesis = std::fs::read(dir.join(&devnet.genesis))
         .map_err(|e| format!("cannot read the genesis: {e}"))?;
     let chain = Chain::of(&genesis).map_err(|e| format!("the genesis: {e:?}"))?;
@@ -114,15 +114,12 @@ pub fn run(dir: &Path) -> Result<(), String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let nodes: Vec<(ValidatorKey, _)> = devnet
-        .nodes
-        .iter()
-        .map(|n| (n.key.clone(), loopback(n.ingress)))
-        .collect();
+    let nodes: Vec<(ValidatorKey, _)> = devnet.ingress_addresses()?;
+    let public = devnet.public();
     let config = tokio::Config::new();
     commonware_runtime::Runner::start(tokio::Runner::new(config), |context| async move {
         let limits = Limits::compute(&me);
-        let client = net::client(&context, signer, &params.chain_id, &limits, &nodes)?;
+        let client = net::client(&context, signer, &params.chain_id, &limits, &nodes, public)?;
         let load = Load {
             context,
             params,
