@@ -1,22 +1,25 @@
 //! Port mapping on a public devnet (network D5; owner, 2026-12-16): the gateway is asked to map
 //! a node's ports (TCP) to the same external ports, by PCP, then NAT-PMP (`crab_nat`), then
-//! UPnP-IGD (`igd-next`). One request is in flight at a time, each waits at most
-//! [`REQUEST`], replies are read into fixed buffers (`crab_nat`) or capped at 1 MiB
-//! (`igd-next`), and a whole attempt takes at most [`ATTEMPT`]. A mapping to other external
-//! ports, or of some ports only, is removed and fails. Nothing here stops a node.
+//! UPnP-IGD (`igd-next`), each protocol for the whole set or not at all. One request is in
+//! flight at a time and each is timed alone ([`REQUEST`]); no request starts once the attempt
+//! could not also remove what it holds within [`ATTEMPT`]. Replies are read into fixed buffers
+//! (`crab_nat`) or capped at 1 MiB (`igd-next`). A lease whose removal fails, or whose request
+//! went unanswered, expires with its lifetime ([`LEASE`] asked). Nothing here stops a node.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::num::NonZeroU16;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crab_nat::{InternetProtocol, PortMapping, PortMappingOptions, PortMappingType, TimeoutConfig};
 
 /// The longest one request to the gateway waits.
 pub const REQUEST: Duration = Duration::from_secs(2);
-/// The longest one attempt takes: discovery, fallback and cleanup included.
+/// The longest one attempt takes: discovery, every protocol and the cleanup of a failed one.
 pub const ATTEMPT: Duration = Duration::from_secs(15);
-/// The lease asked for; each is renewed at half what the gateway granted.
-pub const LEASE: Duration = Duration::from_secs(2 * 60 * 60);
+/// The lease asked for. A lease nobody removes expires after it.
+pub const LEASE: Duration = Duration::from_secs(30 * 60);
+/// A shorter grant counts as a failure: renewing it would take a request a minute or more.
+pub const SHORTEST: Duration = Duration::from_secs(2 * 60);
 
 /// How a port was mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,101 +48,41 @@ enum Inner {
 pub struct Lease {
     pub protocol: Protocol,
     pub port: u16,
+    /// This computer's address and the port.
+    pub local: SocketAddrV4,
     /// The gateway's public address and the (same) external port.
     pub external: SocketAddrV4,
-    /// What the gateway granted.
+    /// What the gateway granted last.
     pub lifetime: Duration,
     inner: Inner,
 }
 
 fn timeouts() -> TimeoutConfig {
+    // 250 ms, then 500 ms and 1 s: under [`REQUEST`] in all.
     TimeoutConfig {
         initial_timeout: Duration::from_millis(250),
         max_retries: 2,
-        max_retry_timeout: Some(REQUEST),
+        max_retry_timeout: Some(Duration::from_secs(1)),
     }
+}
+
+fn options(port: NonZeroU16) -> PortMappingOptions {
+    PortMappingOptions {
+        external_port: Some(port),
+        lifetime_seconds: u32::try_from(LEASE.as_secs()).ok(),
+        timeout_config: Some(timeouts()),
+    }
+}
+
+/// One request, timed alone.
+async fn timed<T>(request: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::time::timeout(REQUEST, request)
+        .await
+        .unwrap_or_else(|_| Err(format!("no answer within {} s", REQUEST.as_secs())))
 }
 
 fn nz(port: u16) -> Result<NonZeroU16, String> {
     NonZeroU16::new(port).ok_or_else(|| "port 0".to_string())
-}
-
-/// Maps every one of `ports` from `local` through `gateway`, or none: the first protocol that
-/// maps them all, to the same external ports, within [`ATTEMPT`].
-pub async fn map(gateway: Ipv4Addr, local: Ipv4Addr, ports: &[u16]) -> Result<Vec<Lease>, String> {
-    match tokio::time::timeout(ATTEMPT, map_inner(gateway, local, ports)).await {
-        Ok(result) => result,
-        Err(_) => Err(format!(
-            "the gateway did not finish within {} s",
-            ATTEMPT.as_secs()
-        )),
-    }
-}
-
-async fn map_inner(
-    gateway: Ipv4Addr,
-    local: Ipv4Addr,
-    ports: &[u16],
-) -> Result<Vec<Lease>, String> {
-    let crab = match crab(gateway, local, ports).await {
-        Ok(leases) => return Ok(leases),
-        Err(why) => why,
-    };
-    upnp(local, ports)
-        .await
-        .map_err(|upnp| format!("PCP and NAT-PMP: {crab}; UPnP: {upnp}"))
-}
-
-async fn crab(gateway: Ipv4Addr, local: Ipv4Addr, ports: &[u16]) -> Result<Vec<Lease>, String> {
-    let mut leases = Vec::new();
-    for &port in ports {
-        let options = PortMappingOptions {
-            external_port: Some(nz(port)?),
-            lifetime_seconds: u32::try_from(LEASE.as_secs()).ok(),
-            timeout_config: Some(timeouts()),
-        };
-        let mapped = PortMapping::new(
-            gateway.into(),
-            IpAddr::V4(local),
-            InternetProtocol::Tcp,
-            nz(port)?,
-            options,
-        )
-        .await;
-        let mapping = match mapped {
-            Ok(m) => m,
-            Err(e) => {
-                remove(leases).await;
-                return Err(format!("{e:?}"));
-            }
-        };
-        let (protocol, external) = match mapping.mapping_type() {
-            PortMappingType::Pcp { external_ip, .. } => (Protocol::Pcp, external_ip),
-            PortMappingType::NatPmp => (
-                Protocol::NatPmp,
-                IpAddr::V4(
-                    crab_nat::natpmp::external_address(gateway.into(), Some(timeouts()))
-                        .await
-                        .map_err(|e| format!("{e:?}"))?,
-                ),
-            ),
-        };
-        let lease = Lease {
-            protocol,
-            port,
-            external: SocketAddrV4::new(v4(external)?, mapping.external_port().get()),
-            lifetime: Duration::from_secs(u64::from(mapping.lifetime())),
-            inner: Inner::Crab(mapping),
-        };
-        leases.push(lease);
-        if leases.last().is_some_and(|l| l.external.port() != port) {
-            remove(leases).await;
-            return Err(format!(
-                "the gateway offered another external port for {port}"
-            ));
-        }
-    }
-    Ok(leases)
 }
 
 fn v4(ip: IpAddr) -> Result<Ipv4Addr, String> {
@@ -149,96 +92,241 @@ fn v4(ip: IpAddr) -> Result<Ipv4Addr, String> {
     }
 }
 
-async fn upnp(local: Ipv4Addr, ports: &[u16]) -> Result<Vec<Lease>, String> {
-    let mut options = igd_next::SearchOptions::default();
-    options.timeout = Some(REQUEST);
-    options.single_search_timeout = Some(REQUEST);
-    let gateway = igd_next::aio::tokio::search_gateway(options)
-        .await
-        .map_err(|e| e.to_string())?;
-    let external = v4(gateway.get_external_ip().await.map_err(|e| e.to_string())?)?;
-    let lifetime = u32::try_from(LEASE.as_secs()).unwrap_or(u32::MAX);
-    let mut leases = Vec::new();
-    for &port in ports {
-        let added = gateway
-            .add_port(
-                igd_next::PortMappingProtocol::TCP,
-                port,
-                SocketAddr::from((local, port)),
-                lifetime,
-                "kestrel devnet",
-            )
-            .await;
-        if let Err(e) = added {
-            remove(leases).await;
-            return Err(e.to_string());
+/// Maps every one of `ports` from `local` through `gateway` by the first protocol that maps
+/// them all, each to the same external port, within [`ATTEMPT`]; a protocol that maps some is
+/// cleaned up before the next is tried.
+pub async fn map(gateway: Ipv4Addr, local: Ipv4Addr, ports: &[u16]) -> Result<Vec<Lease>, String> {
+    // The last request may start just before the deadline; the cleanup follows it.
+    let cleanup = REQUEST * u32::try_from(ports.len() + 1).unwrap_or(u32::MAX);
+    let deadline = Instant::now() + ATTEMPT.saturating_sub(cleanup);
+    let mut why = Vec::new();
+    for protocol in [Protocol::Pcp, Protocol::NatPmp, Protocol::Upnp] {
+        if Instant::now() >= deadline {
+            why.push(format!("{protocol}: out of time"));
+            continue;
         }
-        leases.push(Lease {
+        let mut held = Vec::new();
+        let mapped = match protocol {
+            Protocol::Upnp => upnp(local, ports, deadline, &mut held).await,
+            _ => crab(protocol, gateway, local, ports, deadline, &mut held).await,
+        };
+        match mapped {
+            Ok(()) => return Ok(held),
+            Err(e) => {
+                why.push(format!("{protocol}: {e}"));
+                if let Err(left) = remove(held).await {
+                    why.push(left);
+                }
+            }
+        }
+    }
+    Err(why.join("; "))
+}
+
+/// Pushes each lease into `held` as soon as it exists, then checks it.
+async fn crab(
+    protocol: Protocol,
+    gateway: Ipv4Addr,
+    local: Ipv4Addr,
+    ports: &[u16],
+    deadline: Instant,
+    held: &mut Vec<Lease>,
+) -> Result<(), String> {
+    let external = match protocol {
+        Protocol::NatPmp => Some(
+            timed(async {
+                crab_nat::natpmp::external_address(gateway.into(), Some(timeouts()))
+                    .await
+                    .map_err(|e| format!("{e:?}"))
+            })
+            .await?,
+        ),
+        _ => None,
+    };
+    for &port in ports {
+        if Instant::now() >= deadline {
+            return Err("out of time".into());
+        }
+        let mapping = timed(async {
+            match protocol {
+                Protocol::Pcp => {
+                    let base = crab_nat::pcp::BaseMapRequest::new(
+                        gateway.into(),
+                        IpAddr::V4(local),
+                        InternetProtocol::Tcp,
+                        nz(port)?,
+                    );
+                    crab_nat::pcp::port_mapping(base, None, None, options(nz(port)?))
+                        .await
+                        .map_err(|e| format!("{e:?}"))
+                }
+                _ => crab_nat::natpmp::port_mapping(
+                    gateway.into(),
+                    InternetProtocol::Tcp,
+                    nz(port)?,
+                    options(nz(port)?),
+                )
+                .await
+                .map_err(|e| format!("{e:?}")),
+            }
+        })
+        .await?;
+        let public = match (mapping.mapping_type(), external) {
+            (PortMappingType::Pcp { external_ip, .. }, _) => v4(external_ip),
+            (PortMappingType::NatPmp, Some(ip)) => Ok(ip),
+            (PortMappingType::NatPmp, None) => Err("no external address".into()),
+        };
+        let granted = mapping.external_port().get();
+        let lifetime = Duration::from_secs(u64::from(mapping.lifetime()));
+        held.push(Lease {
+            protocol,
+            port,
+            local: SocketAddrV4::new(local, port),
+            external: SocketAddrV4::new(
+                *public.as_ref().unwrap_or(&Ipv4Addr::UNSPECIFIED),
+                granted,
+            ),
+            lifetime,
+            inner: Inner::Crab(mapping),
+        });
+        public?;
+        check(port, granted, lifetime)?;
+    }
+    Ok(())
+}
+
+/// A lease must keep its port and last [`SHORTEST`] at least.
+fn check(port: u16, granted: u16, lifetime: Duration) -> Result<(), String> {
+    if granted != port {
+        return Err(format!("the gateway offered port {granted} for {port}"));
+    }
+    if lifetime < SHORTEST {
+        return Err(format!(
+            "the gateway granted {port} for only {} s",
+            lifetime.as_secs()
+        ));
+    }
+    Ok(())
+}
+
+/// A lease is pushed only once the gateway confirmed it: a port another holder maps is never
+/// removed, and an unanswered add expires.
+async fn upnp(
+    local: Ipv4Addr,
+    ports: &[u16],
+    deadline: Instant,
+    held: &mut Vec<Lease>,
+) -> Result<(), String> {
+    let mut search = igd_next::SearchOptions::default();
+    search.timeout = Some(REQUEST);
+    search.single_search_timeout = Some(REQUEST);
+    let gateway = timed(async {
+        igd_next::aio::tokio::search_gateway(search)
+            .await
+            .map_err(|e| e.to_string())
+    })
+    .await?;
+    let external = timed(async { gateway.get_external_ip().await.map_err(|e| e.to_string()) })
+        .await
+        .and_then(v4)?;
+    for &port in ports {
+        if Instant::now() >= deadline {
+            return Err("out of time".into());
+        }
+        add(&gateway, SocketAddrV4::new(local, port)).await?;
+        held.push(Lease {
             protocol: Protocol::Upnp,
             port,
+            local: SocketAddrV4::new(local, port),
             external: SocketAddrV4::new(external, port),
             lifetime: LEASE,
             inner: Inner::Upnp(gateway.clone()),
         });
     }
-    Ok(leases)
-}
-
-/// Renews one lease; on success its lifetime is what the gateway granted now.
-pub async fn renew(lease: &mut Lease) -> Result<(), String> {
-    let renewed = tokio::time::timeout(ATTEMPT, async {
-        match &mut lease.inner {
-            Inner::Crab(mapping) => mapping
-                .renew()
-                .await
-                .map(|()| Duration::from_secs(u64::from(mapping.lifetime())))
-                .map_err(|e| format!("{e:?}")),
-            Inner::Upnp(gateway) => gateway
-                .add_port(
-                    igd_next::PortMappingProtocol::TCP,
-                    lease.port,
-                    SocketAddr::from((*lease.external.ip(), lease.port)),
-                    u32::try_from(LEASE.as_secs()).unwrap_or(u32::MAX),
-                    "kestrel devnet",
-                )
-                .await
-                .map(|()| LEASE)
-                .map_err(|e| e.to_string()),
-        }
-    })
-    .await
-    .map_err(|_| "the gateway did not answer".to_string())??;
-    lease.lifetime = renewed;
     Ok(())
 }
 
-/// Removes every lease, best effort, within [`ATTEMPT`] in all.
-pub async fn remove(leases: Vec<Lease>) {
-    let _ = tokio::time::timeout(ATTEMPT, async {
-        for lease in leases {
-            match lease.inner {
-                Inner::Crab(mapping) => {
-                    let _ = mapping.try_drop().await;
-                }
-                Inner::Upnp(gateway) => {
-                    let _ = gateway
-                        .remove_port(igd_next::PortMappingProtocol::TCP, lease.port)
-                        .await;
-                }
-            }
-        }
+async fn add(
+    gateway: &igd_next::aio::Gateway<igd_next::aio::tokio::Tokio>,
+    local: SocketAddrV4,
+) -> Result<(), String> {
+    timed(async {
+        gateway
+            .add_port(
+                igd_next::PortMappingProtocol::TCP,
+                local.port(),
+                SocketAddr::V4(local),
+                u32::try_from(LEASE.as_secs()).unwrap_or(u32::MAX),
+                "kestrel devnet",
+            )
+            .await
+            .map_err(|e| e.to_string())
     })
-    .await;
+    .await
 }
 
-/// What a mapped public address means for reaching this node (`node check`).
+/// Renews one lease (one request); it must keep its port and last [`SHORTEST`].
+pub async fn renew(lease: &mut Lease) -> Result<(), String> {
+    let port = lease.port;
+    let (granted, lifetime) = match &mut lease.inner {
+        Inner::Crab(mapping) => {
+            timed(async { mapping.renew().await.map_err(|e| format!("{e:?}")) }).await?;
+            (
+                mapping.external_port().get(),
+                Duration::from_secs(u64::from(mapping.lifetime())),
+            )
+        }
+        Inner::Upnp(gateway) => {
+            add(gateway, lease.local).await?;
+            (port, LEASE)
+        }
+    };
+    lease.lifetime = lifetime;
+    check(port, granted, lifetime)
+}
+
+/// Removes every lease, one request each; says which could not be removed (they expire).
+pub async fn remove(leases: Vec<Lease>) -> Result<(), String> {
+    let mut left = Vec::new();
+    for lease in leases {
+        let (port, lifetime) = (lease.port, lease.lifetime);
+        let removed = match lease.inner {
+            Inner::Crab(mapping) => {
+                timed(async { mapping.try_drop().await.map_err(|(e, _)| format!("{e:?}")) }).await
+            }
+            Inner::Upnp(gateway) => {
+                timed(async {
+                    gateway
+                        .remove_port(igd_next::PortMappingProtocol::TCP, port)
+                        .await
+                        .map_err(|e| e.to_string())
+                })
+                .await
+            }
+        };
+        if let Err(e) = removed {
+            left.push(format!(
+                "port {port} stays mapped until it expires within {} min ({e})",
+                lifetime.as_secs().div_ceil(60)
+            ));
+        }
+    }
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(left.join("; "))
+    }
+}
+
+/// What a mapped external address means for reaching this node (`node check`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reach {
-    /// A public address: peers can dial it.
+    /// A global address: peers can dial it.
     Public,
     /// Carrier-grade NAT (`100.64.0.0/10`): the provider shares one address.
     Cgnat,
-    /// A private address: another router sits between this one and the internet.
+    /// Any other address that is not global (Commonware's `is_global`): another router sits
+    /// between this one and the internet.
     DoubleNat,
 }
 
@@ -246,10 +334,10 @@ pub fn reach(external: Ipv4Addr) -> Reach {
     let [a, b, ..] = external.octets();
     if a == 100 && (64..128).contains(&b) {
         Reach::Cgnat
-    } else if external.is_private() || external.is_loopback() || external.is_link_local() {
-        Reach::DoubleNat
-    } else {
+    } else if commonware_utils::IpAddrExt::is_global(&IpAddr::V4(external)) {
         Reach::Public
+    } else {
+        Reach::DoubleNat
     }
 }
 

@@ -40,37 +40,40 @@ fn start(dir: PathBuf, index: usize) -> ExitCode {
         crate::output::err(&format!("node {index} cannot start: {refused}"));
         return ExitCode::FAILURE;
     }
-    let node = match Devnet::load(&dir, crate::output::devnet()).and_then(|d| d.node(&dir, index)) {
-        Ok(node) => node,
+    let loaded = Devnet::load(&dir, crate::output::devnet()).and_then(|d| {
+        Ok((
+            d.node(&dir, index)?,
+            d.nodes.get(index).and_then(|n| n.host.clone()),
+        ))
+    });
+    let (node, host) = match loaded {
+        Ok(loaded) => loaded,
         Err(e) => {
             crate::output::err(&format!("node {index} cannot start: {e}"));
             return ExitCode::FAILURE;
         }
     };
-    // A public devnet's node maps its ports while it runs (D5).
-    let ports = node
-        .consensus
-        .public
+    // A node at a host that is not loopback maps its ports while it runs (D5).
+    let ports = (!kestrel_node::config::is_loopback(host.as_deref()))
         .then(|| [node.consensus.listen.port(), node.ingress.listen.port()]);
     let config = tokio::Config::new().with_storage_directory(&node.data);
     crate::output::out(&format!("node {index}: starting"));
     let stop = tokio::Runner::new(config).start(|context| async move {
-        let (stopped, held) = futures::channel::oneshot::channel();
-        let holder = ports.map(|ports| {
+        // The first height report comes once the networks are up: then the holder maps.
+        let (running, ran) = futures::channel::oneshot::channel();
+        let running = std::sync::Mutex::new(Some(running));
+        if let Some(ports) = ports {
             context
                 .child("portmap")
-                .spawn(move |context| crate::node_map::hold(context, index, ports, held))
-        });
-        let stop = kestrel_node::run::run(context, node, move |height| {
+                .spawn(move |context| crate::node_map::hold(context, index, ports, ran));
+        }
+        kestrel_node::run::run(context, node, move |height| {
+            if let Some(running) = running.lock().ok().and_then(|mut r| r.take()) {
+                let _ = running.send(());
+            }
             crate::output::out(&format!("node {index}: committed height {height}"));
         })
-        .await;
-        // A clean stop removes the leases (D5).
-        let _ = stopped.send(());
-        if let Some(holder) = holder {
-            let _ = holder.await;
-        }
-        stop
+        .await
     });
     crate::output::err(&format!("node {index} stopped: {stop}"));
     ExitCode::FAILURE

@@ -1,7 +1,9 @@
-//! The running node's port mapping (network D5): it owns its leases, maps both ports when it
-//! starts, renews them at half the lifetime the gateway granted, retries a failed mapping or
-//! renewal later, and removes them when the node stops or on SIGINT or SIGTERM, then exits.
-//! A failure is logged once per change and never stops the node.
+//! The running node's port mapping (network D5): it owns its leases. Once the node runs (its
+//! first height report, after its networks are up), it maps both ports, renews them at half
+//! the shortest granted lifetime, and maps afresh 10 minutes after a failed mapping, or at the
+//! next half-life after a failed renewal. On SIGINT or SIGTERM it removes them and exits with
+//! failure; when the node stops on its own, nothing more runs and the leases expire
+//! ([`portmap::LEASE`]). Each change is logged once; nothing here stops the node.
 
 use std::pin::pin;
 use std::time::Duration;
@@ -12,47 +14,34 @@ use kestrel_node::portmap::{self, Lease};
 
 /// How long after a failed mapping it is tried again.
 const RETRY: Duration = Duration::from_secs(10 * 60);
-/// The shortest wait between renewals, whatever lifetime the gateway granted.
-const FLOOR: Duration = Duration::from_secs(60);
 
-/// Holds node `index`'s mappings of `ports` until `stopped` fires (the node stopped) or a
-/// signal arrives; either way it removes them, and on a signal it exits the process.
+/// Holds node `index`'s mappings of `ports`, from when `running` fires until a signal.
 pub async fn hold(
     context: Context,
     index: usize,
     ports: [u16; 2],
-    mut stopped: futures::channel::oneshot::Receiver<()>,
+    running: futures::channel::oneshot::Receiver<()>,
 ) {
-    let mut signal = pin!(signalled());
+    // Registered before anything is mapped, so no signal finds a lease unheld.
+    let mut signal = pin!(signals());
+    match select(running, signal.as_mut()).await {
+        Either::Left((Ok(()), _)) => {}
+        // The node stopped before it ran: nothing to map.
+        Either::Left((Err(_), _)) => return,
+        Either::Right(_) => {
+            crate::output::out(&format!("node {index}: stopped by a signal"));
+            std::process::exit(1);
+        }
+    }
     let mut leases: Vec<Lease> = Vec::new();
-    let mut wait = Duration::ZERO;
     let mut last = String::new();
     loop {
-        let timer = pin!(context.sleep(wait));
-        match select(timer, select(signal.as_mut(), &mut stopped)).await {
-            Either::Left(_) => {}
-            Either::Right((Either::Left(_), _)) => {
-                let unmapped = if leases.is_empty() {
-                    ""
-                } else {
-                    "; ports unmapped"
-                };
-                portmap::remove(leases).await;
-                crate::output::out(&format!("node {index}: stopped by a signal{unmapped}"));
-                std::process::exit(0);
-            }
-            Either::Right((Either::Right(_), _)) => {
-                portmap::remove(leases).await;
-                return;
-            }
-        }
         let (said, next) = if leases.is_empty() {
             match map(ports).await {
                 Ok(mapped) => {
-                    let said = mapped_text(&mapped);
                     let next = half(&mapped);
                     leases = mapped;
-                    (said, next)
+                    (mapped_text(&leases), next)
                 }
                 Err(e) => (
                     format!("no port mapping ({e}); `kestrel node check` says what to do"),
@@ -63,11 +52,13 @@ pub async fn hold(
             match renew_all(&mut leases).await {
                 Ok(()) => (mapped_text(&leases), half(&leases)),
                 Err(e) => {
-                    // Mapped afresh at the next half-life (D5).
                     let next = half(&leases);
-                    portmap::remove(std::mem::take(&mut leases)).await;
+                    let left = portmap::remove(std::mem::take(&mut leases)).await.err();
+                    let left = left.map(|l| format!("; {l}")).unwrap_or_default();
                     (
-                        format!("renewing the port mapping failed ({e}); trying again"),
+                        format!(
+                            "renewing the port mapping failed ({e}){left}; mapping afresh later"
+                        ),
                         next,
                     )
                 }
@@ -77,7 +68,17 @@ pub async fn hold(
             crate::output::out(&format!("node {index}: {said}"));
             last = said;
         }
-        wait = next;
+        let timer = pin!(context.sleep(next));
+        if let Either::Right(_) = select(timer, signal.as_mut()).await {
+            let held = !leases.is_empty();
+            let outcome = match portmap::remove(leases).await {
+                Ok(()) if held => "; ports unmapped".to_string(),
+                Ok(()) => String::new(),
+                Err(left) => format!("; {left}"),
+            };
+            crate::output::out(&format!("node {index}: stopped by a signal{outcome}"));
+            std::process::exit(1);
+        }
     }
 }
 
@@ -94,11 +95,12 @@ async fn renew_all(leases: &mut [Lease]) -> Result<(), String> {
     Ok(())
 }
 
+/// Half the shortest lease: at least a minute, as a lease under [`portmap::SHORTEST`] fails.
 fn half(leases: &[Lease]) -> Duration {
-    let shortest = leases.iter().map(|l| l.lifetime).min().unwrap_or(RETRY * 2);
-    (shortest / 2).max(FLOOR)
+    leases.iter().map(|l| l.lifetime / 2).min().unwrap_or(RETRY)
 }
 
+/// `ports 30000 and 30001 mapped by NAT-PMP at 81.2.69.160`.
 pub fn mapped_text(leases: &[Lease]) -> String {
     let ports: Vec<String> = leases.iter().map(|l| l.port.to_string()).collect();
     let (protocol, ip) = leases
@@ -108,17 +110,25 @@ pub fn mapped_text(leases: &[Lease]) -> String {
     format!("ports {} mapped by {protocol} at {ip}", ports.join(" and "))
 }
 
-/// Resolves on SIGINT, or SIGTERM on Unix.
-async fn signalled() {
+/// Resolves on SIGINT or SIGTERM (Unix), registered when first called; elsewhere on Ctrl-C.
+fn signals() -> impl Future<Output = ()> {
     #[cfg(unix)]
     {
         use ::tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
-            let interrupt = pin!(::tokio::signal::ctrl_c());
-            let terminate = pin!(term.recv());
-            let _ = select(interrupt, terminate).await;
-            return;
+        let interrupt = signal(SignalKind::interrupt());
+        let terminate = signal(SignalKind::terminate());
+        async move {
+            match (interrupt, terminate) {
+                (Ok(mut i), Ok(mut t)) => {
+                    let _ = select(pin!(i.recv()), pin!(t.recv())).await;
+                }
+                // No handler: never fires, and the signal's default stops the process.
+                _ => futures::future::pending::<()>().await,
+            }
         }
     }
-    let _ = ::tokio::signal::ctrl_c().await;
+    #[cfg(not(unix))]
+    async {
+        let _ = ::tokio::signal::ctrl_c().await;
+    }
 }
