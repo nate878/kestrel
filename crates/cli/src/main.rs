@@ -5,6 +5,8 @@ mod devnet_cmd;
 mod flood;
 mod load;
 mod node;
+mod output;
+mod wallet;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -13,6 +15,9 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "kestrel", version, about)]
 struct Cli {
+    /// Print machine-readable JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -25,11 +30,16 @@ enum Command {
     /// Run a node (on Windows, under WSL2).
     #[command(subcommand)]
     Node(node::Command),
+    /// Create or restore your wallet.
+    #[command(subcommand)]
+    Wallet(wallet::Command),
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    match cli.command {
         Command::Devnet(command) => devnet_cmd::run(command),
         Command::Node(command) => node::run(command),
+        Command::Wallet(command) => wallet::run(command, cli.json),
     }
 }

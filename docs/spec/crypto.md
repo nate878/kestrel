@@ -229,6 +229,9 @@ K3. **Keys.** PRK = HKDF-Extract-SHA256(salt = "KESTREL-KDF", IKM = seed). Each 
 K4. **Hardened only.** Every key needs the seed; there is no public derivation. Watch-only wallets import public keys.
 - Proved by: construction (the API derives keys only from a phrase).
 
+K5. **Seeds at rest.** A wallet keeps its seeds (K2) sealed under a key of PBKDF2-HMAC-SHA512(passphrase, salt, iterations), its first 32 bytes; the wallet fixes the count and draws a fresh salt per write (wallet-trust W4).
+- Proved by: unit tests `passphrase_key_matches_pbkdf2`, `master_seed_round_trips`.
+
 ### Addresses
 
 A1. **Encode.** A wallet account's address is computed from its composite spending public key and its recovery key's fingerprint, exactly as in "Key fingerprint and address". The type character is the 5-bit type value in Bech32's alphabet, followed by the hash converted from 8-bit to 5-bit groups with zero padding (BIP-173), and a Bech32m checksum (BIP-350) over HRP `k` and all the data.
@@ -362,3 +365,4 @@ None open. Resolved by the owner on 2026-12-09:
   - cross-platform vectors (V2).
 - 2026-12-10: M2 names the test-only `test-hedged-vote` feature (S1 PR 5a, consensus spec V10; owner-requested after Codex's review of #20).
 - 2026-12-10: decision 0023: `handshake` signs deterministically (M1, role table, security argument); ML-KEM-768 and X25519 named as Commonware's (Scope). Code: `CompositeSigningKey::sign` hedges only `tx` and `payment-request`; test `consensus_key_signing_is_deterministic` replaces `vote_signing_is_deterministic`.
+- 2026-12-15: K5, seeds at rest under a passphrase key (M1 PR 9c-2; decision 0054 D-5).

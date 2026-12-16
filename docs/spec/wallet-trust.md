@@ -529,6 +529,9 @@ X1d's reset is the one case that discards committed objects: they are the old ch
 The wallet never falls back to the pinned state silently. The way out is a phrase restore (RT6).
 - Proved by: T7; `kestrel-wallet` tests `uncommitted_object_discarded`, `damaged_object_is_corrupt`, `structural_damage_is_corrupt`, `unexpected_key_is_corrupt`, `stored_anchor_rechecked`, `both_copies_corrupt_stops`.
 
+W4. **Wallet keys at rest** (decision 0054 D-5). The spending phrase's seed and the recovery phrase's (the spending phrase's when there is none) are one 175-byte record, the only key of Commonware `Metadata` partition `wallet-keys`: `"KESTREL-WALLET"` ‖ version 0x01 ‖ a fresh 16-byte salt ‖ the 128 seed bytes sealed by Commonware's `ChaCha20Poly1305` ‖ its tag, with the first 31 bytes as associated data. The cipher is `Cipher::random` of a transcript (namespace `KESTREL-WALLET-KEYS`) holding crypto K5's key with 210,000 iterations, `PASSPHRASE_ITERATIONS`. A wallet is never replaced. Another length, magic, version or key is corruption; a record that does not open is a wrong passphrase.
+- Proved by: `kestrel-wallet` tests `restore_matches_kdf_vector`, `wrong_passphrase_refused`, `tampered_wallet_is_corrupt`, `create_interrupted_leaves_no_wallet`, `passphrase_iterations_pinned`, `existing_wallet_kept`.
+
 ### Chains and restarts (X)
 
 X1. The chain is the one the binary pins. Any header, finalization or proof with another `chain_id` is refused: `node2.example is on a different chain; skipped.`
@@ -722,3 +725,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
 - 2026-12-14 (execution BV2, decision 0050): J bounds how far a certified time can run ahead of true time; a lag only shortens C3's window.
 - 2026-12-15 (M1 PR 9c-1; decision 0054 D-4 and the owner's rulings): X1a–X1e, the local devnet's chain: only the genesis file is trusted, once per command; no network state; a re-init keeps nothing of the old chain; every output is labelled `DEVNET`; one wallet command at a time per devnet.
 - 2026-12-15 (9c-1 Codex code round 2, process rule 3; owner): W1–W3 keep objects in a Commonware journal, not files; W3 accepts only keys 2 and 3, re-checks the stored anchor through E4, and drops a store whose commit failed.
+- 2026-12-15 (M1 PR 9c-2; decision 0054 D-5): W4, the wallet's keys at rest.

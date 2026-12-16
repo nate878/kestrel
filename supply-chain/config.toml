@@ -1301,6 +1301,14 @@ criteria = "safe-to-deploy"
 version = "0.5.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.rpassword]]
+version = "7.5.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.rtoolbox]]
+version = "0.0.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.ruint]]
 version = "1.21.1"
 criteria = "safe-to-deploy"
