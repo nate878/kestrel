@@ -226,7 +226,8 @@ fn occupied_port_refused() {
 
 /// PR 10b: a client links every node quickly. CW's dialer dials one peer per tick, so at
 /// `local`'s 500 ms the fourth of four nodes cannot link before 1.5 s; at
-/// `CLIENT_DIAL_FREQUENCY` all four take a few ticks and their handshakes.
+/// `CLIENT_DIAL_FREQUENCY` all four take a few ticks and their handshakes (a loopback
+/// measurement with a wide margin, once every listener is bound).
 #[test]
 fn client_links_four_nodes_within_a_second() {
     use crate::channels::{INGRESS_PEERS, TRANSACTIONS};
@@ -256,6 +257,13 @@ fn client_links_four_nodes_within_a_second() {
             let (_, receiver) = net.register(TRANSACTIONS, quota(TRANSACTIONS));
             receivers.push(receiver);
             keep.push((oracle, net.start()));
+        }
+        // Each node's listener is bound before the timer starts (Codex 10b): a refused early
+        // dial would spend the node's 1 s reservation cooldown, which is not what this measures.
+        for &(_, listen) in &nodes {
+            while std::net::TcpStream::connect(listen).is_err() {
+                context.sleep(Duration::from_millis(5)).await;
+            }
         }
         let limits = Limits::compute(&client_key);
         let started = std::time::Instant::now();

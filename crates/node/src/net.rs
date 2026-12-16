@@ -79,7 +79,7 @@ fn upgrader(signer: HandshakeSigner) -> Upgrader {
 /// nodes keep CW's 500 ms (at 50 ms, nodes dialing each other at once churned their links and
 /// the devnet slowed from about 20 blocks a second to 3). Each peer is still dialed at most once
 /// per `peer_connection_cooldown` (1 s).
-pub const CLIENT_DIAL_FREQUENCY: Duration = Duration::from_millis(50);
+const CLIENT_DIAL_FREQUENCY: Duration = Duration::from_millis(50);
 
 /// One `lookup` network's configuration: CW's local defaults, B2's namespace, and one retained
 /// peer set of at most `max_peers` (the node itself counted, as CW counts it), so each channel's
