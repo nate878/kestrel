@@ -14,3 +14,9 @@ path = "src/main.rs"
 
 [lints]
 workspace = true
+
+[dependencies]
+# Parsing and `kestrel help <command>` with examples (decision 0054, D-6).
+clap = { version = "4.6.10", features = ["derive"] }
+commonware-runtime = "=2026.11.0"
+kestrel-node = { path = "../node" }

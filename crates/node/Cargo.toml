@@ -33,6 +33,8 @@ futures = "0.3.34"
 libc = "0.2.191"
 # The runtime's `CryptoRng` bound for Simplex (the signer's and consensus's version).
 rand_core = { version = "0.10.1", default-features = false }
+# The devnet's configuration file, devnet.json (network D1; decision 0054, D-3).
+serde_json = "1"
 kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }

@@ -1,0 +1,55 @@
+//! Network D1, PS2: the devnet's configuration and its loopback addresses.
+
+use super::*;
+use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
+
+fn public(seed: u8) -> ValidatorKey {
+    CompositeSigningKey::from_bytes(&[seed; 64], CompositePurpose::ValidatorConsensus)
+        .unwrap()
+        .public_key()
+        .into()
+}
+
+fn devnet() -> Devnet {
+    Devnet {
+        genesis: "genesis".into(),
+        nodes: (0..4)
+            .map(|i| NodeEntry {
+                key: public(i + 1),
+                consensus: 30_000 + u16::from(i),
+                ingress: 31_000 + u16::from(i),
+            })
+            .collect(),
+        clients: (0..4).map(|i| public(i + 11)).collect(),
+    }
+}
+
+#[test]
+fn devnet_config_loopback_only() {
+    let dir = std::env::temp_dir().join(format!("kestrel-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("genesis"), b"a genesis body").unwrap();
+    let devnet = devnet();
+    std::fs::write(dir.join(FILE), devnet.to_json()).unwrap();
+    let loaded = Devnet::load(&dir).unwrap();
+    assert_eq!(loaded, devnet);
+    let node = loaded.node(&dir, 2).unwrap();
+    assert_eq!(node.key, public(3));
+    assert_eq!(node.data, dir.join("node-2"));
+    for peers in [&node.consensus, &node.ingress] {
+        assert!(peers.listen.ip().is_loopback());
+        assert!(peers.primary.iter().all(|(_, a)| a.ip().is_loopback()));
+        assert_eq!(peers.primary.len(), 4);
+    }
+    assert_eq!(node.ingress.secondary.len(), 4);
+    assert!(node.consensus.secondary.is_empty());
+    assert!(loaded.node(&dir, 4).is_err());
+    // Nothing names a host; a genesis outside the directory is refused.
+    let outside = devnet
+        .to_json()
+        .replace("\"genesis\": \"genesis\"", "\"genesis\": \"../genesis\"");
+    assert!(Devnet::parse(&outside).is_err());
+    let no_port = devnet.to_json().replace("30000", "0");
+    assert!(Devnet::parse(&no_port).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

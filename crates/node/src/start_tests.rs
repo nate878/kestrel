@@ -65,6 +65,26 @@ fn start_refuses_other_genesis() {
         assert_eq!(running.chain_id.0, chain_of(&genesis(4, 1)));
         assert!(running.key.is_none());
     });
+    // A voter: the wrong genesis stops it at the stores' check, before K1, so its key survives
+    // (network D2).
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        create_store(&ctx, &g).await;
+        create_record(&ctx, chain_of(&g)).await;
+        let refused = start(ctx.child("other"), config(&genesis(5, 1), true)).await;
+        assert!(
+            matches!(refused, Err(Stop::OtherChain { .. })),
+            "{:?}",
+            refused.err()
+        );
+        let record = Record::open(ctx.child("check")).await.unwrap();
+        assert!(record.has_key(), "the voter's key was retired");
+        assert!(
+            record
+                .binding()
+                .is_some_and(|b| b.chain_id == chain_of(&g) && !b.voted)
+        );
+    });
 }
 
 #[test]
