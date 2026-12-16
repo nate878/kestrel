@@ -1,5 +1,6 @@
 //! The real binary, with and without the `devnet` feature (wallet-trust X1a, X1e). Run both:
 //! `cargo nextest run -p kestrel-cli` and `cargo nextest run -p kestrel-cli --features devnet`.
+#![allow(clippy::unwrap_used)] // Test helpers outside `#[test]` functions.
 
 use std::process::{Command, Output, Stdio};
 

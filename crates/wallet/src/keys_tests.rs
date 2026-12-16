@@ -93,6 +93,16 @@ async fn put_record(ctx: deterministic::Context, record: Vec<u8>) {
     .await
     .unwrap();
     meta.put(U64::new(RECORD), record);
+    if meta.get(&U64::new(ADDRESS)).is_none() {
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        let address = Keys {
+            spending: phrase.seed(),
+            recovery: phrase.seed(),
+        }
+        .address()
+        .unwrap();
+        meta.put(U64::new(ADDRESS), address.hash().to_vec());
+    }
     meta.sync().await.unwrap();
 }
 
@@ -330,5 +340,35 @@ fn production_record_uses_pinned_count() {
                 .is_some();
             assert_eq!(opened, opens, "{count}");
         }
+    });
+}
+
+/// The address is read without the passphrase (key 2, in clear; owner, 2026-12-16), and an
+/// address that differs from the one the seeds derive is corruption when the keys are opened.
+#[test]
+fn address_reads_without_passphrase() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let err = Keys::address_only(ctx.child("none")).await.err().unwrap();
+        assert!(matches!(err, Error::NoWallet), "{err}");
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        let created = Keys::create(ctx.child("create"), "pass", &phrase, None)
+            .await
+            .unwrap();
+        let read = Keys::address_only(ctx.child("read")).await.unwrap();
+        assert_eq!(read, created);
+        assert_eq!(read.encode(), vector_address(0));
+        let mut meta = Metadata::<_, U64, Vec<u8>>::init(
+            ctx.child("tamper"),
+            Config {
+                partition: PARTITION.into(),
+                codec_config: ((0..=RECORD_LEN).into(), ()),
+            },
+        )
+        .await
+        .unwrap();
+        meta.put(U64::new(ADDRESS), vec![7; 32]);
+        drop(meta.sync().await.unwrap());
+        let open = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        assert!(matches!(open, Error::Corrupt(_)), "{open}");
     });
 }

@@ -59,7 +59,7 @@ pub fn unconfirmed(tx_id: &[u8; 32], nonce_advanced: bool) -> String {
         "Nonce advanced; payment unconfirmed".into()
     } else {
         format!(
-            "Sent but not yet verified (tx {}…). Run kestrel history to check again.",
+            "Sent but not yet verified (tx {}…). Check kestrel balance before sending again.",
             hex(&tx_id[..2])
         )
     }

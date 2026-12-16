@@ -45,7 +45,7 @@ fn send_confirms_full_address_and_fee() {
     assert_eq!(
         confirmation(&to, 5 * UNIT, 2_762_000),
         "To      k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3\n\
-         Amount  5.000000 KSTL\n\
+         Amount  5.00 KSTL\n\
          Fee     0.002762 KSTL"
     );
 }
@@ -61,6 +61,6 @@ fn nonce_advanced_unconfirmed() {
     );
     assert_eq!(
         unconfirmed(&id, false),
-        "Sent but not yet verified (tx 3f9a…). Run kestrel history to check again."
+        "Sent but not yet verified (tx 3f9a…). Check kestrel balance before sending again."
     );
 }

@@ -38,11 +38,15 @@ pub fn run(command: Command) -> ExitCode {
                 #[cfg(feature = "devnet")]
                 {
                     // X1a: it becomes the machine's current devnet, for the wallet commands.
-                    let recorded = crate::account::home()
-                        .map_err(|f| f.text)
-                        .and_then(|home| crate::devnet_trust::record(&home, &dir));
+                    let recorded = crate::account::home().map_err(|f| f.text).and_then(|home| {
+                        crate::devnet_trust::record(&home, &dir)?;
+                        Ok(crate::devnet_trust::selector(&home))
+                    });
                     match recorded {
-                        Ok(()) => out("It is now this machine's current devnet."),
+                        Ok(selector) => out(&format!(
+                            "It is now this machine's current devnet. For a wallet in a second HOME (here $B), copy it:\n  mkdir -p \"$B/.kestrel\" && cp {} \"$B/.kestrel/\"",
+                            selector.display()
+                        )),
                         Err(e) => {
                             err(&format!("Cannot make it the current devnet: {e}."));
                             return ExitCode::FAILURE;

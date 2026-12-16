@@ -25,22 +25,9 @@ pub fn group(address: &str) -> String {
         .join(" ")
 }
 
-/// Amounts in KSTL with one shared number of decimals, at least two and as many as the most
-/// precise needs, and the integer parts right-aligned: the decimal points line up.
+/// Amounts in KSTL, each with the fewest decimals it needs and at least two, the integer parts
+/// right-aligned so the decimal points line up (owner, 2026-12-16; decision 0054).
 pub fn amounts(units: &[u64]) -> Vec<String> {
-    let decimals = units
-        .iter()
-        .map(|u| {
-            let mut frac = u % UNIT;
-            let mut d = 9;
-            while d > 2 && frac % 10 == 0 {
-                frac /= 10;
-                d -= 1;
-            }
-            d
-        })
-        .max()
-        .unwrap_or(2);
     let whole: Vec<String> = units.iter().map(|u| thousands(u / UNIT)).collect();
     let width = whole.iter().map(String::len).max().unwrap_or(0);
     units
@@ -48,7 +35,8 @@ pub fn amounts(units: &[u64]) -> Vec<String> {
         .zip(whole)
         .map(|(u, w)| {
             let frac = format!("{:09}", u % UNIT);
-            format!("{w:>width$}.{} KSTL", &frac[..decimals])
+            let frac = frac.trim_end_matches('0');
+            format!("{w:>width$}.{frac:0<2} KSTL")
         })
         .collect()
 }

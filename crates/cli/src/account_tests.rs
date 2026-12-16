@@ -54,7 +54,7 @@ fn history_labels() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "1970-01-01 00:00 UTC  Sent ✓      5.000000 KSTL   fee 0.002762 KSTL"
+        "1970-01-01 00:00 UTC  Sent ✓      5.00 KSTL   fee 0.002762 KSTL"
     );
     assert_eq!(lines[1], format!("  to {}", group(&to.encode())));
     assert!(lines[2].contains("Failed ( 3)"), "{}", lines[2]);

@@ -15,11 +15,15 @@ fn receive_groups_of_four() {
 fn amounts_align_on_the_decimal_point() {
     assert_eq!(
         amounts(&[5 * UNIT, 2_762_000]),
-        ["5.000000 KSTL", "0.002762 KSTL"]
+        ["5.00 KSTL", "0.002762 KSTL"]
     );
     assert_eq!(
         amounts(&[1_000 * UNIT, 5 * UNIT]),
         ["1,000.00 KSTL", "    5.00 KSTL"]
+    );
+    assert_eq!(
+        amounts(&[12 * UNIT + UNIT / 2, 3 * UNIT / 1000]),
+        ["12.50 KSTL", " 0.003 KSTL"]
     );
     assert_eq!(amount(1), "0.000000001 KSTL");
     assert_eq!(amount(0), "0.00 KSTL");

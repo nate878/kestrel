@@ -13,12 +13,11 @@ use kestrel_wallet::keys::Keys;
 use kestrel_wallet::proof::{Anchor as ProofAnchor, ReceiptProof};
 use kestrel_wallet::store::{Change, Kind, Opened, WalletStore};
 use serde_json::json;
-use zeroize::Zeroizing;
 
 use crate::chain::{self, Chain};
 use crate::output::{self, Colour, Stream, amount, amounts, group, paint};
 use crate::session::{Session, Stop};
-use crate::wallet::{self, Term};
+use crate::wallet;
 
 /// Why a command stopped: one line saying what happened and what to do, and its exit status.
 #[derive(Debug)]
@@ -77,26 +76,31 @@ pub fn home() -> Result<PathBuf, Failed> {
         .ok_or_else(|| Failed::from("HOME is not set.".to_string()))
 }
 
-/// The passphrase, asked on the terminal (or read from standard input in a script).
-pub fn passphrase() -> Result<Zeroizing<String>, Failed> {
-    let mut term = Term::answers()?;
-    Ok(term.ask("Passphrase: ", true)?)
+fn key_error(e: kestrel_wallet::keys::Error) -> Failed {
+    match e {
+        kestrel_wallet::keys::Error::NoWallet => Failed::from(
+            "There is no wallet here yet. Create one with kestrel wallet create, or restore one with kestrel wallet restore."
+                .to_string(),
+        ),
+        kestrel_wallet::keys::Error::WrongPassphrase => {
+            Failed::from("Wrong passphrase. Nothing was changed.".to_string())
+        }
+        e => Failed::from(format!("Cannot open the wallet: {e}.")),
+    }
 }
 
 /// The wallet's keys, opened under `passphrase`.
 pub async fn unlock(context: &tokio::Context, passphrase: &str) -> Result<Keys, Failed> {
     Keys::open(context.child("keys"), passphrase)
         .await
-        .map_err(|e| match e {
-            kestrel_wallet::keys::Error::NoWallet => Failed::from(
-                "There is no wallet here yet. Create one with kestrel wallet create, or restore one with kestrel wallet restore."
-                    .to_string(),
-            ),
-            kestrel_wallet::keys::Error::WrongPassphrase => {
-                Failed::from("Wrong passphrase. Nothing was changed.".to_string())
-            }
-            e => Failed::from(format!("Cannot open the wallet: {e}.")),
-        })
+        .map_err(key_error)
+}
+
+/// The wallet's address, kept in clear: no passphrase (owner, 2026-12-16).
+pub async fn my_address(context: &tokio::Context) -> Result<Address, Failed> {
+    Keys::address_only(context.child("keys"))
+        .await
+        .map_err(key_error)
 }
 
 pub fn address(keys: &Keys) -> Result<Address, Failed> {
@@ -141,11 +145,8 @@ fn stale(anchor: &Anchor) -> Option<String> {
 /// `kestrel receive`: the address in full, a QR code and a copy, on a terminal.
 pub fn receive(json: bool) -> Result<(), Failed> {
     let dir = wallet::wallet_dir()?;
-    let passphrase = passphrase()?;
-    let address = wallet::with_runtime(&dir, move |ctx| async move {
-        address(&unlock(&ctx, &passphrase).await?)
-    })??
-    .encode();
+    let address =
+        wallet::with_runtime(&dir, |ctx| async move { my_address(&ctx).await })??.encode();
     if json {
         output::out(&output::json(json!({ "address": address })));
         return Ok(());
@@ -195,9 +196,8 @@ fn base64(bytes: &[u8]) -> String {
 pub fn balance(json: bool, node: Option<usize>) -> Result<(), Failed> {
     let mut chain = chain::select(&home()?, node)?;
     let dir = wallet::wallet_dir()?;
-    let passphrase = passphrase()?;
     wallet::with_runtime(&dir, move |ctx| async move {
-        let address = address(&unlock(&ctx, &passphrase).await?)?;
+        let address = my_address(&ctx).await?;
         let store = store(&ctx, &chain.pins, json).await?;
         let mut session = Session::connect(ctx.child("net"), &mut chain)?;
         let state = session
@@ -292,9 +292,8 @@ async fn saved(store: &WalletStore<tokio::Context>, chain: &Chain) -> Result<Vec
 pub fn history(json: bool, node: Option<usize>) -> Result<(), Failed> {
     let chain = chain::select(&home()?, node)?;
     let dir = wallet::wallet_dir()?;
-    let passphrase = passphrase()?;
     wallet::with_runtime(&dir, move |ctx| async move {
-        let me = address(&unlock(&ctx, &passphrase).await?)?;
+        let me = my_address(&ctx).await?;
         let store = store(&ctx, &chain.pins, json).await?;
         let entries = saved(&store, &chain).await?;
         if json {
@@ -327,12 +326,16 @@ fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
     if entries.is_empty() {
         lines.push("No payments sent from this wallet yet.".to_string());
     }
-    let shown: Vec<u64> = entries
-        .iter()
-        .flat_map(|e| [e.fields.amount, e.fields.fee_paid])
-        .collect();
-    let shown = amounts(&shown);
-    for (e, pair) in entries.iter().zip(shown.chunks(2)) {
+    // Each column aligned on its own decimal point; the amounts padded so the fees line up.
+    let sent: Vec<String> = amounts(&entries.iter().map(|e| e.fields.amount).collect::<Vec<_>>());
+    let fees = amounts(
+        &entries
+            .iter()
+            .map(|e| e.fields.fee_paid)
+            .collect::<Vec<_>>(),
+    );
+    let width = sent.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+    for ((e, amount), fee) in entries.iter().zip(&sent).zip(&fees) {
         let sent = e.fields.sender == *me.hash();
         let what = match (e.fields.status, sent) {
             (0, true) => paint(stream, Colour::Green, "Sent ✓    "),
@@ -340,10 +343,8 @@ fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
             (code, _) => paint(stream, Colour::Red, &format!("Failed ({code:>2})")),
         };
         lines.push(format!(
-            "{}  {what}  {}   fee {}",
+            "{}  {what}  {amount:<width$}   fee {fee}",
             output::utc(e.time_ms),
-            pair[0],
-            pair[1]
         ));
         lines.push(format!(
             "  to {}",

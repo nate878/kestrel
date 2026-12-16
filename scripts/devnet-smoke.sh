@@ -5,6 +5,10 @@
 #    height the others had reached when it restarted;
 # 3. the whole devnet stopped and started again resumes: within 60 s it commits past the
 #    height it had stopped at;
+# 1b. the wallet, end to end (a `devnet` build): wallet A restores the funded test phrase,
+#    sends 5 KSTL to wallet B (a second HOME, BIP-39's "legal winner" phrase), and both see it
+#    verified; a `devnet.json` naming another devnet's nodes verifies nothing (wallet-trust
+#    X1b, `devnet_node_list_untrusted`);
 # 4. a client flooding every node's ingress channels with frames of the network's
 #    `MAX_MESSAGE` for 30 s (network C2) leaves the devnet committing, and no node's resident
 #    memory above `RSS_MAX_KB` (C2's queues are at most 212,604,928 bytes; the rest is margin).
@@ -15,6 +19,9 @@ export KESTREL=${KESTREL:-target/release/kestrel}
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 dir=$work/devnet
+# Wallet A's HOME; `devnet init` records the devnet there (X1a).
+export HOME=$work/a
+mkdir -p "$HOME"
 script=""
 restarted=""
 flooder=""
@@ -49,6 +56,29 @@ start_devnet 1
 some_committed() { [ "$(committed)" -gt 0 ]; }
 within 60 some_committed || fail "no transfer committed within 60 s"
 echo "1. transfers committed: $(committed)"
+
+# 1b. The wallet, end to end.
+TEST_WORDS="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art"
+LEGAL_WINNER="legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
+b=$work/b
+mkdir -p "$b/.kestrel" && cp "$HOME/.kestrel/devnet" "$b/.kestrel/"
+printf '%s\n' "$TEST_WORDS" n pass pass | "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet A's restore failed"
+printf '%s\n' "$LEGAL_WINNER" n pass pass | HOME=$b "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet B's restore failed"
+to=$(HOME=$b "$KESTREL" receive --json | grep -o '"address":"[^"]*"' | cut -d'"' -f4)
+[ -n "$to" ] || fail "kestrel receive --json gave no address"
+sent=$(printf '%s\n' pass y | "$KESTREL" send 5 "$to" --json 2>&1) || fail "kestrel send failed: $sent"
+grep -q '"finalized":true' <<<"$sent" || fail "the payment was not finalized: $sent"
+grep -q '"balance":5000000000' <(HOME=$b "$KESTREL" balance --json) || fail "wallet B's balance is not 5 KSTL"
+grep -q '"verified":true' <("$KESTREL" history --json) || fail "wallet A's history has no verified payment"
+other=$work/other mixed=$work/mixed
+mkdir -p "$work/c/.kestrel"
+HOME=$work/c "$KESTREL" devnet init "$other" --validators 4 >/dev/null
+cp -r "$other" "$mixed" && rm -r "$mixed/clients" && cp -r "$dir/clients" "$dir/devnet.json" "$mixed/"
+echo "$mixed" >"$work/c/.kestrel/devnet"
+printf '%s\n' "$TEST_WORDS" n pass pass | HOME=$work/c "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet C's restore failed"
+rc=0; untrusted=$(HOME=$work/c "$KESTREL" balance --node 0 2>&1) || rc=$?
+[ "$rc" -eq 2 ] && ! grep -q Balance <<<"$untrusted" || fail "another devnet's node list was trusted (exit $rc): $untrusted"
+echo "1b. wallet: sent 5 KSTL, verified ($(grep -o '"seconds":[0-9.]*' <<<"$sent")); B's balance 5 KSTL; another devnet's node list verified nothing"
 
 # 2. kill -9 one node, restart it, and it rejoins.
 kill -9 "$(cat "$dir/logs/node-3.pid")"

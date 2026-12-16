@@ -46,6 +46,11 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace ${{ matrix.exclude }} --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace ${{ matrix.exclude }} --locked
+      # The CLI's devnet build (wallet-trust X1a, X1e), Linux only.
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo clippy -p kestrel-cli --features devnet --all-targets --locked -- -D warnings
+          cargo nextest run -p kestrel-cli --features devnet --locked
 
   vendor-check:
     # Consensus spec F1: vendor/commonware-consensus = the published crate + the patch files.
@@ -121,10 +126,48 @@ jobs:
             fi
           done
 
+  release_has_no_devnet:
+    # Wallet-trust X1a: the release build of kestrel-cli never resolves its `devnet` feature,
+    # and that binary, run against a populated `~/.kestrel/devnet`, neither reads nor writes it.
+    name: release_has_no_devnet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - run: |
+          set -euo pipefail
+          feats=$(cargo tree -p kestrel-cli -e normal,build --prefix none --locked --color never --format '{p} [{f}]' --depth 0)
+          grep -q '^kestrel-cli ' <<<"$feats" || { echo "::error::kestrel-cli is missing from its own tree"; exit 1; }
+          if grep -qE '^kestrel-cli .*\[([^]]*,)?devnet(,[^]]*)?\]' <<<"$feats"; then
+            echo "::error::kestrel-cli's release build enables its devnet feature (X1a)"; exit 1
+          fi
+          # The check must see the feature when it is on.
+          cargo tree -p kestrel-cli -e normal,build --prefix none --locked --color never --format '{p} [{f}]' --depth 0 --features devnet \
+            | grep -qE '^kestrel-cli .*\[([^]]*,)?devnet(,[^]]*)?\]' || { echo "::error::the check misses an enabled devnet"; exit 1; }
+      - run: cargo build -p kestrel-cli --release --locked
+      - run: |
+          set -euo pipefail
+          export HOME=$(mktemp -d)
+          target/release/kestrel devnet init "$HOME/net" --validators 4
+          mkdir -p "$HOME/.kestrel"
+          echo "$HOME/net" >"$HOME/.kestrel/devnet"
+          before=$(stat -c '%Y %s' "$HOME/.kestrel/devnet")
+          rc=0; out=$(target/release/kestrel balance 2>&1) || rc=$?
+          [ "$rc" -eq 1 ] || { echo "::error::balance exited $rc: $out"; exit 1; }
+          [ "$out" = "This build has no chain to use yet: the testnet comes with a later release." ] \
+            || { echo "::error::the release build used the devnet: $out"; exit 1; }
+          [ "$(stat -c '%Y %s' "$HOME/.kestrel/devnet")" = "$before" ] && [ "$(cat "$HOME/.kestrel/devnet")" = "$HOME/net" ] \
+            || { echo "::error::the release build changed ~/.kestrel/devnet"; exit 1; }
+          ! grep -rq DEVNET <(target/release/kestrel help) || { echo "::error::the release build says DEVNET"; exit 1; }
+
   devnet_smoke:
     # Network D3: four real node processes and the load client on loopback, from
     # `scripts/devnet.sh`. Transfers finalize within 60 s; a node killed with kill -9 and
-    # restarted rejoins; the devnet stopped and started again resumes.
+    # restarted rejoins; the devnet stopped and started again resumes; the wallet sends,
+    # receives and verifies end to end.
     name: devnet_smoke
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -134,7 +177,8 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      - run: cargo build -p kestrel-cli --release --locked
+      # The devnet build, for the smoke's wallet steps (wallet-trust X1a).
+      - run: cargo build -p kestrel-cli --release --locked --features devnet
       - run: scripts/devnet-smoke.sh
         env:
           KESTREL: target/release/kestrel
