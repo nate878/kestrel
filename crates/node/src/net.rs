@@ -136,6 +136,10 @@ where
             distinct.len()
         ));
     }
+    // CW's listener panics on a failed bind: a port already in use is refused here instead.
+    // (Another process may still take it before CW binds; then CW's panic stops the node.)
+    std::net::TcpListener::bind(peers.listen)
+        .map_err(|e| format!("cannot listen on {}: {e} (in use?)", peers.listen))?;
     let config = config(signer, chain, peers.listen, max_peers, max_message)?;
     let (network, mut oracle) = lookup::Network::new(context, config);
     let primary = peers

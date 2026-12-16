@@ -27,12 +27,18 @@ fn devnet() -> Devnet {
 #[test]
 fn devnet_config_loopback_only() {
     let dir = std::env::temp_dir().join(format!("kestrel-config-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("genesis"), b"a genesis body").unwrap();
     let devnet = devnet();
     std::fs::write(dir.join(FILE), devnet.to_json()).unwrap();
     let loaded = Devnet::load(&dir).unwrap();
     assert_eq!(loaded, devnet);
+    // A node whose directory is missing is refused, so the runtime never creates one (Codex
+    // round 3).
+    assert!(loaded.node(&dir, 2).err().unwrap().contains("node-2"));
+    std::fs::create_dir(dir.join("node-0")).unwrap();
+    std::fs::create_dir(dir.join("node-2")).unwrap();
     let node = loaded.node(&dir, 2).unwrap();
     assert_eq!(node.key, public(3));
     assert_eq!(node.data, dir.join("node-2"));
@@ -58,6 +64,12 @@ fn devnet_config_loopback_only() {
         std::fs::rename(dir.join("genesis"), dir.join("body")).unwrap();
         std::os::unix::fs::symlink(dir.join("body"), dir.join("genesis")).unwrap();
         assert!(loaded.node(&dir, 0).is_err());
+        // So is a node directory that is a link.
+        std::fs::rename(dir.join("body"), dir.join("genesis")).unwrap();
+        std::fs::remove_dir(dir.join("node-0")).unwrap();
+        std::os::unix::fs::symlink(dir.join("node-2"), dir.join("node-0")).unwrap();
+        assert!(loaded.node(&dir, 0).is_err());
+        assert!(loaded.node(&dir, 2).is_ok());
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

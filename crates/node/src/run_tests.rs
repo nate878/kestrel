@@ -103,4 +103,10 @@ fn config_keys_must_match_the_committee() {
     assert!(committee_matches(&node(1, &[1, 2, 3, 4]), &signing(1)).is_ok());
     assert!(committee_matches(&node(2, &[1, 2, 3, 4]), &signing(1)).is_err());
     assert!(committee_matches(&node(1, &[1, 2, 3, 9]), &signing(1)).is_err());
+    // A subset of the committee, or a consensus peer admitted only inbound, is refused
+    // (Codex round 3).
+    assert!(committee_matches(&node(1, &[1, 2, 3]), &signing(1)).is_err());
+    let mut inbound = node(1, &[1, 2, 3, 4]);
+    inbound.consensus.secondary.push(public(4));
+    assert!(committee_matches(&inbound, &signing(1)).is_err());
 }
