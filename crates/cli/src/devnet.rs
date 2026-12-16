@@ -92,43 +92,6 @@ pub fn client_key(dir: &Path, k: usize) -> Result<CompositeSigningKey, String> {
         .map_err(|e| format!("{} does not hold a key: {e:?}", path.display()))
 }
 
-fn plain_name(dir: &Path) -> Result<&str, String> {
-    dir.file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| "the devnet directory needs a plain name".into())
-}
-
-/// This init's staging directory beside `dir`: its own, by process, so two inits never share
-/// one. An interrupted init leaves it; the next init removes it.
-fn staging(dir: &Path) -> Result<PathBuf, String> {
-    let name = plain_name(dir)?;
-    let staging = kestrel_node::config::STAGING;
-    Ok(dir.with_file_name(format!(".{name}{staging}{}", std::process::id())))
-}
-
-/// Removes the staging directories earlier inits of `dir` left.
-fn remove_stale_staging(dir: &Path) -> Result<(), String> {
-    let prefix = format!(".{}{}", plain_name(dir)?, kestrel_node::config::STAGING);
-    let parent = match dir.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with(&prefix))
-        {
-            std::fs::remove_dir_all(entry.path())
-                .map_err(|e| format!("cannot remove {}: {e}", entry.path().display()))?;
-        }
-    }
-    Ok(())
-}
-
 /// Creates the devnet of `n` validators in `dir`, which must not exist.
 pub fn init(dir: &Path, n: usize) -> Result<Devnet, String> {
     if !admits(n) {
@@ -136,39 +99,44 @@ pub fn init(dir: &Path, n: usize) -> Result<Devnet, String> {
             "{n} validators: a devnet has 4, 7, 10, 13, 16 or 19 (n = 3f + 1)"
         ));
     }
-    if dir.exists() {
-        return Err(format!(
-            "{} exists; a devnet is created only in a new directory",
-            dir.display()
-        ));
-    }
-    remove_stale_staging(dir)?;
-    let staging = staging(dir)?;
-    let devnet = stage(&staging, n)?;
-    std::fs::rename(&staging, dir)
-        .map_err(|e| format!("cannot move the devnet into {}: {e}", dir.display()))?;
+    begin(dir)?;
+    let devnet = stage(dir, n)?;
+    let marker = dir.join(kestrel_node::config::UNFINISHED);
+    std::fs::remove_file(&marker)
+        .and_then(|()| sync_dir(dir))
+        .map_err(|e| format!("cannot remove {}: {e}", marker.display()))?;
     Ok(devnet)
 }
 
-/// Everything but the rename: an interrupted init stops here, leaving only `staging`.
-pub(crate) fn stage(staging: &Path, n: usize) -> Result<Devnet, String> {
-    if staging.exists() {
-        std::fs::remove_dir_all(staging)
-            .map_err(|e| format!("cannot remove {}: {e}", staging.display()))?;
-    }
-    // Owner-only, so no other user can read a signer record's key copies, whatever the umask
-    // the runtime's storage creates its files under. The rename keeps the mode.
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.mode(0o700);
-        for d in [staging.to_path_buf(), staging.join("clients")] {
-            builder
-                .create(&d)
-                .map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-        }
-    }
+/// Creates `dir` with one exclusive, owner-only `mkdir`, so a second init of it is refused and
+/// no other user can read a signer record's key copies, whatever the umask the runtime's
+/// storage creates its files under. Then writes the unfinished marker, durably, before anything
+/// else: until init removes it, nothing loads the directory (network D1, D2).
+pub(crate) fn begin(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700);
+    builder.create(dir).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!(
+            "{} exists; a devnet is created only in a new directory (remove an unfinished one by hand)",
+            dir.display()
+        ),
+        _ => format!("cannot create {}: {e}", dir.display()),
+    })?;
+    write(&dir.join(kestrel_node::config::UNFINISHED), &[])?;
+    sync_dir(dir).map_err(|e| format!("cannot sync {}: {e}", dir.display()))?;
+    let clients = dir.join("clients");
+    builder
+        .create(&clients)
+        .map_err(|e| format!("cannot create {}: {e}", clients.display()))
+}
 
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Everything after `begin` but removing the marker: an interrupted init stops here.
+pub(crate) fn stage(dir: &Path, n: usize) -> Result<Devnet, String> {
     // Each node in its own runtime: provision, export the public key, wait for the genesis,
     // bind, create the stores.
     let mut keys = Vec::with_capacity(n);
@@ -177,7 +145,7 @@ pub(crate) fn stage(staging: &Path, n: usize) -> Result<Devnet, String> {
     for i in 0..n {
         let (key_tx, key_rx) = mpsc::channel();
         let (g_tx, g_rx) = oneshot::channel::<Option<Vec<u8>>>();
-        let data = staging.join(format!("node-{i}"));
+        let data = dir.join(format!("node-{i}"));
         nodes.push(std::thread::spawn(move || provision(data, key_tx, g_rx)));
         let key = key_rx
             .recv()
@@ -197,7 +165,7 @@ pub(crate) fn stage(staging: &Path, n: usize) -> Result<Devnet, String> {
 
     let mut clients = Vec::with_capacity(CLIENTS);
     for k in 0..CLIENTS {
-        clients.push(draw_client(staging, k)?);
+        clients.push(draw_client(dir, k)?);
     }
     let devnet = Devnet {
         genesis: "genesis".into(),
@@ -215,9 +183,9 @@ pub(crate) fn stage(staging: &Path, n: usize) -> Result<Devnet, String> {
             .collect::<Result<_, String>>()?,
         clients,
     };
-    write(&staging.join(&devnet.genesis), &genesis)?;
+    write(&dir.join(&devnet.genesis), &genesis)?;
     write(
-        &staging.join(kestrel_node::config::FILE),
+        &dir.join(kestrel_node::config::FILE),
         devnet.to_json().as_bytes(),
     )?;
     Ok(devnet)
@@ -305,12 +273,12 @@ fn genesis(keys: &[ValidatorKey]) -> Result<Genesis, String> {
 }
 
 /// Client `k`'s fresh key, written to its file (owner-only), and its public key.
-fn draw_client(staging: &Path, k: usize) -> Result<ValidatorKey, String> {
+fn draw_client(dir: &Path, k: usize) -> Result<ValidatorKey, String> {
     let mut seed = Zeroizing::new([0u8; PRIVATE_KEY_LEN]);
     getrandom::fill(seed.as_mut()).map_err(|e| format!("randomness: {e}"))?;
     let key = CompositeSigningKey::from_bytes(&seed, CompositePurpose::ValidatorConsensus)
         .map_err(|e| format!("client {k}: {e:?}"))?;
-    write(&client_key_path(staging, k), seed.as_ref())?;
+    write(&client_key_path(dir, k), seed.as_ref())?;
     Ok(key.public_key().into())
 }
 
