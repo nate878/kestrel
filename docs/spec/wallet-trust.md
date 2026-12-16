@@ -42,7 +42,7 @@ All formats are fixed now, because validators write them into headers and storag
 | M4 | Nothing new in the wallet's trust rules; signed releases and coordinated restart (X2) | Signed releases |
 | M4–M5 | Old receipt proofs through `history_root` (H1 kind 1); 7-day history and phrase restore (RT6); the receipt-sum warning over older history (H5) | 7-day retention and serving (RT1–RT5) |
 
-M1 PR 9 builds the M2 wallet column for the local devnet only, under its single epoch (X1a–X1d; decision 0054).
+M1 PR 9 builds the M2 wallet column for the local devnet only, under its single epoch (X1a–X1e; decision 0054).
 
 In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Nonce advanced; payment unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
 
@@ -275,7 +275,7 @@ It is followed by an SLH-DSA signature under `ctx(trust-update, 0³²)`: at most
 - from M3, the latest checkpoint at build time;
 - the list of public nodes (at most 8).
 
-A devnet build pins none of these; it takes its chain from the machine's current devnet (X1a–X1d).
+A devnet build pins none of these; it takes its chain from the machine's current devnet (X1a–X1e).
 
 ### Wallet storage (W1)
 
@@ -535,20 +535,20 @@ A binary that pins a new `chain_id` (a testnet reset) starts:
 The old chain's saved proofs stay readable and are marked "previous chain". Payment requests for the old chain are refused.
 - Proved by: `kestrel-wallet` tests `other_chain_refused`, `reset_starts_fresh_chain_state`, `revocation_survives_chain_reset`.
 
-X1a. **The local devnet** (decision 0054 D-4). Only a build with the CLI's `devnet` feature compiles this path: the writer and the reader of `~/.kestrel/devnet`, the line naming the machine's current devnet. Each command reads that line once, at its start, and pins that devnet for its whole run:
-- its genesis file gives `chain_id`, L, epoch 0's committee and the genesis header, derived from the body as a node derives them (protocol P5);
-- its `devnet.json` gives the nodes: `--node <i>` names node i; without it, nodes 0 to 7 are tried in order (P1, B2);
-- its client key 1, listed in `devnet.json`, is the wallet's ingress identity (network D1).
-- Proved by: `kestrel-cli` tests `devnet_pins_current_devnet`, `selector_change_mid_command_ignored`, `no_feature_ignores_selector` (a build without the feature, with the line present, pins nothing); CI job `release_has_no_devnet` (fails if the release build of `kestrel-cli` resolves the feature).
+X1a. **The local devnet** (decision 0054 D-4). Only a build with the CLI's `devnet` feature compiles this path: the writer, the reader and the dispatch of `~/.kestrel/devnet`, the line naming the machine's current devnet. Each command reads that line once, at its start, and trusts only that devnet's genesis file, read once: `chain_id`, L, epoch 0's committee and the genesis header are derived from its body as a node derives them (protocol P5). The command's store, every verification and every output are that `chain_id`'s. A devnet holding `init-unfinished` is refused (network D1).
+- Proved by: `kestrel-cli` tests `devnet_pins_current_devnet`, `selector_change_mid_command_ignored`, `unfinished_devnet_refused`, `no_feature_ignores_selector` (a build without the feature, with the line present, pins nothing); CI job `release_has_no_devnet` (fails if the release build of `kestrel-cli` resolves the feature, and runs that binary against a populated `~/.kestrel/devnet`, which it neither reads nor writes).
 
-X1b. A devnet wallet has no network state (W1 key 1) and runs no A3–A6 or C1–C6. E4, and C5's alarm on a second digest at the anchor's height, apply unchanged.
-- Proved by: `kestrel-wallet` test `devnet_same_height_conflict_alarms`.
+X1b. `devnet.json` and client key 1 only choose whom to ask: `--node <i>` names node i; without it, nodes 0 to 7 are tried in order (P1, B2); key 1, listed in `devnet.json`, is the wallet's ingress identity (network D1). A node is never trusted (A1), so a mismatch fails the connection or verification, and nothing is shown as verified.
+- Proved by: `kestrel-cli` test `devnet_node_list_untrusted` (a `devnet.json` naming another devnet's nodes: nothing verified).
 
-X1c. A re-initialised devnet, at the same path or another, has a new `chain_id`. The wallet then replaces its chain state (W1 key 2) with the new chain's, from the genesis anchor, and, unlike X1, keeps nothing of the old chain: it drops the old chain's objects from the index in the same commit (W2), so W3 deletes them. It says `The devnet was re-initialised: this is a new chain, and its history starts empty.`
+X1c. A devnet build has no network state (W1 key 1): it skips A5 and runs no A3–A6 or C1–C6. E4, and C5's alarm on a second digest at the anchor's height, apply unchanged.
+- Proved by: `kestrel-wallet` tests `devnet_starts_without_network_state`, `devnet_same_height_conflict_alarms`.
+
+X1d. A re-initialised devnet, at the same path or another, has a new `chain_id`. The wallet then replaces its chain state (W1 key 2) with the new chain's, from the genesis anchor, and, unlike X1, keeps nothing of the old chain: it drops the old chain's objects from the index in the same commit (W2), so W3 deletes them. That commit precedes any output, which says `The devnet was re-initialised: this is a new chain, and its history starts empty.`
 - Proved by: `kestrel-wallet` test `new_chain_starts_fresh_history` (a re-init at the same path, with a cached anchor, balance and receipts: none is shown afterwards).
 
-X1d. A devnet build labels every output, whatever the command's outcome: text output, on stdout or stderr, prompts included, starts with the line `DEVNET`, and each `--json` object has `"network": "DEVNET"`. A wallet command holds an exclusive, non-blocking lock on the devnet's client key 1 file for its whole run, so a second one, under any `HOME`, is refused: `Another wallet command is running on this devnet.`
-- Proved by: `kestrel-cli` tests `devnet_outputs_labelled` (each command's success and error output, an error before any file is read included), `second_wallet_command_refused` (two processes).
+X1e. A devnet build labels every output, whatever the command's outcome: text on stdout or stderr starts with the line `DEVNET` (help, parse errors and prompts included), and each `--json` object has `"network": "DEVNET"`. A wallet command holds an exclusive, non-blocking lock on the devnet's `clients/client-1.key` for its whole run, so a second one, under any `HOME`, is refused: `Another wallet command is running on this devnet.`
+- Proved by: `kestrel-cli` tests `devnet_outputs_labelled` (each command's success and error output, a parse error included), `second_wallet_command_refused` (two processes under different `HOME`s).
 
 X2. **Coordinated restart: specified in M4.** It will use the reserved `release-genesis` role. Until then a halted testnet is reset (X1).
 
@@ -715,4 +715,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - a terminal anchor's bundle carries its committee record.
 - 2026-12-12: scheme 1's key is the account's tagged balance-leaf key, not the account hash (execution spec A2, decision 0035). The state-proof vectors are regenerated.
 - 2026-12-14 (execution BV2, decision 0050): J bounds how far a certified time can run ahead of true time; a lag only shortens C3's window.
-- 2026-12-15 (M1 PR 9c-1; decision 0054 D-4): X1a–X1d, the local devnet's chain: a `devnet` build pins the current devnet's genesis, nodes and client key once per command; it keeps no network state; a re-initialised devnet replaces the chain state and keeps nothing of the old chain; every output carries `DEVNET`; one wallet command runs at a time per devnet (Codex spec round 1).
+- 2026-12-15 (M1 PR 9c-1; decision 0054 D-4 and the owner's rulings): X1a–X1e, the local devnet's chain: only the genesis file is trusted, once per command; no network state; a re-init keeps nothing of the old chain; every output is labelled `DEVNET`; one wallet command at a time per devnet.
