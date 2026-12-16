@@ -303,7 +303,7 @@ K5. Retiring a key does the following, in order:
 
 
 A crash before step 1's first sync returns leaves the record as it was, or already retired if that sync's write reached the disk. In the first case K1's conditions and K4's evidence are durable, so retirement runs again, and an interrupted `rotate-key` is run again by the operator. A crash after that sync leaves BINDING without KEY in at least the newer copy, and the next start (K1 step 1) or `rotate-key` (K6 step 1) writes the record again. A retired key is never written back; there is no un-retire path.
-- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_resumes_on_rotate_key`, `interrupted_retirement_completes_on_retire`, `retire_key_without_binding_leaves_marker`, `startup_exits_after_retirement`, `rotate_key_continues_after_retirement`.
+- Proved by: `kestrel-signer` tests `retired_key_absent_from_both_copies`, `interrupted_retirement_resumes_on_start`, `interrupted_retirement_completes_on_retire`, `retire_key_without_binding_leaves_marker`, `retire_removes_unbound`, `startup_exits_after_retirement`.
 
 K6. `kestrel validator rotate-key`:
 1. if the record holds KEY, or BINDING without KEY, retires it (K5), which finishes an interrupted retirement;
@@ -312,7 +312,7 @@ K6. `kestrel validator rotate-key`:
 4. only then writes the rotation authorization for the operator to sign offline.
 
 The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
-- Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_crash_after_first_sync`, `rotate_key_after_interrupted_retirement`, `rotate_key_from_unbound` (K5 removes UNBOUND with KEY), which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
+- Not built in M1 (decision 0054): K6 has no M1 caller, and M3's rotation (R1–R4) builds it with its authorization. Its proofs come then: the record steps, CLI tests (decision 0040) and wizard test `setup_never_reuses_existing_key`.
 
 K7. **Provision.** On a partition holding no blob, the node draws a new key and writes KEY and UNBOUND in one write (Writes). It returns the public key and a handle on which alone K8 can run. No API imports a secret; the secret leaves the record only as the in-process signing key K1 step 6 gives the engine.
 - Proved by: `kestrel-signer` tests `provision_exports_only_the_public_key`, `provision_refuses_existing_record`, `provision_crash_at_each_sync` (missing or empty, or unbound), `unbound_without_key_is_corrupt`, `unbound_with_binding_is_corrupt`, `provision_and_bind_survive_one_damaged_copy`.
@@ -511,3 +511,4 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-14 (M1 PR 6g): the signer record's syncs (K3, K5, K6) join P1's flush points; K1, K2 and P1 name their sim proofs (decision 0051). No rule changed.
 - 2026-12-15 (M1 PR 9a; owner, decision 0054 D-1): provisioning before genesis. The record gains UNBOUND (K7), and K8 binds the chain ID in one later write. K1 step 0 stops an unbound key. Provisioning no longer uses K6, so K6 leaves P1's sim cases. The sim provisions and binds as init does; its queued draw stays only so K7 draws each member's seed key (decision 0054). K5 removes UNBOUND with KEY; AR3 covers an unbound record restored and bound again.
 - 2026-12-15 (owner, on #107): K7 and K8 approved for M1, where devnet init provisions and binds in one process. Open for M2: provisioning on a validator's own machine with a bind in a later process, to be designed with O1 (Scope, Not built).
+- 2026-12-15 (owner, after 9b-1's stop; decision 0054): K6's code is deleted, since it has no M1 caller; the rule stands for M3's rotation, marked not built.

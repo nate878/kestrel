@@ -1,13 +1,14 @@
-//! K5 retirement and K6's new key, with a stop at each record sync. A stop is the end of a
+//! K5 retirement, with a stop at each record sync. A stop is the end of a
 //! deterministic run: its unsynced writes are lost.
 
 use super::*;
+use crate::Startup;
 use crate::record::decode_key;
 use crate::record::tests::{
     CHAIN, SECRET, binding_value, contains, damage, key_value, raw_blobs, write_raw,
 };
 use commonware_runtime::{Runner as _, deterministic};
-use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
+use kestrel_crypto::composite::{CompositePublicKey, CompositePurpose, CompositeSigningKey};
 
 const OLD: [u8; 64] = SECRET;
 
@@ -101,103 +102,6 @@ fn retire_key_without_binding_leaves_marker() {
 }
 
 #[test]
-fn interrupted_retirement_resumes_on_rotate_key() {
-    let checkpoint = stop_after(|mut record| async move {
-        record.retire_one_sync(CHAIN).await.unwrap();
-    });
-    after(checkpoint, |ctx, mut record| async move {
-        // The first sync is durable: the record is a retirement's marker, though one copy may hold KEY.
-        retired(&record, VOTED);
-        let new = record.new_key(CHAIN).await.unwrap();
-        assert_ne!(new, public(&OLD));
-        assert_eq!(stored_public(&record), new);
-        drop(record);
-        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
-    });
-}
-
-#[test]
-fn rotate_key_continues_after_retirement() {
-    let checkpoint = stop_after(|mut record| async move {
-        record.retire(CHAIN).await.unwrap();
-        let new = record.new_key(CHAIN).await.unwrap();
-        assert_ne!(new, public(&OLD));
-    });
-    after(checkpoint, |_, record| async move {
-        assert!(record.has_key());
-        assert_eq!(record.binding(), Some(Binding::unvoted(CHAIN)));
-    });
-}
-
-#[test]
-fn rotate_key_never_reuses_existing_key() {
-    let checkpoint = stop_after(|mut record| async move {
-        let new = record.new_key(CHAIN).await.unwrap();
-        assert_ne!(new, public(&OLD));
-        assert_eq!(stored_public(&record), new);
-    });
-    after(checkpoint, |ctx, record| async move {
-        assert!(record.has_key());
-        assert_eq!(record.binding(), Some(Binding::unvoted(CHAIN)));
-        assert_ne!(stored_public(&record), public(&OLD));
-        drop(record);
-        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
-    });
-}
-
-#[test]
-fn rotate_key_crash_before_record_sync() {
-    // A voting record: the old key was retired durably first, so it never comes back.
-    let checkpoint = stop_after(|mut record| async move {
-        record.stage_new_key(CHAIN).await.unwrap();
-    });
-    after(checkpoint, |ctx, record| async move {
-        retired(&record, VOTED);
-        drop(record);
-        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
-    });
-}
-
-#[test]
-fn rotate_key_crash_after_first_sync() {
-    // The replacement's first sync landed: the newer copy holds the new key, bound and unvoted.
-    let (new, checkpoint) = {
-        let (new, checkpoint) =
-            deterministic::Runner::default().start_and_recover(|ctx| async move {
-                write_raw(
-                    &ctx,
-                    &[(1, key_value(&OLD)), (2, binding_value(CHAIN, 1, 3))],
-                )
-                .await;
-                let mut record = Record::open(ctx.child("record")).await.unwrap();
-                let new = record.stage_new_key(CHAIN).await.unwrap();
-                record.sync("first sync").await.unwrap();
-                new
-            });
-        (new, checkpoint)
-    };
-    after(checkpoint, move |_, record| async move {
-        assert_eq!(stored_public(&record), new);
-        assert_ne!(new, public(&OLD));
-        assert_eq!(record.binding(), Some(Binding::unvoted(CHAIN)));
-        assert!(!record.is_unbound());
-    });
-}
-
-#[test]
-fn rotate_key_after_interrupted_retirement() {
-    // A stop between the retirement's two syncs: the older copy may still hold KEY.
-    let checkpoint = stop_after(|mut record| async move {
-        record.retire_one_sync(CHAIN).await.unwrap();
-    });
-    after(checkpoint, |ctx, mut record| async move {
-        record.new_key(CHAIN).await.unwrap();
-        drop(record);
-        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
-    });
-}
-
-#[test]
 fn interrupted_retirement_completes_on_retire() {
     // After a reopen CW's handle holds nothing modified: the retirement's write must still
     // rewrite the older copy, which may hold KEY.
@@ -225,25 +129,6 @@ fn interrupted_retirement_leaves_key_in_older_copy() {
     });
 }
 
-#[test]
-fn rotation_after_interrupted_retirement_rewrites_first() {
-    // A stop between the retirement's syncs, then a reopen and a rotation stopped before its
-    // own write: the rotation already rewrote the retirement, so neither copy holds the old key.
-    let checkpoint = stop_after(|mut record| async move {
-        record.retire_one_sync(CHAIN).await.unwrap();
-    });
-    let (_, checkpoint) =
-        deterministic::Runner::from(checkpoint).start_and_recover(|ctx| async move {
-            let mut record = Record::open(ctx.child("reopen")).await.unwrap();
-            record.stage_new_key(CHAIN).await.unwrap();
-        });
-    after(checkpoint, |ctx, record| async move {
-        retired(&record, VOTED);
-        drop(record);
-        assert!(!contains(&raw_blobs(&ctx).await, &OLD));
-    });
-}
-
 /// What a reopened record holds: KEY's public key and BINDING.
 fn state(record: &Record<deterministic::Context>) -> (Option<CompositePublicKey>, Option<Binding>) {
     let key = record.has_key().then(|| stored_public(record));
@@ -252,8 +137,8 @@ fn state(record: &Record<deterministic::Context>) -> (Option<CompositePublicKey>
 
 #[test]
 fn every_write_survives_one_damaged_copy() {
-    // Each write: a rotation's new key, a retirement (K7 and K8: `provision_tests`). The expected
-    // record is stated, not read back from the handle.
+    // Each write: K3's vote, a retirement (K7 and K8: `provision_tests`). The expected record is
+    // stated, not read back from the handle.
     for write in 1..3u8 {
         for copy in [b"left".as_slice(), b"right"] {
             deterministic::Runner::default().start(|ctx| async move {
@@ -265,8 +150,15 @@ fn every_write_survives_one_damaged_copy() {
                 let mut record = Record::open(ctx.child("record")).await.unwrap();
                 let expected = match write {
                     1 => {
-                        let new = record.new_key(CHAIN).await.unwrap();
-                        (Some(new), Some(Binding::unvoted(CHAIN)))
+                        let Startup::Vote(_) = record.start(CHAIN, 4).await.unwrap() else {
+                            unreachable!("a voting key at a later epoch votes")
+                        };
+                        record.record_vote(4).await.unwrap();
+                        let voted = Binding {
+                            last_voted_epoch: 4,
+                            ..VOTED
+                        };
+                        (Some(public(&OLD)), Some(voted))
                     }
                     _ => {
                         record.retire(CHAIN).await.unwrap();
