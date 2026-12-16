@@ -145,7 +145,7 @@ I4. **Votes untouched.** Votes and certificates are verified only through Patch 
 
 ### Before S3: the devnet's interim transport (B; decision 0054, D-2)
 
-B1. **Classical key exchange, devnets only.** Until S3 lands, the devnet's networks run Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and CUPS V1, as pinned: X25519 key exchange, with I1–I4's composite identity. A devnet build uses it on any address, test keys only; a release build only on loopback (network D1). This is the dated exception to the Transport hard rule.
+B1. **Classical key exchange, devnets only.** Until S3 lands, the devnet's networks run Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and CUPS V1, as pinned: X25519 key exchange, with I1–I4's composite identity. A devnet build uses it on any address, test keys only, with CW's IP check off for non-loopback hosts; a release build only on literal loopback addresses, with the IP check (network D1). Handshake N1 and W1's address checks apply to S3, not to B1. This is the dated exception to the Transport hard rule.
 - Proved by: integration tests `two_nodes_handshake_over_loopback` (a frame arrives; a key outside the peer set and a node of another chain are refused) and `two_nodes_handshake_over_lan`; network `release_build_refuses_public_address`.
 
 B2. **Its own namespace.** p2p_namespace = ctx(handshake, chain_id) ‖ "x25519/sake-v1/cups-v1/chacha20poly1305", so a B1 node and an S3 node never complete a handshake.
