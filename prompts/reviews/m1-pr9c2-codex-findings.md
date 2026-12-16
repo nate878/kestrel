@@ -27,3 +27,9 @@ Verbatim in `m1-pr9c2-codex-r2-output.md`. Confirmed: K5, the count, the salt, t
 | M: `rpassword` shows the prompt before turning echo off; restore falls back to standard input when it is a terminal and `/dev/tty` will not open. | Holds. | Turn echo off before the prompt (`rpassword`'s config, prompt written by Kestrel after); a terminal standard input without `/dev/tty` refuses. |
 | M: a writable `~/.kestrel` can swap the wallet directory; a blank answer means no. | Holds. | Check `~/.kestrel` too (owner-only, not a link); require an explicit y or n and change the prompts to `[y/n]`. |
 | M: the leak tests miss the real `create` path. | Holds. | A pseudo-terminal test of `create` (text and `--json`) capturing stdout and stderr and checking echo. |
+
+**Owner (2026-12-15):** finish 9c-2 under the standing rule. Option 1 is the one inside it (wallet and CLI only, no CW change), so it is applied: W4 records that a key record CW's recovery loses reads as empty, accepted for M1, since the phrase restores the same address. Option 2 (the CW `Metadata` patch) is not taken. Applied:
+- a terminal standard input without `/dev/tty` refuses; standard input is used only when it is not a terminal;
+- `~/.kestrel` must not be a link nor writable by group or others (as the wallet directory, which must be owner-only);
+- only an explicit y or n, prompts `[y/n]`.
+**Answered:** `rpassword` writes its prompt before turning echo off, so only keys typed before the prompt appears could echo; not patched. A pseudo-terminal test of `create` would need a new dependency; the terminal is injected in `create`'s unit tests, and the real binary is tested for scripted restores.

@@ -11,10 +11,11 @@ const ABANDON_ART: &str = "abandon abandon abandon abandon abandon abandon aband
 const ABANDON_ART_ADDRESS: &str =
     "k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3";
 
+/// `<temp>/kestrel-cli-<name>-<pid>/.kestrel/wallet`, as under a real `HOME`.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("kestrel-cli-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+    let root = std::env::temp_dir().join(format!("kestrel-cli-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    root.join(".kestrel").join("wallet")
 }
 
 /// What a test terminal has shown so far.
@@ -97,7 +98,7 @@ fn create_then_open() {
             return word;
         }
         match prompt {
-            p if p.contains("[y/N]") => "n".into(),
+            p if p.contains("[y/n]") => "n".into(),
             p if p.contains("assphrase") => "pass".into(),
             _ => String::new(),
         }
@@ -163,7 +164,7 @@ fn phrase_never_logged() {
                 return word;
             }
             match prompt {
-                p if p.contains("[y/N]") => "y".into(),
+                p if p.contains("[y/n]") => "y".into(),
                 p if p.contains("assphrase") => "pass".into(),
                 _ => String::new(),
             }
@@ -208,7 +209,7 @@ fn restore_test_phrase() {
     let dir = scratch("restore");
     let mut script = Script::new(|prompt: &str, _: &str| match prompt {
         p if p.contains("24 words") => ABANDON_ART.into(),
-        p if p.contains("[y/N]") => "n".into(),
+        p if p.contains("[y/n]") => "n".into(),
         p if p.contains("assphrase") => "pass".into(),
         _ => String::new(),
     });
@@ -230,7 +231,7 @@ fn restore_refuses_existing_and_mismatch() {
     let mut passes = ["one", "two"].into_iter();
     let mut script = Script::new(move |prompt: &str, _: &str| match prompt {
         p if p.contains("24 words") => ABANDON_ART.into(),
-        p if p.contains("[y/N]") => "n".into(),
+        p if p.contains("[y/n]") => "n".into(),
         p if p.contains("assphrase") => passes.next().unwrap_or("pass").into(),
         _ => String::new(),
     });
@@ -250,7 +251,7 @@ fn restore_refuses_existing_and_mismatch() {
 #[test]
 fn wallet_dir_is_owner_only() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = scratch("mode").join(".kestrel").join("wallet");
+    let dir = scratch("mode");
     prepare(&dir).unwrap();
     let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
@@ -292,7 +293,7 @@ fn unclear_answer_refused() {
     let dir = scratch("unclear");
     let mut script = Script::new(|prompt: &str, _: &str| match prompt {
         p if p.contains("24 words") => ABANDON_ART.into(),
-        p if p.contains("[y/N]") => "maybe".into(),
+        p if p.contains("[y/n]") => "maybe".into(),
         _ => "pass".into(),
     });
     let err = restore(&dir, &mut script.term(), &mut Vec::new(), false)
@@ -306,7 +307,7 @@ fn unclear_answer_refused() {
 #[test]
 fn unsafe_wallet_dir_refused() {
     use std::os::unix::fs::PermissionsExt as _;
-    let root = scratch("unsafe");
+    let root = scratch("unsafe").parent().unwrap().parent().unwrap().to_path_buf();
     let open = root.join("open");
     std::fs::create_dir_all(&open).unwrap();
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -317,7 +318,7 @@ fn unsafe_wallet_dir_refused() {
     std::os::unix::fs::symlink(&target, &link).unwrap();
     for dir in [&open, &link] {
         let err = prepare(dir).unwrap_err().to_string();
-        assert!(err.contains("only you can open"), "{err}");
+        assert!(err.contains("only you can change"), "{err}");
     }
     std::fs::remove_dir_all(&root).unwrap();
 }

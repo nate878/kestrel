@@ -149,10 +149,10 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             }
             Command::Restore => {
                 // A script's piped answers are used even when a terminal is there.
-                let mut term = match io::stdin().is_terminal().then(Term::tty).flatten() {
-                    Some(term) => term,
-                    None => Term::stdin()
-                        .map_err(|e| fail(format!("Cannot read standard input: {e}.")))?,
+                let mut term = if io::stdin().is_terminal() {
+                    Term::tty().ok_or_else(|| fail("Cannot open the terminal (/dev/tty)."))?
+                } else {
+                    Term::stdin().map_err(|e| fail(format!("Cannot read standard input: {e}.")))?
                 };
                 restore(&dir, &mut term, &mut stdout, json)
             }
@@ -183,13 +183,18 @@ pub fn prepare(dir: &Path) -> Result<(), Error> {
         .mode(0o700)
         .create(dir)
         .map_err(|e| fail(format!("Cannot create {}: {e}.", dir.display())))?;
-    let meta = std::fs::symlink_metadata(dir)
-        .map_err(|e| fail(format!("Cannot read {}: {e}.", dir.display())))?;
-    if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
-        return Err(fail(format!(
-            "{} must be a directory only you can open (chmod 700 {0}). Nothing was changed.",
-            dir.display()
-        )));
+    // The directory only its owner can open; its parent (`~/.kestrel`) only its owner can
+    // change, so nobody else can swap the directory. Neither may be a link.
+    for (path, forbidden) in [(Some(dir), 0o077), (dir.parent(), 0o022)] {
+        let Some(path) = path else { continue };
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| fail(format!("Cannot read {}: {e}.", path.display())))?;
+        if !meta.is_dir() || meta.permissions().mode() & forbidden != 0 {
+            return Err(fail(format!(
+                "{} must be a directory only you can change (chmod 700 {0}). Nothing was changed.",
+                path.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -229,7 +234,7 @@ pub fn create(
     let spending = new_phrase(term, entropy, "your wallet")?;
     let recovery = yes(
         term,
-        "\nCreate a separate recovery phrase? It can take the account back if your 24 words are lost or stolen. [y/N] ",
+        "\nCreate a separate recovery phrase? It can take the account back if your 24 words are lost or stolen. [y/n] ",
     )?
     .then(|| new_phrase(term, entropy, "your recovery phrase"))
     .transpose()?;
@@ -248,7 +253,7 @@ pub fn restore(
     let spending = read_phrase(term, "Your 24 words: ")?;
     let recovery = yes(
         term,
-        "Does this wallet have a separate recovery phrase? [y/N] ",
+        "Does this wallet have a separate recovery phrase? [y/n] ",
     )?
     .then(|| read_phrase(term, "Your recovery phrase's 24 words: "))
     .transpose()?;
@@ -312,7 +317,7 @@ fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
 fn yes(term: &mut Term<'_>, prompt: &str) -> Result<bool, Error> {
     match term.ask(prompt, false)?.trim() {
         "y" | "Y" | "yes" | "Yes" => Ok(true),
-        "" | "n" | "N" | "no" | "No" => Ok(false),
+        "n" | "N" | "no" | "No" => Ok(false),
         _ => Err(fail("Answer y or n. Nothing was saved.")),
     }
 }
