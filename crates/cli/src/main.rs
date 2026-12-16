@@ -72,6 +72,9 @@ enum Command {
     /// Run a node (on Windows, under WSL2).
     #[command(subcommand)]
     Node(node::Command),
+    /// Print the shell completion script for <SHELL>, for scripts/install.sh.
+    #[command(hide = true)]
+    Completions { shell: clap_complete::Shell },
 }
 
 fn main() -> ExitCode {
@@ -110,6 +113,29 @@ fn main() -> ExitCode {
         Command::Wallet(command) => wallet::run(command, json),
         Command::Devnet(command) => devnet_cmd::run(command),
         Command::Node(command) => node::run(command),
+        Command::Completions { shell } => completions(shell),
+    }
+}
+
+/// The completion script, raw on stdout: it is code, so X1e's label is a shell comment.
+fn completions(shell: clap_complete::Shell) -> ExitCode {
+    use clap::CommandFactory as _;
+    use std::io::Write as _;
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "kestrel", &mut script);
+    let label = if output::devnet() {
+        "# Kestrel · DEVNET\n"
+    } else {
+        "# Kestrel\n"
+    };
+    let mut out = std::io::stdout().lock();
+    match out
+        .write_all(label.as_bytes())
+        .and_then(|()| out.write_all(&script))
+        .and_then(|()| out.flush())
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
 

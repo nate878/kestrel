@@ -7,9 +7,10 @@ The sample output is from runs on 2026-12-16 (branch `m1/pr9c4-wallet-ux`, relea
 ## 1. Build (once)
 
 ```bash
-cargo build -p kestrel-cli --release --locked --features devnet
-export PATH=$PWD/target/release:$PATH
+scripts/install.sh
 ```
+
+It builds the devnet build, installs `kestrel` to `~/.local/bin` (Linux) or `/usr/local/bin` (macOS), offers to remove any older `kestrel` in your `PATH`, and installs bash and zsh completions. Open a new terminal afterwards. (To run from the checkout instead: `cargo build -p kestrel-cli --release --locked --features devnet` and `export PATH=$PWD/target/release:$PATH`.)
 
 The `devnet` feature makes this a devnet build: every output starts with the header `Kestrel · DEVNET`, and the wallet asks no passphrase. A release build has no chain yet and refuses the wallet's chain commands.
 
@@ -42,7 +43,6 @@ Leave it running. Ctrl-C stops every node; running the same line again restarts 
 ## 3. Terminal 2: your wallet
 
 ```bash
-export PATH=$PWD/target/release:$PATH
 kestrel wallet create
 ```
 
