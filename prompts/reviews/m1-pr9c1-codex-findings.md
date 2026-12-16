@@ -42,3 +42,26 @@ Verbatim in `m1-pr9c1-codex-r1-output.md`. Codex confirmed E4's quorum path, the
 | M: P1 counted repeated node identities. | **Fixed:** `first_verified` dedups before trying; `bad_node_skipped` lists a node twice. |
 | L: the time check ran after evidence for higher candidates. | **Fixed:** a higher candidate's time is checked before E2. |
 | M: test gaps. | **Fixed in part:** `accept_requires_epoch_of_committee` adds a well-formed epoch-1 header with epoch-0 evidence (fails with the guard removed); duplicate nodes as above. Commit cuts: `uncommitted_object_deleted` covers an object written before the sync; a cut inside CW's sync is CW's two-copy guarantee. |
+
+## Code round 2 (of 3): reject, with 1 High and 5 Mediums; process rule 3 applies
+
+Verbatim in `m1-pr9c1-codex-r2-output.md`. Confirmed fixed: the cancelled-commit publication, the paired keys, zero absent balance and ascending index, P1's dedup, the transaction and receipt roots, time before E2. The High is in round 1's High's spot (object-directory durability), so **process rule 3 applies: nothing below is applied, and no round 3 runs.** For the owner.
+
+| Finding | Checked | Proposed ruling (not applied) |
+|---|---|---|
+| H: a committed index can still lose its objects directory (`create_durably` skips an existing directory, so a retry after a failed parent sync skips the barrier; it stops at the first visible ancestor). | Holds. | **Simpler design (below):** no object files. |
+| M: an interrupted sync leaves a readable snapshot that may differ from disk. | Holds: reads still answer after a failed or cancelled `commit`. | `commit(self, change) -> Result<Self, Error>`, as CW's journals do: an error or a dropped future destroys the handle, and the command stops. Deletes the `Option` and its "an earlier sync failed" check. |
+| M: a Metadata copy holding only an unexpected key opens as fresh. | Holds. | Accept only no keys, or exactly keys 2 and 3. |
+| M: recovery loads an anchor E4 would refuse (a hash-consistent bundle with a foreign header or no finalization; `4 + len` can overflow on 32-bit). | Holds. | On open, the stored bundle goes through `Anchor::accept` from the genesis anchor (E1, E2), the code already there; the length is read checked. |
+| M: the finalization decode uses the global cap, not the committee's. | Holds: wallet-trust's reply check 1 says `Finalization::max_encode_size` for the verifying committee before decoding. Round 1's answer contradicted the spec. | Check the committee's `max_encode_size(n)` before decoding. |
+| M: `Pins` leaves the empty history root unchecked. | Holds: an empty MMR's root needs no genesis state. | Check it with execution's history hasher. |
+
+### Simpler design for the store (spec W1–W3; storage format, for the owner)
+
+**Objects in a CW journal instead of files.** A CW contiguous variable `Journal`, partition `wallet-objects`, beside the `wallet-trust` Metadata in the same runtime storage. CW then owns every directory and file sync (one owner per data).
+- **W1:** the index (key 3) lists (kind, journal position, SHA-256) per object; no object files.
+- **W2:** append the new objects, sync the journal, then sync the Metadata. The Metadata sync stays the one commit point.
+- **W3:** open the Metadata first, then the journal with `Journal::init_at_most(count)`, CW's own way of durably discarding a suffix never committed; each indexed object must decode and match its hash.
+- **X1d:** the reset commits an empty index (count 0), so the same `init_at_most(0)` discards the old chain's objects.
+- **Deleted:** the objects directory and every `std::fs` call in the store, `create_durably`, the temporary file and rename, the directory syncs, the stray-file cleanup, and the `objects_dir` parameter. **Added:** one journal and its `init_at_most`.
+- **Rejected:** objects as Metadata values. Metadata rewrites its whole value on every sync, and a self-contained proof carries a finalization (about 10–50 KB on the devnet), so each commit would rewrite every proof ever saved.
