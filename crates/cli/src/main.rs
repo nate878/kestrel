@@ -2,6 +2,7 @@
 
 mod devnet;
 mod devnet_cmd;
+mod flood;
 mod load;
 mod node;
 

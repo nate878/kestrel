@@ -19,6 +19,9 @@ pub enum Command {
     /// Send test transfers to the devnet in <DIR> until stopped.
     #[command(hide = true)]
     Load { dir: PathBuf },
+    /// Flood every node's ingress channels from client <CLIENT> until stopped (CI only).
+    #[command(hide = true)]
+    Flood { dir: PathBuf, client: usize },
 }
 
 pub fn run(command: Command) -> ExitCode {
@@ -30,7 +33,10 @@ pub fn run(command: Command) -> ExitCode {
                     devnet.nodes.len(),
                     dir.display()
                 );
-                println!("Start node i with: kestrel node start {} <i>", dir.display());
+                println!(
+                    "Start node i with: kestrel node start {} <i>",
+                    dir.display()
+                );
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -42,6 +48,14 @@ pub fn run(command: Command) -> ExitCode {
             let stop = crate::load::run(&dir);
             eprintln!(
                 "load stopped: {}",
+                stop.err().unwrap_or_else(|| "done".into())
+            );
+            ExitCode::FAILURE
+        }
+        Command::Flood { dir, client } => {
+            let stop = crate::flood::run(&dir, client);
+            eprintln!(
+                "flood stopped: {}",
                 stop.err().unwrap_or_else(|| "done".into())
             );
             ExitCode::FAILURE

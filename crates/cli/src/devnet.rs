@@ -177,7 +177,10 @@ pub(crate) fn stage(staging: &Path, n: usize) -> Result<Devnet, String> {
         clients,
     };
     write(&staging.join(&devnet.genesis), &genesis)?;
-    write(&staging.join(kestrel_node::config::FILE), devnet.to_json().as_bytes())?;
+    write(
+        &staging.join(kestrel_node::config::FILE),
+        devnet.to_json().as_bytes(),
+    )?;
     Ok(devnet)
 }
 

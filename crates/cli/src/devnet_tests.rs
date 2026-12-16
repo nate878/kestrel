@@ -70,7 +70,8 @@ fn init_provisions_then_binds() {
                 },
             )
             .await
-            .unwrap_or_else(|stop| panic!("node {i}: {stop}"));
+            .map_err(|stop| format!("node {i}: {stop}"))
+            .unwrap();
             let key = running.key.as_ref().expect("a voter's key").public_key();
             (ValidatorKey::from(key), running.chain_id)
         });
@@ -94,9 +95,9 @@ fn init_draws_fresh_identities() {
     let (first, second) = (init(&a, 4).unwrap(), init(&b, 4).unwrap());
     assert_eq!(keys(&first).len(), 4 + CLIENTS);
     assert!(keys(&first).is_disjoint(&keys(&second)));
-    for k in 0..CLIENTS {
+    for (k, client) in first.clients.iter().enumerate() {
         let key: ValidatorKey = client_key(&a, k).unwrap().public_key().into();
-        assert_eq!(key, first.clients[k]);
+        assert_eq!(&key, client);
     }
     assert!(init(&a, 4).unwrap_err().contains("exists"));
     std::fs::remove_dir_all(&a).unwrap();
