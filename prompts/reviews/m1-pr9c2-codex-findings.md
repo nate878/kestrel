@@ -15,3 +15,15 @@ Verbatim in `m1-pr9c2-codex-r1-output.md`.
 | M: `phrase_never_logged` captures only injected stdout, with identical entropy. | **Fixed:** distinct phrases; `refusal_shows_no_word`; the real binary's stdout and stderr for scripted restores (a refusal, a success, a second restore) in `tests/wallet_output.rs`. |
 
 Rules added: two syncs for the key record; refusing an unsafe wallet directory; strict y or n. Removed: none (a fix that deletes was not available: each closes a path that existed).
+
+## Code round 2 (of 3): reject, with 1 High and 4 Mediums; process rule 3 applies
+
+Verbatim in `m1-pr9c2-codex-r2-output.md`. Confirmed: K5, the count, the salt, the cipher, the AAD, the two syncs' replication, the raw reader, the zeroized buffers. The High is round 1's spot (the record's durability), so **process rule 3 applies: nothing below is applied, and no round 3 runs.** The owner's standing rule does not cover it: the cause is CW `Metadata`'s recovery, which the signer record and the trust store share, and no simpler wallet-only design is clear. For the owner.
+
+| Finding | Checked | Proposed ruling (not applied) |
+|---|---|---|
+| H: a committed record can still read as an empty store: a crash between the two syncs leaves one copy; a recovery truncates a damaged copy without rebuilding it, so later damage to the survivor reads as fresh; two zero-length copies look fresh. | Holds (CW `metadata/storage.rs:104-112, 166-169`). | **Option 1 (recommended for M1):** accept it for the key record. The record is derived from the phrase, and a lost one costs no funds: `create` and `restore` would then run on an empty store, and the phrase restores the same address. W4 says so; the CLI's "no wallet" message points to `kestrel wallet restore`. **Option 2:** a CW patch: `Metadata::init` fails closed when one copy is invalid and the other empty, and rewrites a recovered copy. That would serve the signer record and the trust store too, and goes upstream. |
+| M: a damaged blob header or a value that fails to decode aborts the open, even with an intact peer. | Holds. | Under option 2, CW's per-copy recovery covers both. Under option 1, it is corruption and the command stops (fail closed), with restore as the way out. |
+| M: `rpassword` shows the prompt before turning echo off; restore falls back to standard input when it is a terminal and `/dev/tty` will not open. | Holds. | Turn echo off before the prompt (`rpassword`'s config, prompt written by Kestrel after); a terminal standard input without `/dev/tty` refuses. |
+| M: a writable `~/.kestrel` can swap the wallet directory; a blank answer means no. | Holds. | Check `~/.kestrel` too (owner-only, not a link); require an explicit y or n and change the prompts to `[y/n]`. |
+| M: the leak tests miss the real `create` path. | Holds. | A pseudo-terminal test of `create` (text and `--json`) capturing stdout and stderr and checking echo. |
