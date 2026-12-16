@@ -2600,6 +2600,7 @@ dependencies = [
  "commonware-coding",
  "commonware-consensus",
  "commonware-cryptography",
+ "commonware-math",
  "commonware-parallel",
  "commonware-utils",
  "curve25519-dalek-ng",
@@ -2608,6 +2609,7 @@ dependencies = [
  "rand_core 0.10.1",
  "serde_json",
  "sha2 0.11.3",
+ "zeroize",
 ]
 
 [[package]]

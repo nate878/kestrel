@@ -108,13 +108,13 @@ impl Read for ValidatorKey {
 impl Span for ValidatorKey {}
 impl Array for ValidatorKey {}
 
-/// Spec V8: the identity key verifies nothing until the S3 handshake spec defines the handshake
-/// transcript. No S1 path calls this; votes are checked by the scheme (V4).
+/// Spec V8: the identity CW's p2p authenticates, under handshake spec I1. Votes are checked by
+/// the scheme (V4), never here (I4).
 impl commonware_cryptography::Verifier for ValidatorKey {
     type Signature = VoteSignature;
 
-    fn verify(&self, _namespace: &[u8], _msg: &[u8], _sig: &VoteSignature) -> bool {
-        false
+    fn verify(&self, namespace: &[u8], msg: &[u8], sig: &VoteSignature) -> bool {
+        crate::handshake::verify(self, namespace, msg, sig)
     }
 }
 
