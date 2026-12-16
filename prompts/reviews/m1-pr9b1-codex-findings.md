@@ -49,3 +49,11 @@ The High is the Windows build again, the second round in a row. Round 1's source
 | M: duplicate configured ports panic in CW's listener. | Waiting. Fix: refuse duplicates when the config is loaded. |
 | M: the K1 test can miss a network spawned early. | Waiting. Fix: assert that the network entry point was never called. |
 | L: C2's test checks the config's fields, not the receivers' capacity. | Waiting. |
+
+## The owner's ruling, and the fixes (test-first)
+
+- **The High: option A (decision 0054).** `kestrel-cli` joins the Windows CI job's Linux-only list; the `cfg(unix)` gate is deleted.
+- **M (the handshake chain) is fixed by deletion:** `Node.chain` is gone. `run` takes the chain from `running.chain_id`, the chain the stores' check and K1 used.
+- **M (duplicate ports) is fixed:** `Devnet::parse` refuses two listeners on one port. `duplicate_ports_refused` fails if the check is removed.
+- **M (the K1 test) is fixed:** a test-only counter records every network built, and `k1_runs_before_the_network` asserts that it is 0 after the stop.
+- **L (C2's test) is fixed:** `queues_within_c2` starts the real networks and reads each receiver's `capacity()`: burst × `max_peers` per channel. Those frames at their network's `MAX_MESSAGE` sum to `Limits::queued()`.

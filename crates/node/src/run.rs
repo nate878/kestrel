@@ -90,7 +90,9 @@ pub async fn run(
     if let Err(e) = committee_matches(&node, &signing) {
         return Stop::Genesis(e);
     }
-    if let Err(e) = set_process_chain(node.chain) {
+    // The chain the stores' check and K1 used, never a second copy (network D2).
+    let chain = running.chain_id;
+    if let Err(e) = set_process_chain(chain) {
         return Stop::Genesis(format!("the process chain: {e:?}"));
     }
     let handshake =
@@ -105,7 +107,7 @@ pub async fn run(
     let nets = match crate::net::start(
         &context,
         handshake,
-        &node.chain,
+        &chain,
         &limits,
         &node.consensus,
         &node.ingress,

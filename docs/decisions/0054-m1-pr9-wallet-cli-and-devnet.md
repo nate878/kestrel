@@ -70,6 +70,10 @@ The owner changed the scope on 2026-12-15, after PR 8:
 - **The spec budget is used.** Round 2's Medium and both Lows are fixed in the same pass, with no further spec round; Codex reviews 9b-1's code as planned.
 - **The 9a rulings are accepted.** K6 (`rotate-key`) has no M1 caller left, and M3's rotation (with its authorization, K6 step 4, and R1–R4's pending key) will not reuse K6's write unchanged, so its code is deleted rather than kept unused. The rule stays in the signer spec, marked not built.
 
+### Owner decision after 9b-1's second process-rule-3 stop (2026-12-15)
+- **Option A: `kestrel-cli` joins the Windows CI job's Linux-only list,** beside node, signer and wallet, and its `cfg(unix)` gate is deleted. The CLI runs the node and the wallet on Commonware's runtime, whose storage does not build on Windows (decision 0008). So on Windows the CLI runs under WSL2, as decision 0019 says for the wallet.
+- A native Windows wallet would come later, from a crate free of Commonware's runtime. It is not built now.
+
 ### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
 - `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.
 - `lookup/network.rs:217`: `union(namespace, STREAM_SUFFIX)`.

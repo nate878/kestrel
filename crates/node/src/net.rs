@@ -97,6 +97,15 @@ pub(crate) fn config(
     Ok(config)
 }
 
+/// How many networks this process has built, for the test that K1 comes first (network D2).
+#[cfg(test)]
+static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn built() -> usize {
+    BUILT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// One `lookup` network on loopback, tracking `peers` as its only set.
 pub(crate) fn network<E>(
     context: E,
@@ -109,6 +118,8 @@ pub(crate) fn network<E>(
 where
     E: Spawner + Clock + Metrics + Supervisor + RNetwork + Resolver + CryptoRng,
 {
+    #[cfg(test)]
+    BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if !peers.listen.ip().is_loopback() || peers.primary.iter().any(|(_, a)| !a.ip().is_loopback())
     {
         return Err("a devnet network listens and dials on loopback only (network D1)".into());

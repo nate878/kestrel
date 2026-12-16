@@ -42,7 +42,6 @@ fn k1_runs_before_the_network() {
         let node = Node {
             index: 0,
             data,
-            chain: kestrel_protocol::genesis::chain_id(&g),
             genesis: g,
             key: me.clone(),
             consensus: Peers {
@@ -57,6 +56,11 @@ fn k1_runs_before_the_network() {
             },
         };
         let stop = run(context, node, |_| {}).await;
+        assert_eq!(
+            crate::net::built(),
+            0,
+            "a network was built before K1 decided"
+        );
         // While the runtime still runs every task it started: neither port is bound.
         TcpListener::bind(("127.0.0.1", consensus)).unwrap();
         TcpListener::bind(("127.0.0.1", ingress)).unwrap();
@@ -79,7 +83,6 @@ fn config_keys_must_match_the_committee() {
     let node = |me: u8, peers: &[u8]| Node {
         index: 0,
         data: std::env::temp_dir(),
-        chain: kestrel_protocol::genesis::chain_id(&g),
         genesis: g.clone(),
         key: public(me),
         consensus: Peers {

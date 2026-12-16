@@ -97,23 +97,44 @@ fn two_nodes_handshake_over_loopback() {
     });
 }
 
-/// Network C2 on the real transport: each network retains one peer set of the size C2 computes
-/// with, so every channel's mailbox is its burst × that many frames.
+/// Network C2 on the real transport: the receivers `net::start` registers hold, per channel,
+/// its burst × the network's `max_peers` frames, and those frames at their network's
+/// `MAX_MESSAGE` add up to C2's bound.
 #[test]
 fn queues_within_c2() {
-    use crate::channels::{CONSENSUS_PEERS, INGRESS_PEERS, QUEUED_MAX};
+    use crate::channels::{CONSENSUS_PEERS, INGRESS_PEERS, QUEUED_MAX, burst};
+    use commonware_p2p::Receiver as _;
     set_process_chain(CHAIN).unwrap();
     let limits = Limits::compute(&public(1));
-    for (peers, max) in [
-        (CONSENSUS_PEERS, limits.max_message()),
-        (INGRESS_PEERS, limits.max_message_of(&INGRESS)),
-    ] {
+    let peers = |listen| Peers {
+        listen,
+        primary: vec![(public(1), listen)],
+        secondary: Vec::new(),
+    };
+    let (consensus, ingress) = (peers(free()), peers(free()));
+    tokio::Runner::default().start(|context| async move {
         let signer = HandshakeSigner::new(key(1)).unwrap();
-        let config = config(signer, &CHAIN, free(), peers, max).unwrap();
-        assert_eq!(config.tracked_peer_sets.get(), 1);
-        assert_eq!(config.max_peers_per_set.get(), peers);
-    }
-    assert!(limits.queued() <= QUEUED_MAX, "{}", limits.queued());
+        let nets = start(&context, signer, &CHAIN, &limits, &consensus, &ingress).unwrap();
+        let on = |r: &lookup::Receiver<ValidatorKey>, channel, peers: usize, max: usize| {
+            assert_eq!(
+                r.capacity().get(),
+                burst(channel) as usize * peers,
+                "{channel}"
+            );
+            r.capacity().get() * max
+        };
+        let (cm, im) = (limits.max_message(), limits.max_message_of(&INGRESS));
+        let queued = on(&nets.votes.1, VOTES, CONSENSUS_PEERS, cm)
+            + on(&nets.certificates.1, CERTIFICATES, CONSENSUS_PEERS, cm)
+            + on(&nets.resolver.1, RESOLVER, CONSENSUS_PEERS, cm)
+            + on(&nets.backfill.1, BACKFILL, CONSENSUS_PEERS, cm)
+            + on(&nets.shards.1, SHARDS, CONSENSUS_PEERS, cm)
+            + on(&nets.sync.1, SYNC, CONSENSUS_PEERS, cm)
+            + on(&nets.transactions.1, TRANSACTIONS, INGRESS_PEERS, im)
+            + on(&nets.proofs.1, PROOFS, INGRESS_PEERS, im);
+        assert_eq!(queued, limits.queued());
+        assert!(queued <= QUEUED_MAX, "{queued}");
+    });
 }
 
 /// More distinct peers than the network's `max_peers` (the node itself counted) is a

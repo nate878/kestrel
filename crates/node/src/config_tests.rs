@@ -61,3 +61,14 @@ fn devnet_config_loopback_only() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Every configured port is distinct: two listeners on one port would fail inside CW.
+#[test]
+fn duplicate_ports_refused() {
+    let mut devnet = devnet();
+    devnet.nodes[1].ingress = devnet.nodes[1].consensus;
+    assert!(Devnet::parse(&devnet.to_json()).is_err());
+    let mut devnet = self::devnet();
+    devnet.nodes[2].consensus = devnet.nodes[0].consensus;
+    assert!(Devnet::parse(&devnet.to_json()).is_err());
+}

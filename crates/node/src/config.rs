@@ -12,7 +12,6 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use kestrel_consensus::key::ValidatorKey;
-use kestrel_crypto::context::ChainId;
 use serde_json::{Value, json};
 
 use crate::net::Peers;
@@ -44,7 +43,6 @@ pub struct Node {
     /// Its storage directory.
     pub data: PathBuf,
     pub genesis: Vec<u8>,
-    pub chain: ChainId,
     pub key: ValidatorKey,
     pub consensus: Peers,
     pub ingress: Peers,
@@ -110,6 +108,14 @@ impl Devnet {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let mut ports: Vec<u16> = nodes
+            .iter()
+            .flat_map(|n| [n.consensus, n.ingress])
+            .collect();
+        ports.sort_unstable();
+        if ports.windows(2).any(|w| w[0] == w[1]) {
+            return Err("two listeners share a port".into());
+        }
         let clients = v["clients"]
             .as_array()
             .ok_or("no clients")?
@@ -149,7 +155,6 @@ impl Devnet {
         }
         let genesis =
             std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let chain = kestrel_protocol::genesis::chain_id(&genesis);
         let consensus = self
             .nodes
             .iter()
@@ -159,7 +164,6 @@ impl Devnet {
             index,
             data: dir.join(format!("node-{index}")),
             genesis,
-            chain,
             key: me.key.clone(),
             consensus: Peers {
                 listen: loopback(me.consensus),
