@@ -56,6 +56,11 @@ pub struct Term<'a> {
     pub ask: Ask<'a>,
     /// Whether what is shown is painted.
     pub ink: ui::Ink,
+    /// A person at a terminal (stdin and stderr both terminals): arrow-key choices and edited
+    /// answers through `dialoguer`. Scripts keep one answer per line.
+    pub interactive: bool,
+    /// Answers come from the controlling terminal (stdin is one), even when stderr is not.
+    pub tty: bool,
 }
 
 /// The longest answer read: a phrase is at most 512 bytes (crypto K1).
@@ -124,6 +129,8 @@ impl Term<'static> {
         let mut input = File::open("/dev/tty").ok()?;
         Some(Self {
             ink: ui::Ink::of(Stream::Tty),
+            interactive: io::stderr().is_terminal(),
+            tty: true,
             out: Box::new(out),
             ask: Box::new(move |prompt, hidden| {
                 if hidden {
@@ -142,6 +149,8 @@ impl Term<'static> {
         let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
         Ok(Self {
             ink: ui::Ink::of(Stream::Err),
+            interactive: false,
+            tty: false,
             // Labelled as standard error is (X1e).
             out: Box::new(crate::output::Labelled(Stream::Err)),
             ask: Box::new(move |prompt, _hidden| {
@@ -156,6 +165,71 @@ impl Term<'_> {
     pub fn ask(&mut self, prompt: &str, hidden: bool) -> Result<Zeroizing<String>, Error> {
         (self.ask)(&ui::prompt(prompt), hidden)
             .map_err(|e| fail(format!("Cannot read your answer: {e}.")))
+    }
+
+    /// A yes-or-no choice: arrow keys at a terminal, with nothing chosen until an arrow key
+    /// chooses (Enter alone does nothing; Codex 10f) and Escape as no; otherwise `prompt [y/n]`
+    /// read as a line, asked again until y or n (the end of the answers stops).
+    pub fn choose(&mut self, prompt: &str, yes: &str, no: &str) -> Result<bool, Error> {
+        if self.interactive {
+            return self.select(prompt, yes, no);
+        }
+        loop {
+            match self.ask(&format!("{prompt} [y/n] "), false)?.trim() {
+                "y" | "Y" => return Ok(true),
+                "n" | "N" => return Ok(false),
+                _ => self.show(&format!("{}\n", ui::warn(self.ink, "Answer y or n.")))?,
+            }
+        }
+    }
+
+    /// As [`Term::choose`], but a line that is neither y nor n is a no: `send`'s confirmation
+    /// fails closed (Codex 10f).
+    pub fn choose_once(&mut self, prompt: &str, yes: &str, no: &str) -> Result<bool, Error> {
+        if self.interactive {
+            return self.select(prompt, yes, no);
+        }
+        Ok(matches!(
+            self.ask(&format!("{prompt} [y/n] "), false)?.trim(),
+            "y" | "Y"
+        ))
+    }
+
+    fn select(&mut self, prompt: &str, yes: &str, no: &str) -> Result<bool, Error> {
+        dialoguer::Select::with_theme(&crate::ui::prompt_theme())
+            .with_prompt(prompt)
+            .items([yes, no])
+            .interact_on_opt(&console::Term::stderr())
+            .map(|chosen| chosen == Some(0))
+            .map_err(|e| fail(format!("Cannot read your answer: {e}.")))
+    }
+
+    /// An answer typed at a terminal and checked by `check` as it is entered (asked again until
+    /// it passes); `None` when not at a terminal.
+    pub fn typed<T>(
+        &mut self,
+        prompt: &str,
+        check: impl Fn(&str) -> Result<T, String>,
+    ) -> Result<Option<T>, Error> {
+        if !self.interactive {
+            // At the terminal without a drawable stderr: one line, checked, asked again.
+            if !self.tty {
+                return Ok(None);
+            }
+            loop {
+                let text = self.ask(&format!("{prompt}: "), false)?;
+                match check(text.trim()) {
+                    Ok(value) => return Ok(Some(value)),
+                    Err(why) => self.show(&format!("{}\n", ui::warn(self.ink, &why)))?,
+                }
+            }
+        }
+        let text: String = dialoguer::Input::with_theme(&crate::ui::prompt_theme())
+            .with_prompt(prompt)
+            .validate_with(|t: &String| check(t).map(|_| ()))
+            .interact_text_on(&console::Term::stderr())
+            .map_err(|e| fail(format!("Cannot read your answer: {e}.")))?;
+        check(&text).map(Some).map_err(fail)
     }
 
     pub fn show(&mut self, text: &str) -> Result<(), Error> {
@@ -253,6 +327,12 @@ fn refuse_existing(dir: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// The wizard's progress on the terminal: `✔ n/3 what`.
+fn step(term: &mut Term<'_>, n: u8, what: &str) -> Result<(), Error> {
+    let line = ui::ok(term.ink, &format!("{n}/3 {what}"));
+    term.show(&format!("{line}\n"))
+}
+
 /// The section's rule, after the header the terminal's first text carries.
 fn section(term: &mut Term<'_>, title: &str) -> Result<(), Error> {
     term.show(&format!("{}\n\n", ui::rule(term.ink, title, ui::width())))
@@ -274,15 +354,29 @@ pub fn create(
     }
     entropy(&mut picks)?;
     section(term, "New wallet")?;
-    let spending = new_phrase(term, &draws[0], picks[0], "your wallet")?;
-    let recovery = yes(
+    let (spending, checked) = new_phrase(term, &draws[0], picks[0], "your wallet")?;
+    step(term, 1, "Words written down")?;
+    step(
         term,
-        "Add a separate recovery phrase? It takes the account back if your words are lost or stolen. [y/n] ",
-    )?
-    .then(|| new_phrase(term, &draws[1], picks[1], "your recovery phrase"))
-    .transpose()?;
+        2,
+        if checked {
+            "Words checked"
+        } else {
+            "Check skipped"
+        },
+    )?;
+    let note = ui::note(
+        term.ink,
+        "A separate recovery phrase takes the account back if your words are lost or stolen.",
+        ui::width(),
+    );
+    term.show(&format!("{note}\n"))?;
+    let recovery = yes(term, "Add a separate recovery phrase?")?
+        .then(|| new_phrase(term, &draws[1], picks[1], "your recovery phrase").map(|(p, _)| p))
+        .transpose()?;
     let passphrase = passphrase(term)?;
     let address = save(dir, passphrase, spending, recovery)?;
+    step(term, 3, "Saved")?;
     print_address(stdout, json, "Wallet created", &address)
 }
 
@@ -295,12 +389,9 @@ pub fn restore(
     refuse_existing(dir)?;
     section(term, "Restore wallet")?;
     let spending = read_phrase(term, "Your 24 words: ")?;
-    let recovery = yes(
-        term,
-        "Does this wallet have a separate recovery phrase? [y/n] ",
-    )?
-    .then(|| read_phrase(term, "Your recovery phrase's 24 words: "))
-    .transpose()?;
+    let recovery = yes(term, "Does this wallet have a separate recovery phrase?")?
+        .then(|| read_phrase(term, "Your recovery phrase's 24 words: "))
+        .transpose()?;
     let passphrase = passphrase(term)?;
     let address = save(dir, passphrase, spending, recovery)?;
     print_address(stdout, json, "Wallet restored", &address)
@@ -313,7 +404,7 @@ fn new_phrase(
     bytes: &[u8; 32],
     pick: u8,
     what: &str,
-) -> Result<Phrase, Error> {
+) -> Result<(Phrase, bool), Error> {
     let phrase = Phrase::from_entropy(bytes).map_err(|e| fail(format!("{e}.")))?;
     let words: Vec<&str> = phrase.as_str().split(' ').collect();
     let width = ui::width();
@@ -339,13 +430,8 @@ fn new_phrase(
     // Clear the screen before anything else, the header again at its top.
     term.show(&format!("\x1b[2J\x1b[H{}", Stream::Tty.first_text()))?;
     section(term, "New wallet")?;
-    if crate::output::devnet()
-        || yes(
-            term,
-            "Skip check? Only if you've stored the words safely [y/n] ",
-        )?
-    {
-        return Ok(phrase);
+    if crate::output::devnet() || yes(term, "Skip check? Only if you've stored the words safely")? {
+        return Ok((phrase, false));
     }
     let first = usize::from(pick) % 8;
     for at in [first, first + 8, first + 16] {
@@ -357,7 +443,7 @@ fn new_phrase(
             )));
         }
     }
-    Ok(phrase)
+    Ok((phrase, true))
 }
 
 fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
@@ -369,15 +455,10 @@ fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
     })
 }
 
-/// y or n; anything else asks again (the end of a script's answers stops).
+/// Yes or no: arrow keys at a terminal, y or n in a script (anything else asks again; the end
+/// of a script's answers stops).
 fn yes(term: &mut Term<'_>, prompt: &str) -> Result<bool, Error> {
-    loop {
-        match term.ask(prompt, false)?.trim() {
-            "y" | "Y" => return Ok(true),
-            "n" | "N" => return Ok(false),
-            _ => term.show(&format!("{}\n", ui::warn(term.ink, "Answer y or n.")))?,
-        }
-    }
+    term.choose(prompt, "Yes", "No")
 }
 
 /// The wallet's passphrase, or none (owner, 2026-12-16). A devnet build never asks: its
@@ -398,7 +479,7 @@ fn passphrase(term: &mut Term<'_>) -> Result<Option<Zeroizing<String>>, Error> {
                     "No passphrase: anyone with access to this computer can spend from this wallet."
                 )
             ))?;
-            if yes(term, "Continue? [y/n] ")? {
+            if yes(term, "Continue?")? {
                 return Ok(None);
             }
             continue;
