@@ -2,28 +2,14 @@
 
 **Milestone:** M1, local devnet (owner approved the goal on 2026-12-12, decision 0033): every component on one PC under Commonware's deterministic simulation, ending with the design's one local-devnet script (real node processes on loopback, test keys only). The spikes before M1 are done: S4 (#45–#48) and S5 part 1 (#49) are merged. The rest of S5 runs once the devnet runs (decision 0028).
 
-**Next step:** the owner's review and merges of M1 PR 8, state sync (decision 0033 item 8; plan `docs/superpowers/plans/2026-12-15-m1-pr8-state-sync.md`; decision 0053, D-1 to D-11). Merge #102 (the plan and 0053), then #104 (8b, now based on `main`), then #105 (8c, stacked on #104). Each later branch takes the earlier merge from `main` by a merge.
-- **8a (#103): merged 2026-12-15.**
-  - A state request is served only at a size in the state sizes record. Storage format is now version 4.
-  - Two narrow Codex checks verified the round-3 fixes.
-  - A CW issue is drafted, not filed: `docs/research/cw-qmdb-serve-not-held-issue.md`.
-- **8b (#104): built; its 3 Codex rounds are used.**
-  - The state sync runs from one offer over the resolver (D-1). The offer proves its own size (D-8).
-  - The fetch window checks every candidate's proof.
-  - `Begin::Sync` takes X from an offer whose finalization verifies (D-5).
-  - After rule 3, the owner replaced the progress deadline with one 30-minute total limit per syncing start (D-10). A narrow check verified the deletion; its one gap, the timer start, is fixed.
-  - Findings: `prompts/reviews/m1-pr8b-codex-findings.md`.
-- **8c (#105): the sim and the storage-level cases.** Its single Codex round approved with fixes: 5 Mediums, all fixed and not re-reviewed (`prompts/reviews/m1-pr8c-codex-findings.md`). Sim 84/84, run alone.
-  - `m1_state_sync`: the young chain; the restarts; the maximum-size reply; an offer naming another block; and, nightly, the 30-minute limit.
-  - `m1_flooded_peer` floods the sync channel.
-  - The pruned-floor cases are storage tests (D-11).
-- **Open, for the owner:**
-  - **A restart after the 30-minute limit refetches the whole state range** (measured: 18,257 of 18,257 operations). Y1.5 keeps only durable journal sections, and a production section is 2¹⁶ operations. A restart toward a newer X also discards the held backfill. So "resume from what is stored" holds only for durable sections and a same-X restart.
-  - **The stored-entry half of "a finalization naming another block" is proven at the store level only** (`wal_entry_kinds_decode_strictly`), not in the sim.
-- **Malformed votes in `m1_flooded_peer`:** cause found. Member 3's sync flood of 1 MiB frames (about 200 Mbit/s) exceeded its 50 Mbit/s simulated uplink, so its later malformed votes arrived after the test ended. The flood now sends one limit-size frame in eight (about 25 Mbit/s), and the votes go only in its second half, because a block cuts every channel. Blocking behaviour is unchanged.
-- **CW release check (decision 0033):** #6030 and #6031 merged on 2026-12-09, but the latest Commonware release is still v2026.11.0 (2026-11-20). S3 stays parked, and PR 9 waits for that release.
+**Next step:** M1 PR 9, the devnet and the wallet CLI (decision 0054; plan #106). The scope changed on 2026-12-15: PR 9 takes the wallet CLI from M2, and the devnet runs on Commonware's current transport until S3. The owner is building 9a → 9c-3 stacked, without waiting for merges.
+- **9a (#107, stacked on #106): built.** Signer provisioning before genesis: K7 `provision` (the key is drawn inside the record, unbound, and only its public key leaves), K8 `bind` on that handle only, and K1 step 0 stops an unbound key. Codex: spec 2/2 and code 3/3 rounds used, all fixed or answered. Sim 80/80.
+- **9b-1 (branch `m1/pr9b1-transport`, spec only): stopped under process rule 3.** Both spec rounds rejected with a High in network D2's start order. The handshake signs with the consensus key, so K1 must run before the networks; but a node whose stores are lost (`--sync`, decision 0053 D-5) has no store to check the configured genesis against before K1, whose step 3 retires on a chain mismatch. The options are with the owner.
+- **Open for M2:** provisioning on a validator's own machine with a bind in a later process, to be designed with O1 (signer spec, Scope; decision 0054). Decision 0051's "the same flow serves real validators" no longer holds.
+- **PR 8 is done:** #102, #103, #104 and #105 merged on 2026-12-15 (decision 0053, D-1 to D-11). Open from 8c: a restart after the 30-minute limit refetches the whole state range (Y1.5 keeps only durable sections), and the stored-entry half of "a finalization naming another block" is proven at the store level only.
+- **CW release check (decision 0033):** #6030 and #6031 merged on 2026-12-09; the latest Commonware release is still v2026.11.0 (2026-11-20). S3 stays parked; under decision 0054 the devnet no longer waits for it.
 
-**PR 7 is done:** #99, #100 and #101 merged on 2026-12-15 (decision 0052). Open for M2: admitting arbitrary wallets (decision 0052). Open from 6g, blocking PR 9: provisioning a signer record before genesis exists (decision 0051). S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it, and 0033 asks for a report on it when PR 8 merges.
+**PR 7 is done:** #99, #100 and #101 merged on 2026-12-15 (decision 0052). Open for M2: admitting arbitrary wallets (decision 0052). Provisioning before genesis, open from 6g (decision 0051), is 9a's. S3 stays parked until a Commonware release contains #6030 and #6031; the devnet script (PR 9) waits for it, and 0033 asks for a report on it when PR 8 merges.
 
 - **7b (2026-12-15; plan Tasks 5–6; decision 0052, D-3):** clients in the sim (branch `m1/pr7b-client-sim`, worktree `~/kestrel-wt/pr7b`, build dir `~/kestrel/target/wt-pr7b`).
   - **Ingress network** (`sim/src/coded/ingress.rs`): a second simulated network for the transaction and proof channels, among the members and four clients; the consensus network tracks only the members. The load sends from client 0 over the transaction channel, and `Coded::submit` from client 1.
@@ -50,7 +36,7 @@
     - crash points in the sim's storage layer: approved;
     - the prune case proved by a failed delivery: approved, being the same store-request error path (checked: `Worker::serve` propagates both with `?` to `StoreTask::ask`'s `Fatal`);
     - `kestrel-signer` as a sim dev-dependency: approved.
-  - **Open, blocks PR 9:** K6 binds the chain ID, which is the hash of a genesis that names the keys, so `kestrel devnet init` cannot provision records before genesis. Owner's preferred direction, to be specified in PR 9's plan and not built now: provisioning generates the key inside the record as "unbound" and exports only the public key; one later write binds the chain ID once genesis exists. The signer refuses to sign while the key is unbound, and the private key never leaves the record. The same flow serves the devnet and real validators at M5. No "import a given key" API. This needs a signer spec change (record states, K1) with the owner's approval.
+  - **Was open, blocked PR 9; now 9a's (decision 0054):** K6 bound the chain ID in the write that made the key, but the chain ID is the hash of a genesis that names the keys. 9a's K7 and K8 provision before genesis and bind after it, in one process (M1's init only).
   - **PR suite:** `cargo nextest run -p kestrel-sim` after Codex round 1's fixes: 76 passed, 351 s. In the first run (75 of 76), the failure `t6_b2_control_rebuilds_and_finalizes`, was a latent race in the scenario, not the signer: its kill was polled every 100 ms after the first notarization, so the leader stored the finalized block before the kill landed (stored 10,578 ms, restarted 10,623 ms). The poll is now 1 ms, the bar is unchanged, and all three T6 B2 runs pass.
   - **Codex round 1** (`prompts/reviews/m1-pr6g-codex-findings.md`): approve with fixes, no High. Two Mediums fixed (tests only). Finding 1: K1 step 6 is now checked before the engine runs. Finding 2: P1 checks the cut record before K1, adds a resize-landed tear for K5, and cuts right at the halt. Two Lows answered or documented. No round 2: no High and no behaviour change. While fixing finding 1, a check race in `Coded::finish` was found and fixed (`settle`: M3 waits, at most 5 s, until every finalized block has been delivered somewhere).
   - **`sim/src/coded/run.rs`** is 702 lines (627 before 6g), over the 500-line guide. Owner: leave it, and split it only if a later PR touches it.
