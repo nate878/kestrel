@@ -67,6 +67,7 @@ impl<F: FnMut(&str, &str) -> String + Send + 'static> Script<F> {
         Term {
             ink: crate::ui::Plain,
             interactive: false,
+            tty: false,
             out: Box::new(self.shown.clone()),
             ask: Box::new(move |prompt, _hidden| {
                 let reply = (answer.lock().unwrap())(prompt, &screen.text());

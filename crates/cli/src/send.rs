@@ -101,9 +101,18 @@ fn guided(
 pub fn run(
     json: bool,
     node: Option<usize>,
-    amount: Option<&str>,
+    amount_arg: Option<&str>,
     to: &[String],
 ) -> Result<(), Failed> {
+    // `kestrel send <address>` alone: the one argument is the address, not an amount.
+    let only_address;
+    let (amount, to) = match (amount_arg, to) {
+        (Some(a), []) if a.starts_with("k1") => {
+            only_address = [a.to_string()];
+            (None, &only_address[..])
+        }
+        (a, t) => (a, t),
+    };
     // A typed address is checked offline before anything else (crypto A2).
     if !to.is_empty() {
         parse_address(to)?;
@@ -165,19 +174,25 @@ pub fn run(
                 output::amount(total)
             )));
         }
+        // With --json stdout holds only the object: the confirmation goes to stderr.
+        let (say, stream): (fn(&str), Stream) = if json {
+            (output::err, Stream::Err)
+        } else {
+            (output::out, Stream::Out)
+        };
         if guided_here {
             // A blank line after the answered prompts.
-            output::out("");
+            say("");
         }
-        output::out(&confirmation(
-            Ink::of(Stream::Out),
+        say(&confirmation(
+            Ink::of(stream),
             &to,
             amount,
             fee,
             ui::width(),
         ));
         let asked = Instant::now();
-        if !term.choose("Send?", "Yes, send it", "No")? {
+        if !term.choose_once("Send?", "Yes, send it", "No")? {
             return Err(Failed::from("Nothing was sent.".to_string()));
         }
         session.exclude(asked.elapsed());
