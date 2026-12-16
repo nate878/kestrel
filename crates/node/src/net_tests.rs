@@ -94,6 +94,41 @@ fn two_nodes_handshake_over_loopback() {
             got.iter().all(|(from, _)| *from == public(1)),
             "a frame from outside the peer set or another chain arrived: {got:?}"
         );
+
+        // Controls (Codex round 3): E (key 5) tracks C and D, and both dial it under CHAIN's
+        // namespace. Both frames arrive, so above C was refused only for being untracked, and
+        // D only for its chain's namespace.
+        let (e, c2, d2) = (free(), free(), free());
+        let ((_, mut at_e), _e, _he) = start(
+            5,
+            e,
+            CHAIN,
+            vec![(public(5), e), (public(3), c2), (public(4), d2)],
+        );
+        let ((mut c_to_e, _), _c2, _hc2) = start(3, c2, CHAIN, me_and((3, c2), (5, e)));
+        let ((mut d_to_e, _), _d2, _hd2) = start(4, d2, CHAIN, me_and((4, d2), (5, e)));
+        let mut from = std::collections::BTreeSet::new();
+        for _ in 0..100 {
+            if from.len() == 2 {
+                break;
+            }
+            for (sender, tag) in [(&mut c_to_e, 3u8), (&mut d_to_e, 4)] {
+                let _ = sender.send(Recipients::One(public(5)), vec![tag], false);
+            }
+            let recv = at_e.recv();
+            let sleep = context.sleep(Duration::from_millis(100));
+            futures::pin_mut!(recv, sleep);
+            if let futures::future::Either::Left((Ok((peer, _)), _)) =
+                futures::future::select(recv, sleep).await
+            {
+                from.insert(peer);
+            }
+        }
+        assert_eq!(
+            from,
+            [public(3), public(4)].into_iter().collect(),
+            "a control's frame never arrived"
+        );
     });
 }
 
@@ -153,5 +188,26 @@ fn oversized_peer_set_refused() {
         let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
         assert!(refused.is_err());
         assert!(network(context.child("b"), signer(), &CHAIN, &peers, 3, 1_024).is_ok());
+    });
+}
+
+/// A listening port another process holds is refused with an error, not CW's listener panic
+/// (Codex round 3); once it is free, the network builds.
+#[test]
+fn occupied_port_refused() {
+    set_process_chain(CHAIN).unwrap();
+    tokio::Runner::default().start(|context| async move {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listen = held.local_addr().unwrap();
+        let peers = Peers {
+            listen,
+            primary: vec![(public(1), listen)],
+            secondary: Vec::new(),
+        };
+        let signer = || HandshakeSigner::new(key(1)).unwrap();
+        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
+        assert!(refused.err().unwrap().contains("in use"));
+        drop(held);
+        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 2, 1_024).is_ok());
     });
 }

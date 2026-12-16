@@ -79,6 +79,28 @@ fn port(v: &Value, what: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("{what} is not a port"))
 }
 
+/// Reads the regular file at `path`, never through a link: it is opened once, without
+/// following one, and checked on that descriptor.
+fn read_plain_file(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| format!("cannot read {} (a link is refused): {e}", path.display()))?;
+    let kind = file
+        .metadata()
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !kind.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(bytes)
+}
+
 impl Devnet {
     /// Reads `dir/devnet.json`.
     pub fn load(dir: &Path) -> Result<Self, String> {
@@ -147,14 +169,15 @@ impl Devnet {
             .nodes
             .get(index)
             .ok_or_else(|| format!("the devnet has no node {index}"))?;
-        let path = dir.join(&self.genesis);
-        let kind = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        if !kind.is_file() {
-            return Err(format!("{} is not a regular file", path.display()));
+        let data = dir.join(format!("node-{index}"));
+        // The runtime would create a missing storage directory: a node runs only from the one
+        // init provisioned (network D2).
+        match std::fs::symlink_metadata(&data) {
+            Ok(kind) if kind.is_dir() => {}
+            Ok(_) => return Err(format!("{} is not a directory", data.display())),
+            Err(e) => return Err(format!("cannot open {}: {e}", data.display())),
         }
-        let genesis =
-            std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let genesis = read_plain_file(&dir.join(&self.genesis))?;
         let consensus = self
             .nodes
             .iter()
@@ -162,7 +185,7 @@ impl Devnet {
             .collect();
         Ok(Node {
             index,
-            data: dir.join(format!("node-{index}")),
+            data,
             genesis,
             key: me.key.clone(),
             consensus: Peers {

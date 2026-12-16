@@ -83,6 +83,8 @@ pub enum Stop {
     Fatal(Fatal),
     /// The syncing start's resolver stopped or refused a request (D-5).
     Sync(String),
+    /// The devnet configuration or a network could not be used (network D2, PS2).
+    Network(String),
 }
 
 impl fmt::Display for Stop {
@@ -103,6 +105,7 @@ impl fmt::Display for Stop {
             Self::Retired(reason) => write!(f, "{reason}"),
             Self::Fatal(e) => write!(f, "{e}"),
             Self::Sync(e) => write!(f, "the syncing start failed: {e}"),
+            Self::Network(e) => write!(f, "the node cannot start its networks: {e}"),
         }
     }
 }

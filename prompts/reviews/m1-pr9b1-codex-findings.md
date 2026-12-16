@@ -57,3 +57,15 @@ The High is the Windows build again, the second round in a row. Round 1's source
 - **M (duplicate ports) is fixed:** `Devnet::parse` refuses two listeners on one port. `duplicate_ports_refused` fails if the check is removed.
 - **M (the K1 test) is fixed:** a test-only counter records every network built, and `k1_runs_before_the_network` asserts that it is 0 after the stop.
 - **L (C2's test) is fixed:** `queues_within_c2` starts the real networks and reads each receiver's `capacity()`: burst × `max_peers` per channel. Those frames at their network's `MAX_MESSAGE` sum to `Limits::queued()`.
+
+## Code round 3 (of 3, the last): approve with fixes, no High
+
+Run on `2ffe4d8` after the sim suite passed there (84 of 84, 394.5 s). Verbatim in `m1-pr9b1-codex-r3-output.md`. All fixed, test-first; no further round (the budget is used).
+
+| Finding | Ruling |
+|---|---|
+| M: the consensus peers need only be a subset of the committee, and consensus secondaries are unchecked. | **Fixed:** `committee_matches` requires the configured consensus peers to be exactly the genesis committee and the consensus secondaries empty. `config_keys_must_match_the_committee` gains both cases (failed before the fix). |
+| M: a missing node directory is created by CW's storage; an occupied port panics in CW's listener. | **Fixed:** `Devnet::node` refuses a node directory that is missing or a link, so the runtime never creates one (`devnet_config_loopback_only`, failed before the fix). `net::network` binds the listening address once before CW does and returns the error (`occupied_port_refused`, failed before the fix). Another process can still take the port in between; CW's panic then stops the node (decision 0047). |
+| M: B1's cross-chain case tests only the namespace, with no positive controls. | **Fixed in part:** `two_nodes_handshake_over_loopback` adds controls: a node that tracks C and D receives both frames under CHAIN's namespace, so C was refused only for being untracked and D only for its chain's namespace. **Answered:** the process chain is set once per process (I3), so a peer signing under another process chain needs a second process; that the identity's signature is chain-exact is proved by the I1 unit test `identity_rejects_other_chain`. |
+| L: the genesis symlink check races its open. | **Fixed:** the genesis is opened once with `O_NOFOLLOW` and checked on that descriptor. |
+| L: network and configuration errors are reported as an invalid genesis. | **Fixed:** new `Stop::Network` ("the node cannot start its networks: …") for the committee check, the process chain, the handshake key and the networks. |
