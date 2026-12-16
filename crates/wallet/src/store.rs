@@ -129,7 +129,12 @@ impl<E: commonware_storage::Context> WalletStore<E> {
                     source,
                 },
             })?;
-        std::fs::create_dir_all(objects).map_err(io(format!("create {}", objects.display())))?;
+        create_durably(objects)?;
+        if meta.get(&U64::new(CHAIN)).is_some() != meta.get(&U64::new(INDEX)).is_some() {
+            return Err(corrupt(
+                "the chain state and the object index are not both present",
+            ));
+        }
         let stored = meta
             .get(&U64::new(CHAIN))
             .map(|v| decode_chain(v))
@@ -162,7 +167,8 @@ impl<E: commonware_storage::Context> WalletStore<E> {
                 Opened::Resumed
             }
             stored => {
-                store.write_state().await?;
+                let (chain, index) = (store.chain, Vec::new());
+                store.write_state(&chain, &index).await?;
                 if stored.is_some() {
                     Opened::Reset
                 } else {
@@ -218,25 +224,27 @@ impl<E: commonware_storage::Context> WalletStore<E> {
         if index.len() > OBJECTS_MAX {
             return Err(Error::Full);
         }
-        let (old_chain, old_index) = (self.chain, std::mem::replace(&mut self.index, index));
-        self.chain = chain;
-        if let Err(e) = self.write_state().await {
-            (self.chain, self.index) = (old_chain, old_index);
-            return Err(e);
-        }
+        // Published only once the sync returns: a failed or cancelled commit leaves the store as
+        // it was (a cancelled one also leaves it refusing further commits; `write_state`).
+        self.write_state(&chain, &index).await?;
+        (self.chain, self.index) = (chain, index);
         if let Some((anchor, _)) = change.anchor {
             self.anchor = anchor;
         }
         Ok(())
     }
 
-    async fn write_state(&mut self) -> Result<(), Error> {
+    async fn write_state(
+        &mut self,
+        chain: &ChainState,
+        index: &[(Kind, Digest)],
+    ) -> Result<(), Error> {
         let mut meta = self
             .meta
             .take()
             .ok_or_else(|| corrupt("an earlier sync failed"))?;
-        meta.put(U64::new(CHAIN), encode_chain(&self.chain));
-        meta.put(U64::new(INDEX), encode_index(&self.index));
+        meta.put(U64::new(CHAIN), encode_chain(chain));
+        meta.put(U64::new(INDEX), encode_index(index));
         let meta = meta.sync().await.map_err(|source| Error::Metadata {
             op: "commit the wallet's storage",
             source,
@@ -331,6 +339,25 @@ impl<E: commonware_storage::Context> WalletStore<E> {
     }
 }
 
+/// Creates `dir` and any missing parents, syncing each new entry's parent, so a committed
+/// index never names files in a directory a power cut could lose (W2 step 1).
+fn create_durably(dir: &Path) -> Result<(), Error> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_durably(parent)?;
+    }
+    std::fs::create_dir(dir).map_err(io(format!("create {}", dir.display())))?;
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::File::open(parent)
+        .and_then(|d| d.sync_all())
+        .map_err(io(format!("sync {}", parent.display())))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -364,7 +391,7 @@ fn decode_chain(v: &[u8]) -> Result<ChainState, Error> {
         return Err(bad());
     }
     let balance = match v[169] {
-        0 => None,
+        0 if v[170..].iter().all(|&b| b == 0) => None,
         1 => Some((u(170), u(178))),
         _ => return Err(bad()),
     };
@@ -413,7 +440,15 @@ fn decode_index(v: &[u8]) -> Result<Vec<(Kind, Digest)>, Error> {
                 Digest::from(<[u8; 32]>::try_from(&e[1..33]).map_err(|_| bad())?),
             ))
         })
-        .collect()
+        .collect::<Result<Vec<_>, Error>>()
+        .and_then(|index| {
+            // Canonical: strictly ascending, as `commit` writes it.
+            index
+                .windows(2)
+                .all(|w| w[0] < w[1])
+                .then_some(index)
+                .ok_or_else(bad)
+        })
 }
 
 #[cfg(test)]

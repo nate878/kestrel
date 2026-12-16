@@ -26,3 +26,19 @@ Verbatim in `m1-pr9c1-codex-spec-r2-output.md`. Round 1's genesis derivation, no
 | L: label scope; a duplicate changelog summary. | X1d names help, parse errors and prompts; the changelog line is shortened. |
 
 **Owner (2026-12-15; decision 0054):** genesis-only trust approved, with the wallet also refusing a devnet holding `init-unfinished`; round 2's three Mediums and the Low approved as proposed; no third spec round. Applied: X1a (genesis only, once per command; the marker refused; `release_has_no_devnet` runs the binary), X1b (the node list and client key only choose whom to ask), X1c (no network state, A5 skipped), X1d (the reset commits before any output), X1e (labels, help and parse errors included; the lock tested under two `HOME`s). The round-2 split into five rules is numbering only.
+
+## Code round 1 (of 3): reject, with 2 Highs, 6 Mediums and 1 Low
+
+Verbatim in `m1-pr9c1-codex-r1-output.md`. Codex confirmed E4's quorum path, the fixed rng under V5, the alarm-after-evidence reading (C2's authenticate-before-conflict) and X1d's reset before `open` returns.
+
+| Finding | Ruling |
+|---|---|
+| H: a new objects directory's entry is never synced. | **Fixed:** `create_durably` creates each missing directory and syncs its parent before any object is written. No fault-injection test: the sync is on std's file API, outside the runtime's storage. |
+| H: a cancelled `commit` exposed the staged chain state and index. | **Fixed:** they are published only after the Metadata sync returns; a cancelled sync also leaves the store refusing further commits (the Metadata handle is gone). |
+| M: genesis roots unchecked. | **Fixed in part:** `Pins` also checks the empty transaction and receipt roots. The state and history roots need the genesis state: the CLI derives the header with a store (protocol P5), in 9c-3. |
+| M: the finalization decode uses the global cap, not the committee's size (B1). | **Answered:** allocation is bounded by `FINALIZATION_MAX` (315,627 bytes) before decoding; the verifier then refuses a signer bitmap of another size (V5). The per-committee cap would be a second decoder configuration for the same bytes. |
+| M: CW's `Metadata` panics on a version overflow from checksum-valid disk state. | **Answered:** a pinned CW panic stops the process (root `CLAUDE.md`, decision 0047), and the overflow needs 2⁶⁴ syncs. Not patched. |
+| M: recovery accepts impossible encodings. | **Fixed:** chain state and index must both be present or both absent; an absent balance must be zeros; the index must be strictly ascending. |
+| M: P1 counted repeated node identities. | **Fixed:** `first_verified` dedups before trying; `bad_node_skipped` lists a node twice. |
+| L: the time check ran after evidence for higher candidates. | **Fixed:** a higher candidate's time is checked before E2. |
+| M: test gaps. | **Fixed in part:** `accept_requires_epoch_of_committee` adds a well-formed epoch-1 header with epoch-0 evidence (fails with the guard removed); duplicate nodes as above. Commit cuts: `uncommitted_object_deleted` covers an object written before the sync; a cut inside CW's sync is CW's two-copy guarantee. |

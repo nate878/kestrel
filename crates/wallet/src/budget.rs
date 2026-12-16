@@ -79,15 +79,24 @@ pub enum Attempt<T, F> {
     Failed(F),
 }
 
-/// P1: tries `nodes` in order, each at most once and at most [`NODES_MAX`] of them, until one
+/// P1: tries `nodes` in order, each distinct node at most once and at most [`NODES_MAX`] of them, until one
 /// gives verified data. A budget that runs out stops at once. Otherwise every node's failure is
 /// returned, in order, for P1's screen.
-pub fn first_verified<N, T, F>(
+pub fn first_verified<N: PartialEq + Clone, T, F>(
     nodes: impl IntoIterator<Item = N>,
     mut attempt: impl FnMut(N) -> Result<Attempt<T, F>, Exceeded>,
 ) -> Result<Result<T, Vec<F>>, Exceeded> {
     let mut failures = Vec::new();
-    for node in nodes.into_iter().take(NODES_MAX) {
+    let mut distinct: Vec<N> = Vec::new();
+    for node in nodes {
+        if distinct.len() == NODES_MAX {
+            break;
+        }
+        if !distinct.contains(&node) {
+            distinct.push(node);
+        }
+    }
+    for node in distinct {
         match attempt(node)? {
             Attempt::Verified(value) => return Ok(Ok(value)),
             Attempt::Failed(why) => failures.push(why),
@@ -147,6 +156,13 @@ mod tests {
         });
         assert_eq!(got, Ok(Err((0..8).collect())));
         assert_eq!(tried, NODES_MAX);
+        // A node listed twice is tried once.
+        let mut tried = Vec::new();
+        let _: Result<Result<(), Vec<u32>>, _> = first_verified([3, 3, 4, 3], |n| {
+            tried.push(n);
+            Ok(Attempt::Failed(n))
+        });
+        assert_eq!(tried, vec![3, 4]);
         let got: Result<Result<(), Vec<u32>>, _> = first_verified(0..20, |_| Err(Exceeded::Time));
         assert_eq!(got, Err(Exceeded::Time));
     }

@@ -187,6 +187,14 @@ fn accept_requires_epoch_of_committee() {
         g.accept(&c.pins, &wrong.encode(), &f),
         Err(Reject::Shape("epoch"))
     );
+    // A well-formed epoch-1 header (height 2⁶³) with epoch-0 evidence: not the committee's epoch.
+    let mut later = c.header(EPOCH_LENGTH_M1, 2_000, 1);
+    later.epoch = 1;
+    let f = c.finalization(&later.digest(), 0, &[0, 1, 2]);
+    assert_eq!(
+        g.accept(&c.pins, &later.encode(), &f),
+        Err(Reject::Evidence)
+    );
 }
 
 #[test]

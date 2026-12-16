@@ -30,10 +30,11 @@ pub enum PinError {
 }
 
 impl Pins {
-    /// Pins the genesis body and its genesis header. Every header field the body fixes is
-    /// checked: the chain, height and epoch 0, the genesis time, a zero parent and context, and
-    /// the committee record's hash. The roots come from the genesis state, which only a store
-    /// built from the body derives (protocol P5); the caller derives the header that way.
+    /// Pins the genesis body and its genesis header. Every header field the body fixes without
+    /// its state is checked: the chain, height and epoch 0, the genesis time, a zero parent and
+    /// context, the empty transaction and receipt roots, and the committee record's hash. The
+    /// state and history roots come from the genesis state, which only a store built from the
+    /// body derives (protocol P5); the caller derives the header that way.
     pub fn new(body: &[u8], genesis_header: &[u8]) -> Result<Self, PinError> {
         let genesis = Genesis::decode(body).map_err(|e| PinError::Genesis(format!("{e:?}")))?;
         let committee = kestrel_execution::genesis::admit(&genesis)
@@ -48,6 +49,14 @@ impl Pins {
             ("timestamp_ms", header.timestamp_ms == genesis.time_ms),
             ("parent", header.parent == zero),
             ("context_digest", header.context_digest == zero),
+            (
+                "tx_root",
+                header.tx_root == kestrel_protocol::block::tx_root(&[]),
+            ),
+            (
+                "receipts_root",
+                header.receipts_root == kestrel_protocol::receipts::root(&[]),
+            ),
             (
                 "next_committee",
                 header.next_committee == committee_hash(&genesis.committee_record),
@@ -128,12 +137,13 @@ impl Anchor {
         if candidate.height == self.header.height && digest == self.digest {
             return Ok(None);
         }
-        evidence(pins, &candidate, &digest, finalization)?;
-        if candidate.height == self.header.height {
-            return Err(Reject::Alarm);
-        }
-        if candidate.timestamp_ms <= self.header.timestamp_ms {
+        let higher = candidate.height > self.header.height;
+        if higher && candidate.timestamp_ms <= self.header.timestamp_ms {
             return Err(Reject::Lower);
+        }
+        evidence(pins, &candidate, &digest, finalization)?;
+        if !higher {
+            return Err(Reject::Alarm);
         }
         if candidate.height == last_of_epoch(candidate.epoch) {
             return Err(Reject::Terminal);
