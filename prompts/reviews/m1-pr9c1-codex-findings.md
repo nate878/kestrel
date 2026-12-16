@@ -65,3 +65,10 @@ Verbatim in `m1-pr9c1-codex-r2-output.md`. Confirmed fixed: the cancelled-commit
 - **X1d:** the reset commits an empty index (count 0), so the same `init_at_most(0)` discards the old chain's objects.
 - **Deleted:** the objects directory and every `std::fs` call in the store, `create_durably`, the temporary file and rename, the directory syncs, the stray-file cleanup, and the `objects_dir` parameter. **Added:** one journal and its `init_at_most`.
 - **Rejected:** objects as Metadata values. Metadata rewrites its whole value on every sync, and a self-contained proof carries a finalization (about 10–50 KB on the devnet), so each commit would rewrite every proof ever saved.
+
+**Owner (2026-12-15; decision 0054):** the journal design and all five Mediums approved as proposed, after confirming CW's journal crash behaviour (decision 0054 cites the lines). Applied test-first:
+- `verify_finalization_bounds_by_committee` (consensus; failed first: 315,484 bytes allocated against the 4-member bound of 10,080);
+- `pins_check_the_genesis_header` gains the history root (failed first), and `empty_history_root_matches_execution` checks it against a fresh execution history MMR;
+- `unexpected_key_is_corrupt` and `stored_anchor_rechecked` (failed first: `Fresh` and `Resumed`);
+- the store on CW's journal: `uncommitted_object_discarded`, `damaged_object_is_corrupt` (a truncated and a tampered data blob), `reset_discards_old_objects`. Control: with `init_at_most` replaced by `init`, four store tests fail.
+- `commit(self, ..) -> Result<Self, _>`: a failed or cancelled commit leaves no store to read (by construction). The anchor bundle is the fixed-size header then the finalization, with no length prefix.

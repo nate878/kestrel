@@ -32,9 +32,9 @@ pub enum PinError {
 impl Pins {
     /// Pins the genesis body and its genesis header. Every header field the body fixes without
     /// its state is checked: the chain, height and epoch 0, the genesis time, a zero parent and
-    /// context, the empty transaction and receipt roots, and the committee record's hash. The
-    /// state and history roots come from the genesis state, which only a store built from the
-    /// body derives (protocol P5); the caller derives the header that way.
+    /// context, the empty transaction, receipt and history roots, and the committee record's
+    /// hash. The state root comes from the genesis state, which only a store built from the body
+    /// derives (protocol P5); the caller derives the header that way.
     pub fn new(body: &[u8], genesis_header: &[u8]) -> Result<Self, PinError> {
         let genesis = Genesis::decode(body).map_err(|e| PinError::Genesis(format!("{e:?}")))?;
         let committee = kestrel_execution::genesis::admit(&genesis)
@@ -58,6 +58,10 @@ impl Pins {
                 header.receipts_root == kestrel_protocol::receipts::root(&[]),
             ),
             (
+                "history_root",
+                Some(header.history_root) == empty_history_root(),
+            ),
+            (
                 "next_committee",
                 header.next_committee == committee_hash(&genesis.committee_record),
             ),
@@ -79,6 +83,15 @@ impl Pins {
     pub fn genesis(&self) -> &HeaderM1 {
         &self.genesis
     }
+}
+
+/// The history root of no leaves, which every genesis header carries (storage M1).
+pub(crate) fn empty_history_root() -> Option<Digest> {
+    use commonware_storage::merkle::{Location, hasher::Hasher as _};
+    use kestrel_execution::history::{Family, INACTIVE_PEAKS, hasher};
+    hasher()
+        .root(Location::<Family>::new(0), INACTIVE_PEAKS, &[] as &[Digest])
+        .ok()
 }
 
 /// The anchor state (A, k): the latest accepted header and its digest. M2 has one epoch, so K is

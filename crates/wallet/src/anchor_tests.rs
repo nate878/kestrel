@@ -70,10 +70,14 @@ pub(crate) fn chain(seed: u8) -> Chain {
     }
 }
 
-/// The genesis header with stand-in roots: `Pins` checks only what the body fixes.
+/// The genesis header with a stand-in state root, the one root `Pins` cannot check without
+/// the genesis state; the history root is the empty MMR's.
 pub(crate) fn genesis_header(genesis: &Genesis, id: &ChainId) -> HeaderM1 {
-    let mut h =
-        kestrel_execution::genesis::header(genesis, Digest::from([7; 32]), Digest::from([8; 32]));
+    let mut h = kestrel_execution::genesis::header(
+        genesis,
+        Digest::from([7; 32]),
+        crate::anchor::empty_history_root().unwrap(),
+    );
     h.chain_id = *id;
     h
 }
@@ -252,5 +256,25 @@ fn pins_check_the_genesis_header() {
     assert_eq!(
         Pins::new(&c.body, &h.encode()).unwrap_err(),
         PinError::NotGenesis("next_committee")
+    ); // The genesis carries the root of no leaves (storage M1), which needs no genesis state.
+    let mut h = genesis_header(&genesis, &id);
+    h.history_root = Digest::from([8; 32]);
+    assert_eq!(
+        Pins::new(&c.body, &h.encode()).unwrap_err(),
+        PinError::NotGenesis("history_root")
     );
+}
+
+/// The empty history root `Pins` checks is the one a fresh execution history MMR gives, which a
+/// store's genesis header carries (protocol P5).
+#[test]
+fn empty_history_root_matches_execution() {
+    let root = crate::proof::fixtures::run(|ctx| async move {
+        kestrel_execution::history::History::init(ctx, "empty", Sequential)
+            .await
+            .unwrap()
+            .root()
+            .unwrap()
+    });
+    assert_eq!(Some(root), crate::anchor::empty_history_root());
 }

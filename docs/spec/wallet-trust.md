@@ -282,8 +282,9 @@ A devnet build pins none of these; it takes its chain from the machine's current
 - **Commonware `Metadata` partition `wallet-trust`.** It keeps two checksummed copies and writes the older one on each sync (CW `storage/src/metadata/mod.rs:23-30`). Keys:
   - 1, network state: `generation`, `seq`, `authority` (R or B), `checkpoint_key` and the `seq` that installed it, and the revoked key set. It survives chain resets;
   - 2, chain state for the pinned `chain_id`: the anchor state (A's digest, K's digest, k, `origin`, suspended flag), the recorded checkpoint, the adopted checkpoint (if any), and the latest verified balance per account (H5);
-  - 3, the object index: the sorted list of (kind, digest, origin) of every committed object.
-- **Objects**: anchor bundles, committee records, checkpoints and saved proofs. Each is a file named by the lowercase hex SHA-256 of its bytes.
+  - 3, the object index: the list of (kind, SHA-256 digest, origin) of every committed object, in journal order, each digest once.
+- **Objects**: anchor bundles (the header, then its finalization), committee records, checkpoints and saved proofs, in a Commonware contiguous variable journal, partition `wallet-objects`. Object i of the index is at journal position i.
+- Any other Metadata key is corruption (W3).
 
 ## Rules
 
@@ -504,10 +505,10 @@ RT6. A wallet restored from its phrase alone gets back its balance and the avail
 
 ### Wallet storage and the commit point (W)
 
-W1. The layout above: one Commonware `Metadata` partition and content-addressed object files.
+W1. The layout above: one Commonware `Metadata` partition and one Commonware journal of objects. Commonware makes every file and directory durable.
 
 W2. **Commit point.** Every change to trust state, anchors or saved proofs commits in this order:
-1. write each new object to a temporary file, sync it, rename it to its digest, and sync the directory;
+1. append each new object to the journal (an object already committed is not appended again), and sync the journal;
 2. write the updated Metadata keys, including the new object index;
 3. sync the Metadata.
 
@@ -518,11 +519,11 @@ The Metadata sync is the single commit point. Nothing is shown as verified, and 
 
 W3. **Recovery on start:**
 - both Metadata copies invalid is corruption, and the wallet stops (CW `storage/src/metadata/storage.rs:104-112`);
-- an indexed object that is missing, or whose bytes do not hash to its name, is corruption, and the wallet stops, naming the file;
-- object files not in the index were never committed, and are deleted.
+- the journal is opened with at most the index's count of objects (Commonware's `init_at_most`, which durably discards the rest: they were never committed). Fewer objects than the index counts, an object that does not decode or does not hash to its digest, or a stored anchor bundle that E4 does not accept from the genesis anchor, is corruption, and the wallet stops, naming it;
+- a store whose commit failed or was cancelled is gone: the command stops, and the next one reopens it.
 
 The wallet never falls back to the pinned state silently. The way out is a phrase restore (RT6).
-- Proved by: T7.
+- Proved by: T7; `kestrel-wallet` tests `uncommitted_object_discarded`, `damaged_object_is_corrupt`, `unexpected_key_is_corrupt`, `stored_anchor_rechecked`, `both_copies_corrupt_stops`.
 
 ### Chains and restarts (X)
 
@@ -544,7 +545,7 @@ X1b. `devnet.json` and client key 1 only choose whom to ask: `--node <i>` names 
 X1c. A devnet build has no network state (W1 key 1): it skips A5 and runs no A3–A6 or C1–C6. E4, and C5's alarm on a second digest at the anchor's height, apply unchanged.
 - Proved by: `kestrel-wallet` tests `devnet_starts_without_network_state`, `devnet_same_height_conflict_alarms`.
 
-X1d. A re-initialised devnet, at the same path or another, has a new `chain_id`. The wallet then replaces its chain state (W1 key 2) with the new chain's, from the genesis anchor, and, unlike X1, keeps nothing of the old chain: it drops the old chain's objects from the index in the same commit (W2), so W3 deletes them. That commit precedes any output, which says `The devnet was re-initialised: this is a new chain, and its history starts empty.`
+X1d. A re-initialised devnet, at the same path or another, has a new `chain_id`. The wallet then replaces its chain state (W1 key 2) with the new chain's, from the genesis anchor, and, unlike X1, keeps nothing of the old chain: it commits an empty index (W2), so W3 discards the old chain's objects. That commit precedes any output, which says `The devnet was re-initialised: this is a new chain, and its history starts empty.`
 - Proved by: `kestrel-wallet` test `new_chain_starts_fresh_history` (a re-init at the same path, with a cached anchor, balance and receipts: none is shown afterwards).
 
 X1e. A devnet build labels every output, whatever the command's outcome: text on stdout or stderr starts with the line `DEVNET` (help, parse errors and prompts included), and each `--json` object has `"network": "DEVNET"`. A wallet command holds an exclusive, non-blocking lock on the devnet's `clients/client-1.key` for its whole run, so a second one, under any `HOME`, is refused: `Another wallet command is running on this devnet.`
@@ -716,3 +717,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
 - 2026-12-12: scheme 1's key is the account's tagged balance-leaf key, not the account hash (execution spec A2, decision 0035). The state-proof vectors are regenerated.
 - 2026-12-14 (execution BV2, decision 0050): J bounds how far a certified time can run ahead of true time; a lag only shortens C3's window.
 - 2026-12-15 (M1 PR 9c-1; decision 0054 D-4 and the owner's rulings): X1a–X1e, the local devnet's chain: only the genesis file is trusted, once per command; no network state; a re-init keeps nothing of the old chain; every output is labelled `DEVNET`; one wallet command at a time per devnet.
+- 2026-12-15 (9c-1 Codex code round 2, process rule 3; owner): W1–W3 keep objects in a Commonware journal, not files; W3 accepts only keys 2 and 3, re-checks the stored anchor through E4, and drops a store whose commit failed.

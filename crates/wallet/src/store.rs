@@ -1,20 +1,24 @@
 //! Wallet storage and its one commit point (wallet-trust W1–W3), with X1's chain refusal and
 //! the devnet's reset (X1d).
 //!
-//! One CW `Metadata` partition, `wallet-trust`, and content-addressed object files in a
-//! directory of their own. A devnet wallet has no network state (key 1; X1c).
-
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+//! One CW `Metadata` partition, `wallet-trust`, and one CW contiguous variable journal,
+//! `wallet-objects`, holding the committed objects in order. CW owns every file and directory
+//! sync. A devnet wallet has no network state (key 1; X1c).
 
 use commonware_cryptography::{Hasher as _, Sha256, sha256::Digest};
+use commonware_runtime::buffer::paged::CacheRef;
+use commonware_storage::journal::Error as JournalError;
+use commonware_storage::journal::contiguous::{Contiguous as _, variable};
 use commonware_storage::metadata::{Config, Error as MetaError, Metadata};
 use commonware_utils::sequence::U64;
-use kestrel_protocol::header::HeaderM1;
+use commonware_utils::{NZU16, NZU64, NZUsize};
+use kestrel_protocol::header::HEADER_M1;
 
 use crate::anchor::{Anchor, Pins};
+use crate::frame::REPLY_MAX;
 
 pub const PARTITION: &str = "wallet-trust";
+pub const OBJECTS: &str = "wallet-objects";
 /// Key 2: the chain state of the pinned `chain_id`. Key 3: the object index.
 const CHAIN: u64 = 2;
 const INDEX: u64 = 3;
@@ -22,6 +26,8 @@ const CHAIN_LEN: usize = 32 * 5 + 8 + 1 + 1 + 16;
 const ENTRY_LEN: usize = 1 + 32 + 32;
 /// At most this many committed objects, so the index stays within one bounded value.
 pub const OBJECTS_MAX: usize = 4_096;
+/// The largest object: a reply's size (an anchor bundle or a saved proof).
+pub const OBJECT_MAX: usize = REPLY_MAX;
 const VALUE_MAX: usize = 4 + OBJECTS_MAX * ENTRY_LEN;
 
 /// What an object is (W1).
@@ -61,15 +67,15 @@ pub enum Error {
     Corrupt {
         what: String,
     },
-    Io {
-        op: String,
-        source: std::io::Error,
-    },
     Metadata {
         op: &'static str,
         source: MetaError,
     },
-    /// More than [`OBJECTS_MAX`] objects.
+    Journal {
+        op: &'static str,
+        source: JournalError,
+    },
+    /// More than [`OBJECTS_MAX`] objects, or one over [`OBJECT_MAX`] bytes.
     Full,
 }
 
@@ -77,9 +83,12 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Corrupt { what } => write!(f, "the wallet's storage is damaged: {what}"),
-            Self::Io { op, source } => write!(f, "cannot {op}: {source}"),
             Self::Metadata { op, source } => write!(f, "cannot {op}: {source}"),
-            Self::Full => write!(f, "the wallet holds {OBJECTS_MAX} objects, its limit"),
+            Self::Journal { op, source } => write!(f, "cannot {op}: {source}"),
+            Self::Full => write!(
+                f,
+                "the wallet holds {OBJECTS_MAX} objects of at most {OBJECT_MAX} bytes, its limit"
+            ),
         }
     }
 }
@@ -88,52 +97,78 @@ impl std::fmt::Display for Error {
 struct ChainState {
     chain_id: [u8; 32],
     anchor: Digest,
-    /// The anchor bundle's object name; zero for the genesis anchor.
+    /// The anchor bundle's object digest; zero for the genesis anchor.
     bundle: Digest,
     balance: Option<(u64, u64)>,
 }
 
+type Objects<E> = variable::Journal<E, Vec<u8>>;
+
+/// The store. Every mutation consumes it and gives it back only on success: after a failed or
+/// cancelled commit nothing of it is left to read, and the command stops (W2).
 pub struct WalletStore<E: commonware_storage::Context> {
-    meta: Option<Metadata<E, U64, Vec<u8>>>,
-    objects: PathBuf,
+    meta: Metadata<E, U64, Vec<u8>>,
+    journal: Objects<E>,
     chain: ChainState,
     anchor: Anchor,
+    /// Object `i` is at journal position `i`.
     index: Vec<(Kind, Digest)>,
-}
-
-fn io(op: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
-    let op = op.into();
-    move |source| Error::Io { op, source }
 }
 
 fn corrupt(what: impl Into<String>) -> Error {
     Error::Corrupt { what: what.into() }
 }
 
+fn journal_err(op: &'static str) -> impl FnOnce(JournalError) -> Error {
+    move |source| match source {
+        JournalError::Corruption(detail) => corrupt(format!("{OBJECTS}: {detail}")),
+        source => Error::Journal { op, source },
+    }
+}
+
+fn meta_err(op: &'static str) -> impl FnOnce(MetaError) -> Error {
+    move |source| match source {
+        MetaError::Corruption(detail) => corrupt(format!("{PARTITION}: {detail}")),
+        source => Error::Metadata { op, source },
+    }
+}
+
+fn objects_config() -> variable::Config<(commonware_codec::RangeCfg<usize>, ())> {
+    variable::Config {
+        partition: OBJECTS.into(),
+        items_per_section: NZU64!(256),
+        compression: None,
+        codec_config: ((0..=OBJECT_MAX).into(), ()),
+        page_cache: CacheRef::new(NZU16!(4_096), NZUsize!(64)),
+        write_buffer: NZUsize!(65_536),
+        replay_buffer: NZUsize!(65_536),
+    }
+}
+
 impl<E: commonware_storage::Context> WalletStore<E> {
-    /// Opens the store for `pins`' chain (W3), with objects in `objects`. A store of another
-    /// chain is replaced by this one's genesis state, the old objects dropped from the index in
-    /// the same commit and then deleted (X1d). Both Metadata copies invalid, an indexed object
-    /// missing or not hashing to its name, or an undecodable value is corruption.
-    pub async fn open(context: E, objects: &Path, pins: &Pins) -> Result<(Self, Opened), Error> {
+    /// Opens the store for `pins`' chain (W3). The Metadata first, holding no key or exactly
+    /// keys 2 and 3; then the journal with at most the index's count of objects, CW durably
+    /// discarding any never committed. A store of another chain is replaced by this one's
+    /// genesis state with an empty index, committed before its objects are discarded (X1d).
+    /// A missing or damaged object, an object not matching its digest, or a stored anchor that
+    /// E4 would not accept from the genesis anchor is corruption.
+    pub async fn open(context: E, pins: &Pins) -> Result<(Self, Opened), Error> {
         let config = Config {
             partition: PARTITION.into(),
             codec_config: ((0..=VALUE_MAX).into(), ()),
         };
-        let meta = Metadata::<E, U64, Vec<u8>>::init(context, config)
+        let meta = Metadata::<E, U64, Vec<u8>>::init(context.child("meta"), config)
             .await
-            .map_err(|source| match source {
-                MetaError::Corruption(detail) => corrupt(format!("{PARTITION}: {detail}")),
-                source => Error::Metadata {
-                    op: "open the wallet's storage",
-                    source,
-                },
-            })?;
-        create_durably(objects)?;
-        if meta.get(&U64::new(CHAIN)).is_some() != meta.get(&U64::new(INDEX)).is_some() {
-            return Err(corrupt(
-                "the chain state and the object index are not both present",
-            ));
+            .map_err(meta_err("open the wallet's storage"))?;
+        let mut keys: Vec<u64> = meta
+            .keys()
+            .map(|k| u64::from_be_bytes(k.as_ref().try_into().unwrap_or([0xff; 8])))
+            .collect();
+        keys.sort_unstable();
+        if !keys.is_empty() && keys != [CHAIN, INDEX] {
+            return Err(corrupt(format!(
+                "{PARTITION} holds keys {keys:?}, not the chain state and the object index"
+            )));
         }
         let stored = meta
             .get(&U64::new(CHAIN))
@@ -151,32 +186,45 @@ impl<E: commonware_storage::Context> WalletStore<E> {
             bundle: Digest::from([0; 32]),
             balance: None,
         };
-        let mut store = Self {
-            meta: Some(meta),
-            objects: objects.to_path_buf(),
-            chain: fresh,
-            anchor: genesis,
-            index: Vec::new(),
-        };
-        let opened = match stored {
+        let (meta, chain, index, opened) = match stored {
             Some(chain) if chain.chain_id == pins.chain_id().0 => {
-                store.index = index;
-                store.verify_objects()?;
-                store.chain = chain;
-                store.anchor = store.load_anchor(pins)?;
-                Opened::Resumed
+                (meta, chain, index, Opened::Resumed)
             }
             stored => {
-                let (chain, index) = (store.chain, Vec::new());
-                store.write_state(&chain, &index).await?;
-                if stored.is_some() {
+                let meta = write_state(meta, &fresh, &[]).await?;
+                let opened = if stored.is_some() {
                     Opened::Reset
                 } else {
                     Opened::Fresh
-                }
+                };
+                (meta, fresh, Vec::new(), opened)
             }
         };
-        store.delete_unindexed()?;
+        let journal = Objects::init_at_most(
+            context.child("objects"),
+            objects_config(),
+            index.len() as u64,
+        )
+        .await
+        .map_err(journal_err("open the wallet's objects"))?;
+        if journal.size() != index.len() as u64 {
+            return Err(corrupt(format!(
+                "{OBJECTS} holds {} of its {} committed objects",
+                journal.size(),
+                index.len()
+            )));
+        }
+        let mut store = Self {
+            meta,
+            journal,
+            chain,
+            anchor: genesis,
+            index,
+        };
+        for i in 0..store.index.len() {
+            store.read(i).await?;
+        }
+        store.anchor = store.load_anchor(pins).await?;
         Ok((store, opened))
     }
 
@@ -188,178 +236,117 @@ impl<E: commonware_storage::Context> WalletStore<E> {
         self.chain.balance
     }
 
-    /// The committed objects of `kind`, each read and checked against its name.
-    pub fn objects(&self, kind: Kind) -> Result<Vec<Vec<u8>>, Error> {
-        self.index
-            .iter()
-            .filter(|(k, _)| *k == kind)
-            .map(|(_, d)| self.read(d))
-            .collect()
+    /// The committed objects of `kind`, in commit order, each checked against its digest.
+    pub async fn objects(&self, kind: Kind) -> Result<Vec<Vec<u8>>, Error> {
+        let mut out = Vec::new();
+        for (i, (k, _)) in self.index.iter().enumerate() {
+            if *k == kind {
+                out.push(self.read(i).await?);
+            }
+        }
+        Ok(out)
     }
 
-    /// W2: each new object is written to a temporary file, synced, renamed to its digest and
-    /// its directory synced; then the Metadata keys; then the Metadata sync, the one commit
-    /// point. Nothing the change holds is visible before it returns.
-    pub async fn commit(&mut self, change: Change) -> Result<(), Error> {
+    /// W2: the new objects are appended to the journal and the journal synced; then the
+    /// Metadata keys are written and the Metadata synced, the one commit point. An object
+    /// already committed is not appended again. On any error, or if the future is dropped, the
+    /// store is gone.
+    pub async fn commit(mut self, change: Change) -> Result<Self, Error> {
         let mut index = self.index.clone();
         let mut chain = self.chain;
+        let mut new = Vec::new();
         for (kind, bytes) in &change.objects {
-            let name = self.write_object(bytes)?;
-            index.push((*kind, name));
+            new.push((*kind, bytes.clone()));
         }
         if let Some((anchor, finalization)) = &change.anchor {
-            let mut bundle = (anchor.header.encode().len() as u32).to_be_bytes().to_vec();
-            bundle.extend_from_slice(&anchor.header.encode());
+            let mut bundle = anchor.header.encode().to_vec();
             bundle.extend_from_slice(finalization);
-            let name = self.write_object(&bundle)?;
-            index.push((Kind::Anchor, name));
             chain.anchor = anchor.digest;
-            chain.bundle = name;
+            chain.bundle = Sha256::hash(&[&bundle]);
+            new.push((Kind::Anchor, bundle));
         }
         if let Some(balance) = change.balance {
             chain.balance = Some(balance);
         }
-        index.sort();
-        index.dedup();
-        if index.len() > OBJECTS_MAX {
-            return Err(Error::Full);
+        for (kind, bytes) in new {
+            let digest = Sha256::hash(&[&bytes]);
+            if index.iter().any(|(_, d)| *d == digest) {
+                continue;
+            }
+            if index.len() >= OBJECTS_MAX || bytes.len() > OBJECT_MAX {
+                return Err(Error::Full);
+            }
+            let (journal, _) = self
+                .journal
+                .append(&bytes)
+                .await
+                .map_err(journal_err("write the wallet's objects"))?;
+            self.journal = journal;
+            index.push((kind, digest));
         }
-        // Published only once the sync returns: a failed or cancelled commit leaves the store as
-        // it was (a cancelled one also leaves it refusing further commits; `write_state`).
-        self.write_state(&chain, &index).await?;
+        self.journal = self
+            .journal
+            .sync()
+            .await
+            .map_err(journal_err("sync the wallet's objects"))?;
+        self.meta = write_state(self.meta, &chain, &index).await?;
         (self.chain, self.index) = (chain, index);
         if let Some((anchor, _)) = change.anchor {
             self.anchor = anchor;
         }
-        Ok(())
+        Ok(self)
     }
 
-    async fn write_state(
-        &mut self,
-        chain: &ChainState,
-        index: &[(Kind, Digest)],
-    ) -> Result<(), Error> {
-        let mut meta = self
-            .meta
-            .take()
-            .ok_or_else(|| corrupt("an earlier sync failed"))?;
-        meta.put(U64::new(CHAIN), encode_chain(chain));
-        meta.put(U64::new(INDEX), encode_index(index));
-        let meta = meta.sync().await.map_err(|source| Error::Metadata {
-            op: "commit the wallet's storage",
-            source,
-        })?;
-        self.meta = Some(meta);
-        Ok(())
-    }
-
-    fn path(&self, name: &Digest) -> PathBuf {
-        self.objects.join(hex(&name.0))
-    }
-
-    fn write_object(&self, bytes: &[u8]) -> Result<Digest, Error> {
-        let name = Sha256::hash(&[bytes]);
-        let path = self.path(&name);
-        let temp = self.objects.join(format!("{}.tmp", hex(&name.0)));
-        let mut file =
-            std::fs::File::create(&temp).map_err(io(format!("create {}", temp.display())))?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(io(format!("write {}", temp.display())))?;
-        std::fs::rename(&temp, &path).map_err(io(format!("rename {}", temp.display())))?;
-        std::fs::File::open(&self.objects)
-            .and_then(|d| d.sync_all())
-            .map_err(io(format!("sync {}", self.objects.display())))?;
-        Ok(name)
-    }
-
-    fn read(&self, name: &Digest) -> Result<Vec<u8>, Error> {
-        let path = self.path(name);
-        let bytes =
-            std::fs::read(&path).map_err(|e| corrupt(format!("{}: {e}", path.display())))?;
-        if Sha256::hash(&[&bytes]) != *name {
+    async fn read(&self, i: usize) -> Result<Vec<u8>, Error> {
+        let bytes = self
+            .journal
+            .read(i as u64)
+            .await
+            .map_err(journal_err("read the wallet's objects"))?;
+        if Sha256::hash(&[&bytes]) != self.index[i].1 {
             return Err(corrupt(format!(
-                "{} does not hash to its name",
-                path.display()
+                "{OBJECTS} object {i} does not match its digest"
             )));
         }
         Ok(bytes)
     }
 
-    fn verify_objects(&self) -> Result<(), Error> {
-        self.index
-            .iter()
-            .try_for_each(|(_, d)| self.read(d).map(drop))
-    }
-
-    /// The committed anchor: the genesis one, or its bundle's header, whose digest must be the
-    /// stored one.
-    fn load_anchor(&self, pins: &Pins) -> Result<Anchor, Error> {
+    /// The committed anchor: the genesis one, or its bundle's header and finalization, accepted
+    /// again by E4 from the genesis anchor, whose digest must be the stored one.
+    async fn load_anchor(&self, pins: &Pins) -> Result<Anchor, Error> {
+        let genesis = Anchor::genesis(pins);
         if self.chain.bundle == Digest::from([0; 32]) {
-            let genesis = Anchor::genesis(pins);
             return (genesis.digest == self.chain.anchor)
                 .then_some(genesis)
                 .ok_or_else(|| corrupt("the anchor is not the genesis"));
         }
-        if !self.index.contains(&(Kind::Anchor, self.chain.bundle)) {
-            return Err(corrupt("the anchor's bundle is not indexed"));
-        }
-        let bundle = self.read(&self.chain.bundle)?;
-        let header = bundle
-            .get(..4)
-            .and_then(|l| bundle.get(4..4 + u32::from_be_bytes([l[0], l[1], l[2], l[3]]) as usize))
+        let at = self
+            .index
+            .iter()
+            .position(|e| *e == (Kind::Anchor, self.chain.bundle))
+            .ok_or_else(|| corrupt("the anchor's bundle is not indexed"))?;
+        let bundle = self.read(at).await?;
+        let (header, finalization) = bundle
+            .split_at_checked(HEADER_M1)
             .ok_or_else(|| corrupt("the anchor's bundle is truncated"))?;
-        let header =
-            HeaderM1::decode(header).map_err(|e| corrupt(format!("the anchor's header: {e:?}")))?;
-        if header.digest() != self.chain.anchor {
-            return Err(corrupt("the anchor's bundle is not the anchor"));
+        match genesis.accept(pins, header, finalization) {
+            Ok(Some(anchor)) if anchor.digest == self.chain.anchor => Ok(anchor),
+            _ => Err(corrupt("the anchor's bundle is not an accepted anchor")),
         }
-        Ok(Anchor {
-            header,
-            digest: self.chain.anchor,
-        })
-    }
-
-    /// W3: files that are not committed objects were never committed (or belong to a chain
-    /// replaced under X1d), and are deleted.
-    fn delete_unindexed(&self) -> Result<(), Error> {
-        let names: std::collections::BTreeSet<String> =
-            self.index.iter().map(|(_, d)| hex(&d.0)).collect();
-        let entries = std::fs::read_dir(&self.objects)
-            .map_err(io(format!("list {}", self.objects.display())))?;
-        for entry in entries {
-            let entry = entry.map_err(io(format!("list {}", self.objects.display())))?;
-            let name = entry.file_name();
-            if !name.to_str().is_some_and(|n| names.contains(n)) {
-                std::fs::remove_file(entry.path())
-                    .map_err(io(format!("remove {}", entry.path().display())))?;
-            }
-        }
-        Ok(())
     }
 }
 
-/// Creates `dir` and any missing parents, syncing each new entry's parent, so a committed
-/// index never names files in a directory a power cut could lose (W2 step 1).
-fn create_durably(dir: &Path) -> Result<(), Error> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-        create_durably(parent)?;
-    }
-    std::fs::create_dir(dir).map_err(io(format!("create {}", dir.display())))?;
-    let parent = dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::File::open(parent)
-        .and_then(|d| d.sync_all())
-        .map_err(io(format!("sync {}", parent.display())))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+/// Writes keys 2 and 3 and syncs the Metadata, the commit point (W2 step 3).
+async fn write_state<E: commonware_storage::Context>(
+    mut meta: Metadata<E, U64, Vec<u8>>,
+    chain: &ChainState,
+    index: &[(Kind, Digest)],
+) -> Result<Metadata<E, U64, Vec<u8>>, Error> {
+    meta.put(U64::new(CHAIN), encode_chain(chain));
+    meta.put(U64::new(INDEX), encode_index(index));
+    meta.sync()
+        .await
+        .map_err(meta_err("commit the wallet's storage"))
 }
 
 fn encode_chain(c: &ChainState) -> Vec<u8> {
@@ -442,10 +429,9 @@ fn decode_index(v: &[u8]) -> Result<Vec<(Kind, Digest)>, Error> {
         })
         .collect::<Result<Vec<_>, Error>>()
         .and_then(|index| {
-            // Canonical: strictly ascending, as `commit` writes it.
-            index
-                .windows(2)
-                .all(|w| w[0] < w[1])
+            // Canonical: each digest once, as `commit` writes it.
+            let distinct: std::collections::BTreeSet<_> = index.iter().map(|(_, d)| d).collect();
+            (distinct.len() == index.len())
                 .then_some(index)
                 .ok_or_else(bad)
         })

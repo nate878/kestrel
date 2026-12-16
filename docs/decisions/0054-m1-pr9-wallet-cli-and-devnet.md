@@ -83,6 +83,17 @@ The owner changed the scope on 2026-12-15, after PR 8:
 - **9c-1, the rest of spec round 2:** its three Mediums and its Low are fixed as proposed (`prompts/reviews/m1-pr9c1-codex-findings.md`). No third spec round runs; Codex reviews the code in 9c as planned.
 - **X1a–X1d are approved** with these changes. 9c-1 to 9c-3 are built straight through, stopping only for a decision, a process-rule-3 High or the end, with the demo script at the end.
 
+### Owner ruling after 9c-1's process-rule-3 stop in code round 2 (2026-12-15)
+- **Wallet objects move to a CW journal** (partition `wallet-objects`), beside the `wallet-trust` Metadata. The Metadata sync stays the single commit point, and open uses `init_at_most(count)`. W1–W3 change accordingly; the objects directory, its file and directory syncs, the rename and the stray-file cleanup are deleted.
+- **Round 2's five Mediums are approved as proposed:** `commit` consumes the store; only keys 2 and 3 are accepted; the stored anchor is re-checked through `Anchor::accept` from the genesis anchor; `verify_finalization` checks the committee's `max_encode_size` before decoding; `Pins` checks the empty history root.
+- **Commonware's crash behaviour, confirmed before building** (pinned `commonware-storage` and `commonware-runtime` v2026.11.0):
+  - `journal/contiguous/variable.rs:2365-2380`: `init_at_most` durably removes the suffix above the cap before it returns. `:1467-1478`: `publish` truncates the offsets and lowers the watermark before it deletes any data, so a cap below the synced size is supported.
+  - `:2300-2311` and `:2318-2340`: the data blobs are the source of truth; torn trailing frames are repaired; retained data ending below the recovery watermark is corruption, never a silent loss. `:2510-2514`: `sync` persists the data and offsets journals.
+  - `:2341-2342`: an error or a dropped future destroys the journal's handle.
+  - `runtime/src/storage/tokio/mod.rs:215-256`: opening a blob creates its partition directory and syncs the partition and the storage root before the blob's header is written; an inherited partition is synced on first access.
+  - `runtime/src/tokio/runtime.rs:433-441` with `storage/mod.rs:55-68`: at startup, on Linux, the runtime flushes the storage directory's whole filesystem (`syncfs`). The CLI therefore creates the storage directory before starting the runtime, and the CLI is Linux-only (above).
+- **Standing rule for the rest of PR 9 (owner):** a process-rule-3 stop whose simpler design uses Commonware, deletes code, and touches only the wallet, the CLI or the devnet (not consensus, signing, the signer record, node storage or any wire format) is applied, recorded here and in the findings file as "applied under the owner's standing rule", and the work continues. Anything else, or a simpler design that is not clear, still stops.
+
 ### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
 - `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.
 - `lookup/network.rs:217`: `union(namespace, STREAM_SUFFIX)`.

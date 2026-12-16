@@ -1,11 +1,12 @@
 //! The finalization bytes kept outside consensus: their bound and the block they name.
 
 use commonware_codec::Encode;
+use commonware_consensus::simplex::types::Finalization;
 use commonware_consensus::types::coding::{COMMITMENT_DIGEST_SIZE, COMMITMENT_SIZE};
 
 use super::*;
 use crate::committee::MAX_ADMITTED;
-use crate::finalization::{FINALIZATION_MAX, PROPOSAL_MAX, finalized_block};
+use crate::finalization::{FINALIZATION_MAX, PROPOSAL_MAX, finalized_block, verify_finalization};
 
 /// A finalization's bytes: CW's round, parent view and a coded commitment naming `block`, then
 /// `certificate`.
@@ -87,4 +88,25 @@ fn malformed_finalization_names_no_block() {
     for (what, bytes) in cases {
         assert_eq!(finalized_block(bytes), None, "{what}");
     }
+}
+
+/// B1 (wallet-trust reply check 1): a finalization over the verifying committee's own bound is
+/// refused before its certificate is decoded, though it fits the global `FINALIZATION_MAX`.
+#[test]
+fn verify_finalization_bounds_by_committee() {
+    let n = MAX_ADMITTED as u32;
+    let all = Certificate {
+        signers: Signers::new(n, (0..n).map(Participant::new)).unwrap(),
+        signatures: vec![VoteSignature([0; 2_484]); MAX_ADMITTED],
+    };
+    let large = finalization((0, 5), 4, [9; 32], &all);
+    assert!(large.len() <= FINALIZATION_MAX);
+    let four = verifier(&[1, 1, 1, 1]);
+    let (verified, allocated) = allocated_during(|| verify_finalization(&large, &four));
+    assert_eq!(verified, None);
+    let bound = Finalization::<Scheme, crate::finalization::CodedCommitment>::max_encode_size(4);
+    assert!(
+        allocated < bound,
+        "allocated {allocated} bytes, the 4-member bound is {bound}"
+    );
 }

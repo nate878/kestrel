@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use commonware_runtime::{Runner as _, tokio};
+use commonware_runtime::{Runner as _, Supervisor as _, tokio};
 
 use super::*;
 use crate::anchor::Pins;
@@ -14,22 +14,23 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// Runs `f` on a tokio runtime whose storage is `dir/meta`, with objects in `dir/objects`.
+/// Runs `f` on a tokio runtime whose storage is `dir`, which exists before the runtime starts
+/// (CW syncs it at startup).
 fn run<F, Fut, T>(dir: &std::path::Path, f: F) -> T
 where
-    F: FnOnce(tokio::Context, PathBuf) -> Fut + Send + 'static,
+    F: FnOnce(tokio::Context) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = T> + Send,
     T: Send + 'static,
 {
-    let config = tokio::Config::new().with_storage_directory(dir.join("meta"));
-    let objects = dir.join("objects");
-    tokio::Runner::new(config).start(move |context| f(context, objects))
+    std::fs::create_dir_all(dir).unwrap();
+    let config = tokio::Config::new().with_storage_directory(dir);
+    tokio::Runner::new(config).start(f)
 }
 
 fn open(dir: &std::path::Path, pins: &Pins) -> Result<Opened, String> {
     let pins = pins.clone();
-    run(dir, move |c, o| async move {
-        WalletStore::open(c, &o, &pins)
+    run(dir, move |c| async move {
+        WalletStore::open(c, &pins)
             .await
             .map(|(_, opened)| opened)
             .map_err(|e| e.to_string())
@@ -42,8 +43,8 @@ fn fill(dir: &std::path::Path, seed: u8) -> Anchor {
     let h = c.header(7, 5_000, 1);
     let (header, f) = c.evidence(&h);
     let pins = c.pins.clone();
-    run(dir, move |ctx, o| async move {
-        let (mut store, _) = WalletStore::open(ctx, &o, &pins).await.unwrap();
+    run(dir, move |ctx| async move {
+        let (store, _) = WalletStore::open(ctx, &pins).await.unwrap();
         let next = store.anchor().accept(&pins, &header, &f).unwrap().unwrap();
         let change = Change {
             anchor: Some((next, f)),
@@ -62,13 +63,13 @@ fn commit_then_resume() {
     assert_eq!(open(&dir, &c.pins), Ok(Opened::Fresh));
     let next = fill(&dir, 0);
     let pins = c.pins.clone();
-    let (anchor, balance, proofs) = run(&dir, move |ctx, o| async move {
-        let (store, opened) = WalletStore::open(ctx, &o, &pins).await.unwrap();
+    let (anchor, balance, proofs) = run(&dir, move |ctx| async move {
+        let (store, opened) = WalletStore::open(ctx, &pins).await.unwrap();
         assert_eq!(opened, Opened::Resumed);
         (
             *store.anchor(),
             store.balance(),
-            store.objects(Kind::Proof).unwrap(),
+            store.objects(Kind::Proof).await.unwrap(),
         )
     });
     assert_eq!(anchor, next);
@@ -85,19 +86,18 @@ fn new_chain_starts_fresh_history() {
     fill(&dir, 0);
     let next = chain(0x55);
     let pins = next.pins.clone();
-    let (opened, anchor, balance, proofs) = run(&dir, move |ctx, o| async move {
-        let (store, opened) = WalletStore::open(ctx, &o, &pins).await.unwrap();
+    let (opened, anchor, balance, proofs) = run(&dir, move |ctx| async move {
+        let (store, opened) = WalletStore::open(ctx, &pins).await.unwrap();
         (
             opened,
             *store.anchor(),
             store.balance(),
-            store.objects(Kind::Proof).unwrap(),
+            store.objects(Kind::Proof).await.unwrap(),
         )
     });
     assert_eq!(opened, Opened::Reset);
     assert_eq!(anchor, Anchor::genesis(&next.pins));
     assert_eq!((balance, proofs.len()), (None, 0));
-    assert_eq!(std::fs::read_dir(dir.join("objects")).unwrap().count(), 0);
     // The reset was committed: the next open resumes the new chain.
     assert_eq!(open(&dir, &next.pins), Ok(Opened::Resumed));
     std::fs::remove_dir_all(&dir).unwrap();
@@ -113,12 +113,10 @@ fn reset_starts_fresh_chain_state() {
 fn devnet_starts_without_network_state() {
     let dir = scratch("nonet");
     let pins = chain(0).pins;
-    let keys = run(&dir, move |ctx, o| async move {
-        let (store, _) = WalletStore::open(ctx, &o, &pins).await.unwrap();
+    let keys = run(&dir, move |ctx| async move {
+        let (store, _) = WalletStore::open(ctx, &pins).await.unwrap();
         store
             .meta
-            .as_ref()
-            .unwrap()
             .keys()
             .map(|k| u64::from_be_bytes(k.as_ref().try_into().unwrap()))
             .collect::<Vec<_>>()
@@ -127,44 +125,79 @@ fn devnet_starts_without_network_state() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn object_files(dir: &std::path::Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir.join("objects"))
+/// The journal's data blobs, newest last.
+fn object_blobs(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut blobs: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .collect()
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_str().unwrap();
+            name == format!("{OBJECTS}_data")
+        })
+        .flat_map(|p| std::fs::read_dir(p).unwrap().map(|e| e.unwrap().path()))
+        .collect();
+    blobs.sort();
+    blobs
 }
 
-/// W3: an indexed object missing, or not hashing to its name, stops the wallet, naming it.
+/// W3: a committed object lost or damaged stops the wallet, naming the objects.
 #[test]
 fn damaged_object_is_corrupt() {
-    for damage in ["delete", "tamper"] {
+    for damage in ["truncate", "tamper"] {
         let dir = scratch(damage);
         fill(&dir, 0);
-        let victim = object_files(&dir).into_iter().next().unwrap();
-        if damage == "delete" {
-            std::fs::remove_file(&victim).unwrap();
+        let blob = object_blobs(&dir).pop().unwrap();
+        let mut bytes = std::fs::read(&blob).unwrap();
+        if damage == "truncate" {
+            bytes.truncate(bytes.len() / 2);
         } else {
-            std::fs::write(&victim, b"other").unwrap();
+            let at = bytes.len() / 2;
+            bytes[at] ^= 0xff;
         }
+        std::fs::write(&blob, bytes).unwrap();
         let err = open(&dir, &chain(0).pins).unwrap_err();
         assert!(
-            err.contains("damaged") && err.contains(victim.file_name().unwrap().to_str().unwrap()),
-            "{err}"
+            err.contains("damaged") && err.contains(OBJECTS),
+            "{damage}: {err}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
-/// W2/W3: an object written but never committed (a stop before the Metadata sync) is deleted
-/// at the next open, and the committed state is unchanged.
+/// W2/W3: objects appended and synced but never committed (a stop before the Metadata sync)
+/// are discarded at the next open, and the committed state is unchanged.
 #[test]
-fn uncommitted_object_deleted() {
-    let dir = scratch("unindexed");
+fn uncommitted_object_discarded() {
+    let dir = scratch("uncommitted");
     fill(&dir, 0);
-    std::fs::write(dir.join("objects").join("ab".repeat(32)), b"stray").unwrap();
-    std::fs::write(dir.join("objects").join("x.tmp"), b"torn").unwrap();
-    assert_eq!(open(&dir, &chain(0).pins), Ok(Opened::Resumed));
-    assert_eq!(object_files(&dir).len(), 2);
+    let pins = chain(0).pins;
+    let p = pins.clone();
+    run(&dir, move |ctx| async move {
+        let (store, _) = WalletStore::open(ctx, &p).await.unwrap();
+        let (journal, _) = store.journal.append(&b"stray".to_vec()).await.unwrap();
+        journal.sync().await.unwrap();
+    });
+    let (opened, size, proofs) = run(&dir, move |ctx| async move {
+        let (store, opened) = WalletStore::open(ctx, &pins).await.unwrap();
+        let proofs = store.objects(Kind::Proof).await.unwrap();
+        (opened, store.journal.size(), proofs)
+    });
+    assert_eq!(opened, Opened::Resumed);
+    assert_eq!((size, proofs), (2, vec![b"proof".to_vec()]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// X1d: the reset leaves none of the old chain's objects in the journal.
+#[test]
+fn reset_discards_old_objects() {
+    let dir = scratch("resetobj");
+    fill(&dir, 0);
+    let pins = chain(0x55).pins;
+    let size = run(&dir, move |ctx| async move {
+        let (store, _) = WalletStore::open(ctx, &pins).await.unwrap();
+        store.journal.size()
+    });
+    assert_eq!(size, 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -173,7 +206,7 @@ fn uncommitted_object_deleted() {
 fn both_copies_corrupt_stops() {
     let dir = scratch("copies");
     fill(&dir, 0);
-    let partition = dir.join("meta").join(PARTITION);
+    let partition = dir.join(PARTITION);
     for copy in std::fs::read_dir(&partition).unwrap() {
         let path = copy.unwrap().path();
         let mut bytes = std::fs::read(&path).unwrap();
@@ -184,5 +217,60 @@ fn both_copies_corrupt_stops() {
     }
     let err = open(&dir, &chain(0).pins).unwrap_err();
     assert!(err.contains("damaged"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// W3: a checksum-valid Metadata holding any key but exactly 2 and 3 (or none) is corruption,
+/// never a fresh start.
+#[test]
+fn unexpected_key_is_corrupt() {
+    for keys in [vec![7u64], vec![CHAIN, INDEX, 7]] {
+        let dir = scratch(&format!("key{}", keys.len()));
+        if keys.contains(&CHAIN) {
+            fill(&dir, 0);
+        }
+        run(&dir, move |ctx| async move {
+            let config = Config {
+                partition: PARTITION.into(),
+                codec_config: ((0..=VALUE_MAX).into(), ()),
+            };
+            let mut meta = Metadata::<_, U64, Vec<u8>>::init(ctx.child("meta"), config)
+                .await
+                .unwrap();
+            for k in keys.iter().filter(|&&k| k == 7) {
+                meta.put(U64::new(*k), vec![1]);
+            }
+            meta.sync().await.unwrap();
+        });
+        let err = open(&dir, &chain(0).pins).unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// W3: the committed anchor's bundle is checked again, as E4 accepted it, from the genesis
+/// anchor: a bundle whose header digest matches but whose finalization is another block's is
+/// corruption.
+#[test]
+fn stored_anchor_rechecked() {
+    let dir = scratch("anchor");
+    let c = chain(0);
+    let h = c.header(7, 5_000, 1);
+    let next = Anchor {
+        header: h,
+        digest: h.digest(),
+    };
+    let weak = c.finalization(&Digest::from([0xee; 32]), 0, &[0, 1, 2]);
+    let pins = c.pins.clone();
+    run(&dir, move |ctx| async move {
+        let (store, _) = WalletStore::open(ctx, &pins).await.unwrap();
+        let change = Change {
+            anchor: Some((next, weak)),
+            ..Change::default()
+        };
+        store.commit(change).await.unwrap();
+    });
+    let err = open(&dir, &c.pins).unwrap_err();
+    assert!(err.contains("damaged") && err.contains("anchor"), "{err}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

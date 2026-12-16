@@ -18,6 +18,8 @@ workspace = true
 [dependencies]
 commonware-codec = "=2026.11.0"
 commonware-cryptography = "=2026.11.0"
+# The objects journal's page cache (wallet-trust W1).
+commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
 commonware-utils = "=2026.11.0"
 kestrel-consensus = { path = "../consensus" }
