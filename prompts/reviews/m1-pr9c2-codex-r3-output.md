@@ -1,0 +1,16 @@
+**Verdict: approve with fixes.** The wallet record follows K5 and W4 under the owner’s accepted option 1. The terminal echo window and directory validation need fixes.
+
+| Severity | File:line | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | [wallet.rs](/home/nate/kestrel-wt/pr9c2/crates/cli/src/wallet.rs:100) | Secret input can echo after its prompt appears. | Pinned `rpassword` flushes the prompt at `lib.rs:287–288`, then disables echo through `read_password_with_config` and `unix.rs:135–142`. A fast paste can land in that window. This affects phrases, quiz answers, and passphrases. | Disable echo before writing the prompt and restore terminal settings on exit. Add a PTY regression. |
+| Medium | [wallet.rs](/home/nate/kestrel-wt/pr9c2/crates/cli/src/wallet.rs:181) | Directory checks happen after creation and omit ownership. | Recursive creation can follow a `.kestrel` symlink and create `wallet` in its target before refusal. Mode checks alone can accept a `.kestrel` owned by another user who can rename its children. | Validate or create `.kestrel` first, then `wallet`. Check both owners against the effective UID. |
+| Low | [wallet.rs](/home/nate/kestrel-wt/pr9c2/crates/cli/src/wallet.rs:317) | The `[y/n]` prompt accepts `yes`, `Yes`, `no`, and `No`. | Blank and ambiguous answers are refused, but the match is broader than the strict y-or-n ruling. | Accept only single-letter y/n, case-insensitively. |
+| Low | [wallet_tests.rs](/home/nate/kestrel-wt/pr9c2/crates/cli/src/wallet_tests.rs:159) | `phrase_never_logged` proves only the injected stdout property. | It detects either phrase reaching text or JSON stdout. The scripted-restore test covers real stdout and stderr for restore only. A real `create` log, stderr, or echo regression can pass both tests. | Have the PTY regression capture stdout, stderr, and terminal echo separately for `create`. |
+
+**Verified from source.** The first Metadata sync makes the record durable. The second replicates it to the other copy. One checksum-invalid copy recovers from its intact peer, and two checksum-invalid copies return corruption. The directory hold serializes the final existence check and write, so racing creates cannot replace a readable wallet. Option 1 covers the accepted empty-store recovery cases. Commonware collapses checksum-valid duplicate keys as ruled. Linux startup `syncfs` covers the new parent entries on the same filesystem.
+
+The record uses 210,000 PBKDF2-HMAC-SHA512 iterations, a fresh 16-byte salt, CUPS-style transcript keying, and the first 31 bytes as AAD. Kestrel’s decoder bounds every slice. Commonware itself can panic on a checksum-valid overflowing Metadata version. AEAD failure after checksum and shape validation is correctly refused as a wrong passphrase.
+
+Kestrel’s raw reader retains no extra heap copy. Its secret buffers zeroize, and phrase display goes directly to `/dev/tty`. Scripted restore uses piped stdin, and create requires a terminal.
+
+**Tests.** Source inspection confirmed the vector, wrong-passphrase, tamper, pre-sync interruption, and iteration assertions exercise their stated rules. Both PBKDF2 vectors independently matched. Rust test execution and live PTY behavior are **unverified**.

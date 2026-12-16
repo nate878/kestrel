@@ -2681,6 +2681,7 @@ dependencies = [
  "kestrel-protocol",
  "kestrel-signer",
  "kestrel-wallet",
+ "libc",
  "rpassword",
  "zeroize",
 ]

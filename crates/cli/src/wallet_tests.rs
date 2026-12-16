@@ -15,6 +15,7 @@ const ABANDON_ART_ADDRESS: &str =
 fn scratch(name: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("kestrel-cli-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
     root.join(".kestrel").join("wallet")
 }
 
@@ -307,7 +308,12 @@ fn unclear_answer_refused() {
 #[test]
 fn unsafe_wallet_dir_refused() {
     use std::os::unix::fs::PermissionsExt as _;
-    let root = scratch("unsafe").parent().unwrap().parent().unwrap().to_path_buf();
+    let root = scratch("unsafe")
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
     let open = root.join("open");
     std::fs::create_dir_all(&open).unwrap();
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();

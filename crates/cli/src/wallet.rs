@@ -175,23 +175,26 @@ fn wallet_dir() -> Result<PathBuf, Error> {
 
 /// Creates `dir` (and `~/.kestrel`) owner-only if missing. It must exist before the runtime
 /// starts, which then makes it durable (decision 0054).
-/// An existing `dir` must be a real directory (not a link) that only its owner can open.
+/// Creates `~/.kestrel` and then `dir` in it, each owner-only if missing, never through a
+/// link. Each must be a directory owned by this user: `dir` only it can open, `~/.kestrel` only
+/// it can change, so nobody else can swap `dir`.
 pub fn prepare(dir: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| fail(format!("Cannot create {}: {e}.", dir.display())))?;
-    // The directory only its owner can open; its parent (`~/.kestrel`) only its owner can
-    // change, so nobody else can swap the directory. Neither may be a link.
-    for (path, forbidden) in [(Some(dir), 0o077), (dir.parent(), 0o022)] {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+    for (path, forbidden) in [(dir.parent(), 0o022), (Some(dir), 0o077)] {
         let Some(path) = path else { continue };
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(fail(format!("Cannot create {}: {e}.", path.display())));
+            }
+            _ => {}
+        }
         let meta = std::fs::symlink_metadata(path)
             .map_err(|e| fail(format!("Cannot read {}: {e}.", path.display())))?;
-        if !meta.is_dir() || meta.permissions().mode() & forbidden != 0 {
+        if !meta.is_dir() || meta.uid() != uid || meta.permissions().mode() & forbidden != 0 {
             return Err(fail(format!(
-                "{} must be a directory only you can change (chmod 700 {0}). Nothing was changed.",
+                "{} must be your own directory, only you can change (chmod 700 {0}). Nothing was changed.",
                 path.display()
             )));
         }
@@ -316,8 +319,8 @@ fn read_phrase(term: &mut Term<'_>, prompt: &str) -> Result<Phrase, Error> {
 
 fn yes(term: &mut Term<'_>, prompt: &str) -> Result<bool, Error> {
     match term.ask(prompt, false)?.trim() {
-        "y" | "Y" | "yes" | "Yes" => Ok(true),
-        "n" | "N" | "no" | "No" => Ok(false),
+        "y" | "Y" => Ok(true),
+        "n" | "N" => Ok(false),
         _ => Err(fail("Answer y or n. Nothing was saved.")),
     }
 }

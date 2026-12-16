@@ -33,3 +33,14 @@ Verbatim in `m1-pr9c2-codex-r2-output.md`. Confirmed: K5, the count, the salt, t
 - `~/.kestrel` must not be a link nor writable by group or others (as the wallet directory, which must be owner-only);
 - only an explicit y or n, prompts `[y/n]`.
 **Answered:** `rpassword` writes its prompt before turning echo off, so only keys typed before the prompt appears could echo; not patched. A pseudo-terminal test of `create` would need a new dependency; the terminal is injected in `create`'s unit tests, and the real binary is tested for scripted restores.
+
+## Code round 3 (of 3, the budget): approve with fixes, no High
+
+Verbatim in `m1-pr9c2-codex-r3-output.md`. Codex confirmed the two syncs' recovery, option 1's scope, the directory hold against racing creates, K5 and W4, and the raw reader. No further round.
+
+| Finding | Ruling |
+|---|---|
+| M: secret input can echo between `rpassword`'s prompt and its echo-off. | **Later (owner's minimum-overhead ruling):** only a paste inside that window echoes; fixing it means Kestrel's own termios handling. In STATUS's later items. |
+| M: the directories are checked after a recursive create, and not for their owner. | **Fixed:** `~/.kestrel` then `wallet` are each created alone (never through a link) and must be owned by the effective user (`libc::geteuid`; `libc` is in the tree). |
+| L: `yes`/`no` accepted. | **Fixed:** only `y` or `n`, either case. |
+| L: no pseudo-terminal test of `create`. | **Later**, with the echo fix. |
