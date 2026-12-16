@@ -74,6 +74,15 @@ The owner changed the scope on 2026-12-15, after PR 8:
 - **Option A: `kestrel-cli` joins the Windows CI job's Linux-only list,** beside node, signer and wallet, and its `cfg(unix)` gate is deleted. The CLI runs the node and the wallet on Commonware's runtime, whose storage does not build on Windows (decision 0008). So on Windows the CLI runs under WSL2, as decision 0019 says for the wallet.
 - A native Windows wallet would come later, from a crate free of Commonware's runtime. It is not built now.
 
+### Owner rulings after the process-rule-3 stops on #110 and 9c-1 (2026-12-15)
+- **#110, devnet init (marker file):** init creates the devnet directory itself, with one exclusive, owner-only `mkdir`, writes `init-unfinished` first and removes it last. `node start` refuses a directory holding the marker, and an interrupted init is removed by hand. The staging names, the stale-staging cleanup, the rename and `config::STAGING` are deleted, and network D2's wording follows. Fixed test-first, then a narrow Codex check of this change only.
+- **9c-1, genesis-only trust:**
+  - the wallet trusts only the genesis file, read once per command, and its chain ID is derived from it;
+  - the node list and the client key only choose whom to ask, and nodes are never trusted;
+  - the wallet also refuses a devnet holding the `init-unfinished` marker.
+- **9c-1, the rest of spec round 2:** its three Mediums and its Low are fixed as proposed (`prompts/reviews/m1-pr9c1-codex-findings.md`). No third spec round runs; Codex reviews the code in 9c as planned.
+- **X1a–X1d are approved** with these changes. 9c-1 to 9c-3 are built straight through, stopping only for a decision, a process-rule-3 High or the end, with the demo script at the end.
+
 ### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
 - `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.
 - `lookup/network.rs:217`: `union(namespace, STREAM_SUFFIX)`.

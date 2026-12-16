@@ -20,3 +20,12 @@ Prompt `m1-pr9b2-codex-fixcheck.md`, verbatim answer `m1-pr9b2-codex-fixcheck-ou
 - **Owner-only directory:** holds for one init (0700 before any write; the rename keeps it; the test fails without the mode). But a concurrent init's cleanup can delete the staging root, and CW's storage then recreates it with the default mode (CW `runtime/src/storage/hold.rs:58`).
 - **Per-init staging:** paths are distinct per process, but `remove_stale_staging` matches only the prefix, so it can delete another init's live staging, and a rename racing that deletion can leave a half-written devnet. `Devnet::node` refuses relative and trailing-`/` paths but not a symlink to a staging directory.
 - **Ruling:** both gaps are in the round-1 High's own spot (concurrent inits), so process rule 3 applies: no further patch; a simpler design goes to the owner (STATUS).
+- **Owner (2026-12-15):** the marker-file init is approved (decision 0054): init creates `dir` with one exclusive, owner-only `mkdir`, writes `init-unfinished` first and removes it last; `Devnet::load` (so `node start`, and the wallet) refuses a directory holding it; an interrupted init is removed by hand. The staging names, `remove_stale_staging`, the rename and `config::STAGING` are deleted. Tests `interrupted_init_is_refused` and `concurrent_inits_one_wins` (new), `devnet_dir_is_owner_only` (kept). The symlink case no longer applies: the marker is inside the directory, whatever path reaches it.
+
+## Narrow fix check of the marker-file init (owner; not a round)
+
+Prompt `m1-pr9b2-codex-fixcheck2.md`, verbatim answer `m1-pr9b2-codex-fixcheck2-output.md`: not verified, no High.
+- **A start racing an init** could see no marker before init's `mkdir` and read `devnet.json` later: **fixed**, `Devnet::load` checks the marker after reading the configuration, which init writes after the marker and before removing it.
+- **A crash between `mkdir` and the marker** leaves an empty directory: it has no `devnet.json`, so it never loads, and init refuses it; D2 now says "empty or marked".
+- **Another actor deleting the directory during init** (CW's storage would recreate it): answered, out of scope; only its owner can, and that user is running the init.
+- **Tests:** `concurrent_inits_one_wins` can pass under serial scheduling, and `devnet_dir_is_owner_only` passes trivially under umask 077: answered; the default and CI umask is 022, and exclusivity is `mkdir`'s own guarantee. No more checks run.
