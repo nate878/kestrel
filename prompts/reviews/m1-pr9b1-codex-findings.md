@@ -19,3 +19,10 @@ The High is in network D2's start order again, the second round in a row there. 
 | M: the zero-chain fallback for `Random` signers; permanent rejection is unverified. | Waiting; it depends on the High's outcome. |
 | L: B3's evidence misses the reset guarantee. | Waiting. |
 | L: D4 duplicates B1–B3; O-N1's verifier wording; CW citations in I1–I2. | Waiting. |
+
+## The owner's ruling, and the fixes (no further spec round; the budget is used)
+
+- **The High: option A (decision 0054).** There is no `--sync` in M1's `kestrel node start`. D2 has one path: the stores and their chain check, then K1, then the networks, then the engine. A node whose stores are lost stops. Real-network sync moves to M2.
+- **The Medium is fixed:** I2 signs I1's message deterministically. A `Random` signer with no process chain signs under the all-zero chain ID, which I3 now refuses as a process chain. New tests: `random_signer_unset_chain_verifies_nowhere`, and `process_chain_set_once`, which also refuses all zeros.
+- **L (B3's evidence) is fixed:** D1 says that init refuses an existing directory. New test `init_draws_fresh_identities`: two inits share no consensus or client key.
+- **L (duplicates and citations) is fixed:** D4 is a pointer to B1–B3. The CW citations moved from I1–I3 to decision 0054.
