@@ -42,6 +42,8 @@ All formats are fixed now, because validators write them into headers and storag
 | M4 | Nothing new in the wallet's trust rules; signed releases and coordinated restart (X2) | Signed releases |
 | M4–M5 | Old receipt proofs through `history_root` (H1 kind 1); 7-day history and phrase restore (RT6); the receipt-sum warning over older history (H5) | 7-day retention and serving (RT1–RT5) |
 
+M1 PR 9 builds the M2 wallet column for the local devnet only, under its single epoch (X1a; decision 0054).
+
 In every milestone, "Sent ✓" and "Received ✓" mean a verified receipt (H2). A sender's nonce advancing alone is shown as "Nonce advanced; payment unconfirmed", never as verified (H3). Spike S4 tests every format before M1 (Test plan).
 
 ## Definitions
@@ -272,6 +274,8 @@ It is followed by an SLH-DSA signature under `ctx(trust-update, 0³²)`: at most
 - `chain_id`, L, the genesis header and the committee record of epoch 0;
 - from M3, the latest checkpoint at build time;
 - the list of public nodes (at most 8).
+
+A devnet build pins none of these; it takes its chain from the machine's current devnet (X1a).
 
 ### Wallet storage (W1)
 
@@ -531,6 +535,15 @@ A binary that pins a new `chain_id` (a testnet reset) starts:
 The old chain's saved proofs stay readable and are marked "previous chain". Payment requests for the old chain are refused.
 - Proved by: `kestrel-wallet` tests `other_chain_refused`, `reset_starts_fresh_chain_state`, `revocation_survives_chain_reset`.
 
+X1a. **The local devnet** (decision 0054 D-4). Only a build with the CLI's `devnet` feature has this path. It pins the devnet named in `~/.kestrel/devnet`, which `kestrel devnet init` writes: its genesis gives `chain_id`, L and epoch 0's committee; its `devnet.json` gives the configured nodes (P1, B2); its client key 1 is the wallet's ingress identity (network D1). No R, B or C is pinned, so A3–A6 and C1–C6 have nothing to verify.
+- Proved by: `kestrel-cli` test `devnet_pins_current_devnet`; CI job `release_has_no_devnet` (fails if the release build of `kestrel-cli` resolves the `devnet` feature).
+
+X1b. A re-initialised devnet has a new `chain_id`, so the wallet treats it as a reset (X1) and says `The devnet was re-initialised: this is a new chain, and its history starts empty.` No receipt of the old chain is shown as the new chain's.
+- Proved by: `kestrel-wallet` test `new_chain_starts_fresh_history`.
+
+X1c. In devnet mode, every output carries `DEVNET`: text, `--json` and errors. Wallets on one machine share client key 1, so a wallet command is refused while another runs on the same devnet: `Another wallet command is running on this devnet.`
+- Proved by: `kestrel-cli` tests `devnet_outputs_labelled`, `second_wallet_command_refused`.
+
 X2. **Coordinated restart: specified in M4.** It will use the reserved `release-genesis` role. Until then a halted testnet is reset (X1).
 
 ### Bounds and budgets (B)
@@ -579,6 +592,7 @@ When a budget runs out, the command stops with `Stopped: verification budget exc
 
 **Assumptions:**
 - the binary the user runs is authentic (release signing is M4);
+- a devnet build also trusts its user's files: whoever can write `~/.kestrel/devnet` or the devnet directory chooses its chain (X1a). Only devnet builds have that path;
 - B is never compromised, and R's pre-signed revocation survives;
 - while a committee's stake is bonded, more than two-thirds of its weight is honest;
 - from M3, the accountability invariant C0;
@@ -695,3 +709,4 @@ None open. Resolved by the owner on 2026-12-08 (Codex round 1):
   - a terminal anchor's bundle carries its committee record.
 - 2026-12-12: scheme 1's key is the account's tagged balance-leaf key, not the account hash (execution spec A2, decision 0035). The state-proof vectors are regenerated.
 - 2026-12-14 (execution BV2, decision 0050): J bounds how far a certified time can run ahead of true time; a lag only shortens C3's window.
+- 2026-12-15 (M1 PR 9c-1; decision 0054 D-4): X1a–X1c, the local devnet's chain: a `devnet` build pins the current devnet's genesis, nodes and client key, a re-initialised devnet is a reset, every output carries `DEVNET`, and one wallet command runs at a time per devnet.
