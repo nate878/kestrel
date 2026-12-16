@@ -8,6 +8,7 @@ pub mod clients;
 pub mod clock;
 pub mod engine;
 pub mod limits;
+pub mod net;
 pub mod own_votes;
 #[cfg(test)]
 mod own_votes_tests;

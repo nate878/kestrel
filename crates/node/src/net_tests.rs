@@ -1,0 +1,98 @@
+//! Handshake B1–B2 over real loopback TCP: a frame arrives between two tracked nodes; a key
+//! outside the peer set, and a node under another chain's namespace, never deliver one.
+
+use std::net::{SocketAddr, TcpListener};
+use std::time::Duration;
+
+use commonware_p2p::{Receiver as _, Recipients, Sender as _};
+use commonware_runtime::{Runner as _, tokio};
+use kestrel_consensus::handshake::{HandshakeSigner, set_process_chain};
+use kestrel_consensus::key::ValidatorKey;
+use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
+use kestrel_crypto::context::ChainId;
+
+use super::*;
+
+const CHAIN: ChainId = ChainId([0x4b; 32]);
+const OTHER: ChainId = ChainId([0x4c; 32]);
+const CHANNEL: u64 = 0;
+
+fn key(seed: u8) -> CompositeSigningKey {
+    CompositeSigningKey::from_bytes(&[seed; 64], CompositePurpose::ValidatorConsensus).unwrap()
+}
+
+fn public(seed: u8) -> ValidatorKey {
+    key(seed).public_key().into()
+}
+
+/// A free loopback port.
+fn free() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+}
+
+#[test]
+fn two_nodes_handshake_over_loopback() {
+    set_process_chain(CHAIN).unwrap();
+    let (a, b, c, d) = (free(), free(), free(), free());
+    tokio::Runner::default().start(|context| async move {
+        // B tracks A and D (but not C); A, C and D each track B.
+        let start = |seed: u8, listen, chain: ChainId, primary: Vec<(ValidatorKey, SocketAddr)>| {
+            let peers = Peers {
+                listen,
+                primary,
+                secondary: Vec::new(),
+            };
+            let signer = HandshakeSigner::new(key(seed)).unwrap();
+            let (mut net, oracle) = network(
+                context.child("net").with_attribute("seed", seed),
+                signer,
+                &chain,
+                &peers,
+                8,
+                1_024,
+            )
+            .unwrap();
+            let channel = net.register(CHANNEL, crate::channels::quota(VOTES));
+            (channel, oracle, net.start())
+        };
+        let me_and = |me: (u8, SocketAddr), other: (u8, SocketAddr)| {
+            vec![(public(me.0), me.1), (public(other.0), other.1)]
+        };
+        let ((_, mut at_b), _b_oracle, _hb) = start(
+            2,
+            b,
+            CHAIN,
+            vec![(public(2), b), (public(1), a), (public(4), d)],
+        );
+        let ((mut from_a, _), _a, _ha) = start(1, a, CHAIN, me_and((1, a), (2, b)));
+        let ((mut from_c, _), _c, _hc) = start(3, c, CHAIN, me_and((3, c), (2, b)));
+        let ((mut from_d, _), _d, _hd) = start(4, d, OTHER, me_and((4, d), (2, b)));
+
+        // Each sender retries until its frame is accepted or 10 s pass; only A's arrives.
+        let mut got = Vec::new();
+        for _ in 0..100 {
+            for (sender, tag) in [(&mut from_a, 1u8), (&mut from_c, 3), (&mut from_d, 4)] {
+                let _ = sender.send(Recipients::One(public(2)), vec![tag], false);
+            }
+            let recv = at_b.recv();
+            let sleep = context.sleep(Duration::from_millis(100));
+            futures::pin_mut!(recv, sleep);
+            if let futures::future::Either::Left((Ok((from, frame)), _)) =
+                futures::future::select(recv, sleep).await
+            {
+                got.push((from, frame.as_ref().to_vec()));
+            }
+        }
+        assert!(
+            got.iter().any(|(from, f)| *from == public(1) && f == &[1]),
+            "A's frame never arrived"
+        );
+        assert!(
+            got.iter().all(|(from, _)| *from == public(1)),
+            "a frame from outside the peer set or another chain arrived: {got:?}"
+        );
+    });
+}
