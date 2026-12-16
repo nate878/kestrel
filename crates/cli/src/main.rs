@@ -7,15 +7,17 @@ mod devnet_cmd;
 #[cfg(feature = "devnet")]
 mod devnet_trust;
 mod flood;
+mod help;
 mod load;
 mod node;
 mod output;
 mod send;
 mod session;
+mod status;
 mod ui;
 mod wallet;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use std::process::ExitCode;
 
 use crate::account::Failed;
@@ -38,7 +40,7 @@ struct Cli {
     #[arg(long, global = true, value_name = "NODE")]
     node: Option<usize>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -63,6 +65,9 @@ enum Command {
     /// List the payments this wallet sent, each verified.
     #[command(after_help = "Examples:\n  kestrel history\n  kestrel history --json")]
     History,
+    /// Show each node's verified height and last block, as a table.
+    #[command(after_help = "Examples:\n  kestrel status\n  kestrel status --json")]
+    Status,
     /// Create or restore your wallet.
     #[command(subcommand)]
     Wallet(wallet::Command),
@@ -80,7 +85,12 @@ enum Command {
 fn main() -> ExitCode {
     // Known before parsing, so help and parse errors are labelled for the mode asked (X1e).
     output::set_json(std::env::args_os().any(|a| a == "--json"));
-    let cli = match Cli::try_parse() {
+    // Our own top-level help (owner, 2026-12-16); `kestrel help <command>` stays clap's.
+    let parsed = Cli::command()
+        .override_help(help::text(ui::Ink::of(Stream::Out)))
+        .try_get_matches()
+        .and_then(|m| Cli::from_arg_matches(&m));
+    let cli = match parsed {
         Ok(cli) => cli,
         Err(e) => {
             // Help and parse errors carry the label too (X1e).
@@ -105,7 +115,11 @@ fn main() -> ExitCode {
     let node = None;
     let json = cli.json;
     output::set_json(json);
-    match cli.command {
+    let Some(command) = cli.command else {
+        return finish(status::home(json), json);
+    };
+    match command {
+        Command::Status => finish(status::status(json, node), json),
         Command::Receive => finish(account::receive(json), json),
         Command::Balance => finish(account::balance(json, node), json),
         Command::Send { amount, address } => finish(send::run(json, node, &amount, &address), json),
@@ -119,7 +133,6 @@ fn main() -> ExitCode {
 
 /// The completion script, raw on stdout: it is code, so X1e's label is a shell comment.
 fn completions(shell: clap_complete::Shell) -> ExitCode {
-    use clap::CommandFactory as _;
     use std::io::Write as _;
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut Cli::command(), "kestrel", &mut script);
@@ -168,7 +181,6 @@ pub fn finish(result: Result<(), Failed>, json: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory as _;
 
     /// zsh's tag stays on the first line; the label follows it (Codex 10c).
     #[test]

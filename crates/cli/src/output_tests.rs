@@ -79,7 +79,7 @@ fn utc_dates() {
     assert_eq!(utc(1_797_343_331_000), "2026-12-15 14:02 UTC");
 }
 
-/// X1e: each text stream's first text is the header, `Kestrel · DEVNET` in a devnet build,
+/// X1e: each text stream's first text is the header, `◆ Kestrel · DEVNET` in a devnet build,
 /// then a blank line; once per stream.
 #[test]
 fn devnet_outputs_labelled() {
@@ -89,9 +89,9 @@ fn devnet_outputs_labelled() {
     } else {
         "Kestrel"
     };
-    assert_eq!(Stream::Out.label(), format!("  {title}\n\n"));
+    assert_eq!(Stream::Out.label(), format!("  ◆ {title}\n\n"));
     assert_eq!(Stream::Out.label(), "");
-    assert_eq!(Stream::Err.label(), format!("  {title}\n\n"));
+    assert_eq!(Stream::Err.label(), format!("  ◆ {title}\n\n"));
 }
 
 /// X1e with `--json`, unchanged: a devnet build's JSON carries the network, and each stream's

@@ -111,6 +111,15 @@ pub async fn my_address(context: &tokio::Context) -> Result<Address, Failed> {
         .map_err(key_error)
 }
 
+/// The wallet's address, or `None` when there is no wallet yet; any other failure stops.
+pub async fn maybe_address(context: &tokio::Context) -> Result<Option<Address>, Failed> {
+    match Keys::address_only(context.child("keys")).await {
+        Ok(address) => Ok(Some(address)),
+        Err(kestrel_wallet::keys::Error::NoWallet) => Ok(None),
+        Err(e) => Err(key_error(e)),
+    }
+}
+
 pub fn address(keys: &Keys) -> Result<Address, Failed> {
     keys.address()
         .map_err(|e| Failed::from(format!("Cannot open the wallet: {e}.")))
@@ -378,8 +387,8 @@ fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
                 paint(ink, Style::Warn, "!"),
                 format!("Type {}", e.fields.tx_type),
             ),
-            (0, "sent") => (paint(ink, Style::Ok, "✓"), "Sent".into()),
-            (0, _) => (paint(ink, Style::Ok, "✓"), "Received".into()),
+            (0, "sent") => (paint(ink, Style::Ok, "✔"), "Sent".into()),
+            (0, _) => (paint(ink, Style::Ok, "✔"), "Received".into()),
             (code, _) => (paint(ink, Style::Err, "✗"), format!("Failed {code}")),
         };
         let to = Address::from_hash(e.fields.recipient).encode();

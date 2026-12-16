@@ -26,6 +26,8 @@ devnet = []
 clap = { version = "4.6.10", features = ["derive"] }
 # `kestrel completions <shell>` for `scripts/install.sh` (plan P-2; the clap maintainers' crate).
 clap_complete = "4.6.12"
+# `status` and `history` tables (owner, 2026-12-16; decision 0054). No styling feature: plain text.
+comfy-table = { version = "8.0.1", default-features = false }
 commonware-cryptography = "=2026.11.0"
 commonware-p2p = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
