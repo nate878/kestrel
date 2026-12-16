@@ -49,6 +49,34 @@ impl Fields {
         put(&self.reference.to_be_bytes());
         out
     }
+
+    /// The fields of a version-1 receipt; `None` for another version.
+    pub fn decode(receipt: &Receipt) -> Option<Self> {
+        if receipt[0] != RECEIPT_VERSION {
+            return None;
+        }
+        let array = |at: usize| -> [u8; 32] {
+            let mut a = [0u8; 32];
+            a.copy_from_slice(&receipt[at..at + 32]);
+            a
+        };
+        let u64_at = |at: usize| {
+            let mut a = [0u8; 8];
+            a.copy_from_slice(&receipt[at..at + 8]);
+            u64::from_be_bytes(a)
+        };
+        Some(Self {
+            tx_id: array(1),
+            status: receipt[33],
+            tx_type: u16::from_be_bytes([receipt[34], receipt[35]]),
+            sender: array(36),
+            sender_nonce: u64_at(68),
+            fee_paid: u64_at(76),
+            recipient: array(84),
+            amount: u64_at(116),
+            reference: u64_at(124),
+        })
+    }
 }
 
 /// A receipt's leaf digest: `H("KESTREL-RECEIPT", receipt)`.
@@ -79,6 +107,26 @@ pub fn proof(receipts: &[Receipt], index: u32) -> Result<Proof, bmt::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fields_round_trip() {
+        let f = Fields {
+            tx_id: [1; 32],
+            status: 2,
+            tx_type: 3,
+            sender: [4; 32],
+            sender_nonce: 5,
+            fee_paid: 6,
+            recipient: [7; 32],
+            amount: 8,
+            reference: 9,
+        };
+        assert_eq!(Fields::decode(&f.encode()), Some(f));
+        let mut other = f.encode();
+        other[0] = 2;
+        assert_eq!(Fields::decode(&other), None);
+    }
+
     use serde_json::{Value as Json, json};
 
     const VECTOR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors/receipts-root.json");

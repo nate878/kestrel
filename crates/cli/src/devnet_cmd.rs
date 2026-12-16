@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use crate::output::{err, out};
+
 use clap::Subcommand;
 
 #[derive(Subcommand)]
@@ -28,36 +30,50 @@ pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Init { dir, validators } => match crate::devnet::init(&dir, validators) {
             Ok(devnet) => {
-                println!(
+                out(&format!(
                     "Created a devnet of {} validators in {}.",
                     devnet.nodes.len(),
                     dir.display()
-                );
-                println!(
+                ));
+                #[cfg(feature = "devnet")]
+                {
+                    // X1a: it becomes the machine's current devnet, for the wallet commands.
+                    let recorded = crate::account::home()
+                        .map_err(|f| f.text)
+                        .and_then(|home| crate::devnet_trust::record(&home, &dir));
+                    match recorded {
+                        Ok(()) => out("It is now this machine's current devnet."),
+                        Err(e) => {
+                            err(&format!("Cannot make it the current devnet: {e}."));
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                out(&format!(
                     "Start node i with: kestrel node start {} <i>",
                     dir.display()
-                );
+                ));
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                eprintln!("devnet init failed: {e}");
+                err(&format!("devnet init failed: {e}"));
                 ExitCode::FAILURE
             }
         },
         Command::Load { dir } => {
             let stop = crate::load::run(&dir);
-            eprintln!(
+            err(&format!(
                 "load stopped: {}",
                 stop.err().unwrap_or_else(|| "done".into())
-            );
+            ));
             ExitCode::FAILURE
         }
         Command::Flood { dir, client } => {
             let stop = crate::flood::run(&dir, client);
-            eprintln!(
+            err(&format!(
                 "flood stopped: {}",
                 stop.err().unwrap_or_else(|| "done".into())
-            );
+            ));
             ExitCode::FAILURE
         }
     }

@@ -177,7 +177,9 @@ impl Load {
             .filter_map(|s| s.committed?.checked_sub(s.first?))
             .sum();
         let height = self.tips.values().map(|(h, ..)| *h).max().unwrap_or(0);
-        println!("load: {committed} transfers committed, height {height}");
+        crate::output::out(&format!(
+            "load: {committed} transfers committed, height {height}"
+        ));
     }
 
     fn expire(&mut self, now: SystemTime) {

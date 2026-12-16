@@ -27,24 +27,24 @@ pub fn run(command: Command) -> ExitCode {
 
 fn start(dir: PathBuf, index: usize) -> ExitCode {
     if let Err(refused) = kestrel_node::limits::raise_nofile() {
-        eprintln!("node {index} cannot start: {refused}");
+        crate::output::err(&format!("node {index} cannot start: {refused}"));
         return ExitCode::FAILURE;
     }
     let node = match Devnet::load(&dir).and_then(|d| d.node(&dir, index)) {
         Ok(node) => node,
         Err(e) => {
-            eprintln!("node {index} cannot start: {e}");
+            crate::output::err(&format!("node {index} cannot start: {e}"));
             return ExitCode::FAILURE;
         }
     };
     let config = tokio::Config::new().with_storage_directory(&node.data);
-    println!("node {index}: starting");
+    crate::output::out(&format!("node {index}: starting"));
     let stop = tokio::Runner::new(config).start(|context| async move {
         kestrel_node::run::run(context, node, move |height| {
-            println!("node {index}: committed height {height}");
+            crate::output::out(&format!("node {index}: committed height {height}"));
         })
         .await
     });
-    eprintln!("node {index} stopped: {stop}");
+    crate::output::err(&format!("node {index} stopped: {stop}"));
     ExitCode::FAILURE
 }

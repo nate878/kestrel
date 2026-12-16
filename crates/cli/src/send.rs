@@ -1,0 +1,318 @@
+//! `kestrel send <amount> <address>` (plan Task 12; wallet-trust H2, H3, P3; network T1).
+//!
+//! The address is checked before anything else, offline. The command then proves the
+//! account's state, shows the full address, amount and fee, and asks. After a yes it sends the
+//! signed transfer to every node, watches the account's proven nonce, and once it has
+//! advanced finds the transfer's receipt in the blocks since. "✓" means that receipt was
+//! verified on a finalized block and saved (H2); 30 s without one gives P3's lines.
+
+use std::time::{Duration, Instant};
+
+use commonware_runtime::Supervisor as _;
+use kestrel_crypto::address::Address;
+use kestrel_execution::ledger::execute::cost;
+use kestrel_protocol::receipts::Fields;
+use kestrel_wallet::store::{Change, Kind};
+use kestrel_wallet::tx::Transfer;
+use serde_json::json;
+
+use crate::account::{self, Failed, hex};
+use crate::output::{self, Colour, Stream, amounts, group, paint};
+use crate::session::{Found, Session};
+use crate::wallet::{self, Term};
+
+/// P3: how long `send` waits for the receipt.
+const WAIT: Duration = Duration::from_secs(30);
+/// How often the transfer is sent again to every node while it waits (T1).
+const RESUBMIT: Duration = Duration::from_millis(250);
+/// How long the first requests wait for a node, and the later ones while `send` waits.
+const FIRST: Duration = Duration::from_secs(10);
+const ANSWER: Duration = Duration::from_secs(1);
+/// The pause between state checks.
+const POLL: Duration = Duration::from_millis(50);
+
+/// The address typed, with the ASCII spaces of its groups removed, then decoded exactly
+/// (crypto A2). Refused before any connection, naming the failed check.
+pub fn parse_address(words: &[String]) -> Result<Address, Failed> {
+    let typed: String = words.concat().chars().filter(|c| *c != ' ').collect();
+    Address::decode(&typed).map_err(|e| {
+        Failed::from(format!(
+            "That is not a valid address ({e}). Check it and try again; nothing was sent."
+        ))
+    })
+}
+
+/// The confirmation: the full address in groups of four, the amount and the fee aligned.
+pub fn confirmation(to: &Address, amount: u64, fee: u64) -> String {
+    let shown = amounts(&[amount, fee]);
+    format!(
+        "To      {}\nAmount  {}\nFee     {}",
+        group(&to.encode()),
+        shown[0],
+        shown[1]
+    )
+}
+
+/// P3's line when no receipt came within the wait: H3's when the nonce advanced.
+pub fn unconfirmed(tx_id: &[u8; 32], nonce_advanced: bool) -> String {
+    if nonce_advanced {
+        "Nonce advanced; payment unconfirmed".into()
+    } else {
+        format!(
+            "Sent but not yet verified (tx {}…). Run kestrel history to check again.",
+            hex(&tx_id[..2])
+        )
+    }
+}
+
+pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Result<(), Failed> {
+    let to = parse_address(to)?;
+    let amount = output::parse_amount(amount)?;
+    let mut chain = crate::chain::select(&account::home()?, node)?;
+    let dir = wallet::wallet_dir()?;
+    let mut term = Term::answers()?;
+    let passphrase = term.ask("Passphrase: ", true)?;
+    wallet::with_runtime(&dir, move |ctx| async move {
+        let keys = account::unlock(&ctx, &passphrase).await?;
+        let me = account::address(&keys)?;
+        let key_error = |e| Failed::from(format!("Cannot open the wallet: {e}."));
+        let signing = keys.spending_key().map_err(key_error)?;
+        let tx_keys = keys.tx_keys().map_err(key_error)?;
+        drop(keys);
+        let store = account::store(&ctx, &chain.pins, json).await?;
+        let mut session = Session::connect(ctx.child("net"), &mut chain)?;
+        let mine = session.state(store.anchor(), &me, FIRST).await?;
+        let Some(leaf) = mine.leaf else {
+            return Err(Failed::from(
+                "This wallet has no KSTL yet. Run kestrel receive and ask someone to send you some."
+                    .to_string(),
+            ));
+        };
+        let base = mine.anchor;
+        let store = account::commit(
+            store,
+            Change {
+                anchor: mine.finalization.map(|f| (base, f)),
+                balance: Some((base.header.height, leaf.balance)),
+                objects: Vec::new(),
+            },
+        )
+        .await?;
+        let exists = session.state(&base, &to, FIRST).await?.leaf.is_some();
+        let transfer = Transfer {
+            sender: me,
+            nonce: leaf.nonce,
+            recent: base.digest,
+            keys: (!leaf.has_keys).then_some(tx_keys),
+            to,
+            amount,
+            tip: 0,
+        };
+        let fee = cost(&chain.params, &transfer.unsigned(&chain.params), !exists)
+            .ok_or_else(|| Failed::from("That amount is too large.".to_string()))?;
+        let total = amount.saturating_add(fee);
+        if total > leaf.balance {
+            return Err(Failed::from(format!(
+                "Not enough KSTL: the balance is {} and this payment needs {} with its fee.",
+                output::amount(leaf.balance),
+                output::amount(total)
+            )));
+        }
+        output::out(&confirmation(&to, amount, fee));
+        if !yes(&mut term)? {
+            return Err(Failed::from("Nothing was sent.".to_string()));
+        }
+        let tx = transfer
+            .sign(&signing, &chain.params)
+            .map_err(|e| Failed::from(format!("Cannot sign the payment: {e}.")))?;
+        let (tx_id, bytes) = (tx.id(), tx.encode());
+        let started = Instant::now();
+        let progress = Progress::new(json);
+        let found = wait(
+            &mut session,
+            &base,
+            &me,
+            leaf.nonce,
+            &tx_id,
+            &bytes,
+            &progress,
+        )
+        .await?;
+        progress.clear();
+        let seconds = started.elapsed().as_secs_f64();
+        let Some(found) = found.receipt else {
+            let line = unconfirmed(&tx_id, found.nonce_advanced);
+            return Err(Failed::from(line));
+        };
+        let saved = found
+            .proof
+            .encode()
+            .map_err(|e| Failed::from(format!("Cannot save the receipt: {e:?}.")))?;
+        let height = found.verified.height;
+        account::commit(
+            store,
+            Change {
+                anchor: Some((found.anchor, found.finalization)),
+                balance: None,
+                objects: vec![(Kind::Proof, saved)],
+            },
+        )
+        .await?;
+        let fields = Fields::decode(&found.verified.receipt).ok_or_else(|| {
+            Failed::from("The node sent a receipt of an unknown version.".to_string())
+        })?;
+        if json {
+            output::out(&output::json(json!({
+                "tx": hex(&tx_id),
+                "status": fields.status,
+                "finalized": fields.status == 0,
+                "seconds": (seconds * 10.0).round() / 10.0,
+                "height": height,
+                "amount": amount,
+                "fee": fields.fee_paid,
+                "to": to.encode(),
+            })));
+        } else if fields.status == 0 {
+            output::out(&format!(
+                "{} Finalized in {seconds:.1} s",
+                paint(Stream::Out, Colour::Green, "✓")
+            ));
+        } else {
+            return Err(Failed::from(format!(
+                "The payment was finalized but failed (status {}); only its fee was charged.",
+                fields.status
+            )));
+        }
+        Ok(())
+    })?
+}
+
+fn yes(term: &mut Term<'_>) -> Result<bool, Failed> {
+    match term.ask("Send? [y/n] ", false)?.trim() {
+        "y" | "Y" => Ok(true),
+        "n" | "N" => Ok(false),
+        _ => Err(Failed::from("Answer y or n. Nothing was sent.".to_string())),
+    }
+}
+
+/// What the wait found: the verified receipt, or whether the nonce advanced without one.
+struct Waited {
+    receipt: Option<Found>,
+    nonce_advanced: bool,
+}
+
+/// Sends the transfer to every node, again each [`RESUBMIT`], until the account's proven
+/// nonce passes `nonce`; then finds the receipt for `tx_id` in the blocks above the last
+/// height proven without it. Each block is accepted through E4 from `base`, the committed
+/// anchor, below every block that can hold the transfer.
+async fn wait(
+    session: &mut Session,
+    base: &kestrel_wallet::anchor::Anchor,
+    me: &Address,
+    nonce: u64,
+    tx_id: &[u8; 32],
+    tx: &[u8],
+    progress: &Progress,
+) -> Result<Waited, Failed> {
+    // The highest height proven without the transfer, and the lowest proven with it. The
+    // transfer cannot be in a block finalized before it was sent, so the search starts at
+    // the height proven just before sending.
+    let mut without = base.header.height;
+    let mut with = None;
+    let before = session.state(base, me, ANSWER).await?;
+    match before.leaf {
+        Some(leaf) if leaf.nonce > nonce => {
+            return Err(Failed::from(
+                "Another payment from this wallet used the same nonce; nothing was sent. Try again."
+                    .to_string(),
+            ));
+        }
+        _ => without = without.max(before.anchor.header.height),
+    }
+    let started = Instant::now();
+    let mut resubmit = started;
+    while with.is_none() && started.elapsed() < WAIT {
+        if resubmit <= Instant::now() {
+            session.submit(tx).await;
+            resubmit = Instant::now() + RESUBMIT;
+        }
+        progress.show(started);
+        session.sleep(POLL).await;
+        let state = session.state(base, me, ANSWER).await?;
+        let height = state.anchor.header.height;
+        match state.leaf {
+            Some(leaf) if leaf.nonce > nonce => with = Some(height),
+            _ => without = without.max(height),
+        }
+    }
+    let Some(with) = with else {
+        return Ok(Waited {
+            receipt: None,
+            nonce_advanced: false,
+        });
+    };
+    for height in without + 1..=with {
+        let mut held = None;
+        let mut index = 0;
+        loop {
+            if started.elapsed() >= WAIT {
+                return Ok(Waited {
+                    receipt: None,
+                    nonce_advanced: true,
+                });
+            }
+            progress.show(started);
+            let Some(found) = session.receipt(base, height, index, held.as_ref()).await? else {
+                session.sleep(POLL).await;
+                continue;
+            };
+            if Fields::decode(&found.verified.receipt).is_some_and(|f| f.tx_id == *tx_id) {
+                return Ok(Waited {
+                    receipt: Some(found),
+                    nonce_advanced: true,
+                });
+            }
+            index += 1;
+            if index >= found.leaf_count {
+                break;
+            }
+            held = Some((found.anchor, found.finalization));
+        }
+    }
+    Ok(Waited {
+        receipt: None,
+        nonce_advanced: true,
+    })
+}
+
+/// The single progress line while `send` waits, on a terminal only.
+struct Progress {
+    on: bool,
+}
+
+impl Progress {
+    fn new(json: bool) -> Self {
+        Self {
+            on: !json && Stream::Out.is_terminal(),
+        }
+    }
+
+    fn show(&self, started: Instant) {
+        if self.on {
+            let _ = Stream::Out.write(&format!(
+                "\r\x1b[2KWaiting for verified finality… {:.1} s",
+                started.elapsed().as_secs_f64()
+            ));
+        }
+    }
+
+    fn clear(&self) {
+        if self.on {
+            let _ = Stream::Out.write("\r\x1b[2K");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "send_tests.rs"]
+mod tests;

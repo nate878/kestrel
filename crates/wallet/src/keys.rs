@@ -258,6 +258,17 @@ impl Keys {
         ))
     }
 
+    /// The account's keys as its first transaction carries them (decision 0039): the spending
+    /// public key and the recovery key's fingerprint.
+    pub fn tx_keys(&self) -> Result<kestrel_protocol::tx::Keys, Error> {
+        let recovery =
+            account_recovery_key(&self.recovery, Network::Testnet, ACCOUNT).map_err(Error::Key)?;
+        Ok(kestrel_protocol::tx::Keys {
+            public_key: *self.spending_key()?.public_key().as_bytes(),
+            recovery: kestrel_crypto::address::fingerprint(&recovery.public_key()),
+        })
+    }
+
     /// The account's composite spending key.
     pub fn spending_key(&self) -> Result<CompositeSigningKey, Error> {
         account_spending_key(&self.spending, Network::Testnet, ACCOUNT).map_err(Error::Key)

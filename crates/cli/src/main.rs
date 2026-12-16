@@ -1,45 +1,156 @@
 //! The `kestrel` command-line tool.
 
+mod account;
+mod chain;
 mod devnet;
 mod devnet_cmd;
+#[cfg(feature = "devnet")]
+mod devnet_trust;
 mod flood;
 mod load;
 mod node;
 mod output;
+mod send;
+mod session;
 mod wallet;
 
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
+use crate::account::Failed;
+use crate::output::Stream;
+
 /// Kestrel: a payments chain you can verify yourself.
 #[derive(Parser)]
-#[command(name = "kestrel", version, about)]
+#[command(
+    name = "kestrel",
+    version,
+    about,
+    after_help = "Run kestrel help <command> for its examples."
+)]
 struct Cli {
-    /// Print machine-readable JSON instead of text.
+    /// Print one JSON object instead of text.
     #[arg(long, global = true)]
     json: bool,
+    /// Ask only devnet node <NODE> (by default nodes 0 to 7 in turn).
+    #[cfg(feature = "devnet")]
+    #[arg(long, global = true, value_name = "NODE")]
+    node: Option<usize>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show your address, as text and a QR code, and copy it.
+    #[command(after_help = "Examples:\n  kestrel receive\n  kestrel receive --json")]
+    Receive,
+    /// Show your verified balance.
+    #[command(after_help = "Examples:\n  kestrel balance\n  kestrel balance --json")]
+    Balance,
+    /// Send KSTL: confirms the full address and fee, then waits for verified finality.
+    #[command(
+        after_help = "Examples:\n  kestrel send 5 k1q7sl3gcsrpcyle0t66x00q0p0gz6u6lt7hxgrhaed6y3rqj7mzunqmrn7p3\n  kestrel send 0.25 k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3"
+    )]
+    Send {
+        /// The amount in KSTL, such as 5 or 0.25.
+        amount: String,
+        /// The address, with or without the spaces between its groups.
+        #[arg(required = true, num_args = 1..)]
+        address: Vec<String>,
+    },
+    /// List the payments this wallet sent, each verified.
+    #[command(after_help = "Examples:\n  kestrel history\n  kestrel history --json")]
+    History,
+    /// Create or restore your wallet.
+    #[command(subcommand)]
+    Wallet(wallet::Command),
     /// Create and load a local devnet (test keys only).
     #[command(subcommand)]
     Devnet(devnet_cmd::Command),
     /// Run a node (on Windows, under WSL2).
     #[command(subcommand)]
     Node(node::Command),
-    /// Create or restore your wallet.
-    #[command(subcommand)]
-    Wallet(wallet::Command),
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            // Help and parse errors carry the label too (X1e).
+            let stream = if e.use_stderr() {
+                Stream::Err
+            } else {
+                Stream::Out
+            };
+            let rendered = e.render();
+            let text = if stream.colour() {
+                rendered.ansi().to_string()
+            } else {
+                rendered.to_string()
+            };
+            let _ = stream.write(&text);
+            return ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2));
+        }
+    };
+    #[cfg(feature = "devnet")]
+    let node = cli.node;
+    #[cfg(not(feature = "devnet"))]
+    let node = None;
+    let json = cli.json;
     match cli.command {
+        Command::Receive => finish(account::receive(json), json),
+        Command::Balance => finish(account::balance(json, node), json),
+        Command::Send { amount, address } => finish(send::run(json, node, &amount, &address), json),
+        Command::History => finish(account::history(json, node), json),
+        Command::Wallet(command) => wallet::run(command, json),
         Command::Devnet(command) => devnet_cmd::run(command),
         Command::Node(command) => node::run(command),
-        Command::Wallet(command) => wallet::run(command, cli.json),
+    }
+}
+
+/// A command's end: nothing more on success; otherwise its one line on standard error (a JSON
+/// object with `--json`) and its exit status.
+pub fn finish(result: Result<(), Failed>, json: bool) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failed) => {
+            if json {
+                output::err(&output::json(serde_json::json!({ "error": failed.text })));
+            } else {
+                output::err(&failed.text);
+            }
+            ExitCode::from(failed.code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory as _;
+
+    /// `kestrel help <command>` shows examples for every command a person runs.
+    #[test]
+    fn help_has_examples() {
+        fn walk(cmd: &clap::Command, path: &str, missing: &mut Vec<String>) {
+            for sub in cmd.get_subcommands() {
+                if sub.is_hide_set() || sub.get_name() == "help" {
+                    continue;
+                }
+                let path = format!("{path} {}", sub.get_name());
+                if sub.has_subcommands() {
+                    walk(sub, &path, missing);
+                } else if !sub
+                    .get_after_help()
+                    .is_some_and(|h| h.to_string().contains("kestrel "))
+                {
+                    missing.push(path);
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        walk(&Cli::command(), "kestrel", &mut missing);
+        assert!(missing.is_empty(), "no examples: {missing:?}");
     }
 }

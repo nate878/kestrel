@@ -15,6 +15,7 @@ use kestrel_protocol::header::{HeaderError, HeaderM1};
 pub struct Pins {
     chain_id: ChainId,
     verifier: CommitteeVerifier,
+    members: usize,
     genesis: HeaderM1,
 }
 
@@ -71,6 +72,7 @@ impl Pins {
         }
         Ok(Self {
             verifier: CommitteeVerifier::new(&chain_id, committee.committee()),
+            members: committee.committee().members().len(),
             chain_id,
             genesis: header,
         })
@@ -82,6 +84,12 @@ impl Pins {
 
     pub fn genesis(&self) -> &HeaderM1 {
         &self.genesis
+    }
+
+    /// The genesis committee's size: the most composite verifications one finalization costs
+    /// (B2).
+    pub fn committee_size(&self) -> usize {
+        self.members
     }
 }
 
