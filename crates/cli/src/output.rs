@@ -217,8 +217,20 @@ impl Stream {
         };
         if flag.swap(true, Ordering::SeqCst) {
             String::new()
-        } else if json {
-            format!("{DEVNET}\n")
+        } else {
+            self.first_text()
+        }
+    }
+
+    /// What [`Stream::label`] writes first, whether or not it was written: after the screen is
+    /// cleared, it is written again.
+    pub fn first_text(self) -> String {
+        if JSON.load(Ordering::SeqCst) {
+            if devnet() {
+                format!("{DEVNET}\n")
+            } else {
+                String::new()
+            }
         } else {
             header(self)
         }

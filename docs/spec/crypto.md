@@ -229,7 +229,7 @@ K3. **Keys.** PRK = HKDF-Extract-SHA256(salt = "KESTREL-KDF", IKM = seed). Each 
 K4. **Hardened only.** Every key needs the seed; there is no public derivation. Watch-only wallets import public keys.
 - Proved by: construction (the API derives keys only from a phrase).
 
-K5. **Seeds at rest.** A wallet with a passphrase keeps its seeds (K2) sealed under a key of PBKDF2-HMAC-SHA512(passphrase, salt, iterations), its first 32 bytes; the wallet fixes the count and draws a fresh salt per write. A wallet with none keeps them unsealed in its owner-only directory (wallet-trust W4).
+K5. **Seeds at rest.** A wallet with a passphrase keeps its seeds (K2) sealed under a key of PBKDF2-HMAC-SHA512(passphrase, salt, iterations), its first 32 bytes; the wallet fixes the count and draws a fresh salt per write. A wallet with none seals them under the empty passphrase with one iteration: no secrecy beyond its owner-only directory (wallet-trust W4).
 - Proved by: unit tests `passphrase_key_matches_pbkdf2`, `master_seed_round_trips`.
 
 ### Addresses

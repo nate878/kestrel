@@ -142,7 +142,8 @@ impl Term<'static> {
         let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
         Ok(Self {
             ink: ui::Ink::of(Stream::Err),
-            out: Box::new(io::stderr()),
+            // Labelled as standard error is (X1e).
+            out: Box::new(crate::output::Labelled(Stream::Err)),
             ask: Box::new(move |prompt, _hidden| {
                 Stream::Err.write(prompt)?;
                 read_line_raw(&mut input)
@@ -265,13 +266,20 @@ pub fn create(
     entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), Error>,
 ) -> Result<(), Error> {
     refuse_existing(dir)?;
+    // All randomness is drawn before any word is shown, so none can fail after.
+    let mut draws = Zeroizing::new([[0u8; 32]; 2]);
+    let mut picks = [0u8; 2];
+    for draw in draws.iter_mut() {
+        entropy(draw)?;
+    }
+    entropy(&mut picks)?;
     section(term, "New wallet")?;
-    let spending = new_phrase(term, entropy, "your wallet")?;
+    let spending = new_phrase(term, &draws[0], picks[0], "your wallet")?;
     let recovery = yes(
         term,
         "Add a separate recovery phrase? It takes the account back if your words are lost or stolen. [y/n] ",
     )?
-    .then(|| new_phrase(term, entropy, "your recovery phrase"))
+    .then(|| new_phrase(term, &draws[1], picks[1], "your recovery phrase"))
     .transpose()?;
     let passphrase = passphrase(term)?;
     let address = save(dir, passphrase, spending, recovery)?;
@@ -302,12 +310,11 @@ pub fn restore(
 /// asked back unless the person says they stored them (a devnet build skips the check).
 fn new_phrase(
     term: &mut Term<'_>,
-    entropy: &mut dyn FnMut(&mut [u8]) -> Result<(), Error>,
+    bytes: &[u8; 32],
+    pick: u8,
     what: &str,
 ) -> Result<Phrase, Error> {
-    let mut bytes = Zeroizing::new([0u8; 32]);
-    entropy(&mut *bytes)?;
-    let phrase = Phrase::from_entropy(&bytes).map_err(|e| fail(format!("{e}.")))?;
+    let phrase = Phrase::from_entropy(bytes).map_err(|e| fail(format!("{e}.")))?;
     let words: Vec<&str> = phrase.as_str().split(' ').collect();
     let width = ui::width();
     let ink = term.ink;
@@ -330,10 +337,7 @@ fn new_phrase(
     term.show("\n")?;
     term.ask("Press Enter when you have written them down ", false)?;
     // Clear the screen before anything else, the header again at its top.
-    term.show(&format!(
-        "\x1b[2J\x1b[H{}",
-        crate::output::header(Stream::Tty)
-    ))?;
+    term.show(&format!("\x1b[2J\x1b[H{}", Stream::Tty.first_text()))?;
     section(term, "New wallet")?;
     if crate::output::devnet()
         || yes(
@@ -343,9 +347,7 @@ fn new_phrase(
     {
         return Ok(phrase);
     }
-    let mut pick = [0u8; 1];
-    entropy(&mut pick)?;
-    let first = usize::from(pick[0]) % 8;
+    let first = usize::from(pick) % 8;
     for at in [first, first + 8, first + 16] {
         let answer = term.ask(&format!("Word {}: ", at + 1), true)?;
         if answer.trim() != words[at] {
@@ -426,7 +428,11 @@ fn save(
         )
         .await
     })?
-    .map_err(|e| fail(format!("Cannot save the wallet: {e}.")))
+    .map_err(|e| {
+        fail(format!(
+            "Cannot save the wallet: {e}. Your words still hold the account: run kestrel wallet restore with them."
+        ))
+    })
 }
 
 fn print_address(

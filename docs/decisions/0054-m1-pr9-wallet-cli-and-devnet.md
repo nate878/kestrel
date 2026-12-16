@@ -103,7 +103,7 @@ The owner changed the scope on 2026-12-15, after PR 8:
 - **`--trust-node` and `--verbose` are not in M1,** and not in the help.
 
 ### Owner decisions on the wallet's look and passphrase (2026-12-16, 9c-4)
-- **The passphrase is optional.** A devnet build never asks: its wallet's seeds are stored unsealed in the owner-only wallet directory. A release build asks; Enter on an empty one shows "No passphrase: anyone with access to this computer can spend from this wallet." and asks `Continue? [y/n]`. y keeps the seeds unsealed (W4 version 0x02); n asks again. `send` asks for a passphrase only when one was set.
+- **The passphrase is optional.** A devnet build never asks: its wallet's seeds are stored without a passphrase in the owner-only wallet directory. A release build asks; Enter on an empty one shows "No passphrase: anyone with access to this computer can spend from this wallet." and asks `Continue? [y/n]`. y stores them without one (W4 version 0x02); n asks again. `send` asks for a passphrase only when one was set.
 - **An empty or mismatched passphrase asks again;** the create is never discarded. Any answer but y or n asks again too. The end of a script's answers stops the command with nothing saved.
 - **The three-word check:** a devnet build skips it. A release build keeps it, after "Skip check? Only if you've stored the words safely [y/n]".
 - **24 words only.** `Phrase::parse` already refuses any other count (crypto K1), so nothing changes.
@@ -117,6 +117,7 @@ The owner changed the scope on 2026-12-15, after PR 8:
   - label columns aligned, amounts aligned on the decimal point.
 
   Colour is used only on a terminal, and never with `NO_COLOR`. `--json` is unchanged. X1e's label becomes the header line; with `--json` it stays `DEVNET`.
+- **Applied under the owner's standing rule (Codex 9c-4 round 1, its High):** a wallet with no passphrase is not stored as plain seed bytes. Such a record lived in a plain `Vec` in Kestrel's code and in CW `Metadata`'s map, against crypto Z1. CW's `Secret<T>` has no codec, so a zeroizing value would be a new mechanism. Version 0x02 instead seals the same record under the empty passphrase with one PBKDF2 iteration. This deletes the plaintext path, keeps one record layout and one decoder, and leaves no seed byte outside a zeroizing buffer. It gives no secrecy beyond the owner-only directory, which is what the owner chose. **For the owner:** confirm this reading of "stored unencrypted".
 
 ### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
 - `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.

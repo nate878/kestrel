@@ -462,4 +462,10 @@ fn reads_one_line_unbuffered() {
     assert_eq!(read_line_raw(&mut input).unwrap().as_str(), "first");
     assert_eq!(input.position(), 7);
     assert_eq!(read_line_raw(&mut input).unwrap().as_str(), "second");
+    // The end of the input: an error, so a prompt that asks again stops; a last line with no
+    // newline is still an answer.
+    let eof = read_line_raw(&mut input).unwrap_err();
+    assert_eq!(eof.kind(), std::io::ErrorKind::UnexpectedEof);
+    let mut last = std::io::Cursor::new(b"y".to_vec());
+    assert_eq!(read_line_raw(&mut last).unwrap().as_str(), "y");
 }

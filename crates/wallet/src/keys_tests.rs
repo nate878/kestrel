@@ -134,7 +134,7 @@ fn tampered_wallet_is_corrupt() {
             match damage {
                 0 => record.truncate(RECORD_LEN - 1),
                 1 => record[0] ^= 1,
-                2 => record[MAGIC.len()] = 2,
+                2 => record[MAGIC.len()] = 3,
                 _ => record[RECORD_LEN - TAG_LEN - 1] ^= 1,
             }
             put_record(ctx.child("tamper"), record).await;
@@ -195,7 +195,7 @@ fn passphrase_iterations_pinned() {
     deterministic::Runner::default().start(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
         let seed = phrase.seed();
-        let record = seal(&seed, &seed, "pass", &[7; SALT_LEN], 1_000).unwrap();
+        let record = seal(&seed, &seed, "pass", &[7; SALT_LEN], 1_000, VERSION).unwrap();
         put_record(ctx.child("weak"), record).await;
         let err = Keys::open(ctx.child("open"), Some("pass"))
             .await
@@ -405,8 +405,8 @@ fn address_reads_without_passphrase() {
     });
 }
 
-/// A wallet created with no passphrase (owner, 2026-12-16) keeps its seeds unsealed, version
-/// 0x02, in the same owner-only partition: it opens with no passphrase and says it needs none;
+/// A wallet created with no passphrase (owner, 2026-12-16) is version 0x02, sealed under the
+/// empty passphrase, in the same owner-only partition: it opens with no passphrase and says it needs none;
 /// a sealed wallet says it needs one and does not open without it.
 #[test]
 fn no_passphrase_wallet_opens_without_one() {
@@ -417,8 +417,11 @@ fn no_passphrase_wallet_opens_without_one() {
             .unwrap();
         assert!(!Keys::sealed(ctx.child("sealed")).await.unwrap());
         let record = read_record(ctx.child("read")).await;
-        assert_eq!(record.len(), PLAIN_RECORD_LEN);
-        assert_eq!(record[MAGIC.len()], VERSION_PLAIN);
+        assert_eq!(record.len(), RECORD_LEN);
+        assert_eq!(record[MAGIC.len()], VERSION_OPEN);
+        // Sealed all the same, under the empty passphrase: no seed byte in the clear.
+        let seed = phrase.seed().to_bytes();
+        assert!(!record.windows(16).any(|w| w == &seed[..16]));
         let keys = Keys::open(ctx.child("open"), None).await.unwrap();
         assert_eq!(keys.address().unwrap().encode(), vector_address(0));
         let given = Keys::open(ctx.child("given"), Some("pass"))

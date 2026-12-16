@@ -75,6 +75,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // Known before parsing, so help and parse errors are labelled for the mode asked (X1e).
+    output::set_json(std::env::args_os().any(|a| a == "--json"));
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
