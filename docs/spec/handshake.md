@@ -145,8 +145,8 @@ I4. **Votes untouched.** Votes and certificates are verified only through Patch 
 
 ### Before S3: the devnet's interim transport (B; decision 0054, D-2)
 
-B1. **Classical key exchange, loopback only.** Until S3 lands, the devnet's networks run Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and CUPS V1, as pinned: X25519 key exchange, with I1–I4's composite identity. Only loopback addresses are configured (network D1). This is the dated exception to the Transport hard rule.
-- Proved by: integration test `two_nodes_handshake_over_loopback` (a frame arrives; a key outside the peer set and a node of another chain are refused); network `devnet_config_loopback_only`.
+B1. **Classical key exchange, devnets only.** Until S3 lands, the devnet's networks run Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and CUPS V1, as pinned: X25519 key exchange, with I1–I4's composite identity. A devnet build uses it on any address, test keys only; a release build only on loopback (network D1). This is the dated exception to the Transport hard rule.
+- Proved by: integration tests `two_nodes_handshake_over_loopback` (a frame arrives; a key outside the peer set and a node of another chain are refused) and `two_nodes_handshake_over_lan`; network `release_build_refuses_public_address`.
 
 B2. **Its own namespace.** p2p_namespace = ctx(handshake, chain_id) ‖ "x25519/sake-v1/cups-v1/chacha20poly1305", so a B1 node and an S3 node never complete a handshake.
 - Proved by: unit test `interim_namespace_differs_from_s3`.
@@ -231,3 +231,4 @@ Still open:
 - 2026-12-10: first draft (S3). Upstream check: CW `main` has SAKE generic over `Kem` (#6030) and ML-KEM (#6031), merged 2026-12-09 and not yet released; no hybrid KEM upstream.
 - 2026-12-10: owner decisions O-H1 to O-H4 (decision 0023): deterministic handshake signatures (I2), wait for the release (P1), the KEM, process chain and ML-KEM source accepted, WSL2 mirrored networking required (W1) and a clock check after sleep and wake (W2). Parked until the release.
 - 2026-12-15 (M1 PR 9b; owner, decision 0054 D-2): I1–I4 in force, and the devnet's interim transport B1–B3 (classical X25519, loopback only, its own namespace) until S3 lands.
+- 2026-12-16 (owner, decision 0054): B1 on any address in devnet builds, test keys only; loopback only in release builds.

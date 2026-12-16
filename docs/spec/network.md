@@ -64,8 +64,8 @@ C3. A sync server serves at most 4 requests at once, from all peers together. Be
 PS1. The consensus network tracks only the genesis committee's keys, so a client cannot reach the consensus channels (votes, certificates, resolver, shards, backfill, sync). Clients use the ingress network, which carries only the transaction and proof channels (decision 0052).
 - Proved by: unit test `channels_distinct_and_bounded` (the two networks split the channels); sim scenario `m1_client_cannot_vote` (PR 7b: a client's votes and frames on the consensus network reach no member, and the chain finalizes).
 
-PS2. In M1, peer keys and loopback addresses come from the devnet's configuration (D1). Nothing is discovered.
-- Proved by: unit test `devnet_config_loopback_only`.
+PS2. Peer keys and addresses come from the devnet's configuration (D1). Nothing is discovered.
+- Proved by: unit test `release_build_refuses_public_address`.
 
 ### Transactions (T)
 
@@ -102,11 +102,11 @@ D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus 
 - fresh random consensus keys for each validator, generated inside each node's signer record for this devnet and never derived from a published phrase (signer K7); init refuses a directory that exists;
 - account keys from a fixed, published test phrase, so test balances are reproducible;
 - a genesis with test balances and L = 2⁶³;
-- one configuration per node, with its data directory and a loopback consensus port and ingress port, gathered in `devnet.json` with each node's public key and the genesis file's name;
+- one configuration per node, with its data directory, its host and its consensus port (its ingress port is the next one), gathered in `devnet.json` with each node's public key and the genesis file's name. `--host <host:port>`, once per node in order, names them; without it every node is on loopback;
 - 4 client keys (decision 0052), composite keys for role `handshake` drawn fresh like the consensus keys: client 0 for the load client, 1–3 for wallets;
 - each node's provisioned stores and signer record (D2); every devnet node votes, and a node that does not vote has no signer record (decision 0040).
-It creates `dir` itself, exclusively and owner-only, and writes the marker `init-unfinished` in it first and removes it last; nothing loads a directory holding the marker. It refuses any non-loopback address.
-- Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_is_refused`, `concurrent_inits_one_wins`, `devnet_dir_is_owner_only`, `init_draws_fresh_identities` (two inits of the same size share no consensus or client key, and the second refuses the first's directory).
+It creates `dir` itself, exclusively and owner-only, and writes the marker `init-unfinished` in it first and removes it last; nothing loads a directory holding the marker. A host is an IP address or a DNS name; a build without the CLI's `devnet` feature refuses any non-loopback host (decision 0054). A node listens on all interfaces (`0.0.0.0`) at its ports. Peers are authenticated by key (PS1, handshake I1–I3), not by source address: CW's IP check is off.
+- Proved by: unit tests `release_build_refuses_public_address`, `devnet_hosts_in_node_order`, `two_nodes_handshake_over_lan`, `devnet_init_admits_w1_sizes`, `interrupted_init_is_refused`, `concurrent_inits_one_wins`, `devnet_dir_is_owner_only`, `init_draws_fresh_identities` (two inits of the same size share no consensus or client key, and the second refuses the first's directory).
 
 D2. A node is provisioned once, then started any number of times.
 - **Provisioning** happens only inside `kestrel devnet init`, while its directory holds the `init-unfinished` marker (D1). There, init provisions each node's signer record (signer K7), builds the genesis from the exported public keys, binds each record to its chain ID (signer K8), and creates each node's stores from genesis (`Store::create`). Epoch 0's handoff is the genesis (signer K0). An interrupted init leaves its directory empty or marked; neither loads, and init refuses it until it is removed by hand. No node has run from it, so nothing has voted.
@@ -119,6 +119,15 @@ D3. `scripts/devnet.sh n dir` runs `kestrel devnet init` only if `dir` does not 
 D4. Until S3 lands, the devnet's links use the handshake spec's interim transport (B1–B3).
 - Proved by: D3's CI job; handshake `two_nodes_handshake_over_loopback`.
 
+D5. **Port mapping.** A node whose host is not loopback asks the gateway to map both its ports (TCP): PCP, then NAT-PMP, then UPnP-IGD. It renews each lease at half its life and removes it on a clean stop. One request is in flight at a time, each with a timeout and a size limit. A failed mapping never stops the node. `kestrel node check <dir> <i>` maps the ports, reports the public address or what to do, and tries a TCP connection to every other node's address.
+- Proved by: unit tests `maps_with_pcp`, `falls_back_to_natpmp_then_upnp`, `silent_gateway_times_out`, `oversized_reply_dropped`, `lease_renewed_and_removed`.
+
+D6. **Moving a validator or a wallet's access (devnet builds only).** `kestrel devnet export <i> <file>` refuses a node that has started (its vote journal partition exists, or BINDING records a vote). It writes an owner-only archive of node i's data directory with `devnet.json` and the genesis, syncs it, then removes node i's data directory, so the key stays in one place (signer: a copied key is never reused). `kestrel devnet export --wallet <file>` writes the genesis, `devnet.json` and client key 2. `kestrel devnet import <file> <dir>` unpacks into a new owner-only `dir`, refuses any member that is not a plain file or directory under it, and for a wallet writes the selector `~/.kestrel/devnet`. An archive imported twice runs one key twice; nothing detects that before M3 (signer AR2, AR3).
+- Proved by: unit tests `export_refuses_a_started_node`, `export_removes_the_source`, `import_refuses_existing_dir`, `import_refuses_unsafe_members`, `wallet_import_writes_selector`; `imported_node_starts`.
+
+D7. **Faucet.** On a devnet build, `kestrel faucet <amount>` sends `amount` to this wallet from the test phrase's account 65, which genesis funds for the faucet alone, through `send`'s verified path.
+- Proved by: CI job `devnet_smoke` (a faucet payment to an empty wallet is verified).
+
 ## Failure handling
 
 | Event | Behaviour |
@@ -130,6 +139,7 @@ D4. Until S3 lands, the devnet's links use the handshake spec's interim transpor
 | Verification queue full | The arrival is dropped (T3) |
 | Pool full | The lowest tip per byte is evicted (T5) |
 | Wrong genesis, damaged journal | The node does not start (D2) |
+| No port mapping | The node runs; `node check` says what to do (D5) |
 
 ## Security argument
 
@@ -167,3 +177,4 @@ Each rule names its proving tests.
 - 2026-12-15 (M1 PR 9b-1 code round 1; decision 0054): C2 on the real transport: one retained peer set per network, and the ingress network's `max_peers` counts the node itself (212,604,928 bytes). The ingress network tracks only the node and its clients.
 - 2026-12-15 (M1 PR 9b-2; owner): C2's `devnet_smoke` clause states only what it shows, liveness and bounded memory under a flood; the queue bound rests on `queues_within_c2`.
 - 2026-12-15 (M1 PR 9b-2; owner, after the fix check): init creates the devnet directory itself, exclusively and owner-only, with an `init-unfinished` marker written first and removed last; an interrupted init is removed by hand (D1, D2). The staging directory and its rename are gone.
+- 2026-12-16 (owner, decision 0054): D1 takes a host per node (any address in devnet builds, loopback only in release builds; listen on all interfaces; no IP check); D5 port mapping, D6 moving a validator or a wallet's access, D7 faucet.
