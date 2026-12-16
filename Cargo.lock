@@ -2810,6 +2810,7 @@ dependencies = [
  "qrcode",
  "rpassword",
  "serde_json",
+ "tokio",
  "zeroize",
 ]
 

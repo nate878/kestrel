@@ -12,7 +12,7 @@ use crate::ui::{self, Ink, Style, paint};
 pub const MENU: &[(&str, &str)] = &[
     ("Wallet", "send · receive · balance · history"),
     ("Network", "status · devnet init"),
-    ("Node", "node start"),
+    ("Node", "node start · node check"),
 ];
 
 fn age(state: &State) -> String {

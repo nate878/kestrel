@@ -168,6 +168,10 @@ pub fn warn(ink: Ink, text: &str) -> String {
     marked(paint(ink, Style::Warn, "!"), text)
 }
 
+pub fn bad(ink: Ink, text: &str) -> String {
+    marked(paint(ink, Style::Err, "✗"), text)
+}
+
 /// `mark text`, the text wrapped at the layout's width and aligned after the mark.
 fn marked(mark: String, text: &str) -> String {
     format!("{MARGIN}{mark} {}", wrap(text, 4, width()).trim_start())
