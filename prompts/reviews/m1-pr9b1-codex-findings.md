@@ -37,3 +37,15 @@ The High is in network D2's start order again, the second round in a row there. 
 | M: an oversized configuration panics in CW's `track`. | **Fixed:** `network` counts the distinct peers, the node itself included, and returns an error. Test: `oversized_peer_set_refused`. |
 | M: the K1 test can miss an early bind. | **Fixed:** the ports are probed while the runtime still runs every task it started. |
 | L: the genesis file could be reached through a symlink. | **Fixed:** the genesis must be a regular file, not a link (`symlink_metadata`). This is tested on Unix. |
+
+## Code round 2 (of 3): reject, with 1 High, 3 Mediums and 1 Low. Stopped under process rule 3.
+
+The High is the Windows build again, the second round in a row. Round 1's source gate (`cfg(unix)`) did not remove the dependency: CW's storage, which `kestrel-node` pulls in, does not build on Windows (decision 0008). The work stops; the simpler design goes to the owner. Nothing below is fixed yet.
+
+| Finding | Status |
+|---|---|
+| H: Windows CI still builds Unix-only storage through `kestrel-cli` → `kestrel-node`. | **Waiting for the owner.** Proposed: `kestrel-cli` joins the Windows CI job's Linux-only list, beside node, signer and wallet (decisions 0008 and 0019: they run under WSL2 on Windows). The `cfg(unix)` gate is then deleted. The alternative is target-gated dependencies in `kestrel-cli`, which 9c's wallet commands would need again. |
+| M: the start API takes the handshake chain from `Node.chain`, not from the chain K1 checked. | Waiting. Fix: use `running.chain_id`. |
+| M: duplicate configured ports panic in CW's listener. | Waiting. Fix: refuse duplicates when the config is loaded. |
+| M: the K1 test can miss a network spawned early. | Waiting. Fix: assert that the network entry point was never called. |
+| L: C2's test checks the config's fields, not the receivers' capacity. | Waiting. |
