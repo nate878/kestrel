@@ -75,6 +75,8 @@ pub enum Stop {
     Corrupt(String),
     /// The signer record is missing, damaged or could not be written.
     Signer(kestrel_signer::Error),
+    /// K1 step 0: the record's key is not bound to a chain yet (signer K7). It is kept.
+    Unbound,
     /// K1 retired the key (K5 has run).
     Retired(Reason),
     /// The store stopped while the node ran.
@@ -97,6 +99,7 @@ impl fmt::Display for Stop {
             Self::Corrupt(e) => write!(f, "the node's data is corrupt: {e}"),
             Self::Signer(e) => write!(f, "{e}"),
             // K5's message, exactly.
+            Self::Unbound => f.write_str("this key is not bound to a chain yet"),
             Self::Retired(reason) => write!(f, "{reason}"),
             Self::Fatal(e) => write!(f, "{e}"),
             Self::Sync(e) => write!(f, "the syncing start failed: {e}"),
@@ -202,6 +205,7 @@ where
     let (record, key) = match record {
         Some(mut record) => match record.start(expected.0, 0).await.map_err(Stop::Signer)? {
             Startup::Vote(key) => (Some(record), Some(key)),
+            Startup::Unbound => return Err(Stop::Unbound),
             Startup::Retired(reason) => return Err(Stop::Retired(reason)),
         },
         None => (None, None),

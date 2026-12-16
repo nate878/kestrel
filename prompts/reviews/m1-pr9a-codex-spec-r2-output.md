@@ -1,0 +1,11 @@
+**Approve with fixes.** The round-one K5/K6, K1, Open, and K8 retry fixes hold in the spec. D1 now cites K7, both changelogs agree, and T1/P1 correctly exclude provisioning. The 9a implementation and new tests are **unverified**.
+
+| Severity | spec:line | Issue | Evidence | Smallest fix |
+|---|---|---|---|---|
+| Medium | signer:319 | The planned API leaves K8’s caller restriction unenforced. | Plan:135–138 returns a public key from `provision` and puts `bind` on ordinary `Record`, which `open` can construct. A restored UNBOUND record could then clear vote history after AR4’s window if the journal is gone. | Give bind only to the live staging flow that ran K7. Test that a reopened UNBOUND record cannot bind. Replace the obsolete retry and signing-history text at plan:33–34. |
+| Medium | signer:95,316–320,454 | The named proofs miss K7 crash cuts and depend on a fixture slated for deletion. | `every_write_survives_one_damaged_copy` predates K7/K8. The P1 K6 case uses the queued draw at `sim/src/scenarios/s5_power_loss/record.rs:193–205`. | Cover both K7/K8 syncs, damage to either copy after completion, and staging discard. Adapt the K6 fixture for rotation. |
+| Low | signer:85,316,419–422,458 | The table, API wording, and rollback test lag the rules. | K5 also removes UNBOUND. `Startup::Vote` returns a signing key with `to_bytes`. AR3 says “Two cases” before three bullets, and T5 promises safe startup after record-only rollback. | List K5, scope secret exchange to provisioning, and specify that restoring UNBOUND stops at K1. |
+
+Pinned Commonware `metadata/storage.rs:104–125,358–407,505–570` selects one checksummed map and alternates sync targets. K7 cuts yield missing/empty or unbound state. K8 cuts yield unbound or bound state in staging. F1 fallback after a K8 cut returns UNBOUND, which stops before Simplex. A copied UNBOUND record also stops. Unauthorized rebinding on the same chain can recreate AR2/AR3’s equivocation risk.
+
+Keep K1’s stop-and-preserve behavior. Deleting step 2 would cost automatic retirement and durable removal of a bare KEY, and Open would still need to reject that state. For rule 6, trim K8’s retry rationale and keep staging discard in D2.

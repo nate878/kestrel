@@ -35,8 +35,8 @@ async fn create_store(ctx: &Ctx, g: &Genesis) {
 
 /// A provisioned voter's record: a key bound to `chain` that has not voted.
 async fn create_record(ctx: &Ctx, chain: [u8; 32]) {
-    let mut record = Record::create(ctx.child("provision")).await.unwrap();
-    record.new_key(chain).await.unwrap();
+    let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
+    provisioned.bind(chain).await.unwrap();
 }
 
 async fn binding(ctx: &Ctx) -> Option<Binding> {
@@ -152,6 +152,25 @@ fn retired_key_exits_with_its_message() {
         // K5 ran: the record keeps BINDING without KEY.
         let record = Record::open(ctx.child("check")).await.unwrap();
         assert!(!record.has_key());
+    });
+}
+
+/// Signer K1 step 0: a provisioned record that was never bound stops the node, and keeps its
+/// key unbound.
+#[test]
+fn unbound_record_stops_the_node() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let g = genesis(4, 1);
+        create_store(&ctx, &g).await;
+        drop(Record::provision(ctx.child("provision")).await.unwrap());
+        let stop = start(ctx.child("start"), config(&g, true))
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(stop, Stop::Unbound), "{stop:?}");
+        assert_eq!(stop.to_string(), "this key is not bound to a chain yet");
+        let record = Record::open(ctx.child("check")).await.unwrap();
+        assert!(record.has_key() && record.is_unbound());
     });
 }
 

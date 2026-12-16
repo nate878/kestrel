@@ -66,11 +66,14 @@ fn journal_partition_name() {
 
 #[test]
 fn empty_record_never_votes() {
-    // Only provisioning's `create` leaves an empty record, and `open` refuses it; `start` on
-    // that handle refuses it too (decision 0040, D-5).
+    // An empty record never reaches K1: `open` refuses it (decision 0040, D-5). No API makes
+    // one: K7 writes KEY with UNBOUND in its first write.
     deterministic::Runner::default().start(|ctx| async move {
-        let mut record = Record::create(ctx.child("create")).await.unwrap();
-        assert!(matches!(record.start(CHAIN, 0).await, Err(Error::Missing)));
+        write_raw(&ctx, &[]).await;
+        assert!(matches!(
+            Record::open(ctx.child("open")).await,
+            Err(Error::Missing)
+        ));
     });
 }
 

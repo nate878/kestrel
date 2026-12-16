@@ -19,8 +19,8 @@
 //!
 //! And its record `Crash` point (`crash.rs`): every durable operation on the signer record's
 //! partition, a `WriteOptions::SYNC` write or a `sync`, passes it. The record syncs with CW
-//! `Metadata::sync`, which never uses `start_sync`. Provisioning also draws the member's key
-//! from `Member::draw` (`node::provision`).
+//! `Metadata::sync`, which never uses `start_sync`. Provisioning (K7) also draws the member's
+//! seed key from `Member::draw` (`node::provision_record`; decision 0054).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -92,7 +92,7 @@ pub struct Member {
     pub hold: Hold,
     pub crash: Crash,
     /// Bytes the next random draws return, then the runtime's: provisioning draws the
-    /// member's committee key through the signer's own K6 path (`node::provision`).
+    /// member's committee key through the signer's own K7 path (`node::provision_record`).
     pub draw: Draw,
     /// How many times the member lost its stores (decision 0053, D-5): every partition but the
     /// signer record and the vote journal is read under this generation, so a member that lost

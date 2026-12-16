@@ -73,24 +73,6 @@ fn open_refuses_missing_record() {
 }
 
 #[test]
-fn create_refuses_existing_record() {
-    deterministic::Runner::default().start(|ctx| async move {
-        let record = Record::create(ctx.child("create")).await.unwrap();
-        assert!(record.binding().is_none() && !record.has_key());
-        drop(record);
-        assert!(matches!(
-            Record::create(ctx.child("again")).await,
-            Err(Error::Exists)
-        ));
-        // A voter's record is never empty: the empty record it made opens as a lost one.
-        assert!(matches!(
-            Record::open(ctx.child("open")).await,
-            Err(Error::Missing)
-        ));
-    });
-}
-
-#[test]
 fn record_round_trips() {
     deterministic::Runner::default().start(|ctx| async move {
         write_raw(
@@ -135,7 +117,7 @@ fn malformed_record_is_corrupt() {
             "voted = 0 with epoch 5",
             vec![(2, binding_value(CHAIN, 0, 5))],
         ),
-        ("an unknown key 3", vec![(3, vec![0])]),
+        ("an unknown key 4", vec![(4, vec![0])]),
     ];
     for (name, entries) in rows {
         deterministic::Runner::default().start(|ctx| async move {
@@ -240,9 +222,8 @@ fn open_refuses_a_lost_or_damaged_record() {
 fn provisioned_record_missing_a_copy_stops_unchanged() {
     for removed in [b"left".as_slice(), b"right"] {
         deterministic::Runner::default().start(|ctx| async move {
-            let mut record = Record::create(ctx.child("create")).await.unwrap();
-            record.new_key(CHAIN).await.unwrap();
-            drop(record);
+            let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
+            provisioned.bind(CHAIN).await.unwrap();
             ctx.remove(PARTITION, Some(removed)).await.unwrap();
             let kept: &[u8] = if removed == b"left" {
                 b"right"
@@ -273,9 +254,8 @@ fn provisioned_record_missing_a_copy_stops_unchanged() {
 #[test]
 fn both_copies_damaged_is_corrupt() {
     deterministic::Runner::default().start(|ctx| async move {
-        let mut record = Record::create(ctx.child("create")).await.unwrap();
-        record.new_key(CHAIN).await.unwrap();
-        drop(record);
+        let provisioned = Record::provision(ctx.child("provision")).await.unwrap();
+        provisioned.bind(CHAIN).await.unwrap();
         damage(&ctx, b"left").await;
         damage(&ctx, b"right").await;
         let opened = Record::open(ctx.child("open")).await;

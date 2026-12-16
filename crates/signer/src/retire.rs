@@ -2,10 +2,10 @@
 //! reuses an old one. Rotation's authorization (K6 step 4) is M3's.
 
 use crate::Error;
-use crate::record::{BINDING, Binding, KEY, Record, SECRET_LEN, encode_key};
+use crate::record::{BINDING, Binding, KEY, Record, UNBOUND, encode_key};
 use commonware_runtime::Supervisor;
 use commonware_storage::Context;
-use kestrel_crypto::composite::{CompositePublicKey, CompositePurpose, CompositeSigningKey};
+use kestrel_crypto::composite::CompositePublicKey;
 use rand_core::TryCryptoRng;
 use zeroize::Zeroizing;
 
@@ -23,6 +23,8 @@ impl<E: Context + Supervisor> Record<E> {
         self.voting = false;
         let meta = self.meta_mut()?;
         drop(meta.remove(&KEY).map(Zeroizing::new));
+        meta.remove(&UNBOUND);
+        self.unbound = false;
         if self.binding.is_none() {
             let marker = Binding::unvoted(chain_id);
             self.meta_mut()?.put(BINDING, marker.encode());
@@ -39,8 +41,8 @@ impl<E: Context + Supervisor> Record<E> {
     }
 
     /// K6 steps 1–3: retires any KEY (or finishes an interrupted retirement), then writes a new
-    /// random key with BINDING = (`chain_id`, 0, 0) in one write. Provisioning calls it on a new
-    /// record. Returns the new public key.
+    /// random key with BINDING = (`chain_id`, 0, 0) in one write. Returns the new public key.
+    /// Provisioning is K7's `provision`, not this.
     pub async fn new_key(&mut self, chain_id: [u8; 32]) -> Result<CompositePublicKey, Error>
     where
         E: TryCryptoRng,
@@ -63,18 +65,13 @@ impl<E: Context + Supervisor> Record<E> {
         if self.has_key() || self.binding.is_some() {
             self.retire(chain_id).await?;
         }
-        let mut secret = Zeroizing::new([0u8; SECRET_LEN]);
-        self.context
-            .try_fill_bytes(secret.as_mut())
-            .map_err(|e| Error::Rng(e.to_string()))?;
-        let key = CompositeSigningKey::from_bytes(&secret, CompositePurpose::ValidatorConsensus)
-            .map_err(Error::Generate)?;
+        let (secret, public) = self.draw()?;
         let binding = Binding::unvoted(chain_id);
         let meta = self.meta_mut()?;
         meta.put(KEY, encode_key(&secret).to_vec());
         meta.put(BINDING, binding.encode());
         self.binding = Some(binding);
-        Ok(key.public_key())
+        Ok(public)
     }
 }
 

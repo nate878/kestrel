@@ -99,7 +99,7 @@ T6. A peer over its rate is slowed by Commonware's rate limiter. A malformed fra
 ### Devnet (D)
 
 D1. `kestrel devnet init <dir> --validators n` accepts only an n that consensus W1 admits and that is at most 19 (4, 7, 10, 13, 16 or 19). It writes:
-- fresh random consensus keys for each validator, generated for this devnet and never derived from a published phrase (signer K5);
+- fresh random consensus keys for each validator, generated inside each node's signer record for this devnet and never derived from a published phrase (signer K7);
 - account keys from a fixed, published test phrase, so test balances are reproducible;
 - a genesis with test balances and L = 2⁶³;
 - one configuration per node, with its data directory and a loopback address;
@@ -108,7 +108,7 @@ It writes into a temporary directory and renames it into place last, so an inter
 - Proved by: unit tests `devnet_config_loopback_only`, `devnet_init_admits_w1_sizes`, `interrupted_init_leaves_nothing`.
 
 D2. A node is provisioned once, then started any number of times.
-- **Provisioning** happens only inside `kestrel devnet init`'s staging directory (D1), before it is renamed into place. There, init creates each node's stores from genesis (`Store::create`), its signer record (signer K6); epoch 0's handoff is the genesis (signer K0). An interrupted init leaves only the staging directory, which the next init removes. No node has run from it, so nothing has voted.
+- **Provisioning** happens only inside `kestrel devnet init`'s staging directory (D1), before it is renamed into place. There, init provisions each node's signer record (signer K7), builds the genesis from the exported public keys, binds each record to its chain ID (signer K8), and creates each node's stores from genesis (`Store::create`). Epoch 0's handoff is the genesis (signer K0). An interrupted init leaves only the staging directory, which the next init removes. No node has run from it, so nothing has voted.
 - **`kestrel node start`** first raises its soft `RLIMIT_NOFILE` to the hard limit (on macOS at most `OPEN_MAX`), and refuses to start if the hard limit is below 4,096 (F4; decision 0041). It provisions nothing: it creates no store and no record. G4's recovery is the only repair it makes. It opens the stores, checks their chain ID against genesis, and applies signer K1 before the engine starts. Missing or damaged stores or metadata stop it, so a lost record can never look like a fresh start. A lost or damaged signer record stops it (signer spec, Signer record, Open), and a lost journal retires the key (K1). A damaged journal stops it (signer K2), and a retired key never votes.
 - Proved by: unit tests `nofile_raised_or_refused`, `start_refuses_other_genesis`, `start_never_creates` (an installed directory with any store or record missing stops the node), `interrupted_init_leaves_nothing`; sim scenarios `m1_signer::retire_on_lost_signer_record_after_voting`, `damaged_journal_stays_stopped`, `retire_on_missing_partition`.
 
@@ -161,3 +161,4 @@ Each rule names its proving tests.
 - 2026-12-14 (M1 PR 6d; owner): the votes channel's burst is 3 (C2), so queued input is at most 10 × `max_peers` × `MAX_MESSAGE` (313,771,520 bytes at 23).
 - 2026-12-15 (M1 PR 7a; owner, decision 0052): clients use a separate ingress network for the transaction and proof channels (PS1, Definitions), and C2's bound is per network; T1 states the client's rule for new accounts and replacements.
 - 2026-12-15 (M1 PR 8a; owner, decision 0053): the sync channel carries Commonware resolver messages; C3 bounds serving by count across peers, not per peer, and drops the 5 s deadline; T6 names the channels where a malformed frame blocks its sender.
+- 2026-12-15 (M1 PR 9a; owner, decision 0054 D-1): D2's provisioning is signer K7, then the genesis from the exported keys, then K8's bind.

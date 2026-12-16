@@ -18,6 +18,8 @@ pub const PARTITION: &str = "signer";
 pub(crate) const KEY: U64 = U64::new(1);
 /// BINDING: `chain_id[32] ‖ voted u8 ‖ last_voted_epoch u64`, big-endian.
 pub(crate) const BINDING: U64 = U64::new(2);
+/// UNBOUND: empty. With KEY, a provisioned key not yet bound to a chain (K7).
+pub(crate) const UNBOUND: U64 = U64::new(3);
 /// MLDSA44-Ed25519-SHA512, provisional until the crypto registry.
 const SUITE: u16 = 0x0001;
 /// RFC 10073 SerializePrivateKey: ML-DSA seed 32 ‖ Ed25519 private key 32.
@@ -139,30 +141,13 @@ pub struct Record<E: Context> {
     /// `None` after a failed write: CW drops its handle on error.
     pub(crate) meta: Option<RawMetadata<E>>,
     pub(crate) binding: Option<Binding>,
+    /// UNBOUND is present (K7): K1 stops at step 0.
+    pub(crate) unbound: bool,
     /// K1 returned `Vote` for the KEY now held; cleared by retirement and by a new key (K3).
     pub(crate) voting: bool,
 }
 
 impl<E: Context + Supervisor> Record<E> {
-    /// Provisioning only: creates an empty record, refusing a partition that holds a blob
-    /// (network D2).
-    pub async fn create(context: E) -> Result<Self, Error> {
-        if holds_blob(&context, PARTITION).await? {
-            return Err(Error::Exists);
-        }
-        let meta = Self::init(&context).await?;
-        let meta = meta.sync().await.map_err(|source| Error::Metadata {
-            op: "create the signer record",
-            source,
-        })?;
-        Ok(Self {
-            context,
-            meta: Some(meta),
-            binding: None,
-            voting: false,
-        })
-    }
-
     /// Opens a voter's record. A record that is missing, lacks one of CW's two copies, or holds
     /// neither KEY nor BINDING is `Missing`: CW's `init` would create a missing copy, and opens
     /// a lost or damaged copy as empty, while a voter's record is never empty (decision 0040).
@@ -174,7 +159,10 @@ impl<E: Context + Supervisor> Record<E> {
         if meta.keys().next().is_none() {
             return Err(Error::Missing);
         }
-        if let Some(other) = meta.keys().find(|k| **k != KEY && **k != BINDING) {
+        if let Some(other) = meta
+            .keys()
+            .find(|k| **k != KEY && **k != BINDING && **k != UNBOUND)
+        {
             return Err(Error::Corrupt {
                 what: "record",
                 detail: format!("unknown key {other:?}"),
@@ -184,10 +172,27 @@ impl<E: Context + Supervisor> Record<E> {
             decode_key(v)?;
         }
         let binding = meta.get(&BINDING).map(|v| Binding::decode(v)).transpose()?;
+        let unbound = match meta.get(&UNBOUND) {
+            None => false,
+            Some(v) if !v.is_empty() => {
+                return Err(Error::Corrupt {
+                    what: "UNBOUND",
+                    detail: format!("{} bytes, expected none", v.len()),
+                });
+            }
+            Some(_) if meta.get(&KEY).is_none() || binding.is_some() => {
+                return Err(Error::Corrupt {
+                    what: "UNBOUND",
+                    detail: "without KEY, or with BINDING".into(),
+                });
+            }
+            Some(_) => true,
+        };
         Ok(Self {
             context,
             meta: Some(meta),
             binding,
+            unbound,
             voting: false,
         })
     }
@@ -218,7 +223,7 @@ impl<E: Context + Supervisor> Record<E> {
 
     /// CW's `init`. Corruption it reports (both copies invalid, or a value its codec refuses)
     /// is `Corrupt`, with CW's detail.
-    async fn init(context: &E) -> Result<RawMetadata<E>, Error> {
+    pub(crate) async fn init(context: &E) -> Result<RawMetadata<E>, Error> {
         RawMetadata::init(context.child("metadata"), config())
             .await
             .map_err(|source| match source {
@@ -236,6 +241,30 @@ impl<E: Context + Supervisor> Record<E> {
     /// BINDING, if present.
     pub fn binding(&self) -> Option<Binding> {
         self.binding
+    }
+
+    /// Whether the record holds UNBOUND: a provisioned key not yet bound (K7).
+    pub fn is_unbound(&self) -> bool {
+        self.unbound
+    }
+
+    /// KEY's public key, for tests.
+    #[cfg(test)]
+    pub(crate) fn stored_public(
+        &self,
+    ) -> Result<kestrel_crypto::composite::CompositePublicKey, Error> {
+        let value = self
+            .meta
+            .as_ref()
+            .and_then(|m| m.get(&KEY))
+            .ok_or(Error::Closed)?;
+        let secret = decode_key(value)?;
+        kestrel_crypto::composite::CompositeSigningKey::from_bytes(
+            &secret,
+            kestrel_crypto::composite::CompositePurpose::ValidatorConsensus,
+        )
+        .map(|k| k.public_key())
+        .map_err(Error::Key)
     }
 
     /// Whether the record holds KEY.
@@ -274,6 +303,7 @@ impl<E: Context> fmt::Debug for Record<E> {
                 &self.meta.as_ref().map(|m| m.get(&KEY).is_some()),
             )
             .field("binding", &self.binding)
+            .field("unbound", &self.unbound)
             .finish_non_exhaustive()
     }
 }

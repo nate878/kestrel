@@ -40,7 +40,8 @@ This narrows risk O1 (cloned or rolled-back signing state can double-sign) but d
 - proposer signatures (decision 0002);
 - a Kestrel journal fix (F1 stays open until closed, decision 0004);
 - machine binding of keys (decision 0005);
-- native Windows validators (decision 0008).
+- native Windows validators (decision 0008);
+- **open, needed by M2:** a validator that provisions on its own machine, publishes its public key, and binds in a later process once genesis exists. K8 forbids binding a reopened record (AR3), so this flow does not work yet. It is to be designed with O1 before M2 (decision 0054).
 
 ## Definitions
 
@@ -80,17 +81,19 @@ Commonware `Metadata` writes each sync to the older of two checksummed copies (C
 
 | Key | Name | Value layout | Written by |
 | --- | --- | --- | --- |
-| 1 | KEY | `suite: u16` ‖ `len: u16` ‖ `secret: [u8; len]`. For suite `0x0001` (MLDSA44-Ed25519-SHA512, provisional until the crypto registry), `len = 64` and `secret` = RFC 10073 §4 SerializePrivateKey (ML-DSA seed 32 ‖ Ed25519 private key 32). | K6, together with BINDING |
-| 2 | BINDING | `chain_id: [u8; 32]` ‖ `voted: u8` (0 = no vote yet, 1 = voted) ‖ `last_voted_epoch: u64` (0 when `voted = 0`) | K6 (`voted = 0`), K3 (`voted = 1`) |
+| 1 | KEY | `suite: u16` ‖ `len: u16` ‖ `secret: [u8; len]`. For suite `0x0001` (MLDSA44-Ed25519-SHA512, provisional until the crypto registry), `len = 64` and `secret` = RFC 10073 §4 SerializePrivateKey (ML-DSA seed 32 ‖ Ed25519 private key 32). | K6, together with BINDING; K7, together with UNBOUND |
+| 2 | BINDING | `chain_id: [u8; 32]` ‖ `voted: u8` (0 = no vote yet, 1 = voted) ‖ `last_voted_epoch: u64` (0 when `voted = 0`) | K6 and K8 (`voted = 0`), K3 (`voted = 1`) |
+| 3 | UNBOUND | empty | K7; removed by K8 or K5 |
 
 No other keys exist.
 - **No record:** a node that does not vote. Whether a node votes is its configuration; a voter's record is never empty (decision 0040).
 - **KEY with BINDING:** a voting key.
+- **KEY with UNBOUND:** a provisioned key not yet bound to a chain (K7). It never signs.
 - **BINDING without KEY:** a retired key whose rotation has not yet run (K5).
-- **KEY without BINDING:** an inconsistent record (K1).
-- **Open:** a voter whose record is missing, lacks one of `Metadata`'s two copies, or holds neither KEY nor BINDING (which is how `Metadata` opens a lost or damaged copy) stops the node; only provisioning creates a record (network D2). Any other blob in the partition, a value with another length or layout, `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
-- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `create_refuses_existing_record`, `malformed_record_is_corrupt`, `open_refuses_stray_or_empty_blobs`, `open_refuses_a_lost_or_damaged_record`.
-- **Writes:** every write of the record (K1 step 6, K3, K5, K6 step 3) syncs it twice, so both `Metadata` copies hold it and one damaged copy rolls nothing back. A stop between the two syncs followed by damage to the newer copy is part of F1 (decision 0040).
+- **KEY alone:** an inconsistent record (K1).
+- **Open:** a voter whose record is missing, lacks one of `Metadata`'s two copies, or holds neither KEY nor BINDING (which is how `Metadata` opens a lost or damaged copy) stops the node; only provisioning creates a record (network D2). Any other blob in the partition, a value with another length or layout, UNBOUND without KEY or with BINDING (checked before a missing record), `voted` other than 0 or 1, `voted = 0` with a non-zero epoch, a suite other than `0x0001`, or any other key is corruption, and the node stops (decision 0040).
+- Proved by: `kestrel-signer` tests `open_refuses_missing_record`, `provision_refuses_existing_record`, `malformed_record_is_corrupt`, `open_refuses_stray_or_empty_blobs`, `open_refuses_a_lost_or_damaged_record`.
+- **Writes:** every write of the record (K1 step 6, K3, K5, K6 step 3, K7, K8) syncs it twice, so both `Metadata` copies hold it and one damaged copy rolls nothing back. A stop between the two syncs followed by damage to the newer copy is part of F1 (decision 0040).
 - Proved by: `kestrel-signer` test `every_write_survives_one_damaged_copy`.
 
 ### Journal partition name
@@ -267,8 +270,9 @@ In M1 (one epoch), epoch 0's handoff record is the genesis body: its hash is the
 - Proved by (M1): `start_refuses_other_genesis` (network D2).
 
 K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node reads the signer record and applies, in order:
+0. UNBOUND present: stop with "this key is not bound to a chain yet", keeping the key. Only step 6 starts the engine.
 1. KEY absent and BINDING present: finish an interrupted retirement (K5), then exit with the retirement message.
-2. KEY present and BINDING absent: retire (inconsistent record).
+2. KEY alone, with neither BINDING nor UNBOUND: retire (inconsistent record).
 3. BINDING `chain_id ≠ c`: retire.
 4. `voted = 1` and `last_voted_epoch > e`: retire (the journal or state is older than this key's last vote).
 5. `voted = 1`, `last_voted_epoch = e`, and partition `voter-<c>-<e>` holds no blob: retire (missing journal).
@@ -277,7 +281,7 @@ K1. Before starting the Simplex engine for epoch `e` on chain `c`, the node read
 A record holding neither KEY nor BINDING never reaches K1: it stops the node at open (Signer record, Open).
 
 Commonware opens an absent partition as an empty journal without error (CW `storage/src/journal/segmented/manager.rs:280-300`). This check is the only thing that tells a lost journal from a new one. K1 detects a journal that is missing or older than the signer record. It cannot detect the signer record and journal rolled back together (AR3).
-- Proved by: `kestrel-signer` tests `empty_record_never_votes`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `journal_with_older_binding_records_the_vote_at_start`, `crash_stop_and_lost_journal_never_restart_the_key`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`; sim `m1_signer::journaled_vote_then_lost_journal_retires`, `k1_step6_interrupted_at_each_sync`.
+- Proved by: `kestrel-signer` tests `unbound_record_never_starts`, `empty_record_never_votes`, `retire_on_key_without_binding`, `retire_on_chain_mismatch`, `retire_on_older_epoch`, `retire_on_missing_partition` (a partition never created, and one whose blobs were removed), `start_on_new_epoch`, `start_with_journal_present`, `start_with_no_vote_yet`, `unvoted_key_starts_at_a_later_epoch_without_journal`, `journal_with_older_binding_records_the_vote_at_start`, `crash_stop_and_lost_journal_never_restart_the_key`, `interrupted_retirement_resumes_on_start`, `retire_reason_follows_k1_order`, `other_chain_comes_before_missing_journal`; sim `m1_signer::journaled_vote_then_lost_journal_retires`, `k1_step6_interrupted_at_each_sync`.
 
 K2. A journal that Commonware cannot replay (J4) stops the node. Because the failure persists, every restart stops again. The operator's path out is K6. If the operator deletes the partition instead, K1 step 5 retires the key.
 - Proved by: `sim` `m1_signer::damaged_journal_stays_stopped`, then `retire_on_missing_partition`; `voter_panic_stops_the_node`.
@@ -289,7 +293,7 @@ K4. When finalized state records double-vote evidence (D4) against this node's c
 - Proved by: M3 test `retire_on_own_slashing_evidence`.
 
 K5. Retiring a key does the following, in order:
-1. remove KEY from the signer record, keeping BINDING, or writing BINDING = (`c`, 0, 0) if it is absent, and write the record (Writes). BINDING without KEY therefore always marks a retirement;
+1. remove KEY and any UNBOUND from the signer record, keeping BINDING, or writing BINDING = (`c`, 0, 0) if it is absent, and write the record (Writes). BINDING without KEY therefore always marks a retirement;
 2. drop the in-memory key (the value removed from the record is zeroized as it is removed, before the write);
 3. return to the caller.
 
@@ -308,7 +312,13 @@ K6. `kestrel validator rotate-key`:
 4. only then writes the rotation authorization for the operator to sign offline.
 
 The setup wizard takes the same path. It never reuses a consensus key, so a restored disk that goes through the wizard always gets a new key.
-- Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_after_interrupted_retirement`, which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
+- Proved by: `kestrel-signer` tests of the record steps `rotate_key_never_reuses_existing_key`, `rotate_key_crash_before_record_sync`, `rotate_key_crash_after_first_sync`, `rotate_key_after_interrupted_retirement`, `rotate_key_from_unbound` (K5 removes UNBOUND with KEY), which become CLI tests when the command lands (decision 0040); wizard test `setup_never_reuses_existing_key`.
+
+K7. **Provision.** On a partition holding no blob, the node draws a new key and writes KEY and UNBOUND in one write (Writes). It returns the public key and a handle on which alone K8 can run. No API imports a secret; the secret leaves the record only as the in-process signing key K1 step 6 gives the engine.
+- Proved by: `kestrel-signer` tests `provision_exports_only_the_public_key`, `provision_refuses_existing_record`, `provision_crash_at_each_sync` (missing or empty, or unbound), `unbound_without_key_is_corrupt`, `unbound_with_binding_is_corrupt`, `provision_and_bind_survive_one_damaged_copy`.
+
+K8. **Bind.** `bind(c)` exists only on K7's handle, in the process that provisioned (M1's `kestrel devnet init`), so a reopened record cannot be bound; c is the chain ID of the genesis that names the key (network D2). One write removes UNBOUND and writes BINDING = (`c`, 0, 0) (Writes).
+- Proved by: `kestrel-signer` tests `bind_writes_binding_once`, `bind_crash_at_each_sync` (unbound or bound, never mixed), and the `compile_fail` doctest `reopened_record_cannot_bind`; network `interrupted_init_leaves_nothing`.
 
 ### Rotation
 
@@ -407,9 +417,10 @@ Coordinated restart: specified in M4. Until then a halted testnet is reset with 
 
 - **AR1:** storage that acknowledges a flush and later loses the data, including a WSL2 host that does not pass flushes to the drive. No software test detects it (design, Security model).
 - **AR2:** a copy of the key voting on another machine has no local signal until M3 brings on-chain evidence (K4). Before that, A1 alone holds. Reassess with proof of possession before M5.
-- **AR3:** a rollback that K1 cannot see, caused by restoring a backup, a filesystem or VM/WSL snapshot, or by AR1, after which the node is started without the wizard. Two cases:
+- **AR3:** a rollback that K1 cannot see, caused by restoring a backup, a filesystem or VM/WSL snapshot, or by AR1, after which the node is started without the wizard. Three cases:
   - the signer record and the journal are rolled back together, to any earlier point and in any epoch, with or without the handoff records;
-  - the current epoch's journal alone is rolled back to an earlier, non-empty state within the epoch BINDING records.
+  - the current epoch's journal alone is rolled back to an earlier, non-empty state within the epoch BINDING records;
+  - a record restored to its unbound state after the key voted: it stops at K1 step 0, and K8 cannot bind it again.
 
   K1 compares the journal only with the signer record, and Kestrel keeps no durable record outside the data directory, so the restored pair looks consistent. This breaks A1. The hard rule "a restored or copied consensus key is retired" is enforced by the wizard, which always makes a new key, not by detection. The guides say to restore a validator only through the wizard and never to snapshot-roll-back its data directory (decision 0005).
 - **AR4:** the journal is deleted or lost after the first durable vote of an epoch and before BINDING records it, at K3's write or, after a stop inside that window, at the next start (K1 step 6). K1 then sees an older BINDING and starts with an empty journal. The window is one `Metadata` sync once per epoch, plus the time until the next start if the node stops inside it; it no longer extends past that start (decision 0046).
@@ -428,7 +439,7 @@ Unit tests and vectors are named under each rule.
 
 ### S5 part 1, before M1 (decision 0032)
 
-Before M1 the only flush points are the vote journal's sync (H5's `journal-sync-before` and `journal-sync-after`) and the simulation block store's (`block-write-before`, `block-write-after` and `block-sync-after`). In M1 the signer record's two syncs of K3, K5 and K6 join them (decision 0051); the handoff sync (K0) joins in M3.
+Before M1 the only flush points are the vote journal's sync (H5's `journal-sync-before` and `journal-sync-after`) and the simulation block store's (`block-write-before`, `block-write-after` and `block-sync-after`). In M1 the signer record's two syncs of K3 and K5 join them (decision 0051). K7's and K8's run only in provisioning, whose interruption is discarded (K8), and K6 has no M1 caller; their crash cuts are unit tests (decision 0054); the handoff sync (K0) joins in M3.
 
 P1. **T1 by power loss.** At each flush point, one member halts and, within 1 ms, loses power alone while the others run on. Halted before a sync, it loses what the sync would have made durable, or keeps a proper prefix or a subset of its bytes, checked byte for byte. For the journal, that is the net difference between the durable and the completed-sync images; for the block store, it is the block, after its write. Halted after a sync, it keeps what the sync made durable. The torn journal replays the same entries as the durable image, the completed-sync image's replay strictly extends that replay, and the replay holds every vote the member sent. The pass bar is the harness's two parts across the loss, with B3 judged against the blocks that survived. Finality resumes, and every member finalizes a view at least 100 numbers past the latest vote when the member rejoins; skipped views count.
 - Proved by: `sim` `s5_power_loss_at_every_flush_point`; the record's syncs, on the real node: `s5_power_loss_at_record_flush_points` (the record comes back as before or after the write).
@@ -445,7 +456,7 @@ P3. **A2's flush latency on Linux.** A2's latency subcheck (64 × (append 4 KiB,
 | T2 Restore from backup | Back up a running validator's data directory, run on, then restore it: (a) through the wizard; (b) started directly in a later epoch; (c) started directly in the same epoch. | K6 (a: a new key, the old one never signs); AR3 documented (b, c: not detected) |
 | T3 Two machines, one key | Copy the signer record and journal to a second machine and start both. Before M3, record the conflicting votes and check that peers block the equivocator; from M3, expect K4 retirement. | D4, K4, AR2 |
 | T4 Whole-committee power loss | Cut power to all validators within 100 ms; restart together and in random order. | J2, J3, D1, K0, A1 |
-| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same epoch and in an earlier epoch, with and without the handoff records. | K1: a to an earlier epoch or to an empty partition (step 5 retires); b in either epoch (safe start, the journal is intact). AR3 documented: a within the same epoch to a non-empty prefix; c in every case (not detected). |
+| T5 Filesystem rollback | Roll back (a) the journal only, (b) the signer record only, (c) both, to snapshots in the same epoch and in an earlier epoch, with and without the handoff records. | K1: a to an earlier epoch or to an empty partition (step 5 retires); b in either epoch (safe start, the journal is intact), or to its unbound state (step 0 stops). AR3 documented: a within the same epoch to a non-empty prefix; c in every case (not detected). |
 | T6 Windows host under WSL2 | Host sleep mid-view, then wake after 10 s, 10 min and across an epoch boundary; `wsl --shutdown` mid-view; host power cut. | J2, A1, K0, K1; voter clock-jump rule (design) |
 | T8 Flush test | Each A2 check fails one at a time, on Linux and in WSL2 (including a data directory under `/mnt/c`). | A2 |
 | T9 Rotation | A valid rotation, every R1 rejection, a second rotation replacing a pending one, a key reused after retirement. | R1–R4 |
@@ -498,3 +509,5 @@ Resolved by the owner on 2026-12-08:
 - 2026-12-12: S5 part 1, before M1 (decision 0032): P1 runs T1 by one member's power loss at every flush point that exists before M1, P2 runs T4, and P3 measures A2's flush latency on the development host. No rule changed.
 - 2026-12-14 (owner, 6c Codex round 1): K1 step 6 writes BINDING at start when the epoch's journal holds a blob and BINDING is older. CW's voter does not replay-report own votes at or below its floor, so K3's replay path missed them (decision 0046). AR4 ends at the next start. Writes lists K1 step 6; O1's loss detection says BINDING may also record a journaled epoch.
 - 2026-12-14 (M1 PR 6g): the signer record's syncs (K3, K5, K6) join P1's flush points; K1, K2 and P1 name their sim proofs (decision 0051). No rule changed.
+- 2026-12-15 (M1 PR 9a; owner, decision 0054 D-1): provisioning before genesis. The record gains UNBOUND (K7), and K8 binds the chain ID in one later write. K1 step 0 stops an unbound key. Provisioning no longer uses K6, so K6 leaves P1's sim cases. The sim provisions and binds as init does; its queued draw stays only so K7 draws each member's seed key (decision 0054). K5 removes UNBOUND with KEY; AR3 covers an unbound record restored and bound again.
+- 2026-12-15 (owner, on #107): K7 and K8 approved for M1, where devnet init provisions and binds in one process. Open for M2: provisioning on a validator's own machine with a bind in a later process, to be designed with O1 (Scope, Not built).

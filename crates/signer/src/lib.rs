@@ -4,11 +4,13 @@
 //! durably (K5) and replaced by a new key, never a reused one (K6 steps 1–3).
 
 mod error;
+mod provision;
 mod record;
 mod retire;
 mod start;
 mod vote;
 
 pub use error::Error;
+pub use provision::Provisioned;
 pub use record::{Binding, PARTITION, Record};
 pub use start::{Reason, Startup, journal_partition};

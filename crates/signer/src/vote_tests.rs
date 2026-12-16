@@ -128,7 +128,9 @@ fn binding_survives_one_damaged_copy() {
 #[test]
 fn record_vote_needs_a_voting_key() {
     deterministic::Runner::default().start(|ctx| async move {
-        let mut record = Record::create(ctx.child("create")).await.unwrap();
+        // A provisioned, unbound record: K1 never authorized it.
+        drop(Record::provision(ctx.child("provision")).await.unwrap());
+        let mut record = Record::open(ctx.child("open")).await.unwrap();
         assert!(matches!(
             record.record_vote(0).await,
             Err(Error::Corrupt { .. })

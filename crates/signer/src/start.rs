@@ -22,6 +22,8 @@ pub fn journal_partition(chain_id: &[u8; 32], epoch: u64) -> String {
 
 /// K1's decision.
 pub enum Startup {
+    /// Step 0: the key is not bound to a chain yet (K7). It is kept; the node stops.
+    Unbound,
     /// Step 6: vote with this key.
     Vote(Box<CompositeSigningKey>),
     /// Steps 1–5: the key is retired (K5 has run); the node exits with the reason's message.
@@ -31,6 +33,7 @@ pub enum Startup {
 impl fmt::Debug for Startup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Unbound => f.write_str("Unbound"),
             Self::Vote(_) => f.write_str("Vote([redacted])"),
             Self::Retired(r) => write!(f, "Retired({r:?})"),
         }
@@ -42,7 +45,7 @@ impl fmt::Debug for Startup {
 pub enum Reason {
     /// Step 1: BINDING without KEY, an earlier retirement interrupted.
     Interrupted,
-    /// Step 2: KEY without BINDING.
+    /// Step 2: KEY alone, with neither BINDING nor UNBOUND.
     Inconsistent,
     /// Step 3: BINDING names another chain.
     OtherChain,
@@ -75,10 +78,13 @@ impl fmt::Display for Reason {
 }
 
 impl<E: Context + Supervisor> Record<E> {
-    /// K1 for epoch `epoch` on chain `chain_id`, steps 1–6 in order. Step 6 first writes BINDING =
+    /// K1 for epoch `epoch` on chain `chain_id`, steps 0–6 in order. Step 6 first writes BINDING =
     /// (c, 1, e) when the epoch's journal holds a blob and BINDING is older. A record holding neither
     /// KEY nor BINDING is `Missing`: a voter's record is never empty (decision 0040, D-5).
     pub async fn start(&mut self, chain_id: [u8; 32], epoch: u64) -> Result<Startup, Error> {
+        if self.unbound {
+            return Ok(Startup::Unbound);
+        }
         let reason = match (self.has_key(), self.binding) {
             (false, None) => return Err(Error::Missing),
             (false, Some(_)) => Reason::Interrupted,
