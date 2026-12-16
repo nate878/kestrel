@@ -24,6 +24,10 @@ jobs:
         include:
           - os: ubuntu-latest
             exclude: ""
+          # macOS: the whole workspace (owner, 2026-12-16; plan Task 4). Validators and wallets run
+          # natively there.
+          - os: macos-latest
+            exclude: ""
           # Commonware's runtime storage does not build on Windows (decision 0008): Windows
           # validators run under WSL2, so crates on Commonware's runtime are Linux-only here.
           # The wallet verifies QMDB proofs, which pulls in the runtime, so it runs under WSL2
@@ -46,8 +50,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace ${{ matrix.exclude }} --all-targets --locked -- -D warnings
       - run: cargo nextest run --workspace ${{ matrix.exclude }} --locked
-      # The CLI's devnet build (wallet-trust X1a, X1e), Linux only.
-      - if: matrix.os == 'ubuntu-latest'
+      # The CLI's devnet build (wallet-trust X1a, X1e), Linux and macOS.
+      - if: matrix.os != 'windows-latest'
         run: |
           cargo clippy -p kestrel-cli --features devnet --all-targets --locked -- -D warnings
           cargo nextest run -p kestrel-cli --features devnet --locked
@@ -169,20 +173,32 @@ jobs:
     # `scripts/devnet.sh`. Transfers finalize within 60 s; a node killed with kill -9 and
     # restarted rejoins; the devnet stopped and started again resumes; the wallet sends,
     # receives and verifies end to end.
-    name: devnet_smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: devnet_smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install
-      # The devnet build, for the smoke's wallet steps (wallet-trust X1a).
-      - run: cargo build -p kestrel-cli --release --locked --features devnet
+      # The devnet build, through the install script (plan P-11): it builds the release binary
+      # with the devnet feature, installs it and its completions; --yes removes nothing.
+      - run: scripts/install.sh --yes
+      - name: The installed binary and its completions
+        run: |
+          bin=$HOME/.local/bin; [ "$(uname -s)" = Darwin ] && bin=/usr/local/bin
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/kestrel" --version
+          bash -n "${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions/kestrel"
+          test -s "${XDG_DATA_HOME:-$HOME/.local/share}/zsh/site-functions/_kestrel"
       - run: scripts/devnet-smoke.sh
         env:
-          KESTREL: target/release/kestrel
+          KESTREL: kestrel
 
   vendor-upstream-tests:
     # Consensus spec F2: Commonware's consensus test suite on the vendored, patched source.
