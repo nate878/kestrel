@@ -9,7 +9,10 @@
 //!   "clients": [ "<hex>" ] }
 //! ```
 
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs as _};
+use std::net::{Ipv4Addr, SocketAddr};
+
+use commonware_p2p::{Address, Ingress};
+use commonware_utils::hostname::Hostname;
 use std::path::{Path, PathBuf};
 
 use kestrel_consensus::key::ValidatorKey;
@@ -34,41 +37,44 @@ pub struct NodeEntry {
     pub ingress: u16,
 }
 
-/// The most addresses a host's name is resolved to, of which the first IPv4 one is used.
-const RESOLVED_MAX: usize = 8;
-
-/// Whether `host` is an IPv4 address or a DNS name (letters, digits, `-` and `.`; at most 253).
+/// Whether `host` is an IPv4 address (of loopback, only `127.0.0.1`, where a loopback node
+/// listens) or a DNS name as Commonware's `Hostname` validates it, in lower case.
 pub fn valid_host(host: &str) -> bool {
-    host.parse::<Ipv4Addr>().is_ok()
-        || (!host.is_empty()
-            && host.len() <= 253
-            && !host.starts_with(['.', '-'])
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.'))
+    match host.parse::<Ipv4Addr>() {
+        Ok(ip) => !ip.is_loopback() || ip == Ipv4Addr::LOCALHOST,
+        Err(_) => host == host.to_ascii_lowercase() && Hostname::new(host).is_ok(),
+    }
 }
 
-/// Whether `host` (none: loopback) is a literal loopback address.
+/// Whether `host` (none: loopback) is the loopback address.
 pub fn is_loopback(host: Option<&str>) -> bool {
     host.is_none_or(|h| h.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()))
 }
 
-/// `host`'s address at `port`, IPv4 only (network D1): loopback without a host, the address
-/// itself for an IPv4 literal, else the first IPv4 address of at most [`RESOLVED_MAX`] its
-/// name resolves to.
-pub fn resolve(host: Option<&str>, port: u16) -> Result<SocketAddr, String> {
+/// What a peer dials for `host` at `port` (network D1): loopback without a host, the address
+/// for an IPv4 literal, else the name, which Commonware resolves at each dial (CW
+/// `types.rs` `Ingress::resolve`), so a bad name delays only that peer and a changed address
+/// needs no restart. The egress side is unused: a public devnet has CW's IP check off.
+pub fn dial(host: Option<&str>, port: u16) -> Result<Address, String> {
     let Some(host) = host else {
-        return Ok(loopback(port));
+        return Ok(Address::Symmetric(loopback(port)));
     };
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
-        return Ok(SocketAddr::from((ip, port)));
+        return Ok(Address::Symmetric(SocketAddr::from((ip, port))));
     }
-    (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot resolve {host}: {e}"))?
-        .take(RESOLVED_MAX)
-        .find(SocketAddr::is_ipv4)
-        .ok_or_else(|| format!("{host} has no IPv4 address"))
+    let host = Hostname::new(host).map_err(|e| format!("{host:.64}: {e:?}"))?;
+    Ok(Address::Asymmetric {
+        ingress: Ingress::Dns { host, port },
+        egress: SocketAddr::from(([0, 0, 0, 0], 0)),
+    })
+}
+
+/// An address as a person reads it: `ip:port` or `name:port`.
+pub fn shown(address: &Address) -> String {
+    match address.ingress() {
+        Ingress::Socket(a) => a.to_string(),
+        Ingress::Dns { host, port } => format!("{}:{port}", host.as_str()),
+    }
 }
 
 /// The whole devnet.
@@ -186,11 +192,11 @@ impl Devnet {
         self.nodes.iter().any(|n| !is_loopback(n.host.as_deref()))
     }
 
-    /// Each node's key and resolved ingress address, for a client.
-    pub fn ingress_addresses(&self) -> Result<Vec<(ValidatorKey, SocketAddr)>, String> {
+    /// Each node's key and ingress address, for a client.
+    pub fn ingress_addresses(&self) -> Result<Vec<(ValidatorKey, Address)>, String> {
         self.nodes
             .iter()
-            .map(|n| Ok((n.key.clone(), resolve(n.host.as_deref(), n.ingress)?)))
+            .map(|n| Ok((n.key.clone(), dial(n.host.as_deref(), n.ingress)?)))
             .collect()
     }
 
@@ -212,7 +218,9 @@ impl Devnet {
                     v => {
                         let h = v.as_str().ok_or("a host is not a string")?;
                         if !valid_host(h) {
-                            return Err(format!("{h:.64} is not an IPv4 address or a host name"));
+                            return Err(format!(
+                                "{h:.64} is not an IPv4 address (127.0.0.1 for loopback) or a lower-case host name"
+                            ));
                         }
                         Some(h.to_string())
                     }
@@ -265,8 +273,8 @@ impl Devnet {
     }
 
     /// Node `index` of the devnet in `dir`: its storage directory `dir/node-<index>`, the
-    /// genesis, and both networks' peers (resolved now, IPv4). A public devnet's node listens on
-    /// all interfaces.
+    /// genesis, and both networks' peers. On a public devnet every node listens on all
+    /// interfaces, as its IP check is off (one decision, `public`).
     pub fn node(&self, dir: &Path, index: usize) -> Result<Node, String> {
         let me = self
             .nodes
@@ -284,17 +292,17 @@ impl Devnet {
         let consensus = self
             .nodes
             .iter()
-            .map(|n| Ok((n.key.clone(), resolve(n.host.as_deref(), n.consensus)?)))
+            .map(|n| Ok((n.key.clone(), dial(n.host.as_deref(), n.consensus)?)))
             .collect::<Result<Vec<_>, String>>()?;
         let public = self.public();
         let listen = |port| {
-            if is_loopback(me.host.as_deref()) {
-                loopback(port)
-            } else {
+            if public {
                 SocketAddr::from(([0, 0, 0, 0], port))
+            } else {
+                loopback(port)
             }
         };
-        let my_ingress = resolve(me.host.as_deref(), me.ingress)?;
+        let my_ingress = dial(me.host.as_deref(), me.ingress)?;
         Ok(Node {
             index,
             data,

@@ -41,8 +41,9 @@ pub type Oracle = lookup::Oracle<ValidatorKey>;
 pub struct Peers {
     /// This node's listening address: loopback, or all interfaces on a public devnet.
     pub listen: SocketAddr,
-    /// Peers it dials and accepts: the committee, with their addresses on this network.
-    pub primary: Vec<(ValidatorKey, SocketAddr)>,
+    /// Peers it dials and accepts: the committee, with their addresses on this network (an IP
+    /// address, or a name CW resolves at each dial).
+    pub primary: Vec<(ValidatorKey, Address)>,
     /// Peers it only accepts: the devnet's clients, on the ingress network.
     pub secondary: Vec<ValidatorKey>,
     /// Beyond loopback (network D1; only a devnet build sets it, through `Devnet::load`): any
@@ -136,7 +137,10 @@ where
     BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if !peers.public
         && (!peers.listen.ip().is_loopback()
-            || peers.primary.iter().any(|(_, a)| !a.ip().is_loopback()))
+            || peers
+                .primary
+                .iter()
+                .any(|(_, a)| !matches!(a, Address::Symmetric(s) if s.ip().is_loopback())))
     {
         return Err("a devnet network listens and dials on loopback only (network D1)".into());
     }
@@ -162,11 +166,7 @@ where
     }
     config.bypass_ip_check = peers.public;
     let (network, mut oracle) = lookup::Network::new(context, config);
-    let primary = peers
-        .primary
-        .iter()
-        .map(|(k, a)| (k.clone(), Address::from(*a)))
-        .collect::<Vec<_>>();
+    let primary = peers.primary.clone();
     // A client has no address of its own: secondaries are only accepted, never dialed.
     let unspecified = SocketAddr::from(([127, 0, 0, 1], 0));
     let secondary = peers
@@ -256,7 +256,7 @@ pub fn client<E>(
     signer: HandshakeSigner,
     chain: &ChainId,
     limits: &Limits,
-    nodes: &[(ValidatorKey, SocketAddr)],
+    nodes: &[(ValidatorKey, Address)],
     public: bool,
 ) -> Result<ClientNetwork<E>, String>
 where
@@ -264,7 +264,7 @@ where
 {
     let listen = SocketAddr::from(([127, 0, 0, 1], 0));
     let mut primary = nodes.to_vec();
-    primary.push((signer.public_key(), listen));
+    primary.push((signer.public_key(), Address::Symmetric(listen)));
     let peers = Peers {
         listen,
         primary,

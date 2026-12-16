@@ -3,8 +3,8 @@
 //! A devnet build takes both from the machine's current devnet (`devnet_trust`); any other
 //! build pins no chain yet, so the commands that need one refuse.
 
+use commonware_p2p::Address;
 use std::fs::File;
-use std::net::SocketAddr;
 use std::path::Path;
 
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
@@ -18,8 +18,9 @@ use kestrel_wallet::anchor::Pins;
 pub struct Chain {
     pub pins: Pins,
     pub params: Params,
-    /// Each node's key and ingress address, in the devnet's order.
-    pub nodes: Vec<(ValidatorKey, SocketAddr)>,
+    /// Each node's key and ingress address (an IP address, or a name CW resolves at each dial),
+    /// in the devnet's order.
+    pub nodes: Vec<(ValidatorKey, Address)>,
     /// Each of `nodes`' number in the devnet (`--node <i>` keeps one).
     pub numbers: Vec<usize>,
     /// Whether the nodes may be beyond loopback (network D1: a devnet build's public devnet).
@@ -36,7 +37,7 @@ pub struct Chain {
 #[cfg(feature = "devnet")]
 pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
     let selected = crate::devnet_trust::select(home)?;
-    let mut nodes: Vec<(ValidatorKey, SocketAddr)> = selected
+    let mut nodes: Vec<(ValidatorKey, Address)> = selected
         .devnet
         .ingress_addresses()
         .map_err(|e| format!("The current devnet: {e}."))?;

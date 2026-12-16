@@ -61,7 +61,7 @@ fn two_nodes_handshake_over_loopback() {
         let start = |seed: u8, listen, chain: ChainId, primary: Vec<(ValidatorKey, SocketAddr)>| {
             let peers = Peers {
                 listen,
-                primary,
+                primary: primary.into_iter().map(|(k, a)| (k, a.into())).collect(),
                 secondary: Vec::new(),
                 public: false,
             };
@@ -156,7 +156,7 @@ fn queues_within_c2() {
     let limits = Limits::compute(&public(1));
     let peers = |listen| Peers {
         listen,
-        primary: vec![(public(1), listen)],
+        primary: vec![(public(1), listen.into())],
         secondary: Vec::new(),
         public: false,
     };
@@ -195,7 +195,7 @@ fn oversized_peer_set_refused() {
         let listen = free();
         let peers = Peers {
             listen,
-            primary: vec![(public(1), listen), (public(2), free())],
+            primary: vec![(public(1), listen.into()), (public(2), free().into())],
             secondary: vec![public(3)],
             public: false,
         };
@@ -216,7 +216,7 @@ fn occupied_port_refused() {
         let listen = held.local_addr().unwrap();
         let peers = Peers {
             listen,
-            primary: vec![(public(1), listen)],
+            primary: vec![(public(1), listen.into())],
             secondary: Vec::new(),
             public: false,
         };
@@ -244,7 +244,7 @@ fn client_links_four_nodes_within_a_second() {
         for &(seed, listen) in &nodes {
             let peers = Peers {
                 listen,
-                primary: vec![(public(seed), listen)],
+                primary: vec![(public(seed), listen.into())],
                 secondary: vec![client_key.clone()],
                 public: false,
             };
@@ -279,7 +279,7 @@ fn client_links_four_nodes_within_a_second() {
             &limits,
             &nodes
                 .iter()
-                .map(|&(s, a)| (public(s), a))
+                .map(|&(s, a)| (public(s), a.into()))
                 .collect::<Vec<_>>(),
             false,
         )
@@ -341,7 +341,10 @@ fn two_nodes_handshake_over_lan() {
         let start = |seed: u8, me: SocketAddr, other: (u8, SocketAddr), beyond: bool| {
             let peers = Peers {
                 listen: SocketAddr::from(([0, 0, 0, 0], me.port())),
-                primary: vec![(public(seed), port(me)), (public(other.0), port(other.1))],
+                primary: vec![
+                    (public(seed), port(me).into()),
+                    (public(other.0), port(other.1).into()),
+                ],
                 secondary: Vec::new(),
                 public: beyond,
             };

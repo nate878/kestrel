@@ -57,10 +57,18 @@ fn loopback_devnet_loads() {
     assert_eq!(node.data, dir.join("node-2"));
     for peers in [&node.consensus, &node.ingress] {
         assert!(peers.listen.ip().is_loopback());
-        assert!(peers.primary.iter().all(|(_, a)| a.ip().is_loopback()));
+        assert!(
+            peers
+                .primary
+                .iter()
+                .all(|(_, a)| a.egress_ip().is_loopback())
+        );
     }
     assert_eq!(node.consensus.primary.len(), 4);
-    assert_eq!(node.ingress.primary, vec![(public(3), loopback(31_002))]);
+    assert_eq!(
+        node.ingress.primary,
+        vec![(public(3), loopback(31_002).into())]
+    );
     assert_eq!(node.ingress.secondary.len(), 4);
     assert!(node.consensus.secondary.is_empty());
     assert!(loaded.node(&dir, 4).is_err());
@@ -122,9 +130,18 @@ fn devnet_hosts_in_node_order() {
         assert!(!valid_host(bad), "{bad:?}");
     }
     assert!(valid_host("my-pc.example.org") && valid_host("192.168.1.20"));
+    // Only 127.0.0.1 among loopback literals (where a loopback node listens); names in lower
+    // case, with valid labels (Codex M2-1a).
+    for bad in ["127.0.0.2", "PC.example", "a..b", "a-.example"] {
+        assert!(!valid_host(bad), "{bad:?}");
+    }
     assert_eq!(
-        resolve(Some("192.168.1.20"), 30_000).unwrap().to_string(),
+        shown(&dial(Some("192.168.1.20"), 30_000).unwrap()),
         "192.168.1.20:30000"
     );
-    assert_eq!(resolve(None, 30_000).unwrap(), loopback(30_000));
+    assert_eq!(dial(None, 30_000).unwrap(), loopback(30_000).into());
+    // A name is dialed as a name: Commonware resolves it at each dial.
+    let named = dial(Some("pc.example"), 30_000).unwrap();
+    assert!(matches!(named.ingress(), Ingress::Dns { .. }));
+    assert_eq!(shown(&named), "pc.example:30000");
 }

@@ -46,13 +46,13 @@ fn k1_runs_before_the_network() {
             key: me.clone(),
             consensus: Peers {
                 listen: loopback(consensus),
-                primary: vec![(me.clone(), loopback(consensus))],
+                primary: vec![(me.clone(), loopback(consensus).into())],
                 secondary: Vec::new(),
                 public: false,
             },
             ingress: Peers {
                 listen: loopback(ingress),
-                primary: vec![(me, loopback(ingress))],
+                primary: vec![(me, loopback(ingress).into())],
                 secondary: Vec::new(),
                 public: false,
             },
@@ -91,7 +91,7 @@ fn config_keys_must_match_the_committee() {
             listen: loopback(30_000),
             primary: peers
                 .iter()
-                .map(|&s| (public(s), loopback(30_000)))
+                .map(|&s| (public(s), loopback(30_000).into()))
                 .collect(),
             secondary: Vec::new(),
             public: false,

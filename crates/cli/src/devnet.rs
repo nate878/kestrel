@@ -120,6 +120,8 @@ pub fn endpoints(n: usize, hosts: &[String]) -> Result<Vec<(Option<String>, u16,
         let (host, port) = typed
             .rsplit_once(':')
             .ok_or_else(|| format!("{typed}: give host:port, such as pc.example:30000"))?;
+        // Names compare in lower case, so one host's ports are checked together.
+        let host = &host.to_ascii_lowercase();
         let port: u16 = port
             .parse()
             .ok()
@@ -129,7 +131,7 @@ pub fn endpoints(n: usize, hosts: &[String]) -> Result<Vec<(Option<String>, u16,
             })?;
         if !valid_host(host) {
             return Err(format!(
-                "{typed}: the host must be an IPv4 address or a host name"
+                "{typed}: the host must be an IPv4 address (127.0.0.1 for loopback) or a host name"
             ));
         }
         if !crate::output::devnet() && !is_loopback(Some(host)) {
