@@ -10,6 +10,14 @@ const ABANDON_ART: &str = "abandon abandon abandon abandon abandon abandon aband
 /// The crypto spec's account 0 for that phrase (`vectors/addresses.json`), as the CLI prints it.
 const ABANDON_ART_ADDRESS: &str =
     "k1q7 sl3g csrp cyle 0t66 x00q 0p0g z6u6 lt7h xgrh aed6 y3rq j7mz unqm rn7p 3";
+/// What a scripted answer returns for the end of the input.
+const EOF: &str = "\u{4}";
+/// The passphrase a release build's tests set; a devnet build sets none.
+const PASS: Option<&str> = if crate::output::devnet() {
+    None
+} else {
+    Some("pass")
+};
 
 /// `<temp>/kestrel-cli-<name>-<pid>/.kestrel/wallet`, as under a real `HOME`.
 fn scratch(name: &str) -> PathBuf {
@@ -57,21 +65,27 @@ impl<F: FnMut(&str, &str) -> String + Send + 'static> Script<F> {
     fn term(&mut self) -> Term<'static> {
         let (screen, answer) = (self.shown.clone(), self.answer.clone());
         Term {
+            ink: crate::ui::Plain,
             out: Box::new(self.shown.clone()),
             ask: Box::new(move |prompt, _hidden| {
-                Ok(Zeroizing::new((answer.lock().unwrap())(
-                    prompt,
-                    &screen.text(),
-                )))
+                let reply = (answer.lock().unwrap())(prompt, &screen.text());
+                if reply == EOF {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "no more answers",
+                    ));
+                }
+                Ok(Zeroizing::new(reply))
             }),
         }
     }
 }
 
-/// Answers `Word n:` from the 24 words last shown on the screen.
+/// Answers `Word n:` from the 24 words last shown on the screen, in their numbered grid.
 fn word_from_screen(prompt: &str, screen: &str) -> Option<String> {
     let n: usize = prompt
-        .strip_prefix("Word ")?
+        .split("Word ")
+        .nth(1)?
         .trim_end_matches([':', ' '])
         .parse()
         .ok()?;
@@ -80,7 +94,7 @@ fn word_from_screen(prompt: &str, screen: &str) -> Option<String> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .windows(2)
-        .find(|w| w[0] == format!("{n}."))
+        .find(|w| w[0] == n.to_string())
         .map(|w| w[1].to_string())
 }
 
@@ -114,27 +128,33 @@ fn create_then_open() {
     )
     .unwrap();
     let printed = String::from_utf8(stdout).unwrap();
-    let address = printed.lines().last().unwrap().trim().to_string();
-    assert!(printed.starts_with("Wallet created."), "{printed}");
-    assert_eq!(open_address(&dir, "pass"), address);
+    assert!(printed.contains("✓ Wallet created"), "{printed}");
+    let address = open_address(&dir, PASS);
+    for half in [&address[..39], &address[40..]] {
+        assert!(printed.contains(half), "{printed}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-fn open_address(dir: &std::path::Path, pass: &str) -> String {
-    let pass = pass.to_string();
+fn open_address(dir: &std::path::Path, pass: Option<&str>) -> String {
+    let pass = pass.map(str::to_string);
     with_runtime(dir, move |ctx| async move {
-        let keys = kestrel_wallet::keys::Keys::open(ctx, &pass).await.unwrap();
+        let keys = kestrel_wallet::keys::Keys::open(ctx, pass.as_deref())
+            .await
+            .unwrap();
         crate::output::group(&keys.address().unwrap().encode())
     })
     .unwrap()
 }
 
-/// A wrong word saves nothing.
+/// A wrong word saves nothing (a release build; a devnet build asks none).
+#[cfg(not(feature = "devnet"))]
 #[test]
 fn create_refuses_wrong_word() {
     let dir = scratch("wrongword");
     let mut script = Script::new(|prompt: &str, _: &str| match prompt {
-        p if p.starts_with("Word ") => "zoo".into(),
+        p if p.contains("Word ") => "zoo".into(),
+        p if p.contains("[y/n]") => "n".into(),
         _ => String::new(),
     });
     let err = create(
@@ -186,7 +206,8 @@ fn phrase_never_logged() {
             .filter(|w| w.len() >= 3 && w.chars().all(|c| c.is_ascii_lowercase()))
             .collect();
         let first = kestrel_crypto::kdf::Phrase::from_entropy(&[1; 32]).unwrap();
-        let second = kestrel_crypto::kdf::Phrase::from_entropy(&[3; 32]).unwrap();
+        // "y" to "Skip check?" too: no word is picked between the two phrases.
+        let second = kestrel_crypto::kdf::Phrase::from_entropy(&[2; 32]).unwrap();
         assert_ne!(first.as_str(), second.as_str());
         for word in first.as_str().split(' ').chain(second.as_str().split(' ')) {
             assert!(words.contains(&word), "the terminal shows {word}");
@@ -219,32 +240,124 @@ fn restore_test_phrase() {
     let printed = String::from_utf8(stdout).unwrap();
     assert_eq!(
         printed,
-        format!("Wallet restored.\nYour address:\n  {ABANDON_ART_ADDRESS}\n")
+        format!(
+            "\n  ✓ Wallet restored\n\n  Address  {}\n           {}\n",
+            &ABANDON_ART_ADDRESS[..39],
+            &ABANDON_ART_ADDRESS[40..]
+        )
     );
-    assert_eq!(open_address(&dir, "pass"), ABANDON_ART_ADDRESS);
+    assert_eq!(open_address(&dir, PASS), ABANDON_ART_ADDRESS);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A wallet is never replaced; mismatched passphrases save nothing.
+/// A wallet is never replaced; mismatched passphrases ask again and keep the restore (a
+/// release build).
 #[test]
 fn restore_refuses_existing_and_mismatch() {
     let dir = scratch("existing");
-    let mut passes = ["one", "two"].into_iter();
+    let mut passes = ["one", "two", "pass", "pass"].into_iter();
     let mut script = Script::new(move |prompt: &str, _: &str| match prompt {
         p if p.contains("24 words") => ABANDON_ART.into(),
         p if p.contains("[y/n]") => "n".into(),
-        p if p.contains("assphrase") => passes.next().unwrap_or("pass").into(),
+        p if p.contains("assphrase") => passes.next().unwrap_or(EOF).into(),
         _ => String::new(),
     });
-    let err = restore(&dir, &mut script.term(), &mut Vec::new(), false)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("do not match"), "{err}");
     restore(&dir, &mut script.term(), &mut Vec::new(), false).unwrap();
+    if !crate::output::devnet() {
+        assert!(
+            script
+                .shown
+                .text()
+                .contains("! The passphrases do not match. Try again.")
+        );
+    }
+    assert_eq!(open_address(&dir, PASS), ABANDON_ART_ADDRESS);
     let err = restore(&dir, &mut script.term(), &mut Vec::new(), false)
         .unwrap_err()
         .to_string();
     assert!(err.contains("already exists"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Release: Enter on an empty passphrase warns and asks to continue; n asks again, y keeps the
+/// wallet unsealed (owner, 2026-12-16). Devnet: no passphrase is asked, and no word check.
+#[test]
+fn empty_passphrase_warns_then_unsealed() {
+    let dir = scratch("nopass");
+    let mut answers = ["", "n", "", "y"].into_iter();
+    let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = asked.clone();
+    let mut script = Script::new(move |prompt: &str, screen: &str| {
+        log.lock().unwrap().push(prompt.to_string());
+        if let Some(word) = word_from_screen(prompt, screen) {
+            return word;
+        }
+        match prompt {
+            p if p.contains("recovery phrase") || p.contains("Skip check") => "n".into(),
+            p if p.contains("assphrase") || p.contains("Continue") => {
+                answers.next().unwrap_or(EOF).into()
+            }
+            _ => String::new(),
+        }
+    });
+    create(
+        &dir,
+        &mut script.term(),
+        &mut Vec::new(),
+        false,
+        &mut entropy(0),
+    )
+    .unwrap();
+    let asked = asked.lock().unwrap().join("|");
+    let shown = script.shown.text();
+    if crate::output::devnet() {
+        assert!(
+            !asked.contains("assphrase") && !asked.contains("Word "),
+            "{asked}"
+        );
+    } else {
+        assert_eq!(
+            asked.matches("Passphrase (Enter for none)").count(),
+            2,
+            "{asked}"
+        );
+        assert!(asked.contains("Word "), "{asked}");
+        let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(
+            "! No passphrase: anyone with access to this computer can spend from this wallet."
+        ));
+        assert!(asked.contains("Continue? [y/n]"), "{asked}");
+    }
+    let sealed = with_runtime(&dir, |ctx| async move {
+        kestrel_wallet::keys::Keys::sealed(ctx).await.unwrap()
+    })
+    .unwrap();
+    assert!(!sealed);
+    assert_eq!(open_address(&dir, None).len(), ABANDON_ART_ADDRESS.len());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Release: "Skip check?" answered y asks no word back.
+#[cfg(not(feature = "devnet"))]
+#[test]
+fn skip_check_asks_no_word() {
+    let dir = scratch("skip");
+    let mut script = Script::new(|prompt: &str, _: &str| match prompt {
+        p if p.contains("Skip check? Only if you've stored the words safely [y/n]") => "y".into(),
+        // A word asked back would be refused, failing the create.
+        p if p.contains("Word ") => "zoo".into(),
+        p if p.contains("[y/n]") => "n".into(),
+        p if p.contains("assphrase") => "pass".into(),
+        _ => String::new(),
+    });
+    create(
+        &dir,
+        &mut script.term(),
+        &mut Vec::new(),
+        false,
+        &mut entropy(0),
+    )
+    .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -259,12 +372,14 @@ fn wallet_dir_is_owner_only() {
     std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
 }
 
-/// A refusal names the word's position, never a word.
+/// A refusal names the word's position, never a word (a release build).
+#[cfg(not(feature = "devnet"))]
 #[test]
 fn refusal_shows_no_word() {
     let dir = scratch("refusal");
     let mut script = Script::new(|prompt: &str, _: &str| match prompt {
-        p if p.starts_with("Word ") => "zoo".into(),
+        p if p.contains("Word ") => "zoo".into(),
+        p if p.contains("[y/n]") => "n".into(),
         _ => String::new(),
     });
     let err = create(
@@ -287,21 +402,32 @@ fn refusal_shows_no_word() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Anything but y or n to the recovery-phrase question saves nothing, rather than restoring
-/// another address.
+/// Anything but y or n asks again, rather than restoring another address; the end of the
+/// answers stops with nothing saved.
 #[test]
-fn unclear_answer_refused() {
+fn unclear_answer_asks_again() {
     let dir = scratch("unclear");
-    let mut script = Script::new(|prompt: &str, _: &str| match prompt {
+    let mut replies = ["maybe", "n"].into_iter();
+    let mut script = Script::new(move |prompt: &str, _: &str| match prompt {
         p if p.contains("24 words") => ABANDON_ART.into(),
-        p if p.contains("[y/n]") => "maybe".into(),
+        p if p.contains("[y/n]") => replies.next().unwrap_or(EOF).into(),
         _ => "pass".into(),
     });
-    let err = restore(&dir, &mut script.term(), &mut Vec::new(), false)
+    restore(&dir, &mut script.term(), &mut Vec::new(), false).unwrap();
+    assert!(script.shown.text().contains("! Answer y or n."));
+    let dir2 = scratch("unclear2");
+    let mut script = Script::new(|prompt: &str, _: &str| match prompt {
+        p if p.contains("24 words") => ABANDON_ART.into(),
+        p if p.contains("[y/n]") => EOF.into(),
+        _ => "pass".into(),
+    });
+    let err = restore(&dir2, &mut script.term(), &mut Vec::new(), false)
         .unwrap_err()
         .to_string();
-    assert!(err.contains("Answer y or n"), "{err}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(err.contains("Cannot read your answer"), "{err}");
+    for d in [dir, dir2] {
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }
 
 /// An existing wallet directory others can open, or a link, is refused.

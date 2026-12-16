@@ -15,8 +15,9 @@ use kestrel_wallet::store::{Change, Kind, Opened, WalletStore};
 use serde_json::json;
 
 use crate::chain::{self, Chain};
-use crate::output::{self, Colour, Stream, amount, amounts, group, paint};
+use crate::output::{self, Stream, amount, amounts};
 use crate::session::{Session, Stop};
+use crate::ui::{self, Ink, Style, paint};
 use crate::wallet;
 
 /// Why a command stopped: one line saying what happened and what to do, and its exit status.
@@ -89,9 +90,16 @@ fn key_error(e: kestrel_wallet::keys::Error) -> Failed {
     }
 }
 
-/// The wallet's keys, opened under `passphrase`.
-pub async fn unlock(context: &tokio::Context, passphrase: &str) -> Result<Keys, Failed> {
+/// The wallet's keys, opened under `passphrase` (none for a wallet without one).
+pub async fn unlock(context: &tokio::Context, passphrase: Option<&str>) -> Result<Keys, Failed> {
     Keys::open(context.child("keys"), passphrase)
+        .await
+        .map_err(key_error)
+}
+
+/// Whether the wallet has a passphrase, so `send` asks for it only then (owner, 2026-12-16).
+pub async fn sealed(context: &tokio::Context) -> Result<bool, Failed> {
+    Keys::sealed(context.child("sealed"))
         .await
         .map_err(key_error)
 }
@@ -123,9 +131,9 @@ pub async fn store(
             "The devnet was re-initialised: this is a new chain, and its history starts empty.";
         // With --json, stdout holds only the command's object.
         if json {
-            output::err(notice)
+            output::err(notice);
         } else {
-            output::out(notice)
+            output::out(&format!("{}\n", ui::warn(Ink::of(Stream::Out), notice)));
         }
     }
     Ok(store)
@@ -156,7 +164,12 @@ pub fn receive(json: bool) -> Result<(), Failed> {
         output::out(&output::json(json!({ "address": address })));
         return Ok(());
     }
-    output::out(&format!("Your address\n  {}", group(&address)));
+    let (ink, width) = (Ink::of(Stream::Out), ui::width());
+    output::out(&format!(
+        "{}\n\n{}",
+        ui::rule(ink, "Receive", width),
+        ui::field_address("Address", 7, &address, width)
+    ));
     if Stream::Out.is_terminal() {
         if let Ok(code) = qrcode::QrCode::new(address.as_bytes()) {
             use qrcode::render::unicode::Dense1x2;
@@ -166,11 +179,15 @@ pub fn receive(json: bool) -> Result<(), Failed> {
                 .light_color(Dense1x2::Dark)
                 .quiet_zone(true)
                 .build();
-            output::out(&format!("\n{qr}"));
+            let qr: Vec<String> = qr.lines().map(|l| format!("  {l}")).collect();
+            output::out(&format!("\n{}", qr.join("\n")));
         }
         // OSC 52: the terminal copies the address, without spaces, if it allows it.
         let _ = Stream::Out.write(&format!("\x1b]52;c;{}\x07", base64(address.as_bytes())));
-        output::out("Copied, if your terminal allows it.");
+        output::out(&format!(
+            "\n{}",
+            ui::note(ink, "Copied, if your terminal allows it.", width)
+        ));
     }
     Ok(())
 }
@@ -228,9 +245,22 @@ pub fn balance(json: bool, node: Option<usize>) -> Result<(), Failed> {
                 "stale": mark,
             })));
         } else {
-            output::out(&format!("Balance  {}", amount(units)));
+            let (ink, width) = (Ink::of(Stream::Out), ui::width());
+            output::out(&format!(
+                "{}\n\n{}\n{}",
+                ui::rule(ink, "Balance", width),
+                ui::field("Balance", 7, &amount(units)),
+                paint(
+                    ink,
+                    Style::Dim,
+                    &ui::field("Block", 7, &output::thousands(height))
+                ),
+            ));
             if let Some(mark) = mark {
-                output::out(&paint(Stream::Out, Colour::Yellow, &mark));
+                output::out(&format!(
+                    "\n{}",
+                    ui::warn(ink, mark.trim_matches(['(', ')']))
+                ));
             }
         }
         Ok(())
@@ -328,42 +358,52 @@ pub fn history(json: bool, node: Option<usize>) -> Result<(), Failed> {
 }
 
 fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
-    let mut lines = Vec::new();
+    let (ink, width) = (Ink::of(stream), ui::width());
+    let mut blocks = vec![ui::rule(ink, "History", width)];
     if entries.is_empty() {
-        lines.push("No payments sent from this wallet yet.".to_string());
+        blocks.push(ui::wrap("No payments sent from this wallet yet.", 2, width));
     }
     // Each column aligned on its own decimal point; the amounts padded so the fees line up.
-    let sent: Vec<String> = amounts(&entries.iter().map(|e| e.fields.amount).collect::<Vec<_>>());
+    let sent = amounts(&entries.iter().map(|e| e.fields.amount).collect::<Vec<_>>());
     let fees = amounts(
         &entries
             .iter()
             .map(|e| e.fields.fee_paid)
             .collect::<Vec<_>>(),
     );
-    let width = sent.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+    let column = sent.iter().map(|a| a.chars().count()).max().unwrap_or(0);
     for ((e, amount), fee) in entries.iter().zip(&sent).zip(&fees) {
-        let what = match (e.fields.status, direction(&e.fields, me)) {
-            (_, "other") => paint(
-                stream,
-                Colour::Red,
-                &format!("Type {:>4}", e.fields.tx_type),
+        let (mark, kind) = match (e.fields.status, direction(&e.fields, me)) {
+            (_, "other") => (
+                paint(ink, Style::Warn, "!"),
+                format!("Type {}", e.fields.tx_type),
             ),
-            (0, "sent") => paint(stream, Colour::Green, "Sent ✓    "),
-            (0, _) => paint(stream, Colour::Green, "Received ✓"),
-            (code, _) => paint(stream, Colour::Red, &format!("Failed ({code:>2})")),
+            (0, "sent") => (paint(ink, Style::Ok, "✓"), "Sent".into()),
+            (0, _) => (paint(ink, Style::Ok, "✓"), "Received".into()),
+            (code, _) => (paint(ink, Style::Err, "✗"), format!("Failed {code}")),
         };
-        lines.push(format!(
-            "{}  {what}  {amount:<width$}   fee {fee}",
-            output::utc(e.time_ms),
-        ));
-        lines.push(format!(
-            "  to {}",
-            group(&Address::from_hash(e.fields.recipient).encode())
+        let to = Address::from_hash(e.fields.recipient).encode();
+        blocks.push(format!(
+            "  {mark} {kind:<8}  {amount:<column$}   {}\n{}\n{}",
+            paint(ink, Style::Dim, &format!("fee {fee}")),
+            ui::field_address("  To", 6, &to, width),
+            paint(
+                ink,
+                Style::Dim,
+                &format!(
+                    "    {} · block {}",
+                    output::utc(e.time_ms),
+                    output::thousands(e.height)
+                )
+            ),
         ));
     }
-    lines.push(String::new());
-    lines.push("Payments to this wallet are not listed yet; your balance includes them.".into());
-    lines.join("\n")
+    blocks.push(ui::note(
+        ink,
+        "Payments to this wallet are not listed yet; your balance includes them.",
+        width,
+    ));
+    blocks.join("\n\n")
 }
 
 /// H2: a transfer this account sent or received; anything else is shown as what it is.

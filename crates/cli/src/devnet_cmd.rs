@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::output::{err, out};
+use crate::output::{Stream, err, out};
+use crate::ui::{self, Ink};
 
 use clap::Subcommand;
 
@@ -30,10 +31,15 @@ pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Init { dir, validators } => match crate::devnet::init(&dir, validators) {
             Ok(devnet) => {
+                let (ink, width) = (Ink::of(Stream::Out), ui::width());
                 out(&format!(
-                    "Created a devnet of {} validators in {}.",
-                    devnet.nodes.len(),
-                    dir.display()
+                    "{}\n\n{}",
+                    ui::rule(ink, "Devnet", width),
+                    ui::ok(ink, &format!("Created {} validators", devnet.nodes.len())),
+                ));
+                out(&format!(
+                    "    {}",
+                    ui::paint(ink, ui::Style::Dim, &format!("in {}", dir.display()))
                 ));
                 #[cfg(feature = "devnet")]
                 {
@@ -44,23 +50,34 @@ pub fn run(command: Command) -> ExitCode {
                     });
                     match recorded {
                         Ok(selector) => out(&format!(
-                            "It is now this machine's current devnet. For a wallet in a second HOME (here $B), copy it:\n  mkdir -p \"$B/.kestrel\" && cp {} \"$B/.kestrel/\"",
+                            "\n{}\n\n{}\n    mkdir -p \"$B/.kestrel\" && cp {} \"$B/.kestrel/\"",
+                            ui::ok(ink, "Now this machine's current devnet"),
+                            ui::note(ink, "For a wallet in a second HOME ($B), copy it:", width),
                             selector.display()
                         )),
                         Err(e) => {
-                            err(&format!("Cannot make it the current devnet: {e}."));
+                            err(&ui::error(
+                                Ink::of(Stream::Err),
+                                &format!("Cannot make it the current devnet: {e}."),
+                                width,
+                            ));
                             return ExitCode::FAILURE;
                         }
                     }
                 }
                 out(&format!(
-                    "Start node i with: kestrel node start {} <i>",
+                    "\n{}\n    kestrel node start {} <i>",
+                    ui::note(ink, "Start node i with:", width),
                     dir.display()
                 ));
                 ExitCode::SUCCESS
             }
             Err(e) => {
-                err(&format!("devnet init failed: {e}"));
+                err(&ui::error(
+                    Ink::of(Stream::Err),
+                    &format!("devnet init failed: {e}"),
+                    ui::width(),
+                ));
                 ExitCode::FAILURE
             }
         },

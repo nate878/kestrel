@@ -64,11 +64,11 @@ TEST_WORDS="abandon abandon abandon abandon abandon abandon abandon abandon aban
 LEGAL_WINNER="legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth useful legal winner thank year wave sausage worth title"
 b=$work/b
 mkdir -p "$b/.kestrel" && cp "$HOME/.kestrel/devnet" "$b/.kestrel/"
-printf '%s\n' "$TEST_WORDS" n pass pass | "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet A's restore failed"
-printf '%s\n' "$LEGAL_WINNER" n pass pass | HOME=$b "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet B's restore failed"
+printf '%s\n' "$TEST_WORDS" n | "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet A's restore failed"
+printf '%s\n' "$LEGAL_WINNER" n | HOME=$b "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet B's restore failed"
 to=$(HOME=$b "$KESTREL" receive --json | grep -o '"address":"[^"]*"' | cut -d'"' -f4)
 [ -n "$to" ] || fail "kestrel receive --json gave no address"
-sent=$(printf '%s\n' pass y | "$KESTREL" send 5 "$to" --json 2>&1) || fail "kestrel send failed: $sent"
+sent=$(printf '%s\n' y | "$KESTREL" send 5 "$to" --json 2>&1) || fail "kestrel send failed: $sent"
 grep -q '"finalized":true' <<<"$sent" || fail "the payment was not finalized: $sent"
 grep -q '"balance":5000000000' <(HOME=$b "$KESTREL" balance --json) || fail "wallet B's balance is not 5 KSTL"
 tx=$(grep -o '"tx":"[0-9a-f]*"' <<<"$sent")
@@ -78,7 +78,7 @@ mkdir -p "$work/c/.kestrel"
 HOME=$work/c "$KESTREL" devnet init "$other" --validators 4 >/dev/null
 cp -r "$other" "$mixed" && rm -r "$mixed/clients" && cp -r "$dir/clients" "$dir/devnet.json" "$mixed/"
 echo "$mixed" >"$work/c/.kestrel/devnet"
-printf '%s\n' "$TEST_WORDS" n pass pass | HOME=$work/c "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet C's restore failed"
+printf '%s\n' "$TEST_WORDS" n | HOME=$work/c "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet C's restore failed"
 rc=0; untrusted=$(HOME=$work/c "$KESTREL" balance --node 0 2>&1) || rc=$?
 [ "$rc" -eq 2 ] && ! grep -q Balance <<<"$untrusted" || fail "another devnet's node list was trusted (exit $rc): $untrusted"
 echo "1b. wallet: sent 5 KSTL, verified ($(grep -o '"seconds":[0-9.]*' <<<"$sent")); B's balance 5 KSTL; another devnet's node list verified nothing"
@@ -135,7 +135,7 @@ idle_from=$(highest)
 idle() { [ "$(highest)" -gt "$idle_from" ]; }
 within 60 idle || { kill "${pids[@]}"; fail "the idle devnet did not commit past height $idle_from"; }
 for n in 1 2 3 4 5; do
-  out=$(printf '%s\n' pass y | "$KESTREL" send 0.1 "$to" --json 2>&1) && grep -q '"finalized":true' <<<"$out" \
+  out=$(printf '%s\n' y | "$KESTREL" send 0.1 "$to" --json 2>&1) && grep -q '"finalized":true' <<<"$out" \
     || { kill "${pids[@]}"; fail "send $n on the idle devnet: $out"; }
 done
 kill "${pids[@]}"; wait "${pids[@]}" 2>/dev/null || true

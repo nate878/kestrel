@@ -28,10 +28,10 @@ fn home(name: &str) -> std::path::PathBuf {
 fn devnet_outputs_labelled() {
     let home = home("labelled");
     let help = kestrel(&home, &["help", "send"]);
-    assert!(String::from_utf8_lossy(&help.stdout).starts_with("DEVNET\n"));
+    assert!(String::from_utf8_lossy(&help.stdout).starts_with("  Kestrel · DEVNET\n\n"));
     let parse = kestrel(&home, &["sned"]);
     assert!(!parse.status.success());
-    assert!(String::from_utf8_lossy(&parse.stderr).starts_with("DEVNET\n"));
+    assert!(String::from_utf8_lossy(&parse.stderr).starts_with("  Kestrel · DEVNET\n\n"));
     for args in [
         &["balance"][..],
         &["history", "--json"],
@@ -40,7 +40,12 @@ fn devnet_outputs_labelled() {
         let out = kestrel(&home, args);
         assert!(!out.status.success(), "{args:?}");
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.starts_with("DEVNET\n"), "{args:?}: {err}");
+        let label = if args.contains(&"--json") {
+            "DEVNET\n"
+        } else {
+            "  Kestrel · DEVNET\n\n"
+        };
+        assert!(err.starts_with(label), "{args:?}: {err}");
         if args.contains(&"--json") {
             assert!(err.contains(r#""network":"DEVNET""#), "{err}");
         }
@@ -60,7 +65,7 @@ fn no_feature_ignores_selector() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         err,
-        "This build has no chain to use yet: the testnet comes with a later release.\n"
+        "  Kestrel\n\n  ✗ This build has no chain to use yet: the testnet comes\n    with a later release.\n"
     );
     assert!(!String::from_utf8_lossy(&out.stdout).contains("DEVNET"));
     assert_eq!(

@@ -52,17 +52,26 @@ fn history_labels() {
     };
     let text = history_text(&[entry(0), entry(3)], &me, Stream::Out);
     let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("  ── History ─"), "{text}");
+    assert_eq!(lines[2], "  ✓ Sent      5.00 KSTL   fee 0.002762 KSTL");
+    let to = to.encode();
     assert_eq!(
-        lines[0],
-        "1970-01-01 00:00 UTC  Sent ✓      5.00 KSTL   fee 0.002762 KSTL"
+        lines[3],
+        format!("    To    {}", crate::output::group(&to[..32]))
     );
-    assert_eq!(lines[1], format!("  to {}", group(&to.encode())));
-    assert!(lines[2].contains("Failed ( 3)"), "{}", lines[2]);
     assert_eq!(
-        lines.last(),
-        Some(&"Payments to this wallet are not listed yet; your balance includes them.")
+        lines[4],
+        format!("          {}", crate::output::group(&to[32..]))
     );
-    assert!(history_text(&[], &me, Stream::Out).starts_with("No payments sent"));
+    assert_eq!(lines[5], "    1970-01-01 00:00 UTC · block 7");
+    assert!(lines[7].starts_with("  ✗ Failed 3"), "{}", lines[7]);
+    assert!(
+        text.ends_with(
+            "  Payments to this wallet are not listed yet; your balance\n  includes them."
+        ),
+        "{text}"
+    );
+    assert!(history_text(&[], &me, Stream::Out).contains("\n  No payments sent"));
 }
 
 /// H2: "Sent ✓" and "Received ✓" only for a transfer this account sent or received; any other
@@ -93,6 +102,6 @@ fn failed_or_non_transfer_receipt_not_received() {
         time_ms: 0,
     };
     let text = history_text(&[entry], &me, Stream::Out);
-    assert!(text.contains("Type    7"), "{text}");
+    assert!(text.contains("! Type 7"), "{text}");
     assert!(!text.contains('✓'), "{text}");
 }

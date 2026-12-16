@@ -9,6 +9,10 @@
 //! drawn into CW's `ChaCha20Poly1305` as CUPS draws its ciphers: `Cipher::random` from a
 //! transcript's noise. A fresh salt per write gives a fresh key, so the counter nonce starts at
 //! zero safely. The magic, version and salt are the associated data.
+//!
+//! A wallet with no passphrase (owner, 2026-12-16; release builds after a warning, devnet
+//! builds always) keeps the seeds unsealed: `"KESTREL-WALLET"` ‖ version 0x02 ‖ the 128 seed
+//! bytes (143 bytes), protected only by the owner-only wallet directory.
 
 use core::fmt;
 
@@ -32,12 +36,16 @@ const RECORD: u64 = 1;
 const ADDRESS: u64 = 2;
 const MAGIC: &[u8; 14] = b"KESTREL-WALLET";
 const VERSION: u8 = 0x01;
+/// The unsealed record's version: no passphrase.
+const VERSION_PLAIN: u8 = 0x02;
 const SALT_LEN: usize = 16;
 const SEED_LEN: usize = 64;
 const PLAIN_LEN: usize = 2 * SEED_LEN;
 const TAG_LEN: usize = 16;
 const AAD_LEN: usize = MAGIC.len() + 1 + SALT_LEN;
 pub const RECORD_LEN: usize = AAD_LEN + PLAIN_LEN + TAG_LEN;
+/// The unsealed record: magic, version, the seeds.
+const PLAIN_RECORD_LEN: usize = MAGIC.len() + 1 + PLAIN_LEN;
 const NAMESPACE: &[u8] = b"KESTREL-WALLET-KEYS";
 const CIPHER: &[u8] = b"cipher";
 /// The one account a wallet holds (D-7).
@@ -130,7 +138,7 @@ fn record<E: commonware_storage::Context>(
 /// Puts the sealed record without syncing: nothing is durable until the caller syncs.
 pub(crate) async fn stage<E>(
     mut context: E,
-    passphrase: &str,
+    passphrase: Option<&str>,
     spending: &Phrase,
     recovery: Option<&Phrase>,
 ) -> Result<(Store<E>, Address), Error>
@@ -146,13 +154,23 @@ where
     let spending = spending.seed();
     let recovery = recovery.map_or_else(|| spending.to_bytes(), |p| p.seed().to_bytes());
     let recovery = MasterSeed::from_bytes(&recovery);
-    let record = seal(
-        &spending,
-        &recovery,
-        passphrase,
-        &salt,
-        PASSPHRASE_ITERATIONS,
-    )?;
+    let record = match passphrase {
+        Some(passphrase) => seal(
+            &spending,
+            &recovery,
+            passphrase,
+            &salt,
+            PASSPHRASE_ITERATIONS,
+        )?,
+        None => {
+            let mut record = Vec::with_capacity(PLAIN_RECORD_LEN);
+            record.extend_from_slice(MAGIC);
+            record.push(VERSION_PLAIN);
+            record.extend_from_slice(&*spending.to_bytes());
+            record.extend_from_slice(&*recovery.to_bytes());
+            record
+        }
+    };
     let keys = Keys { spending, recovery };
     let address = keys.address()?;
     store.put(U64::new(RECORD), record);
@@ -196,13 +214,49 @@ fn cipher(passphrase: &str, salt: &[u8], iterations: u32) -> ChaCha20Poly1305 {
     ChaCha20Poly1305::random(transcript.noise(CIPHER))
 }
 
+/// The record's version, after checking its magic and its length for that version.
+fn version(record: &[u8]) -> Result<u8, Error> {
+    if record.len() <= MAGIC.len() || &record[..MAGIC.len()] != MAGIC {
+        return Err(Error::Corrupt("the record is not a wallet's".into()));
+    }
+    let version = record[MAGIC.len()];
+    let len = match version {
+        VERSION => RECORD_LEN,
+        VERSION_PLAIN => PLAIN_RECORD_LEN,
+        v => {
+            return Err(Error::Corrupt(format!(
+                "the record's version {v} is not {VERSION} or {VERSION_PLAIN}"
+            )));
+        }
+    };
+    if record.len() != len {
+        return Err(Error::Corrupt("the record is not a wallet's".into()));
+    }
+    Ok(version)
+}
+
+/// The seeds of a sealed record (its length and version already checked).
+fn unseal(record: &[u8], passphrase: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let (aad, rest) = record.split_at(AAD_LEN);
+    let (cipher_text, tag) = rest.split_at(PLAIN_LEN);
+    let tag = FixedBytes::<TAG_LEN>::new(
+        tag.try_into()
+            .map_err(|_| Error::Corrupt("the record's tag".into()))?,
+    );
+    let mut plain = Zeroizing::new(cipher_text.to_vec());
+    cipher(passphrase, &aad[MAGIC.len() + 1..], PASSPHRASE_ITERATIONS)
+        .open(aad, &mut plain, &tag)
+        .ok_or(Error::WrongPassphrase)?;
+    Ok(plain)
+}
+
 impl Keys {
     /// Seals the spending phrase's seed and the recovery phrase's (or the spending phrase's,
     /// with no separate one) under `passphrase`, with a fresh salt, and commits them with one
     /// Metadata sync. An existing wallet is refused, never replaced. Returns the address.
     pub async fn create<E>(
         context: E,
-        passphrase: &str,
+        passphrase: Option<&str>,
         spending: &Phrase,
         recovery: Option<&Phrase>,
     ) -> Result<Address, Error>
@@ -235,33 +289,28 @@ impl Keys {
         Ok(record(&store)?.ok_or(Error::NoWallet)?.1)
     }
 
-    /// Opens the committed record under `passphrase`. The address in clear must be the one the
-    /// seeds derive, or the wallet is corrupt.
+    /// Whether the committed wallet is sealed under a passphrase.
+    pub async fn sealed<E: commonware_storage::Context>(context: E) -> Result<bool, Error> {
+        let store = init(context).await?;
+        let (record, _) = record(&store)?.ok_or(Error::NoWallet)?;
+        Ok(version(record)? == VERSION)
+    }
+
+    /// Opens the committed record: under `passphrase` if it is sealed, with none if it is not
+    /// (a passphrase given for an unsealed wallet, or none for a sealed one, is a wrong
+    /// passphrase). The address in clear must be the one the seeds derive, or the wallet is
+    /// corrupt.
     pub async fn open<E: commonware_storage::Context>(
         context: E,
-        passphrase: &str,
+        passphrase: Option<&str>,
     ) -> Result<Self, Error> {
         let store = init(context).await?;
         let (record, address) = record(&store)?.ok_or(Error::NoWallet)?;
-        if record.len() != RECORD_LEN || &record[..MAGIC.len()] != MAGIC {
-            return Err(Error::Corrupt("the record is not a wallet's".into()));
-        }
-        if record[MAGIC.len()] != VERSION {
-            return Err(Error::Corrupt(format!(
-                "the record's version {} is not {VERSION}",
-                record[MAGIC.len()]
-            )));
-        }
-        let (aad, rest) = record.split_at(AAD_LEN);
-        let (cipher_text, tag) = rest.split_at(PLAIN_LEN);
-        let tag = FixedBytes::<TAG_LEN>::new(
-            tag.try_into()
-                .map_err(|_| Error::Corrupt("the record's tag".into()))?,
-        );
-        let mut plain = Zeroizing::new(cipher_text.to_vec());
-        cipher(passphrase, &aad[MAGIC.len() + 1..], PASSPHRASE_ITERATIONS)
-            .open(aad, &mut plain, &tag)
-            .ok_or(Error::WrongPassphrase)?;
+        let plain = match (version(record)?, passphrase) {
+            (VERSION_PLAIN, None) => Zeroizing::new(record[MAGIC.len() + 1..].to_vec()),
+            (VERSION, Some(passphrase)) => unseal(record, passphrase)?,
+            _ => return Err(Error::WrongPassphrase),
+        };
         let seed = |at: usize| {
             let mut bytes = Zeroizing::new([0u8; SEED_LEN]);
             bytes.copy_from_slice(&plain[at..at + SEED_LEN]);

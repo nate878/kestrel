@@ -27,11 +27,11 @@ fn vector_address(index: usize) -> String {
 fn restore_matches_kdf_vector() {
     deterministic::Runner::default().start(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        let address = Keys::create(ctx.child("create"), "pass", &phrase, None)
+        let address = Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .unwrap();
         assert_eq!(address.encode(), vector_address(0));
-        let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
+        let keys = Keys::open(ctx.child("open"), Some("pass")).await.unwrap();
         assert_eq!(keys.address().unwrap(), address);
     });
 }
@@ -42,11 +42,16 @@ fn separate_recovery_phrase_used() {
     deterministic::Runner::default().start(|ctx| async move {
         let spending = Phrase::parse(ABANDON_ART).unwrap();
         let recovery = Phrase::parse(LEGAL_WINNER).unwrap();
-        let address = Keys::create(ctx.child("create"), "pass", &spending, Some(&recovery))
-            .await
-            .unwrap();
+        let address = Keys::create(
+            ctx.child("create"),
+            Some("pass"),
+            &spending,
+            Some(&recovery),
+        )
+        .await
+        .unwrap();
         assert_ne!(address.encode(), vector_address(0));
-        let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
+        let keys = Keys::open(ctx.child("open"), Some("pass")).await.unwrap();
         assert_eq!(keys.address().unwrap(), address);
     });
 }
@@ -55,10 +60,13 @@ fn separate_recovery_phrase_used() {
 fn wrong_passphrase_refused() {
     deterministic::Runner::default().start(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        Keys::create(ctx.child("create"), "right", &phrase, None)
+        Keys::create(ctx.child("create"), Some("right"), &phrase, None)
             .await
             .unwrap();
-        let err = Keys::open(ctx.child("open"), "wrong").await.err().unwrap();
+        let err = Keys::open(ctx.child("open"), Some("wrong"))
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(err, Error::WrongPassphrase), "{err}");
     });
 }
@@ -68,16 +76,16 @@ fn wrong_passphrase_refused() {
 fn existing_wallet_kept() {
     deterministic::Runner::default().start(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        let first = Keys::create(ctx.child("one"), "pass", &phrase, None)
+        let first = Keys::create(ctx.child("one"), Some("pass"), &phrase, None)
             .await
             .unwrap();
         let other = Phrase::parse(LEGAL_WINNER).unwrap();
-        let err = Keys::create(ctx.child("two"), "pass", &other, None)
+        let err = Keys::create(ctx.child("two"), Some("pass"), &other, None)
             .await
             .err()
             .unwrap();
         assert!(matches!(err, Error::Exists), "{err}");
-        let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
+        let keys = Keys::open(ctx.child("open"), Some("pass")).await.unwrap();
         assert_eq!(keys.address().unwrap(), first);
     });
 }
@@ -119,7 +127,7 @@ fn tampered_wallet_is_corrupt() {
     ] {
         deterministic::Runner::default().start(move |ctx| async move {
             let phrase = Phrase::parse(ABANDON_ART).unwrap();
-            Keys::create(ctx.child("create"), "pass", &phrase, None)
+            Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
                 .await
                 .unwrap();
             let mut record = read_record(ctx.child("read")).await;
@@ -130,7 +138,10 @@ fn tampered_wallet_is_corrupt() {
                 _ => record[RECORD_LEN - TAG_LEN - 1] ^= 1,
             }
             put_record(ctx.child("tamper"), record).await;
-            let err = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+            let err = Keys::open(ctx.child("open"), Some("pass"))
+                .await
+                .err()
+                .unwrap();
             if damage == 3 {
                 assert!(matches!(err, Error::WrongPassphrase), "{what}: {err}");
             } else {
@@ -158,16 +169,19 @@ async fn read_record(ctx: deterministic::Context) -> Vec<u8> {
 fn create_interrupted_leaves_no_wallet() {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        let staged = stage(ctx.child("create"), "pass", &phrase, None)
+        let staged = stage(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .unwrap();
         drop(staged);
     });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
-        let err = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        let err = Keys::open(ctx.child("open"), Some("pass"))
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(err, Error::NoWallet), "{err}");
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        Keys::create(ctx.child("again"), "pass", &phrase, None)
+        Keys::create(ctx.child("again"), Some("pass"), &phrase, None)
             .await
             .unwrap();
     });
@@ -183,7 +197,10 @@ fn passphrase_iterations_pinned() {
         let seed = phrase.seed();
         let record = seal(&seed, &seed, "pass", &[7; SALT_LEN], 1_000).unwrap();
         put_record(ctx.child("weak"), record).await;
-        let err = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        let err = Keys::open(ctx.child("open"), Some("pass"))
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(err, Error::WrongPassphrase), "{err}");
     });
 }
@@ -193,10 +210,10 @@ fn passphrase_iterations_pinned() {
 fn keys_debug_redacted() {
     deterministic::Runner::default().start(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        Keys::create(ctx.child("create"), "pass", &phrase, None)
+        Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .unwrap();
-        let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
+        let keys = Keys::open(ctx.child("open"), Some("pass")).await.unwrap();
         assert_eq!(format!("{keys:?}"), "Keys([redacted])");
     });
 }
@@ -222,7 +239,9 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn create_on_disk(dir: &std::path::Path) {
     on_disk(dir, |ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        Keys::create(ctx, "pass", &phrase, None).await.unwrap();
+        Keys::create(ctx, Some("pass"), &phrase, None)
+            .await
+            .unwrap();
     });
 }
 
@@ -247,7 +266,11 @@ fn damaged_copy_recovers_from_other() {
         assert_eq!(copies.len(), 2);
         flip_last_byte(&copies[copy]);
         let address = on_disk(&dir, |ctx| async move {
-            Keys::open(ctx, "pass").await.unwrap().address().unwrap()
+            Keys::open(ctx, Some("pass"))
+                .await
+                .unwrap()
+                .address()
+                .unwrap()
         });
         assert_eq!(address.encode(), vector_address(0));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -263,9 +286,12 @@ fn both_copies_damaged_is_corrupt() {
         flip_last_byte(&copy.unwrap().path());
     }
     let (open, create) = on_disk(&dir, |ctx| async move {
-        let open = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        let open = Keys::open(ctx.child("open"), Some("pass"))
+            .await
+            .err()
+            .unwrap();
         let phrase = Phrase::parse(LEGAL_WINNER).unwrap();
-        let create = Keys::create(ctx.child("create"), "pass", &phrase, None)
+        let create = Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .err()
             .unwrap();
@@ -292,11 +318,14 @@ fn foreign_key_is_corrupt() {
         meta.put(U64::new(9), vec![1]);
         drop(meta.sync().await.unwrap());
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        let create = Keys::create(ctx.child("create"), "pass", &phrase, None).await;
+        let create = Keys::create(ctx.child("create"), Some("pass"), &phrase, None).await;
         assert!(matches!(create, Err(Error::Corrupt(_))), "{create:?}");
         let exists = Keys::exists(ctx.child("exists")).await;
         assert!(matches!(exists, Err(Error::Corrupt(_))), "{exists:?}");
-        let open = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        let open = Keys::open(ctx.child("open"), Some("pass"))
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(open, Error::Corrupt(_)), "{open}");
     });
 }
@@ -306,13 +335,13 @@ fn foreign_key_is_corrupt() {
 fn create_after_one_sync_opens() {
     let (_, checkpoint) = deterministic::Runner::default().start_and_recover(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        let (store, _) = stage(ctx.child("create"), "pass", &phrase, None)
+        let (store, _) = stage(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .unwrap();
         let _ = store.sync().await.unwrap();
     });
     deterministic::Runner::from(checkpoint).start(|ctx| async move {
-        let keys = Keys::open(ctx.child("open"), "pass").await.unwrap();
+        let keys = Keys::open(ctx.child("open"), Some("pass")).await.unwrap();
         assert_eq!(keys.address().unwrap().encode(), vector_address(0));
     });
 }
@@ -322,7 +351,7 @@ fn create_after_one_sync_opens() {
 fn production_record_uses_pinned_count() {
     deterministic::Runner::default().start(|ctx| async move {
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        Keys::create(ctx.child("create"), "pass", &phrase, None)
+        Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .unwrap();
         let record = read_record(ctx.child("read")).await;
@@ -351,7 +380,7 @@ fn address_reads_without_passphrase() {
         let err = Keys::address_only(ctx.child("none")).await.err().unwrap();
         assert!(matches!(err, Error::NoWallet), "{err}");
         let phrase = Phrase::parse(ABANDON_ART).unwrap();
-        let created = Keys::create(ctx.child("create"), "pass", &phrase, None)
+        let created = Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
             .await
             .unwrap();
         let read = Keys::address_only(ctx.child("read")).await.unwrap();
@@ -368,7 +397,43 @@ fn address_reads_without_passphrase() {
         .unwrap();
         meta.put(U64::new(ADDRESS), vec![7; 32]);
         drop(meta.sync().await.unwrap());
-        let open = Keys::open(ctx.child("open"), "pass").await.err().unwrap();
+        let open = Keys::open(ctx.child("open"), Some("pass"))
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(open, Error::Corrupt(_)), "{open}");
+    });
+}
+
+/// A wallet created with no passphrase (owner, 2026-12-16) keeps its seeds unsealed, version
+/// 0x02, in the same owner-only partition: it opens with no passphrase and says it needs none;
+/// a sealed wallet says it needs one and does not open without it.
+#[test]
+fn no_passphrase_wallet_opens_without_one() {
+    deterministic::Runner::default().start(|ctx| async move {
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        Keys::create(ctx.child("create"), None, &phrase, None)
+            .await
+            .unwrap();
+        assert!(!Keys::sealed(ctx.child("sealed")).await.unwrap());
+        let record = read_record(ctx.child("read")).await;
+        assert_eq!(record.len(), PLAIN_RECORD_LEN);
+        assert_eq!(record[MAGIC.len()], VERSION_PLAIN);
+        let keys = Keys::open(ctx.child("open"), None).await.unwrap();
+        assert_eq!(keys.address().unwrap().encode(), vector_address(0));
+        let given = Keys::open(ctx.child("given"), Some("pass"))
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(given, Error::WrongPassphrase), "{given}");
+    });
+    deterministic::Runner::default().start(|ctx| async move {
+        let phrase = Phrase::parse(ABANDON_ART).unwrap();
+        Keys::create(ctx.child("create"), Some("pass"), &phrase, None)
+            .await
+            .unwrap();
+        assert!(Keys::sealed(ctx.child("sealed")).await.unwrap());
+        let none = Keys::open(ctx.child("open"), None).await.err().unwrap();
+        assert!(matches!(none, Error::WrongPassphrase), "{none}");
     });
 }
