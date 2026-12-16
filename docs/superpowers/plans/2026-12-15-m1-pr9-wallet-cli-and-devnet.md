@@ -40,7 +40,7 @@
   - **Both networks** run on CW's `authenticated::lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` (SAKE `Version::V1`).
   - **Identity:**
     - the composite key under role `handshake`, both halves verified (handshake I1–I3, brought into force now; consensus V8's "always false" is deleted);
-    - SAKE's namespace is `KESTREL-P2P` ‖ chain ID ‖ protocol version.
+    - SAKE's namespace is ctx(handshake, chain_id), which holds the chain ID and protocol version, ‖ a suite label of its own (handshake B2; spec round 1).
   - **Key exchange is X25519 only.** That is the exception, for loopback only (D1 refuses other addresses), until the Commonware release with #6030 and #6031. S3 then replaces only the key exchange, and the devnet is wiped and regenerated (decision 0054).
   - **Root `CLAUDE.md`:** the "Transport" hard rule gains one dated line naming this exception. The line is the owner's edit to approve, in 9b's PR.
 - **D-3: devnet files (9b; network D1).**
@@ -160,6 +160,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 - [ ] Provision then bind in `provision_record`; the queued draw makes K7 draw the member's seed key (9a ruling). Adapt `sim/src/scenarios/s5_power_loss/record.rs`'s K6 case, which uses the queued draw today: the rotated key need not be known in advance.
 - [ ] Run `cargo nextest run -p kestrel-sim`, alone. Expected: as before, with no scenario changed.
 
+Owner (after 9b-1's rule-3 stop): no `--sync` in M1's `kestrel node start`; real-network sync is M2's (decision 0054).
+
 ---
 
 ## 9b-1: identity and the real networks
@@ -194,7 +196,9 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
   - `handshake_signer_only_handshake_role`
   - `handshake_signer_verifies_under_validator_key`
   - `handshake_signer_is_deterministic`
-  - `process_chain_set_once`
+  - `process_chain_set_once` (all zeros refused)
+  - `random_signer_unset_chain_verifies_nowhere`
+  - `interim_namespace_differs_from_s3`
 - [ ] Implement until they pass.
 
 ### Task 6: the networks and `kestrel node start`
@@ -215,6 +219,7 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
   - `start_refuses_other_genesis`
   - `start_never_creates`
   - `nofile_raised_or_refused`
+  - `k1_runs_before_the_network`
   - `two_nodes_handshake_over_loopback`: a real tokio runtime with two lookup networks, where a frame arrives and a third key is refused.
 - [ ] Implement, then run `cargo nextest run -p kestrel-node -p kestrel-consensus` and clippy.
 
@@ -234,7 +239,8 @@ PR 10's measurement runs after 9b-2, on the devnet, and does not wait for 9c.
 - [ ] Write tests first:
   - `devnet_init_admits_w1_sizes`: 4, 7, 10, 13, 16 and 19 are accepted, and 5 and 22 are refused;
   - `interrupted_init_leaves_nothing`;
-  - `init_provisions_then_binds`: every record is KEY with BINDING (c, 0, 0), and c is the genesis's chain ID.
+  - `init_provisions_then_binds`: every record is KEY with BINDING (c, 0, 0), and c is the genesis's chain ID;
+  - `init_draws_fresh_identities`: two inits share no consensus or client key, and an existing directory is refused.
 - [ ] Implement in the order D2 requires: stage, provision, genesis from the exported keys, bind, stores, then rename.
 
 ### Task 8: the load client, `scripts/devnet.sh` and `devnet_smoke`

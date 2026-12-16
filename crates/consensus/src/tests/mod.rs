@@ -5,6 +5,7 @@ mod committee;
 mod context;
 mod finalization;
 mod genesis;
+mod handshake;
 mod leader;
 mod noncanonical;
 mod scheme;

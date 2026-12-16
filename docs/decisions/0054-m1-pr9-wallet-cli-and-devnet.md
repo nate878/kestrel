@@ -64,6 +64,24 @@ The owner changed the scope on 2026-12-15, after PR 8:
   - The cost, if the owner wants it gone: that rebuild, as its own PR.
 - **P1's sim case for K6 is deleted.** It powered off a member during "provisioning's new key", which was K6 until 9a. Provisioning is now K7 and K8, which the approved spec keeps out of P1 because an interrupted provisioning is discarded. K6 (`rotate-key`) has no M1 caller. The crash cuts of K6, K7 and K8 are the signer's unit tests.
 
+### Owner decisions after 9b-1's process-rule-3 stop (2026-12-15)
+- **Option A: no `--sync` in M1's `kestrel node start`.** A node whose stores are lost stops (network D2). D2 has one path: the stores and their chain check, then K1, then the networks, then the engine.
+- **Real-network sync moves to M2.** It is designed together with bind-after-restart and O1, since both are a validator joining from its own machine. `Begin::Sync` and PR 8's sim coverage stay. This supersedes decision 0053 D-5's "PR 9's `--sync`".
+- **The spec budget is used.** Round 2's Medium and both Lows are fixed in the same pass, with no further spec round; Codex reviews 9b-1's code as planned.
+- **The 9a rulings are accepted.** K6 (`rotate-key`) has no M1 caller left, and M3's rotation (with its authorization, K6 step 4, and R1–R4's pending key) will not reuse K6's write unchanged, so its code is deleted rather than kept unused. The rule stays in the signer spec, marked not built.
+
+### Owner decision after 9b-1's second process-rule-3 stop (2026-12-15)
+- **Option A: `kestrel-cli` joins the Windows CI job's Linux-only list,** beside node, signer and wallet, and its `cfg(unix)` gate is deleted. The CLI runs the node and the wallet on Commonware's runtime, whose storage does not build on Windows (decision 0008). So on Windows the CLI runs under WSL2, as decision 0019 says for the wallet.
+- A native Windows wallet would come later, from a crate free of Commonware's runtime. It is not built now.
+
+### Commonware references for the interim transport (pinned v2026.11.0, `2a4fd93`)
+- `p2p/src/authenticated/lookup/config.rs:27-35`: `Config { handshake: U, namespace }`.
+- `lookup/network.rs:217`: `union(namespace, STREAM_SUFFIX)`.
+- `stream/src/sake/protocol.rs:59-72`: `Sake { signer, synchrony_bound, max_handshake_age, version }`.
+- `stream/src/cups/protocol.rs:119-127`: `Cups<H, C>`.
+- `cryptography/src/handshake/sake/protocol.rs:281,321,381,395`: SAKE signs and verifies the transcript summary with an empty namespace (`transcript.rs:473-494`).
+- `cryptography/src/lib.rs:115-144`: `Signer: Random`, with `from_seed` documented as for examples and tests only. CW calls `random` and `from_seed` only in tests, examples and benchmarks.
+
 ## Alternatives considered
 - **Wait for the Commonware release before any devnet:** no date exists, and the wallet then has nothing real to talk to.
 - **A classical-identity devnet** (Commonware's Ed25519 identity): this breaks the signature hard rule as well as the transport one. The composite identity costs only the handshake spec's I1–I3, which do not depend on #6030.

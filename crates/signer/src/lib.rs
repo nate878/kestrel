@@ -1,7 +1,7 @@
 //! Signing rules on top of Commonware's vote journal, and key rotation. Spec: `docs/spec/signer.md`.
 //!
 //! The signer record ([`Record`]) holds the consensus key and its binding. It is retired
-//! durably (K5) and replaced by a new key, never a reused one (K6 steps 1–3).
+//! durably (K5). Keys are provisioned inside the record (K7, K8); rotation (K6) is M3's.
 
 mod error;
 mod provision;

@@ -153,9 +153,9 @@ fn message_limits_cover_every_kind() {
     assert_eq!(limits.max_message(), limits.backfill);
     assert_eq!(limits.max_message_of(&CONSENSUS_NETWORK), limits.backfill);
     assert_eq!(limits.max_message_of(&INGRESS), REPLY_MAX);
-    // (3 + 5 × 1) × 19 × 1,364,224 + 2 × 4 × 524,288 = 207,362,048 + 4,194,304 = 211,556,352
-    // bytes, against 335,544,320.
-    assert_eq!(limits.queued(), 211_556_352);
+    // (3 + 5 × 1) × 19 × 1,364,224 + 2 × 5 × 524,288 = 207,362,048 + 5,242,880 = 212,604,928
+    // bytes, against 335,544,320 (the ingress network counts its node itself, as CW does).
+    assert_eq!(limits.queued(), 212_604_928);
     assert!(limits.queued() <= QUEUED_MAX);
 
     assert_eq!(

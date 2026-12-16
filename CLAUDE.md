@@ -26,6 +26,7 @@ Kestrel is a post-quantum proof-of-stake payments chain for a small community.
 - **Signatures:** every consensus, transaction and network-identity signature is the RFC 10073 MLDSA44-Ed25519 composite, with chain ID, version and role in its context, and both halves must verify. The offline keys (validator authority, account recovery, and the owner's release and checkpoint keys) are standalone SLH-DSA-SHA2-128s, each under its own role in the context.
 - **IDs:** transaction and vote IDs hash the message, never the signature bytes.
 - **Transport:** validator links are always encrypted and authenticated, using the hybrid X25519 + ML-KEM-768 handshake with chain ID and version bound in. No plaintext or classical-only fallback.
+  - Dated exception (owner, 2026-12-15; decision 0054): loopback devnets only may use classical X25519 with the composite identity, until S3 lands.
 - **Crypto code:** one pinned verifier per scheme. No custom cryptography and no new math.
 - **Execution is deterministic:** no floating point, no wall-clock time, and no hash-map iteration order in state.
 - **Corruption stops the node.** It is never treated as missing data or as success.

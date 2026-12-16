@@ -6,7 +6,7 @@ Owns the `kestrel` binary and its output style.
 
 ## Public interface
 
-None yet.
+- `kestrel node start <DIR> <INDEX>` (network D2): runs node INDEX of the devnet in DIR until it must stop; prints its committed height every 10 s and, on stopping, why. It exits non-zero.
 
 ## Invariants
 

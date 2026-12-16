@@ -1,12 +1,10 @@
-//! K5: retiring a key durably, from both of CW's copies. K6 steps 1–3: a new key that never
-//! reuses an old one. Rotation's authorization (K6 step 4) is M3's.
+//! K5: retiring a key durably, from both of CW's copies. K6 (`rotate-key`) is M3's, with
+//! rotation; it is not built (decision 0054).
 
 use crate::Error;
-use crate::record::{BINDING, Binding, KEY, Record, UNBOUND, encode_key};
+use crate::record::{BINDING, Binding, KEY, Record, UNBOUND};
 use commonware_runtime::Supervisor;
 use commonware_storage::Context;
-use kestrel_crypto::composite::CompositePublicKey;
-use rand_core::TryCryptoRng;
 use zeroize::Zeroizing;
 
 impl<E: Context + Supervisor> Record<E> {
@@ -38,40 +36,6 @@ impl<E: Context + Supervisor> Record<E> {
     pub(crate) async fn retire_one_sync(&mut self, chain_id: [u8; 32]) -> Result<(), Error> {
         self.stage_retire(chain_id)?;
         self.sync("retire the key").await
-    }
-
-    /// K6 steps 1–3: retires any KEY (or finishes an interrupted retirement), then writes a new
-    /// random key with BINDING = (`chain_id`, 0, 0) in one write. Returns the new public key.
-    /// Provisioning is K7's `provision`, not this.
-    pub async fn new_key(&mut self, chain_id: [u8; 32]) -> Result<CompositePublicKey, Error>
-    where
-        E: TryCryptoRng,
-    {
-        let public = self.stage_new_key(chain_id).await?;
-        self.commit("write the new key").await?;
-        Ok(public)
-    }
-
-    /// `new_key` up to its write; tests stop here.
-    pub(crate) async fn stage_new_key(
-        &mut self,
-        chain_id: [u8; 32],
-    ) -> Result<CompositePublicKey, Error>
-    where
-        E: TryCryptoRng,
-    {
-        self.meta_mut()?;
-        self.voting = false;
-        if self.has_key() || self.binding.is_some() {
-            self.retire(chain_id).await?;
-        }
-        let (secret, public) = self.draw()?;
-        let binding = Binding::unvoted(chain_id);
-        let meta = self.meta_mut()?;
-        meta.put(KEY, encode_key(&secret).to_vec());
-        meta.put(BINDING, binding.encode());
-        self.binding = Some(binding);
-        Ok(public)
     }
 }
 

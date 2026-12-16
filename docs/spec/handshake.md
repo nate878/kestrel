@@ -1,6 +1,6 @@
 # Spec: validator handshake
 
-Status: draft (spike S3), parked until Commonware's release (P1)
+Status: the identity (I1–I4) and the devnet's interim transport (B1–B3) are in force from M1 PR 9b (decision 0054). The hybrid KEM (P, K, S, D) stays a draft, parked until Commonware's release (P1).
 Owner approval: decisions O-H1 to O-H4 taken on 2026-12-10 (decision 0023); spec review pending
 
 ## Purpose
@@ -131,17 +131,28 @@ S5. **Timestamps.** CW's window applies: a peer timestamp must lie in [now − m
 
 ### Identity (I)
 
-I1. **`ValidatorKey` verifier** (replaces consensus spec V8's "always false"). `Verifier::verify(namespace, msg, sig)` returns true only if the crypto spec's composite Verify (M3) accepts sig over M = `union_unique(namespace, msg)` under ctx(handshake, chain_id), where chain_id is the process chain (I3). SAKE calls it with an empty namespace and the 32-byte transcript summary (CW-main `cryptography/src/transcript.rs:473-484`). Every other input returns false: unset process chain, non-canonical signature, or a signature under any other role, chain or version.
+I1. **`ValidatorKey` verifier** (replaces consensus spec V8's "always false"). `Verifier::verify(namespace, msg, sig)` returns true only if the crypto spec's composite Verify (M3) accepts sig over M = `union_unique(namespace, msg)` under ctx(handshake, chain_id), where chain_id is the process chain (I3). Every other input returns false: unset process chain, non-canonical signature, or a signature under any other role, chain or version.
 - Proved by: unit tests `identity_verify_handshake_role`, `identity_rejects_vote_role`, `identity_rejects_other_chain`, `identity_rejects_unset_chain` and `identity_rejects_stripped_half` (an ML-DSA-only and an Ed25519-only signature, each padded to 2,484 bytes, fail).
 
-I2. **Handshake signer.** `HandshakeSigner` implements CW's `Signer` with `PublicKey = ValidatorKey`. It holds the validator's consensus key and signs only under ctx(handshake, chain_id), never under `vote` (signer spec D2, R4). Signing is deterministic (crypto spec M1, decision 0023), as CW's `Signer` contract requires (CW-main `cryptography/src/lib.rs:139-140`), so `Signer::sign` needs no randomness and cannot fail once the signer is built.
+I2. **Handshake signer.** `HandshakeSigner` implements CW's `Signer` with `PublicKey = ValidatorKey`, signing exactly I1's message, deterministically (crypto spec M1). It holds the validator's consensus key and signs only under ctx(handshake, chain_id), never under `vote` (signer spec D2, R4). CW's `Random`, which no Kestrel path calls, draws a key and signs under the process chain; while none is set it signs under the all-zero chain ID, which I3 refuses as a process chain, so those signatures verify nowhere.
 - Proved by: unit tests `handshake_signer_only_handshake_role`, `handshake_signer_verifies_under_validator_key` and `handshake_signer_is_deterministic`; crypto spec `consensus_key_signing_is_deterministic`.
 
-I3. **Process chain.** `ValidatorKey` is decoded by CW with no configuration, so the chain ID it verifies under is process-wide. It is set once at node start-up, before the network starts. Setting it again to a different value is an error. Until it is set, I1 returns false, and `HandshakeSigner::new` returns an error. A node process serves one chain.
-- Proved by: unit tests `process_chain_set_once` and `identity_rejects_unset_chain`.
+I3. **Process chain.** The chain ID `ValidatorKey` verifies under is process-wide, set once at node start-up before the network starts; setting it again to a different value, or to all zeros, is an error. Until it is set, I1 returns false and `HandshakeSigner::new` returns an error. A node process serves one chain.
+- Proved by: unit tests `process_chain_set_once` (all zeros refused), `identity_rejects_unset_chain` and `random_signer_unset_chain_verifies_nowhere`.
 
 I4. **Votes untouched.** Votes and certificates are verified only through Patch 2's scheme (consensus spec V4, V5), never through I1. A handshake signature never verifies as a vote, nor a vote as a handshake signature (crypto spec C2).
 - Proved by: unit test `identity_rejects_vote_role`; crypto spec vector `vectors/context-separation.json`.
+
+### Before S3: the devnet's interim transport (B; decision 0054, D-2)
+
+B1. **Classical key exchange, loopback only.** Until S3 lands, the devnet's networks run Commonware's `lookup` with `Cups<Sake<HandshakeSigner>, ChaCha20Poly1305>` at SAKE V1 and CUPS V1, as pinned: X25519 key exchange, with I1–I4's composite identity. Only loopback addresses are configured (network D1). This is the dated exception to the Transport hard rule.
+- Proved by: integration test `two_nodes_handshake_over_loopback` (a frame arrives; a key outside the peer set and a node of another chain are refused); network `devnet_config_loopback_only`.
+
+B2. **Its own namespace.** p2p_namespace = ctx(handshake, chain_id) ‖ "x25519/sake-v1/cups-v1/chacha20poly1305", so a B1 node and an S3 node never complete a handshake.
+- Proved by: unit test `interim_namespace_differs_from_s3`.
+
+B3. **Keys end with it.** When S3 lands, the devnet is wiped and every devnet key is drawn again. No B1 devnet key outlives the swap.
+- Proved by: network D1's `init_draws_fresh_identities`.
 
 ### Admission and bounds (N)
 
@@ -219,3 +230,4 @@ Still open:
 
 - 2026-12-10: first draft (S3). Upstream check: CW `main` has SAKE generic over `Kem` (#6030) and ML-KEM (#6031), merged 2026-12-09 and not yet released; no hybrid KEM upstream.
 - 2026-12-10: owner decisions O-H1 to O-H4 (decision 0023): deterministic handshake signatures (I2), wait for the release (P1), the KEM, process chain and ML-KEM source accepted, WSL2 mirrored networking required (W1) and a clock check after sleep and wake (W2). Parked until the release.
+- 2026-12-15 (M1 PR 9b; owner, decision 0054 D-2): I1–I4 in force, and the devnet's interim transport B1–B3 (classical X25519, loopback only, its own namespace) until S3 lands.

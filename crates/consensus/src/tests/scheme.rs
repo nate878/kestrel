@@ -4,7 +4,6 @@ use commonware_codec::{Decode, DecodeExt};
 use commonware_consensus::simplex::types::{
     ConflictingNotarize, Finalization, Finalize, Notarize, Nullify, Vote,
 };
-use commonware_cryptography::Verifier as _;
 use commonware_cryptography::certificate::{Membership, Scheme as _};
 use commonware_parallel::Sequential;
 use commonware_utils::iter::NonEmpty;
@@ -200,22 +199,6 @@ fn vote_id_ignores_signature_bytes() {
     }
     // One ID per kind.
     assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2]);
-}
-
-#[test]
-fn identity_verify_fails_closed() {
-    let key = &pool()[0].key;
-    let ns = b"KESTREL_SIMPLEX";
-    // Even a signature that is valid for these bytes under the vote context is refused.
-    let msg = b"handshake transcript";
-    let mut m = vec![ns.len() as u8];
-    m.extend_from_slice(ns);
-    m.extend_from_slice(msg);
-    let ctx = CompositeContext::new(CompositeRole::Vote, &CHAIN);
-    let sig = VoteSignature(signing_key(0).sign(&ctx, &m).unwrap());
-    key.composite().verify(&ctx, &m, &sig.0).unwrap();
-    assert!(!key.verify(ns, msg, &sig));
-    assert!(!key.verify(b"", b"", &VoteSignature([0; 2484])));
 }
 
 #[test]

@@ -8,6 +8,7 @@ pub mod committee;
 pub mod context;
 pub mod finalization;
 pub mod genesis;
+pub mod handshake;
 pub mod key;
 pub mod leader;
 pub mod scheme;

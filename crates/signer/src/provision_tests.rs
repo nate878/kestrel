@@ -125,17 +125,15 @@ fn unbound_with_binding_is_corrupt() {
 }
 
 #[test]
-fn rotate_key_from_unbound() {
+fn retire_removes_unbound() {
+    // K5 on a provisioned key: KEY and UNBOUND go in one write, leaving the retirement marker.
     deterministic::Runner::default().start(|ctx| async move {
         drop(Record::provision(ctx.child("provision")).await.unwrap());
         let mut record = Record::open(ctx.child("open")).await.unwrap();
-        let old = record.stored_public().unwrap();
-        let new = record.new_key(CHAIN).await.unwrap();
-        assert_ne!(new, old);
+        record.retire(CHAIN).await.unwrap();
         drop(record);
-        // K5 removed UNBOUND with the old KEY, so the record opens bound.
         let record = Record::open(ctx.child("reopen")).await.unwrap();
-        assert_eq!(read(&record), (true, false, Some(Binding::unvoted(CHAIN))));
+        assert_eq!(read(&record), (false, false, Some(Binding::unvoted(CHAIN))));
     });
 }
 

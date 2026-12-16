@@ -26,11 +26,15 @@ commonware-parallel = "=2026.11.0"
 commonware-resolver = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
 commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"] }
+# The devnet's interim transport: SAKE and CUPS (handshake B1; decision 0054, D-2).
+commonware-stream = "=2026.11.0"
 commonware-utils = "=2026.11.0"
 futures = "0.3.34"
 libc = "0.2.191"
 # The runtime's `CryptoRng` bound for Simplex (the signer's and consensus's version).
 rand_core = { version = "0.10.1", default-features = false }
+# The devnet's configuration file, devnet.json (network D1; decision 0054, D-3).
+serde_json = "1"
 kestrel-consensus = { path = "../consensus" }
 kestrel-crypto = { path = "../crypto" }
 kestrel-execution = { path = "../execution" }
