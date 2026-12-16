@@ -316,6 +316,11 @@ impl Session {
         Err(self.all_failed())
     }
 
+    /// Whether `node`'s data failed a check in this command (P1).
+    pub fn is_bad(&self, node: usize) -> bool {
+        self.bad.contains(&node)
+    }
+
     /// How many nodes this command may ask.
     pub fn nodes(&self) -> usize {
         self.nodes.len()

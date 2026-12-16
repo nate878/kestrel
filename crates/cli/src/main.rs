@@ -116,7 +116,7 @@ fn main() -> ExitCode {
     let json = cli.json;
     output::set_json(json);
     let Some(command) = cli.command else {
-        return finish(status::home(json), json);
+        return finish(status::home(json, node), json);
     };
     match command {
         Command::Status => finish(status::status(json, node), json),

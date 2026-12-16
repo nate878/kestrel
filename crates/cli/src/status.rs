@@ -1,350 +1,285 @@
 //! The home screen (bare `kestrel`) and `kestrel status` (owner, 2026-12-16; plan P-4). Both ask
-//! each node the existing state query (S1) and show only what verified: no new query kind.
-//! "Nodes" counts the nodes whose state verified; a block's age is the newest verified
-//! header's time (its proposer's clock) against this computer's.
+//! each node the existing state query (S1): no new query kind. They show only what verified,
+//! commit the newest accepted anchor before showing anything that rests on it (W2), and stop
+//! on a conflict between two verified replies at one height (C5). "Nodes" counts the nodes
+//! whose state verified; a block's age is the newest verified header's time (its proposer's
+//! clock) against this computer's, with P2's mark when stale.
 
 use std::time::{Duration, Instant};
 
-use comfy_table::{CellAlignment, Table, presets};
 use commonware_runtime::Supervisor as _;
 use kestrel_crypto::address::Address;
-use kestrel_wallet::store::Change;
-use serde_json::json;
+use kestrel_wallet::store::{Change, WalletStore};
 
 use crate::account::{self, Failed};
 use crate::chain::{self, Chain};
-use crate::output::{self, Stream, amount};
-use crate::session::{Session, State};
-use crate::ui::{self, Ink, Style, paint};
+use crate::output;
+use crate::session::{Failure, Session, State, Stop};
 use crate::wallet;
 
-/// How long the home screen waits for the nodes in all, then shows what it has.
+#[path = "status_view.rs"]
+mod view;
+
+/// How long the home screen waits for the nodes in all.
 const HOME_BUDGET: Duration = Duration::from_millis(1_500);
 /// How long `status` waits for each node.
 const NODE_WAIT: Duration = Duration::from_secs(2);
+/// The least any one node is given, however many there are.
+const NODE_FLOOR: Duration = Duration::from_millis(300);
 
-/// One node's answer.
-struct Row {
-    node: usize,
-    address: String,
-    result: Result<State, String>,
+/// One node's answer, under its number in the devnet.
+pub struct Row {
+    pub node: usize,
+    pub address: String,
+    pub result: Result<State, String>,
 }
 
-/// Each node in turn, the state of `account`, within `budget` in all (each at most `each`).
+/// What a survey found and committed.
+pub struct Survey {
+    pub rows: Vec<Row>,
+    /// The newest verified state's index in `rows`.
+    pub newest: Option<usize>,
+    /// P2's mark for the newest verified header, when stale.
+    pub stale: Option<String>,
+}
+
+impl Survey {
+    pub fn answered(&self) -> usize {
+        self.rows.iter().filter(|r| r.result.is_ok()).count()
+    }
+
+    pub fn newest_state(&self) -> Option<&State> {
+        self.newest.and_then(|i| self.rows[i].result.as_ref().ok())
+    }
+}
+
+/// Each node in turn, the state of `account`: each node gets an equal share of `budget` (at
+/// least [`NODE_FLOOR`], at most `each`), so a silent node cannot use up the others' time.
+/// Two verified replies at one height with different digests stop the command (C5).
 async fn survey(
     session: &mut Session,
+    chain: &Chain,
     base: &kestrel_wallet::anchor::Anchor,
     account: &Address,
-    addresses: &[String],
     budget: Duration,
     each: Duration,
-) -> Result<Vec<Row>, Failed> {
+) -> Result<Survey, Failed> {
     let started = Instant::now();
-    let mut rows = Vec::new();
-    for node in 0..session.nodes() {
+    let n = u32::try_from(session.nodes().max(1)).unwrap_or(u32::MAX);
+    let share = (budget / n).clamp(NODE_FLOOR, each);
+    let mut rows: Vec<Row> = Vec::new();
+    for i in 0..session.nodes() {
         let left = budget.saturating_sub(started.elapsed());
         let result = if left.is_zero() {
             Err("not asked: out of time".into())
         } else {
-            session
-                .state_of(node, base, account, left.min(each))
-                .await?
+            session.state_of(i, base, account, left.min(share)).await?
         };
+        if let Ok(state) = &result {
+            let conflict = rows.iter().filter_map(|r| r.result.as_ref().ok()).any(|o| {
+                o.anchor.header.height == state.anchor.header.height
+                    && o.anchor.digest != state.anchor.digest
+            });
+            if conflict {
+                return Err(Stop::Alarm.into());
+            }
+        }
         rows.push(Row {
-            node,
-            address: addresses.get(node).cloned().unwrap_or_default(),
+            node: chain.numbers.get(i).copied().unwrap_or(i),
+            address: chain
+                .nodes
+                .get(i)
+                .map(|(_, a)| a.to_string())
+                .unwrap_or_default(),
             result,
         });
     }
-    Ok(rows)
+    let newest = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.result.as_ref().ok().map(|s| (i, s.anchor.header.height)))
+        .max_by_key(|(_, h)| *h)
+        .map(|(i, _)| i);
+    let stale = newest
+        .and_then(|i| rows[i].result.as_ref().ok())
+        .and_then(|s| output::stale_mark(s.anchor.header.timestamp_ms, output::now_ms()));
+    Ok(Survey {
+        rows,
+        newest,
+        stale,
+    })
 }
 
-/// The newest verified state among the rows.
-fn newest(rows: &[Row]) -> Option<&State> {
-    rows.iter()
-        .filter_map(|r| r.result.as_ref().ok())
-        .max_by_key(|s| s.anchor.header.height)
-}
-
-fn age(state: &State) -> String {
-    let now = output::now_ms();
-    let at = state.anchor.header.timestamp_ms;
-    if at > now {
-        "now".into()
-    } else {
-        format!("{} ago", output::span(now - at))
+/// P1 when no node verified: bad data from any node is an error (exit 2); silence alone is
+/// "offline" (`None`).
+fn none_verified(session: &Session, survey: &Survey) -> Option<Failed> {
+    if survey.answered() > 0 {
+        return None;
     }
+    let bad: Vec<Failure> = survey
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| session.is_bad(*i))
+        .map(|(_, r)| Failure {
+            node: format!("node {}", r.node),
+            why: r.result.as_ref().err().cloned().unwrap_or_default(),
+            bad_data: true,
+        })
+        .collect();
+    (!bad.is_empty()).then(|| Stop::AllFailed(bad).into())
 }
 
-/// Each node's ingress address, as the chain lists them.
-fn addresses(chain: &Chain) -> Vec<String> {
-    chain.nodes.iter().map(|(_, a)| a.to_string()).collect()
-}
-
-/// The account `status` asks about: this wallet's, or (no wallet) the all-zero one, whose
-/// absence proof proves the header just the same.
-async fn account_or_any(
-    ctx: &commonware_runtime::tokio::Context,
-) -> Result<(Option<Address>, Address), Failed> {
-    let mine = account::maybe_address(ctx).await?;
-    Ok((mine, mine.unwrap_or_else(|| Address::from_hash([0; 32]))))
-}
-
-/// `kestrel status`: a table, one row per node.
-pub fn status(json: bool, node: Option<usize>) -> Result<(), Failed> {
-    let mut chain = chain::select(&account::home()?, node)?;
-    let dir = wallet::wallet_dir()?;
-    wallet::with_runtime(&dir, move |ctx| async move {
-        let (_, account) = account_or_any(&ctx).await?;
-        let store = account::store(&ctx, &chain.pins, json).await?;
-        let listed = addresses(&chain);
-        let mut session = Session::connect(ctx.child("net"), &mut chain)?;
-        let budget = NODE_WAIT * u32::try_from(session.nodes()).unwrap_or(u32::MAX);
-        let rows = survey(
-            &mut session,
-            store.anchor(),
-            &account,
-            &listed,
-            budget,
-            NODE_WAIT,
-        )
-        .await?;
-        let answered = rows.iter().filter(|r| r.result.is_ok()).count();
-        if json {
-            let nodes: Vec<_> = rows
-                .iter()
-                .map(|r| match &r.result {
-                    Ok(s) => json!({
-                        "node": r.node, "address": r.address, "verified": true,
-                        "height": s.anchor.header.height, "time_ms": s.anchor.header.timestamp_ms,
-                    }),
-                    Err(why) => json!({
-                        "node": r.node, "address": r.address, "verified": false, "error": why,
-                    }),
-                })
-                .collect();
-            output::out(&output::json(json!({
-                "nodes": nodes,
-                "answered": answered,
-                "height": newest(&rows).map(|s| s.anchor.header.height),
-            })));
-        } else {
-            output::out(&status_text(&rows, Ink::of(Stream::Out)));
-        }
-        if answered == 0 {
-            return Err(Failed {
-                text: "No node answered with verified data. Is the devnet running? Start it with scripts/devnet.sh, then try again.".into(),
-                code: 2,
-            });
-        }
-        Ok(())
-    })?
-}
-
-fn status_text(rows: &[Row], ink: Ink) -> String {
-    let mut table = Table::new();
-    table
-        .load_style(presets::UTF8_FULL_CONDENSED.with_rounded_corners())
-        .set_header(vec!["Node", "Address", "Height", "Last block", ""]);
-    for row in rows {
-        let (height, last, state) = match &row.result {
-            Ok(s) => (
-                output::thousands(s.anchor.header.height),
-                age(s),
-                "✔ verified".to_string(),
-            ),
-            Err(why) => ("—".into(), "—".into(), format!("✗ {why}")),
-        };
-        table.add_row(vec![
-            row.node.to_string(),
-            row.address.clone(),
-            height,
-            last,
-            state,
-        ]);
-    }
-    if let Some(column) = table.column_mut(2) {
-        column.set_cell_alignment(CellAlignment::Right);
-    }
-    let answered = rows.iter().filter(|r| r.result.is_ok()).count();
-    let summary = format!(
-        "{answered}/{} nodes verified{}",
-        rows.len(),
-        newest(rows).map_or(String::new(), |s| format!(
-            " · block {} · {}",
-            output::thousands(s.anchor.header.height),
-            age(s)
-        ))
-    );
-    let indented: Vec<String> = table.lines().map(|l| format!("  {l}")).collect();
-    format!(
-        "{}\n\n{}\n\n  {}",
-        ui::rule(ink, "Status", ui::width()),
-        indented.join("\n"),
-        paint(ink, Style::Dim, &summary)
-    )
-}
-
-/// What the home screen shows, gathered within [`HOME_BUDGET`].
-struct Home {
-    address: Option<Address>,
-    /// The verified balance, or why there is none.
-    balance: Result<u64, String>,
-    height: Option<u64>,
-    answered: usize,
-    nodes: usize,
-}
-
-/// Bare `kestrel`: the chain's height and nodes, the balance and the address, and what to run.
-pub fn home(json: bool) -> Result<(), Failed> {
-    let gathered = gather(json);
-    let home =
-        match gathered {
-            Ok(home) => home,
-            // No chain (a release build, no devnet, another command running): the rest still shows.
-            Err(failed) => {
-                let dir = wallet::wallet_dir()?;
-                let address = wallet::with_runtime(&dir, |ctx| async move {
-                    account::maybe_address(&ctx).await
-                })??;
-                Home {
-                    address,
-                    balance: Err(failed.text),
-                    height: None,
-                    answered: 0,
-                    nodes: 0,
-                }
-            }
-        };
-    if json {
-        output::out(&output::json(json!({
-            "address": home.address.map(|a| a.encode()),
-            "balance": home.balance.as_ref().ok(),
-            "height": home.height,
-            "answered": home.answered,
-            "nodes": home.nodes,
-        })));
-    } else {
-        let ink = Ink::of(Stream::Out);
-        // The title line carries the chain's state (X1e's label first, then the chain).
-        let title = if Stream::Out.claim_label() {
-            format!(
-                "{}\n\n",
-                ui::title(
-                    ink,
-                    &format!("{} · {}", output::title_text(), chain_line(&home))
-                )
+/// W2: the newest accepted anchor (and, for a wallet, its balance) is committed before any of
+/// it is shown, with or without a wallet.
+async fn settle(
+    store: WalletStore<commonware_runtime::tokio::Context>,
+    survey: &Survey,
+    wallet: bool,
+) -> Result<(), Failed> {
+    let Some(state) = survey.newest_state() else {
+        return Ok(());
+    };
+    let change = Change {
+        anchor: state.finalization.clone().map(|f| (state.anchor, f)),
+        balance: wallet.then(|| {
+            (
+                state.anchor.header.height,
+                state.leaf.map_or(0, |l| l.balance),
             )
-        } else {
-            String::new()
-        };
-        let _ = Stream::Out.write(&format!("{title}{}\n", home_text(&home, ink, ui::width())));
+        }),
+        objects: Vec::new(),
+    };
+    if change.anchor.is_some() || change.balance.is_some() {
+        account::commit(store, change).await?;
     }
     Ok(())
 }
 
-fn gather(json: bool) -> Result<Home, Failed> {
-    let mut chain = chain::select(&account::home()?, None)?;
+/// The account asked about: this wallet's, or (no wallet) the all-zero one, whose absence
+/// proof proves the header just the same.
+fn asked(wallet: Option<Address>) -> Address {
+    wallet.unwrap_or_else(|| Address::from_hash([0; 32]))
+}
+
+/// `kestrel status`: a table, one row per node. Exit status 2 when none verified.
+pub fn status(json: bool, node: Option<usize>) -> Result<(), Failed> {
+    let mut chain = chain::select(&account::home()?, node)?;
     let dir = wallet::wallet_dir()?;
     wallet::with_runtime(&dir, move |ctx| async move {
-        let (address, account) = account_or_any(&ctx).await?;
+        let wallet = account::maybe_address(&ctx).await?;
         let store = account::store(&ctx, &chain.pins, json).await?;
-        let listed = addresses(&chain);
+        let base = *store.anchor();
         let mut session = Session::connect(ctx.child("net"), &mut chain)?;
-        let nodes = session.nodes();
-        let rows = survey(
+        let budget = NODE_WAIT * u32::try_from(session.nodes()).unwrap_or(u32::MAX);
+        let found = survey(
             &mut session,
-            store.anchor(),
-            &account,
-            &listed,
+            &chain,
+            &base,
+            &asked(wallet),
+            budget,
+            NODE_WAIT,
+        )
+        .await?;
+        settle(store, &found, wallet.is_some()).await?;
+        // Rendered while the client lock is still held (X1e): `chain` lives to the end.
+        view::print_status(json, &found);
+        let stop = none_verified(&session, &found);
+        drop(chain);
+        match (stop, found.answered()) {
+            (Some(failed), _) => Err(failed),
+            (None, 0) => Err(Failed {
+                text: "Could not reach the devnet: no node answered. Is it running? Start it with scripts/devnet.sh, then try again.".into(),
+                code: 2,
+            }),
+            _ => Ok(()),
+        }
+    })?
+}
+
+/// What the home screen shows.
+pub struct Home {
+    pub address: Option<Address>,
+    /// The verified, committed balance, if any.
+    pub balance: Option<u64>,
+    pub height: Option<u64>,
+    pub answered: usize,
+    pub nodes: usize,
+    /// One line on what is missing and what to do, or P2's mark.
+    pub note: Option<String>,
+}
+
+/// Bare `kestrel`: the chain's newest verified block and nodes, the balance and the address,
+/// and the commands. Only a build with no chain (no `devnet` feature) shows it without one;
+/// in a devnet build anything that stops a wallet command stops it too.
+pub fn home(json: bool, node: Option<usize>) -> Result<(), Failed> {
+    let dir = wallet::wallet_dir()?;
+    let mut chain =
+        match chain::select(&account::home()?, node) {
+            Ok(chain) => chain,
+            Err(why) if !output::devnet() => {
+                let address = wallet::with_runtime(&dir, |ctx| async move {
+                    account::maybe_address(&ctx).await
+                })??;
+                view::print_home(
+                    json,
+                    &Home {
+                        address,
+                        balance: None,
+                        height: None,
+                        answered: 0,
+                        nodes: 0,
+                        note: Some(why),
+                    },
+                );
+                return Ok(());
+            }
+            Err(why) => return Err(why.into()),
+        };
+    wallet::with_runtime(&dir, move |ctx| async move {
+        let wallet = account::maybe_address(&ctx).await?;
+        // A reset notice (X1d) goes to stderr, so stdout's first line stays the home title.
+        let store = account::store(&ctx, &chain.pins, true).await?;
+        let base = *store.anchor();
+        let mut session = Session::connect(ctx.child("net"), &mut chain)?;
+        let found = survey(
+            &mut session,
+            &chain,
+            &base,
+            &asked(wallet),
             HOME_BUDGET,
             HOME_BUDGET,
         )
         .await?;
-        let answered = rows.iter().filter(|r| r.result.is_ok()).count();
-        let Some(state) = newest(&rows) else {
-            return Ok(Home {
-                address,
-                balance: Err("offline: no node answered".into()),
-                height: None,
-                answered,
-                nodes,
-            });
-        };
-        let (height, units) = (
-            state.anchor.header.height,
-            state.leaf.map_or(0, |l| l.balance),
-        );
-        // W2: what is shown is saved first, as `balance` does.
-        if address.is_some() {
-            account::commit(
-                store,
-                Change {
-                    anchor: state.finalization.clone().map(|f| (state.anchor, f)),
-                    balance: Some((height, units)),
-                    objects: Vec::new(),
-                },
-            )
-            .await?;
+        if let Some(failed) = none_verified(&session, &found) {
+            return Err(failed);
         }
-        Ok(Home {
-            address,
-            balance: if address.is_some() {
-                Ok(units)
-            } else {
-                Err("no wallet yet: kestrel wallet create".into())
+        settle(store, &found, wallet.is_some()).await?;
+        let newest = found.newest_state();
+        let note = match (&found.stale, newest, wallet) {
+            (Some(mark), _, _) => Some(mark.trim_matches(['(', ')']).to_string()),
+            (None, None, _) => Some(
+                "Offline: no node answered. Is the devnet running? Start it with scripts/devnet.sh."
+                    .into(),
+            ),
+            (None, Some(_), None) => Some("No wallet yet: run kestrel wallet create.".into()),
+            (None, Some(_), Some(_)) => None,
+        };
+        view::print_home(
+            json,
+            &Home {
+                address: wallet,
+                balance: wallet.and(newest.map(|s| s.leaf.map_or(0, |l| l.balance))),
+                height: newest.map(|s| s.anchor.header.height),
+                answered: found.answered(),
+                nodes: found.rows.len(),
+                note,
             },
-            height: Some(height),
-            answered,
-            nodes,
-        })
+        );
+        // Held through the output (X1e).
+        drop(chain);
+        Ok(())
     })?
-}
-
-/// The title line's chain part: `block 131,825 · 4/4 nodes`.
-fn chain_line(home: &Home) -> String {
-    match home.height {
-        Some(h) => format!(
-            "block {} · {}/{} nodes",
-            output::thousands(h),
-            home.answered,
-            home.nodes
-        ),
-        None if home.nodes > 0 => format!("offline · 0/{} nodes", home.nodes),
-        None => "no chain".into(),
-    }
-}
-
-/// The home screen below its title line.
-fn home_text(home: &Home, ink: Ink, width: usize) -> String {
-    const LABEL: usize = 8;
-    let mut lines = Vec::new();
-    lines.push(match &home.balance {
-        Ok(units) => ui::field("Balance", LABEL, &paint(ink, Style::Bold, &amount(*units))),
-        Err(_) => ui::field("Balance", LABEL, &paint(ink, Style::Dim, "—")),
-    });
-    lines.push(match &home.address {
-        Some(a) => ui::field_address("Address", LABEL, &a.encode(), width),
-        None => ui::field(
-            "Address",
-            LABEL,
-            &paint(ink, Style::Dim, "kestrel wallet create"),
-        ),
-    });
-    lines.push(String::new());
-    let menu = |label: &str, items: &str| ui::field(label, LABEL, &paint(ink, Style::Dim, items));
-    lines.push(menu("Wallet", "send · receive · balance · history"));
-    lines.push(menu("Network", "status · devnet"));
-    lines.push(menu("Node", "node start"));
-    lines.push(String::new());
-    if let Err(why) = &home.balance {
-        lines.push(ui::note(ink, why, width));
-    }
-    lines.push(format!(
-        "  {}",
-        paint(ink, Style::Dim, "kestrel help shows every command.")
-    ));
-    lines.join("\n")
 }
 
 #[cfg(test)]
