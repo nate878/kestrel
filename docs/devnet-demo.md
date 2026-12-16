@@ -111,7 +111,6 @@ kestrel balance
 The devnet's genesis funds the published test phrase's account 0. Restore it in a second `HOME`, using the copy command `devnet init` printed:
 
 ```bash
-export PATH=$PWD/target/release:$PATH
 you=$HOME
 export HOME=$(mktemp -d)
 mkdir -p "$HOME/.kestrel" && cp "$you/.kestrel/devnet" "$HOME/.kestrel/"
