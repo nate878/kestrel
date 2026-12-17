@@ -13,3 +13,29 @@ Round 1 of 2. Output: `m2-pr1b-codex-r1-output.md`. Verdict: reject, 1 High.
 | 7 | Medium | Probe threads uncapped; `scope.spawn` panics. hyper's `tokio::spawn`. | Yes. | **Fixed:** 8 at a time, `Builder::spawn_scoped` with the error reported. **Not changed, for the owner:** `igd-next`'s hyper drives its HTTP connection with `tokio::spawn` inside the dependency (Kestrel's own code spawns through CW). |
 | 8 | Medium | Diagnostics: no probes on loopback; one line for both ports; non-global addresses could read as public. | Yes. | **Fixed:** probes always run. There is one line per port. "Public" is CW's `is_global` minus CGNAT. "Reachable from the internet" stays (the owner's wording, plan P-7), with a note that the other machine's check is the proof. |
 | — | — | Mixed devnet: gated on the whole devnet, not the node's own host. | Yes. | **Fixed:** the gate is the node's own host. |
+
+## Round 2 of 2 (the budget): process-rule-3 stop
+
+Output: `m2-pr1b-codex-r2-output.md`. Verdict: reject. Its High is in round 1's area again (lease ownership), so this is a **process-rule-3 stop**. Nothing more was patched.
+
+- **High:** UPnP `AddPortMapping` can succeed by updating an existing forward (UPnP WANIPConnection §2.4.16). `node check`, or the node on a signal, then deletes a forward the person made by hand. **Verified:** yes.
+- **Mediums (verified, not patched):**
+  - failed rollbacks are hidden when a later protocol succeeds;
+  - SSDP sends three searches at once, and macOS's `route` runs outside the budget;
+  - the probe threads and hyper's `tokio::spawn` bypass CW;
+  - a rejected renewal sets the retry timer;
+  - a signal waits out the operation in progress, and losing one Unix registration drops both;
+  - `node check` releases its ports before the probes, and a failed cleanup still exits 0;
+  - CW's `is_global` accepts multicast, only the first lease is classified, and a failed pair gets one line.
+
+**Why the standing rule does not apply:** the simpler designs either keep UPnP and add an ownership check (no CW mechanism, and it adds code) or drop UPnP, against the owner's direction. Either way, **for the owner**:
+- **(A) Keep UPnP, never touch a forward Kestrel did not create.** Before each UPnP add, `GetSpecificPortMappingEntry` on that port:
+  - an existing entry to this computer is used, never renewed or removed;
+  - an entry to another device fails;
+  - PCP and NAT-PMP keep their per-client mappings.
+
+  `node check` maps nothing. It asks the gateway for its external address (classification: public, CGNAT or double NAT) and runs the peer probes; the running node's log line is the mapping report. This deletes the check's map/remove path and adds one request per port.
+- **(B) Drop UPnP: PCP and NAT-PMP only.** This deletes `igd-next`, its hyper stack (about 25 crates, 9 vet exemptions in all) and the `tokio::spawn` gap. Routers without PCP or NAT-PMP get the manual forwarding instructions. Many ISP routers speak only UPnP.
+- **(C) No automatic mapping.** `node check` says what to forward by hand. This deletes everything here.
+
+Recommended: (A). It keeps your direction (UPnP fallback), and every remaining Medium is in code that (A) rewrites or deletes.
