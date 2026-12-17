@@ -197,6 +197,8 @@ fn natpmp_gateway_cases() {
             .await
             .unwrap();
         let r = renew(&mut held[0]).await;
+        // The rejected grant leaves the lifetime last accepted.
+        assert_eq!(held[0].lifetime, LEASE);
         remove(held).await.unwrap();
         r
     });
@@ -220,6 +222,7 @@ fn reach_classifies_the_external_address() {
     assert_eq!(reach(PUBLIC.into()), Reach::Public);
     assert_eq!(reach([100, 72, 1, 2].into()), Reach::Cgnat);
     for private in [
+        [224, 0, 0, 9],
         [192, 168, 1, 1],
         [10, 0, 0, 1],
         [0, 0, 0, 0],
@@ -236,4 +239,35 @@ fn gateway_read_from_proc_net_route() {
                  eth0\t00000000\t0105A8C0\t0003\t0\t0\t100\t00000000\n";
     assert_eq!(gateway_from_proc(table), Some([192, 168, 5, 1].into()));
     assert_eq!(gateway_from_proc("Iface\tDestination\n"), None);
+}
+
+/// Option A (owner, 2026-12-16): UPnP never touches a forward Kestrel did not create.
+#[test]
+fn upnp_leaves_others_forwards_alone() {
+    let entry = |port, client: &str, internal, description: &str| igd_next::PortMappingEntry {
+        remote_host: String::new(),
+        external_port: port,
+        protocol: igd_next::PortMappingProtocol::TCP,
+        internal_port: internal,
+        internal_client: client.into(),
+        enabled: true,
+        port_mapping_description: description.into(),
+        lease_duration: 0,
+    };
+    let me = Ipv4Addr::new(192, 168, 1, 20);
+    let table = vec![
+        entry(30_000, "192.168.1.20", 30_000, "my game"),
+        entry(30_001, "192.168.1.20", 30_001, DESCRIPTION),
+        entry(30_002, "192.168.1.30", 30_002, DESCRIPTION),
+        entry(30_003, "192.168.1.20", 40_003, "other"),
+    ];
+    assert_eq!(owner(&table, me, 30_000), Ok(Forward::ByHand));
+    assert_eq!(owner(&table, me, 30_001), Ok(Forward::Kestrels));
+    assert!(
+        owner(&table, me, 30_002)
+            .unwrap_err()
+            .contains("192.168.1.30")
+    );
+    assert!(owner(&table, me, 30_003).is_err());
+    assert_eq!(owner(&table, me, 30_004), Ok(Forward::None));
 }
