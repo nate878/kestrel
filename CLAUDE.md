@@ -22,6 +22,7 @@ Kestrel is a post-quantum proof-of-stake payments chain for a small community.
 
 - **Quorum:** more than two-thirds of the epoch's frozen stake, with n ≥ 3f+1. Never adopt a protocol that needs n ≥ 5f+1.
 - **Votes:** a validator's votes are durable in Commonware's vote journal before they leave the process. A restored or copied consensus key is retired, never reused.
+  - Dated exception (owner, 2026-12-16; decision 0054): devnet builds and test keys only, a validator that has never started may be moved once to another machine (`kestrel devnet export <i>`, which marks the source `moved`), until bind after restart lands.
 - **Finalizing:** finalize only a complete block that has been executed, validated and stored durably. A certified block reaches the write-ahead log before any state is published.
 - **Signatures:** every consensus, transaction and network-identity signature is the RFC 10073 MLDSA44-Ed25519 composite, with chain ID, version and role in its context, and both halves must verify. The offline keys (validator authority, account recovery, and the owner's release and checkpoint keys) are standalone SLH-DSA-SHA2-128s, each under its own role in the context.
 - **IDs:** transaction and vote IDs hash the message, never the signature bytes.

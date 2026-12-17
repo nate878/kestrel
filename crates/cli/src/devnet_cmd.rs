@@ -28,16 +28,22 @@ pub enum Command {
         hosts: Vec<String>,
     },
     /// Send test transfers to the devnet in <DIR> until stopped.
-    /// Write this machine's devnet access for a wallet on another machine (no validator key, no
-    /// wallet words).
+    /// Move a never-started validator to another machine (<INDEX> <FILE>), or write a wallet's
+    /// access for one (--wallet <FILE>).
     #[cfg(feature = "devnet")]
-    #[command(after_help = "Example:\n  kestrel devnet export --wallet ./mac.kestrel-devnet")]
+    #[command(
+        after_help = "Examples:\n  kestrel devnet export 3 ./node-3.kestrel-devnet\n  kestrel devnet export --wallet ./mac.kestrel-devnet"
+    )]
     Export {
-        /// The file to create, owner-only. Move it yourself (AirDrop, a USB stick); it holds a
-        /// client key.
-        #[arg(long, value_name = "FILE")]
-        wallet: PathBuf,
-        /// Which client key the other machine uses: 2 or 3 (this machine uses 1).
+        /// The validator to move: it never starts on this machine again.
+        index: Option<usize>,
+        /// The file to create, owner-only. Move it yourself (AirDrop, a USB stick), import it
+        /// once, then delete it: it holds a key.
+        file: Option<PathBuf>,
+        /// Write a wallet's access to this file instead (no validator key, no wallet words).
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["index", "file"])]
+        wallet: Option<PathBuf>,
+        /// With --wallet: which client key the other machine uses, 2 or 3.
         #[arg(long, default_value_t = 2)]
         client: usize,
     },
@@ -118,22 +124,48 @@ pub fn run(command: Command) -> ExitCode {
             }
         },
         #[cfg(feature = "devnet")]
-        Command::Export { wallet, client } => moved(
-            crate::account::home()
-                .map_err(|f| f.text)
-                .and_then(|home| crate::devnet_move::export(&home, &wallet, client)),
-            &format!("Wrote {} (client {client})", wallet.display()),
-            "On the other machine: kestrel devnet import <file> <dir>, then kestrel wallet restore. Delete the file after.",
-        ),
+        Command::Export {
+            index,
+            file,
+            wallet,
+            client,
+        } => {
+            let home = crate::account::home().map_err(|f| f.text);
+            match (wallet, index, file) {
+                (Some(wallet), None, None) => moved(
+                    home.and_then(|h| crate::devnet_move::export(&h, &wallet, client)),
+                    &format!("Wrote {} (client {client})", wallet.display()),
+                    "On the other machine: kestrel devnet import <file> <dir>, then kestrel wallet restore. Delete the file after.",
+                ),
+                (None, Some(index), Some(file)) => moved(
+                    home.and_then(|h| crate::devnet_move_node::export(&h, index, &file)),
+                    &format!("Moved node {index} into {}", file.display()),
+                    "It never starts here again. On the other machine: kestrel devnet import <file> <dir>, then kestrel node start <dir> <i>. Import it once, then delete the file.",
+                ),
+                _ => moved(
+                    Err("Give <INDEX> <FILE> to move a validator, or --wallet <FILE>.".into()),
+                    "",
+                    "",
+                ),
+            }
+        }
         #[cfg(feature = "devnet")]
         Command::Import { file, dir } => match crate::account::home()
             .map_err(|f| f.text)
             .and_then(|home| crate::devnet_move::import(&home, &file, &dir))
         {
-            Ok(client) => moved(
+            Ok(crate::devnet_move::Imported::Wallet(client)) => moved(
                 Ok(()),
                 &format!("Imported into {} (client {client})", dir.display()),
                 "Now this machine's current devnet. Restore your wallet with kestrel wallet restore, then kestrel balance.",
+            ),
+            Ok(crate::devnet_move::Imported::Validator(index)) => moved(
+                Ok(()),
+                &format!("Imported node {index} into {}", dir.display()),
+                &format!(
+                    "Start it with: kestrel node start {} {index}. Delete the file now.",
+                    dir.display()
+                ),
             ),
             Err(e) => moved(Err(e), "", ""),
         },

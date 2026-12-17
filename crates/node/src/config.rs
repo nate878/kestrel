@@ -25,6 +25,9 @@ pub const UNFINISHED: &str = "init-unfinished";
 /// The marker an import writes first and removes last (network D6): nothing loads a directory
 /// holding it.
 pub const IMPORTING: &str = "import-unfinished";
+/// The marker `kestrel devnet export <i>` leaves in a moved validator's directory (network D6;
+/// owner, P-8 (a)): that node never starts here again.
+pub const MOVED: &str = "moved";
 
 /// The configuration's file name in a devnet directory.
 pub const FILE: &str = "devnet.json";
@@ -292,6 +295,11 @@ impl Devnet {
             Ok(kind) if kind.is_dir() => {}
             Ok(_) => return Err(format!("{} is not a directory", data.display())),
             Err(e) => return Err(format!("cannot open {}: {e}", data.display())),
+        }
+        if std::fs::symlink_metadata(data.join(MOVED)).is_ok() {
+            return Err(format!(
+                "node {index} was moved to another machine (kestrel devnet export): it never starts here again"
+            ));
         }
         let genesis = read_plain_file(&dir.join(&self.genesis))?;
         let consensus = self

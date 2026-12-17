@@ -7,6 +7,8 @@ mod devnet_cmd;
 #[cfg(feature = "devnet")]
 mod devnet_move;
 #[cfg(feature = "devnet")]
+mod devnet_move_node;
+#[cfg(feature = "devnet")]
 mod devnet_trust;
 #[cfg(feature = "devnet")]
 mod faucet;
