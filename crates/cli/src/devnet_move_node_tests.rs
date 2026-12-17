@@ -64,11 +64,13 @@ fn validator_export_moves_once() {
         std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
         0o600
     );
-    let left: Vec<String> = std::fs::read_dir(dir.join("node-3"))
+    let mut left: Vec<String> = std::fs::read_dir(dir.join("node-3"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(left, [MOVED]);
+    left.sort();
+    // Only the marker, and Commonware's hold file (its lock is bound to the inode).
+    assert_eq!(left, [".hold", MOVED]);
     let devnet = Devnet::load(&dir, true).unwrap();
     assert!(devnet.node(&dir, 3).err().unwrap().contains("moved"));
     assert!(
@@ -164,5 +166,67 @@ fn import_refuses_unsafe_members() {
     let f = root.join("twice");
     std::fs::write(&f, twice.to_string()).unwrap();
     assert!(crate::devnet_move::import(&root, &f, &root.join("into-twice")).is_err());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// D6a: a running node (Commonware's `.hold` locked), an export written inside the node's own
+/// directory, and an existing output are each refused with nothing changed.
+#[test]
+fn export_refuses_without_changing_anything() {
+    let root = scratch("refuse");
+    let (home, dir) = devnet(&root);
+    let node = dir.join("node-3");
+    let before = tree(&node);
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .open(node.join(".hold"))
+        .unwrap();
+    held.try_lock().unwrap();
+    assert!(
+        export(&home, 3, &root.join("a"))
+            .unwrap_err()
+            .contains("running")
+    );
+    drop(held);
+    assert!(
+        export(&home, 3, &node.join("signer").join("x"))
+            .unwrap_err()
+            .contains("outside")
+    );
+    std::fs::write(root.join("exists"), b"").unwrap();
+    assert!(export(&home, 3, &root.join("exists")).is_err());
+    assert_eq!(tree(&node), before, "no marker, nothing removed");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// D6a: an archive without a signer record, or naming one entry as a file and a directory, is
+/// refused before anything is made.
+#[test]
+fn import_refuses_an_impossible_layout() {
+    let root = scratch("layout");
+    let (home, _) = devnet(&root);
+    let file = root.join("node-3");
+    export(&home, 3, &file).unwrap();
+    let good: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut no_signer = good.clone();
+    no_signer["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| !f["path"].as_str().unwrap().starts_with("signer/"));
+    let mut both = good.clone();
+    both["files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "path": "signer", "data": "" }));
+    for (n, bad) in [no_signer, both].iter().enumerate() {
+        let f = root.join(format!("bad-{n}"));
+        std::fs::write(&f, bad.to_string()).unwrap();
+        let there = root.join(format!("into-{n}"));
+        assert!(
+            crate::devnet_move::import(&root, &f, &there).is_err(),
+            "{n}"
+        );
+        assert!(!there.exists(), "{n}: nothing created");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
