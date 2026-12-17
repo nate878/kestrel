@@ -51,15 +51,24 @@ fn plain(name: &str) -> bool {
 fn collect(node: &Path, index: usize) -> Result<Files, String> {
     let mut files = Vec::new();
     let mut total = 0usize;
-    let mut take = |rel: String, path: &Path| -> Result<(), String> {
-        let bytes = Zeroizing::new(
-            kestrel_node::config::read_plain_file(path).map_err(|e| format!("{e}."))?,
-        );
+    let too_big = || format!("Node {index}'s directory is larger than a new node's.");
+    let mut take = |rel: String, path: &Path, len: u64| -> Result<(), String> {
+        // Bounded before reading (the length), and while reading (the budget left).
+        let left = BYTES_MAX.saturating_sub(total);
+        if files.len() >= FILES_MAX || usize::try_from(len).map_or(true, |l| l > left) {
+            return Err(too_big());
+        }
+        let file = std::fs::File::open(path)
+            .map_err(|e| format!("Cannot read {}: {e}.", path.display()))?;
+        let mut bytes = Zeroizing::new(Vec::new());
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, u64::try_from(left).unwrap_or(u64::MAX) + 1),
+            &mut bytes,
+        )
+        .map_err(|e| format!("Cannot read {}: {e}.", path.display()))?;
         total = total.saturating_add(bytes.len());
-        if files.len() >= FILES_MAX || total > BYTES_MAX {
-            return Err(format!(
-                "Node {index}'s directory is larger than a new node's."
-            ));
+        if total > BYTES_MAX {
+            return Err(too_big());
         }
         files.push((rel, bytes));
         Ok(())
@@ -89,7 +98,7 @@ fn collect(node: &Path, index: usize) -> Result<Files, String> {
             ));
         }
         if meta.is_file() {
-            take(name.clone(), &node.join(&name))?;
+            take(name.clone(), &node.join(&name), meta.len())?;
         } else if meta.is_dir() {
             for (inner, kind) in entries(&node.join(&name))? {
                 if !kind.is_file() || !plain(&inner) {
@@ -98,7 +107,11 @@ fn collect(node: &Path, index: usize) -> Result<Files, String> {
                         node.display()
                     ));
                 }
-                take(format!("{name}/{inner}"), &node.join(&name).join(&inner))?;
+                take(
+                    format!("{name}/{inner}"),
+                    &node.join(&name).join(&inner),
+                    kind.len(),
+                )?;
             }
         } else {
             return Err(format!(
@@ -124,8 +137,41 @@ pub fn export(home: &Path, index: usize, file: &Path) -> Result<(), String> {
         ));
     }
     let node = selected.dir.join(format!("node-{index}"));
+    if !std::fs::symlink_metadata(&node).is_ok_and(|m| m.is_dir()) {
+        return Err(format!("{} is not a directory.", node.display()));
+    }
+    // Commonware's own exclusion (CW `storage/hold.rs`): the runtime holds `.hold` while the
+    // node runs, so a running node is refused, and a start that begins now waits until this
+    // export ends, then finds `moved` (`node start` checks again once the runtime holds it).
+    // `.hold` is kept: the lock is bound to its inode.
+    let hold = OpenOptions::new()
+        .write(true)
+        .open(node.join(".hold"))
+        .map_err(|e| format!("Cannot open {}/.hold: {e}.", node.display()))?;
+    match hold.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return Err(format!(
+                "Node {index} is running: a validator that has run is never moved."
+            ));
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            return Err(format!("Cannot lock {}/.hold: {e}.", node.display()));
+        }
+    }
     if std::fs::symlink_metadata(node.join(MOVED)).is_ok() {
         return Err(format!("Node {index} was moved already."));
+    }
+    // The archive must not land in what the export then removes.
+    let parent = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let real = |p: &Path| {
+        std::fs::canonicalize(p).map_err(|e| format!("Cannot resolve {}: {e}.", p.display()))
+    };
+    if real(parent)?.starts_with(real(&node)?) {
+        return Err(format!("Write the export outside {}.", node.display()));
     }
     let files = collect(&node, index)?;
     crate::chain::pins(&selected.genesis)?;
@@ -143,27 +189,34 @@ pub fn export(home: &Path, index: usize, file: &Path) -> Result<(), String> {
         })
         .to_string(),
     );
-    // 1. The marker: from here node `index` never starts on this machine.
-    write(&node.join(MOVED), b"")?;
-    sync_dir(&node)?;
-    // 2. The archive, owner-only and synced.
+    // 0. The archive's file first: an existing or unwritable one fails while nothing changed.
     let mut out = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(file)
         .map_err(|e| format!("Cannot create {}: {e}.", file.display()))?;
+    // 1. The marker: from here node `index` never starts on this machine.
+    if let Err(e) = write(&node.join(MOVED), b"").and_then(|()| sync_dir(&node)) {
+        let _ = std::fs::remove_file(file);
+        return Err(e);
+    }
+    // 2. The archive, synced with its directory.
     out.write_all(archive.as_bytes())
         .and_then(|()| out.sync_all())
-        .map_err(|e| format!("Cannot write {}: {e}.", file.display()))?;
-    sync_dir(
-        file.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )?;
-    // 3. The source, all but the marker.
+        .map_err(|e| {
+            format!(
+                "Cannot write {}: {e}. Node {index} is marked moved, its files kept; create a new devnet.",
+                file.display()
+            )
+        })?;
+    sync_dir(parent)?;
+    // 3. The source, all but the marker and `.hold` (still locked).
     for (path, _) in &files {
         let top = path.split('/').next().unwrap_or(path);
+        if top == ".hold" {
+            continue;
+        }
         let at = node.join(top);
         let removed = if at.is_dir() {
             std::fs::remove_dir_all(&at)
@@ -176,7 +229,9 @@ pub fn export(home: &Path, index: usize, file: &Path) -> Result<(), String> {
             Err(e) => return Err(format!("Cannot remove {}: {e}.", at.display())),
         }
     }
-    sync_dir(&node)
+    sync_dir(&node)?;
+    drop(hold);
+    Ok(())
 }
 
 /// D6: checks a validator archive whole, then creates `dir` (which must not exist) behind
@@ -198,11 +253,17 @@ pub fn import(file: &Path, v: &Value, dir: &Path) -> Result<usize, String> {
         .to_string();
     let parsed = Devnet::parse(&devnet).map_err(|e| bad(&e))?;
     parsed.check(true).map_err(|e| bad(&e))?;
+    if parsed.genesis != GENESIS {
+        return Err(bad("another genesis file name"));
+    }
     let index = v["index"]
         .as_u64()
         .and_then(|i| usize::try_from(i).ok())
         .filter(|&i| i < parsed.nodes.len())
         .ok_or_else(|| bad("no node"))?;
+    if is_loopback(parsed.nodes[index].host.as_deref()) {
+        return Err(bad("its node is on loopback"));
+    }
     let listed = v["files"].as_array().ok_or_else(|| bad("no files"))?;
     if listed.len() > FILES_MAX {
         return Err(bad("too many files"));
@@ -234,6 +295,22 @@ pub fn import(file: &Path, v: &Value, dir: &Path) -> Result<usize, String> {
             return Err(bad("too large"));
         }
         files.push((path.to_string(), data));
+    }
+    // A name is a file or a directory, never both; a moved node has its signer record.
+    let names: Vec<&str> = files
+        .iter()
+        .map(|(p, _)| p.as_str())
+        .filter(|p| !p.contains('/'))
+        .collect();
+    if files
+        .iter()
+        .filter_map(|(p, _)| p.split_once('/'))
+        .any(|(top, _)| names.contains(&top))
+    {
+        return Err(bad("a name that is both a file and a directory"));
+    }
+    if !files.iter().any(|(p, _)| p.starts_with("signer/")) {
+        return Err(bad("no signer record"));
     }
     crate::devnet_trust::selector_line(dir)?;
     let parent = dir
