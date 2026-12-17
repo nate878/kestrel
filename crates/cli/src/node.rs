@@ -53,9 +53,13 @@ fn start(dir: PathBuf, index: usize) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // A node at a host that is not loopback maps its ports while it runs (D5).
-    let ports = (!kestrel_node::config::is_loopback(host.as_deref()))
-        .then(|| [node.consensus.listen.port(), node.ingress.listen.port()]);
+    // A node at a public address maps its ports while it runs (D5); one at a loopback or local
+    // address (a devnet on one network) maps nothing.
+    let public = host
+        .as_deref()
+        .and_then(|h| h.parse::<std::net::Ipv4Addr>().ok())
+        .is_some_and(|ip| kestrel_node::portmap::reach(ip) == kestrel_node::portmap::Reach::Public);
+    let ports = public.then(|| [node.consensus.listen.port(), node.ingress.listen.port()]);
     let config = tokio::Config::new().with_storage_directory(&node.data);
     crate::output::out(&format!("node {index}: starting"));
     let stop = tokio::Runner::new(config).start(|context| async move {
