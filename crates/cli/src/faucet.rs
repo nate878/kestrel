@@ -15,6 +15,12 @@ pub fn run(json: bool, node: Option<usize>, amount: &str) -> Result<(), Failed> 
     let amount = crate::output::parse_amount(amount).map_err(Failed::from)?;
     let mut chain = crate::chain::select(&account::home()?, node)?;
     let faucet = crate::devnet::test_account(FAUCET).map_err(Failed::from)?;
+    // Funded at genesis, or this devnet has no faucet (D7): the genesis, not live state, says.
+    if !chain.funded.contains(&faucet.address) {
+        return Err(Failed::from(
+            "This devnet has no faucet; create a new one.".to_string(),
+        ));
+    }
     let dir = wallet::wallet_dir()?;
     wallet::with_runtime(&dir, move |ctx| async move {
         let to = account::maybe_address(&ctx).await?.ok_or_else(|| {

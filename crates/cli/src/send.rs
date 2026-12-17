@@ -265,6 +265,15 @@ pub async fn pay(
         let line = unconfirmed(&tx_id, found.nonce_advanced);
         return Err(Failed::from(line));
     };
+    let fields = Fields::decode(&found.verified.receipt).ok_or_else(|| {
+        Failed::from("The node sent a receipt of an unknown version.".to_string())
+    })?;
+    // H2: the proved receipt is this payment's, to this recipient, before it is saved.
+    if fields.recipient != *to.hash() || fields.amount != amount {
+        return Err(Failed::from(
+            "The proved receipt names another payment; nothing is shown as verified.".to_string(),
+        ));
+    }
     let saved = found
         .proof
         .encode()
@@ -279,9 +288,6 @@ pub async fn pay(
         },
     )
     .await?;
-    let fields = Fields::decode(&found.verified.receipt).ok_or_else(|| {
-        Failed::from("The node sent a receipt of an unknown version.".to_string())
-    })?;
     if json {
         output::out(&output::json(json!({
             "tx": hex(&tx_id),

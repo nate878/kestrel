@@ -78,7 +78,7 @@ fn history_labels() {
     assert!(text.contains(&crate::output::group(&to[32..])), "{text}");
     assert!(
         text.ends_with(
-            "  Payments to this wallet are not listed yet; your balance\n  includes them."
+            "  Payments others sent to this wallet are not listed yet;\n  your balance includes them."
         ),
         "{text}"
     );
