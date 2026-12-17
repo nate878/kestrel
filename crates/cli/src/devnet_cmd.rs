@@ -1,4 +1,5 @@
-//! `kestrel devnet init` and the hidden `kestrel devnet load` (network D1, D3).
+//! `kestrel devnet init`, `export` and `import` (network D1, D6), and the hidden `kestrel devnet
+//! load` and `flood` (D3).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,6 +28,30 @@ pub enum Command {
         hosts: Vec<String>,
     },
     /// Send test transfers to the devnet in <DIR> until stopped.
+    /// Write this machine's devnet access for a wallet on another machine (no validator key, no
+    /// wallet words).
+    #[cfg(feature = "devnet")]
+    #[command(after_help = "Example:\n  kestrel devnet export --wallet ./mac.kestrel-devnet")]
+    Export {
+        /// The file to create, owner-only. Move it yourself (AirDrop, a USB stick); it holds a
+        /// client key.
+        #[arg(long, value_name = "FILE")]
+        wallet: PathBuf,
+        /// Which client key the other machine uses: 2 or 3 (this machine uses 1).
+        #[arg(long, default_value_t = 2)]
+        client: usize,
+    },
+    /// Unpack a devnet export into a new directory and make it this machine's current devnet.
+    #[cfg(feature = "devnet")]
+    #[command(
+        after_help = "Example:\n  kestrel devnet import ./mac.kestrel-devnet ~/kestrel-devnet"
+    )]
+    Import {
+        /// The file `kestrel devnet export` wrote.
+        file: PathBuf,
+        /// The directory to create; it must not exist.
+        dir: PathBuf,
+    },
     #[command(hide = true)]
     Load { dir: PathBuf },
     /// Flood every node's ingress channels from client <CLIENT> until stopped (CI only).
@@ -92,6 +117,26 @@ pub fn run(command: Command) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        #[cfg(feature = "devnet")]
+        Command::Export { wallet, client } => moved(
+            crate::account::home()
+                .map_err(|f| f.text)
+                .and_then(|home| crate::devnet_move::export(&home, &wallet, client)),
+            &format!("Wrote {} (client {client})", wallet.display()),
+            "On the other machine: kestrel devnet import <file> <dir>, then kestrel wallet restore. Delete the file after.",
+        ),
+        #[cfg(feature = "devnet")]
+        Command::Import { file, dir } => match crate::account::home()
+            .map_err(|f| f.text)
+            .and_then(|home| crate::devnet_move::import(&home, &file, &dir))
+        {
+            Ok(client) => moved(
+                Ok(()),
+                &format!("Imported into {} (client {client})", dir.display()),
+                "Now this machine's current devnet. Restore your wallet with kestrel wallet restore, then kestrel balance.",
+            ),
+            Err(e) => moved(Err(e), "", ""),
+        },
         Command::Load { dir } => {
             let stop = crate::load::run(&dir);
             err(&format!(
@@ -106,6 +151,27 @@ pub fn run(command: Command) -> ExitCode {
                 "flood stopped: {}",
                 stop.err().unwrap_or_else(|| "done".into())
             ));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Reports an export or import: `✔ done` and a note, or the error.
+#[cfg(feature = "devnet")]
+fn moved(result: Result<(), String>, done: &str, next: &str) -> ExitCode {
+    let width = ui::width();
+    match result {
+        Ok(()) => {
+            let ink = Ink::of(Stream::Out);
+            out(&format!(
+                "{}\n{}",
+                ui::ok(ink, done),
+                ui::note(ink, next, width)
+            ));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            err(&ui::error(Ink::of(Stream::Err), &e, width));
             ExitCode::FAILURE
         }
     }

@@ -1,7 +1,8 @@
-//! The machine's current devnet (wallet-trust X1a, X1b, X1e; decision 0054 D-4), compiled only
-//! with the CLI's `devnet` feature: `~/.kestrel/devnet` holds one line, the directory of the
-//! devnet `kestrel devnet init` made last. A wallet command reads it once, at its start; the
-//! devnet's genesis file, read once, is all it trusts.
+//! The machine's current devnet (wallet-trust X1a, X1b, X1e; decision 0054 D-4; network D6),
+//! compiled only with the CLI's `devnet` feature: `~/.kestrel/devnet` holds the directory of the
+//! devnet `kestrel devnet init` made or `kestrel devnet import` unpacked last, then, after an
+//! import, a second line: the wallet's client key. A wallet command reads it once, at its
+//! start; the devnet's genesis file, read once, is all it trusts.
 
 use std::fs::File;
 use std::io::Write as _;
@@ -16,16 +17,20 @@ use kestrel_node::config::{Devnet, read_plain_file};
 const SELECTOR: &str = "devnet";
 /// A selector is one path: at most this long.
 const SELECTOR_MAX: usize = 4_096;
-/// The wallets' client key (decision 0052: client 1).
+/// The wallets' client key when the selector names none (decision 0052: client 1).
 pub const WALLET_CLIENT: usize = 1;
 
 /// What one command uses of the selected devnet. The genesis bytes are the ones read once at
 /// the start; nothing re-reads the selector or the genesis later (X1a).
 pub struct Selected {
+    /// The devnet's directory, as the selector names it.
+    pub dir: PathBuf,
     pub devnet: Devnet,
     pub genesis: Vec<u8>,
     pub client: CompositeSigningKey,
-    /// The exclusive lock on client key 1, held for the command's whole run (X1e).
+    /// Which client key: the selector's, or [`WALLET_CLIENT`].
+    pub client_index: usize,
+    /// The exclusive lock on that client's key, held for the command's whole run (X1e).
     pub lock: File,
 }
 
@@ -34,9 +39,15 @@ pub fn selector(home: &Path) -> PathBuf {
     home.join(".kestrel").join(SELECTOR)
 }
 
-/// Records `dir` as the machine's current devnet: written beside the selector, then renamed
-/// over it, so a reader sees the old line or the new one.
+/// Records `dir` as the machine's current devnet, with client 1.
 pub fn record(home: &Path, dir: &Path) -> Result<(), String> {
+    record_client(home, dir, WALLET_CLIENT)
+}
+
+/// Records `dir` and client `client` (named when it is not client 1): written beside the
+/// selector, synced, renamed over it and its directory synced, so a reader sees the old
+/// selector or the new one, and the new one survives a crash.
+pub fn record_client(home: &Path, dir: &Path, client: usize) -> Result<(), String> {
     let dir =
         std::fs::canonicalize(dir).map_err(|e| format!("cannot resolve {}: {e}", dir.display()))?;
     let path = selector(home);
@@ -52,13 +63,21 @@ pub fn record(home: &Path, dir: &Path) -> Result<(), String> {
         .mode(0o600)
         .open(&staged)
         .map_err(|e| format!("cannot write {}: {e}", staged.display()))?;
-    file.write_all(format!("{line}\n").as_bytes())
+    let text = if client == WALLET_CLIENT {
+        format!("{line}\n")
+    } else {
+        format!("{line}\n{client}\n")
+    };
+    file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("cannot write {}: {e}", staged.display()))?;
     std::fs::rename(&staged, &path).map_err(|e| {
         let _ = std::fs::remove_file(&staged);
         format!("cannot write {}: {e}", path.display())
-    })
+    })?;
+    File::open(parent)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("cannot sync {}: {e}", parent.display()))
 }
 
 /// Reads the selector under `home` once, then the devnet it names: a devnet holding
@@ -75,30 +94,51 @@ pub fn select(home: &Path) -> Result<Selected, String> {
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{} is not a devnet's path.", path.display()))?;
-    let dir = PathBuf::from(text.trim_end_matches('\n'));
-    if !dir.is_absolute() || text.trim_end_matches('\n').contains('\n') {
-        return Err(format!("{} is not a devnet's path.", path.display()));
-    }
+    let (dir, client) = parse_selector(&text)
+        .ok_or_else(|| format!("{} is not a devnet's path.", path.display()))?;
     // Compiled only in a devnet build, which may run beyond loopback (network D1).
     let devnet = Devnet::load(&dir, true).map_err(|e| format!("The current devnet: {e}."))?;
     // The file init writes, whatever `devnet.json` names: the node list never chooses the
     // trust root (X1b).
     let genesis = read_plain_file(&dir.join(crate::devnet::GENESIS))
         .map_err(|e| format!("The current devnet: {e}."))?;
-    let lock = lock_client(&dir)?;
-    let client = crate::devnet::client_key(&dir, WALLET_CLIENT)
-        .map_err(|e| format!("The current devnet: {e}."))?;
+    let lock = lock_client(&dir, client)?;
+    let key =
+        crate::devnet::client_key(&dir, client).map_err(|e| format!("The current devnet: {e}."))?;
+    // X1b: a client key `devnet.json` does not list is refused.
+    if devnet.clients.get(client) != Some(&key.public_key().into()) {
+        return Err(format!(
+            "The current devnet does not list client {client}'s key."
+        ));
+    }
     Ok(Selected {
+        dir,
         devnet,
         genesis,
-        client,
+        client: key,
+        client_index: client,
         lock,
     })
 }
 
-/// X1e: an exclusive, non-blocking lock on the devnet's `clients/client-1.key`.
-pub fn lock_client(dir: &Path) -> Result<File, String> {
-    let path = crate::devnet::client_key_path(dir, WALLET_CLIENT);
+/// The selector's lines: an absolute directory, then optionally a client 1 to
+/// `CLIENTS - 1` (client 0 is the load client's).
+fn parse_selector(text: &str) -> Option<(PathBuf, usize)> {
+    let mut lines = text.strip_suffix('\n').unwrap_or(text).split('\n');
+    let dir = PathBuf::from(lines.next()?);
+    let client = match lines.next() {
+        None => WALLET_CLIENT,
+        Some(k) => k
+            .parse()
+            .ok()
+            .filter(|k| (1..crate::devnet::CLIENTS).contains(k))?,
+    };
+    (dir.is_absolute() && lines.next().is_none()).then_some((dir, client))
+}
+
+/// X1e: an exclusive, non-blocking lock on the devnet's `clients/client-<k>.key`.
+pub fn lock_client(dir: &Path, client: usize) -> Result<File, String> {
+    let path = crate::devnet::client_key_path(dir, client);
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)

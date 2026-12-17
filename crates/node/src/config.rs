@@ -22,6 +22,9 @@ use crate::net::Peers;
 /// The file `kestrel devnet init` writes first and removes last: a devnet directory holding it is
 /// unfinished, and nothing loads it (network D1, D2).
 pub const UNFINISHED: &str = "init-unfinished";
+/// The marker an import writes first and removes last (network D6): nothing loads a directory
+/// holding it.
+pub const IMPORTING: &str = "import-unfinished";
 
 /// The configuration's file name in a devnet directory.
 pub const FILE: &str = "devnet.json";
@@ -153,15 +156,17 @@ impl Devnet {
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         // Checked after the read: init writes the configuration after the marker and removes the
         // marker last, so a configuration read with no marker present after it is complete.
-        match std::fs::symlink_metadata(dir.join(UNFINISHED)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(_) => {
-                return Err(format!(
-                    "{} is an unfinished devnet init: remove it and run init again",
-                    dir.display()
-                ));
+        for (marker, what) in [(UNFINISHED, "init"), (IMPORTING, "import")] {
+            match std::fs::symlink_metadata(dir.join(marker)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(_) => {
+                    return Err(format!(
+                        "{} is an unfinished devnet {what}: remove it and run {what} again",
+                        dir.display()
+                    ));
+                }
+                Err(e) => return Err(format!("cannot check {}: {e}", dir.display())),
             }
-            Err(e) => return Err(format!("cannot check {}: {e}", dir.display())),
         }
         let devnet = Self::parse(&text)?;
         devnet.check(public)?;

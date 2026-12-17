@@ -5,6 +5,8 @@ mod chain;
 mod devnet;
 mod devnet_cmd;
 #[cfg(feature = "devnet")]
+mod devnet_move;
+#[cfg(feature = "devnet")]
 mod devnet_trust;
 mod flood;
 mod help;
