@@ -421,7 +421,7 @@ fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
     }
     blocks.push(ui::note(
         ink,
-        "Payments to this wallet are not listed yet; your balance includes them.",
+        "Payments others sent to this wallet are not listed yet; your balance includes them.",
         width,
     ));
     blocks.join("\n\n")

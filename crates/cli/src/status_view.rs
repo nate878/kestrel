@@ -11,6 +11,9 @@ use crate::ui::{self, Ink, Style, paint};
 /// The home screen's menu: each group of `help`'s, with the commands a person runs most.
 pub const MENU: &[(&str, &str)] = &[
     ("Wallet", "send · receive · balance · history"),
+    #[cfg(feature = "devnet")]
+    ("Network", "status · faucet · devnet init"),
+    #[cfg(not(feature = "devnet"))]
     ("Network", "status · devnet init"),
     ("Node", "node start · node check"),
 ];

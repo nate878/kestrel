@@ -28,6 +28,9 @@ pub struct Chain {
     /// The wallets' client key, the command's ingress identity (network D1); taken by the
     /// session that uses it.
     pub client: Option<CompositeSigningKey>,
+    /// The genesis's funded accounts, from the genesis file read once (the faucet's check, D7).
+    #[cfg(feature = "devnet")]
+    pub funded: Vec<kestrel_crypto::address::Address>,
     /// Held until the command ends (X1e).
     pub _lock: File,
 }
@@ -56,7 +59,14 @@ pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
         None => (0..nodes.len()).collect(),
     };
     let (pins, params) = pins(&selected.genesis)?;
+    let funded = kestrel_protocol::genesis::Genesis::decode(&selected.genesis)
+        .map_err(|e| format!("The devnet's genesis is not valid: {e:?}."))?
+        .accounts
+        .iter()
+        .map(|a| a.address)
+        .collect();
     Ok(Chain {
+        funded,
         pins,
         params,
         nodes,

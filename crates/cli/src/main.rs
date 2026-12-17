@@ -8,6 +8,8 @@ mod devnet_cmd;
 mod devnet_move;
 #[cfg(feature = "devnet")]
 mod devnet_trust;
+#[cfg(feature = "devnet")]
+mod faucet;
 mod flood;
 mod help;
 mod load;
@@ -65,6 +67,13 @@ enum Command {
         /// The address, with or without the spaces between its groups (asked for when missing).
         #[arg(num_args = 0..)]
         address: Vec<String>,
+    },
+    /// Get test KSTL from the devnet's faucet.
+    #[cfg(feature = "devnet")]
+    #[command(after_help = "Example:\n  kestrel faucet 100")]
+    Faucet {
+        /// The amount in KSTL, such as 100.
+        amount: String,
     },
     /// List the payments this wallet sent, each verified.
     #[command(after_help = "Examples:\n  kestrel history\n  kestrel history --json")]
@@ -132,6 +141,8 @@ fn main() -> ExitCode {
         Command::Send { amount, address } => {
             finish(send::run(json, node, amount.as_deref(), &address), json)
         }
+        #[cfg(feature = "devnet")]
+        Command::Faucet { amount } => finish(faucet::run(json, node, &amount), json),
         Command::History => finish(account::history(json, node), json),
         Command::Wallet(command) => wallet::run(command, json),
         Command::Devnet(command) => devnet_cmd::run(command),
