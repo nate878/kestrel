@@ -9,6 +9,7 @@ use crate::ui::{self, Ink, Style, paint};
 #[cfg(feature = "devnet")]
 const NETWORK: &[(&str, &str)] = &[
     ("status", "Show each node's height and last block"),
+    ("faucet", "Get test KSTL"),
     ("devnet init", "Create a local devnet"),
     ("devnet export", "Let another machine's wallet in"),
     ("devnet import", "Use another machine's devnet"),

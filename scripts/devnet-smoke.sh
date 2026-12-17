@@ -73,6 +73,16 @@ grep -q '"finalized":true' <<<"$sent" || fail "the payment was not finalized: $s
 grep -q '"balance":5000000000' <(HOME=$b "$KESTREL" balance --json) || fail "wallet B's balance is not 5 KSTL"
 tx=$(grep -o '"tx":"[0-9a-f]*"' <<<"$sent")
 grep -q "$tx" <("$KESTREL" history --json) || fail "wallet A's history does not list the payment $tx"
+# Network D6 and D7: wallet B's words in a home that imported this devnet's access (client 2)
+# take 7 KSTL from the faucet, then verify 12.
+d=$work/d
+mkdir -p "$d"
+"$KESTREL" devnet export --wallet "$work/access" >/dev/null || fail "kestrel devnet export failed"
+HOME=$d "$KESTREL" devnet import "$work/access" "$work/imported" >/dev/null || fail "kestrel devnet import failed"
+printf '%s\n' "$LEGAL_WINNER" n | HOME=$d "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet D's restore failed"
+faucet=$(HOME=$d "$KESTREL" faucet 7 --json 2>&1) || fail "kestrel faucet failed: $faucet"
+grep -q '"finalized":true' <<<"$faucet" || fail "the faucet payment was not finalized: $faucet"
+grep -q '"balance":12000000000' <(HOME=$d "$KESTREL" balance --json) || fail "the imported wallet's balance is not 12 KSTL"
 other=$work/other mixed=$work/mixed
 mkdir -p "$work/c/.kestrel"
 HOME=$work/c "$KESTREL" devnet init "$other" --validators 4 >/dev/null
@@ -81,7 +91,7 @@ echo "$mixed" >"$work/c/.kestrel/devnet"
 printf '%s\n' "$TEST_WORDS" n | HOME=$work/c "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet C's restore failed"
 rc=0; untrusted=$(HOME=$work/c "$KESTREL" balance --node 0 2>&1) || rc=$?
 [ "$rc" -eq 2 ] && ! grep -q Balance <<<"$untrusted" || fail "another devnet's node list was trusted (exit $rc): $untrusted"
-echo "1b. wallet: sent 5 KSTL, verified ($(grep -o '"seconds":[0-9.]*' <<<"$sent")); B's balance 5 KSTL; another devnet's node list verified nothing"
+echo "1b. wallet: sent 5 KSTL, verified ($(grep -o '"seconds":[0-9.]*' <<<"$sent")); B's balance 5 KSTL; an imported wallet (client 2) took 7 from the faucet and verified 12; another devnet's node list verified nothing"
 
 # 2. kill -9 one node, restart it, and it rejoins.
 kill -9 "$(cat "$dir/logs/node-3.pid")"

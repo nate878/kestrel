@@ -32,8 +32,8 @@ pub const TEST_PHRASE: &str = "abandon abandon abandon abandon abandon abandon a
      abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon art";
 /// The test phrase's accounts funded at genesis: account 0 is the wallets' (9c), 1–64 the
-/// load client's.
-pub const ACCOUNTS: u32 = 65;
+/// load client's, 65 the faucet's (network D7).
+pub const ACCOUNTS: u32 = 66;
 /// Each account's genesis balance.
 pub const FUNDS: u64 = 1_000_000_000_000;
 /// The devnet's client keys (decision 0052): client 0 is the load client's, 1–3 the wallets'.
