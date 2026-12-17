@@ -42,19 +42,22 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 /// exporting machine's own) to `file`, which must not exist: created owner-only, synced.
 pub fn export(home: &Path, file: &Path, client: usize) -> Result<(), String> {
     let selected = crate::devnet_trust::select(home)?;
-    if client == 0 || client >= CLIENTS || client == selected.client_index {
+    if !(2..CLIENTS).contains(&client) || client == selected.client_index {
         return Err(format!(
-            "Give a client from 1 to {} other than this machine's ({}).",
-            CLIENTS - 1,
+            "Give client 2 or 3, other than this machine's ({}).",
             selected.client_index
         ));
     }
-    let dir = &selected.dir;
-    let key = Zeroizing::new(
-        read_plain_file(&client_key_path(dir, client)).map_err(|e| format!("{e}."))?,
-    );
-    let devnet = read_plain_file(&dir.join(FILE)).map_err(|e| format!("{e}."))?;
-    let devnet = String::from_utf8(devnet).map_err(|_| format!("{FILE} is not text."))?;
+    // Only what was checked leaves: a key that is client `client`'s as `devnet.json` lists it,
+    // the genesis this command checked (X1b), and `devnet.json` as parsed.
+    let path = client_key_path(&selected.dir, client);
+    let key = Zeroizing::new(read_plain_file(&path).map_err(|e| format!("{e}."))?);
+    let signing = crate::devnet::client_key_from(&key, &path)?;
+    if selected.devnet.clients.get(client) != Some(&signing.public_key().into()) {
+        return Err(format!("{} is not client {client}'s key.", path.display()));
+    }
+    crate::chain::pins(&selected.genesis)?;
+    let devnet = selected.devnet.to_json();
     let archive = Zeroizing::new(
         json!({
             "kind": KIND,
@@ -117,8 +120,8 @@ fn read(file: &Path) -> Result<Access, String> {
         .as_str()
         .and_then(unhex)
         .ok_or_else(|| bad("no genesis"))?;
-    kestrel_protocol::genesis::Genesis::decode(&genesis)
-        .map_err(|e| bad(&format!("the genesis: {e:?}")))?;
+    // The checks a wallet command makes of its trust root (X1b), before anything is created.
+    crate::chain::pins(&genesis).map_err(|e| bad(&format!("the genesis: {e}")))?;
     let devnet = v["devnet"]
         .as_str()
         .ok_or_else(|| bad("no devnet.json"))?
@@ -154,6 +157,11 @@ fn read(file: &Path) -> Result<Access, String> {
 /// client. Returns the client.
 pub fn import(home: &Path, file: &Path, dir: &Path) -> Result<usize, String> {
     let access = read(file)?;
+    crate::devnet_trust::selector_line(dir)?;
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(dir)
@@ -169,6 +177,8 @@ pub fn import(home: &Path, file: &Path, dir: &Path) -> Result<usize, String> {
     write(&client_key_path(dir, access.client), &access.key)?;
     sync_dir(&dir.join("clients"))?;
     sync_dir(dir)?;
+    // `dir`'s own entry is durable before the selector can name it.
+    sync_dir(parent)?;
     std::fs::remove_file(dir.join(IMPORTING))
         .map_err(|e| format!("Cannot finish {}: {e}.", dir.display()))?;
     sync_dir(dir)?;

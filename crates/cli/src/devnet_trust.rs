@@ -53,9 +53,7 @@ pub fn record_client(home: &Path, dir: &Path, client: usize) -> Result<(), Strin
     let path = selector(home);
     let parent = path.parent().unwrap_or(home);
     crate::wallet::prepare_parent(parent).map_err(|e| e.to_string())?;
-    let line = dir
-        .to_str()
-        .ok_or_else(|| format!("{} is not a UTF-8 path", dir.display()))?;
+    let line = selector_line(&dir)?;
     let staged = parent.join(format!(".{SELECTOR}.{}", std::process::id()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -71,6 +69,10 @@ pub fn record_client(home: &Path, dir: &Path, client: usize) -> Result<(), Strin
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("cannot write {}: {e}", staged.display()))?;
+    // `.kestrel` may be new: its entry in the home is made durable too.
+    File::open(home)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| format!("cannot sync {}: {e}", home.display()))?;
     std::fs::rename(&staged, &path).map_err(|e| {
         let _ = std::fs::remove_file(&staged);
         format!("cannot write {}: {e}", path.display())
@@ -85,9 +87,14 @@ pub fn record_client(home: &Path, dir: &Path, client: usize) -> Result<(), Strin
 /// locked, or the command is refused while another holds it.
 pub fn select(home: &Path) -> Result<Selected, String> {
     let path = selector(home);
-    let bytes = read_plain_file(&path).map_err(|_| {
-        "No devnet on this machine yet. Create one with scripts/devnet.sh 4 <dir>, then try again."
-            .to_string()
+    let bytes = read_plain_file(&path).map_err(|e| {
+        if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            "No devnet on this machine yet. Create one with scripts/devnet.sh 4 <dir>, then try again."
+                .to_string()
+        } else {
+            format!("{e}.")
+        }
     })?;
     if bytes.len() > SELECTOR_MAX {
         return Err(format!("{} is not a devnet's path.", path.display()));
@@ -102,9 +109,8 @@ pub fn select(home: &Path) -> Result<Selected, String> {
     // trust root (X1b).
     let genesis = read_plain_file(&dir.join(crate::devnet::GENESIS))
         .map_err(|e| format!("The current devnet: {e}."))?;
-    let lock = lock_client(&dir, client)?;
-    let key =
-        crate::devnet::client_key(&dir, client).map_err(|e| format!("The current devnet: {e}."))?;
+    // The key is read from the locked file itself, so identity and lock are one file (X1e).
+    let (lock, key) = lock_client(&dir, client)?;
     // X1b: a client key `devnet.json` does not list is refused.
     if devnet.clients.get(client) != Some(&key.public_key().into()) {
         return Err(format!(
@@ -128,16 +134,25 @@ fn parse_selector(text: &str) -> Option<(PathBuf, usize)> {
     let dir = PathBuf::from(lines.next()?);
     let client = match lines.next() {
         None => WALLET_CLIENT,
-        Some(k) => k
+        Some(k) if k.len() == 1 => k
             .parse()
             .ok()
             .filter(|k| (1..crate::devnet::CLIENTS).contains(k))?,
+        Some(_) => return None,
     };
     (dir.is_absolute() && lines.next().is_none()).then_some((dir, client))
 }
 
-/// X1e: an exclusive, non-blocking lock on the devnet's `clients/client-<k>.key`.
-pub fn lock_client(dir: &Path, client: usize) -> Result<File, String> {
+/// A directory as the selector's first line: UTF-8, no line break.
+pub fn selector_line(dir: &Path) -> Result<&str, String> {
+    dir.to_str()
+        .filter(|l| !l.contains('\n'))
+        .ok_or_else(|| format!("{} cannot be named in the selector", dir.display()))
+}
+
+/// X1e: an exclusive, non-blocking lock on the devnet's `clients/client-<k>.key`, and the key
+/// read from that locked file.
+pub fn lock_client(dir: &Path, client: usize) -> Result<(File, CompositeSigningKey), String> {
     let path = crate::devnet::client_key_path(dir, client);
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -153,7 +168,12 @@ pub fn lock_client(dir: &Path, client: usize) -> Result<File, String> {
             format!("Cannot lock {}: {e}.", path.display())
         });
     }
-    Ok(file)
+    let mut bytes = zeroize::Zeroizing::new(Vec::new());
+    std::io::Read::read_to_end(&mut std::io::Read::take(&file, 64), &mut bytes)
+        .map_err(|e| format!("Cannot read {}: {e}.", path.display()))?;
+    let key = crate::devnet::client_key_from(&bytes, &path)
+        .map_err(|e| format!("The current devnet: {e}."))?;
+    Ok((file, key))
 }
 
 #[cfg(test)]

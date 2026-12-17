@@ -111,3 +111,23 @@ fn node_list_cannot_choose_genesis() {
         std::fs::read(dir.join("genesis")).unwrap()
     );
 }
+
+/// D6: the selector's client line is one digit, 1 to 3; anything else is not a selector.
+#[test]
+fn selector_client_line_strict() {
+    assert_eq!(
+        parse_selector("/d\n"),
+        Some((PathBuf::from("/d"), WALLET_CLIENT))
+    );
+    assert_eq!(parse_selector("/d\n2\n"), Some((PathBuf::from("/d"), 2)));
+    for bad in [
+        "/d\n+2\n",
+        "/d\n02\n",
+        "/d\n0\n",
+        "/d\n4\n",
+        "/d\n2\n3\n",
+        "d\n",
+    ] {
+        assert_eq!(parse_selector(bad), None, "{bad:?}");
+    }
+}

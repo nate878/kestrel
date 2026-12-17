@@ -50,6 +50,13 @@ fn wallet_export_holds_no_validator_key() {
         unhex(v["genesis"].as_str().unwrap()).unwrap(),
         std::fs::read(dir.join(GENESIS)).unwrap()
     );
+    // A substituted key file (client 1's bytes as client 3's) is not exported.
+    std::fs::copy(client_key_path(&dir, 1), client_key_path(&dir, 3)).unwrap();
+    assert!(
+        export(&pc, &root.join("swapped"), 3)
+            .unwrap_err()
+            .contains("not client 3's key")
+    );
     // Not over an existing file; not this machine's own client, nor the load client's.
     assert!(export(&pc, &file, 2).is_err());
     for client in [0, 1, CLIENTS] {
@@ -77,7 +84,14 @@ fn wallet_import_writes_selector() {
     // Both machines' wallets run at once: different client keys.
     let here = crate::devnet_trust::select(&pc).unwrap();
     assert_eq!(here.client_index, 1);
+    // A third home naming the same imported client waits its turn (X1e on client 2's key).
+    let third = root.join("third");
+    std::fs::create_dir(&third).unwrap();
+    crate::devnet_trust::record_client(&third, &there, 2).unwrap();
+    assert!(crate::devnet_trust::select(&third).is_err_and(|e| e.contains("Another wallet")));
     drop((selected, here));
+    // From a client-2 machine: client 3 only, never 1 (D6).
+    assert!(export(&mac, &root.join("to-1"), 1).is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
 
