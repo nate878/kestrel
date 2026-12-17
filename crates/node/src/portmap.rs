@@ -4,7 +4,11 @@
 //! flight at a time and each is timed alone ([`REQUEST`]); no request starts once the attempt
 //! could not also remove what it holds within [`ATTEMPT`]. Replies are read into fixed buffers
 //! (`crab_nat`) or capped at 1 MiB (`igd-next`). A lease whose removal fails, or whose request
-//! went unanswered, expires with its lifetime ([`LEASE`] asked). Nothing here stops a node.
+//! went unanswered, expires with its lifetime ([`LEASE`] asked). UPnP never touches a forward
+//! Kestrel did not create (owner, 2026-12-16, option A): before adding, it reads the router's
+//! table (at most [`TABLE_MAX`] entries); a forward of the port to this computer that another
+//! made is used but never renewed or removed, one to another device fails. Nothing here stops a
+//! node.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::num::NonZeroU16;
@@ -20,6 +24,11 @@ pub const ATTEMPT: Duration = Duration::from_secs(15);
 pub const LEASE: Duration = Duration::from_secs(30 * 60);
 /// A shorter grant counts as a failure: renewing it would take a request a minute or more.
 pub const SHORTEST: Duration = Duration::from_secs(2 * 60);
+/// The most UPnP forwards read before adding; a longer table cannot be checked, so UPnP is not
+/// used.
+pub const TABLE_MAX: u32 = 16;
+/// What Kestrel writes as a UPnP forward's description: how it knows a forward is its own.
+const DESCRIPTION: &str = "kestrel devnet";
 
 /// How a port was mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +51,8 @@ impl std::fmt::Display for Protocol {
 enum Inner {
     Crab(PortMapping),
     Upnp(igd_next::aio::Gateway<igd_next::aio::tokio::Tokio>),
+    /// A forward to this computer that someone else made: used, never renewed or removed.
+    Manual,
 }
 
 /// One mapped port.
@@ -55,6 +66,13 @@ pub struct Lease {
     /// What the gateway granted last.
     pub lifetime: Duration,
     inner: Inner,
+}
+
+impl Lease {
+    /// Whether it is someone else's forward, which Kestrel neither renews nor removes.
+    pub fn by_hand(&self) -> bool {
+        matches!(self.inner, Inner::Manual)
+    }
 }
 
 fn timeouts() -> TimeoutConfig {
@@ -114,8 +132,11 @@ pub async fn map(gateway: Ipv4Addr, local: Ipv4Addr, ports: &[u16]) -> Result<Ve
             Ok(()) => return Ok(held),
             Err(e) => {
                 why.push(format!("{protocol}: {e}"));
+                // A cleanup that failed stops the fallback: its leases must not be hidden
+                // behind a later success.
                 if let Err(left) = remove(held).await {
                     why.push(left);
+                    break;
                 }
             }
         }
@@ -229,21 +250,90 @@ async fn upnp(
     let external = timed(async { gateway.get_external_ip().await.map_err(|e| e.to_string()) })
         .await
         .and_then(v4)?;
+    let table = forwards(&gateway, deadline).await?;
     for &port in ports {
         if Instant::now() >= deadline {
             return Err("out of time".into());
         }
-        add(&gateway, SocketAddrV4::new(local, port)).await?;
+        let here = SocketAddrV4::new(local, port);
+        let inner = match owner(&table, local, port)? {
+            Forward::ByHand => Inner::Manual,
+            Forward::Kestrels | Forward::None => {
+                add(&gateway, here).await?;
+                Inner::Upnp(gateway.clone())
+            }
+        };
         held.push(Lease {
             protocol: Protocol::Upnp,
             port,
-            local: SocketAddrV4::new(local, port),
+            local: here,
             external: SocketAddrV4::new(external, port),
             lifetime: LEASE,
-            inner: Inner::Upnp(gateway.clone()),
+            inner,
         });
     }
     Ok(())
+}
+
+/// Who holds the UPnP forward of `port`, from the router's table.
+#[derive(Debug, PartialEq, Eq)]
+enum Forward {
+    None,
+    /// Kestrel's own, from an earlier run: added again (renewed) as Kestrel's.
+    Kestrels,
+    /// Someone else's, to this computer and port: used as it is.
+    ByHand,
+}
+
+/// A forward of `port` to another computer or port fails: it is never touched.
+fn owner(
+    table: &[igd_next::PortMappingEntry],
+    local: Ipv4Addr,
+    port: u16,
+) -> Result<Forward, String> {
+    let Some(e) = table
+        .iter()
+        .find(|e| e.external_port == port && e.protocol == igd_next::PortMappingProtocol::TCP)
+    else {
+        return Ok(Forward::None);
+    };
+    if e.internal_client != local.to_string() || e.internal_port != port {
+        return Err(format!(
+            "port {port} is forwarded to {}:{}",
+            e.internal_client, e.internal_port
+        ));
+    }
+    Ok(if e.port_mapping_description == DESCRIPTION {
+        Forward::Kestrels
+    } else {
+        Forward::ByHand
+    })
+}
+
+/// The router's UPnP forwards, read one request at a time: the whole table of at most
+/// [`TABLE_MAX`] entries within the deadline, or an error (nothing is then added).
+async fn forwards(
+    gateway: &igd_next::aio::Gateway<igd_next::aio::tokio::Tokio>,
+    deadline: Instant,
+) -> Result<Vec<igd_next::PortMappingEntry>, String> {
+    let mut table = Vec::new();
+    for index in 0..=TABLE_MAX {
+        if Instant::now() >= deadline {
+            return Err("out of time reading the router's forwards".into());
+        }
+        let entry = tokio::time::timeout(REQUEST, gateway.get_generic_port_mapping_entry(index))
+            .await
+            .map_err(|_| format!("no answer within {} s", REQUEST.as_secs()))?;
+        match entry {
+            Ok(_) if index == TABLE_MAX => {
+                return Err(format!("the router has over {TABLE_MAX} forwards to check"));
+            }
+            Ok(e) => table.push(e),
+            Err(igd_next::GetGenericPortMappingEntryError::SpecifiedArrayIndexInvalid) => break,
+            Err(e) => return Err(format!("cannot read the router's forwards: {e}")),
+        }
+    }
+    Ok(table)
 }
 
 async fn add(
@@ -257,7 +347,7 @@ async fn add(
                 local.port(),
                 SocketAddr::V4(local),
                 u32::try_from(LEASE.as_secs()).unwrap_or(u32::MAX),
-                "kestrel devnet",
+                DESCRIPTION,
             )
             .await
             .map_err(|e| e.to_string())
@@ -280,9 +370,12 @@ pub async fn renew(lease: &mut Lease) -> Result<(), String> {
             add(gateway, lease.local).await?;
             (port, LEASE)
         }
+        Inner::Manual => return Ok(()),
     };
+    // A rejected grant leaves the lifetime last accepted.
+    check(port, granted, lifetime)?;
     lease.lifetime = lifetime;
-    check(port, granted, lifetime)
+    Ok(())
 }
 
 /// Removes every lease, one request each; says which could not be removed (they expire).
@@ -303,6 +396,7 @@ pub async fn remove(leases: Vec<Lease>) -> Result<(), String> {
                 })
                 .await
             }
+            Inner::Manual => Ok(()),
         };
         if let Err(e) = removed {
             left.push(format!(
@@ -316,6 +410,38 @@ pub async fn remove(leases: Vec<Lease>) -> Result<(), String> {
     } else {
         Err(left.join("; "))
     }
+}
+
+/// The router's public address and the protocol that told it, mapping nothing (`node check`):
+/// NAT-PMP, then UPnP, each request timed alone. PCP has no such question.
+pub async fn external(gateway: Ipv4Addr) -> Result<(Ipv4Addr, Protocol), String> {
+    let natpmp = timed(async {
+        crab_nat::natpmp::external_address(gateway.into(), Some(timeouts()))
+            .await
+            .map_err(|e| format!("{e:?}"))
+    })
+    .await;
+    let natpmp = match natpmp {
+        Ok(ip) => return Ok((ip, Protocol::NatPmp)),
+        Err(e) => e,
+    };
+    let mut search = igd_next::SearchOptions::default();
+    search.timeout = Some(REQUEST);
+    search.single_search_timeout = Some(REQUEST);
+    let upnp = async {
+        let found = timed(async {
+            igd_next::aio::tokio::search_gateway(search)
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+        timed(async { found.get_external_ip().await.map_err(|e| e.to_string()) })
+            .await
+            .and_then(v4)
+    }
+    .await;
+    upnp.map(|ip| (ip, Protocol::Upnp))
+        .map_err(|u| format!("NAT-PMP: {natpmp}; UPnP: {u}"))
 }
 
 /// What a mapped external address means for reaching this node (`node check`).
@@ -334,7 +460,9 @@ pub fn reach(external: Ipv4Addr) -> Reach {
     let [a, b, ..] = external.octets();
     if a == 100 && (64..128).contains(&b) {
         Reach::Cgnat
-    } else if commonware_utils::IpAddrExt::is_global(&IpAddr::V4(external)) {
+    } else if commonware_utils::IpAddrExt::is_global(&IpAddr::V4(external))
+        && !external.is_multicast()
+    {
         Reach::Public
     } else {
         Reach::DoubleNat
@@ -357,11 +485,29 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
     if let Ok(table) = std::fs::read_to_string("/proc/net/route") {
         return gateway_from_proc(&table);
     }
-    let out = std::process::Command::new("route")
+    // macOS: `route`, waited for at most [`REQUEST`], its output capped.
+    let mut child = std::process::Command::new("route")
         .args(["-n", "get", "default"])
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout)
+    let started = Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if started.elapsed() > REQUEST {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(child.stdout.take()?, 64 * 1024),
+        &mut out,
+    )
+    .ok()?;
+    String::from_utf8_lossy(&out)
         .lines()
         .find_map(|l| l.trim().strip_prefix("gateway:"))
         .and_then(|g| g.trim().parse().ok())

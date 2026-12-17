@@ -107,7 +107,15 @@ pub fn mapped_text(leases: &[Lease]) -> String {
         .first()
         .map(|l| (l.protocol.to_string(), l.external.ip().to_string()))
         .unwrap_or_default();
-    format!("ports {} mapped by {protocol} at {ip}", ports.join(" and "))
+    let by_hand = if leases.iter().any(Lease::by_hand) {
+        " (forwarded by hand; left as it is)"
+    } else {
+        ""
+    };
+    format!(
+        "ports {} mapped by {protocol} at {ip}{by_hand}",
+        ports.join(" and ")
+    )
 }
 
 /// Resolves on SIGINT or SIGTERM (Unix), registered when first called; elsewhere on Ctrl-C.
@@ -118,12 +126,15 @@ fn signals() -> impl Future<Output = ()> {
         let interrupt = signal(SignalKind::interrupt());
         let terminate = signal(SignalKind::terminate());
         async move {
+            // Whichever registered is kept; with neither, the signals' defaults stop the process.
             match (interrupt, terminate) {
                 (Ok(mut i), Ok(mut t)) => {
                     let _ = select(pin!(i.recv()), pin!(t.recv())).await;
                 }
-                // No handler: never fires, and the signal's default stops the process.
-                _ => futures::future::pending::<()>().await,
+                (Ok(mut one), Err(_)) | (Err(_), Ok(mut one)) => {
+                    let _ = one.recv().await;
+                }
+                (Err(_), Err(_)) => futures::future::pending::<()>().await,
             }
         }
     }

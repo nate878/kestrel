@@ -39,3 +39,27 @@ Output: `m2-pr1b-codex-r2-output.md`. Verdict: reject. Its High is in round 1's 
 - **(C) No automatic mapping.** `node check` says what to forward by hand. This deletes everything here.
 
 Recommended: (A). It keeps your direction (UPnP fallback), and every remaining Medium is in code that (A) rewrites or deletes.
+
+## Owner ruling: option A (2026-12-16; decision 0054)
+
+Built on this branch:
+- **The High:** UPnP reads the router's table first (`GetGenericPortMappingEntry`, at most 16 entries, inside the attempt's deadline; a longer or unreadable table means UPnP isn't used). `owner` decides:
+  - a forward of the port to another device fails;
+  - someone else's forward to this computer is used and never renewed or removed (`Inner::Manual`);
+  - Kestrel's own forward (description `kestrel devnet`) is renewed.
+
+  Test: `upnp_leaves_others_forwards_alone`.
+- **`node check` maps nothing:** `portmap::external` asks the router's public address (NAT-PMP, then UPnP). This deletes the check's map/remove path, its port holding and its per-port lines.
+- **Round 2's Mediums:**
+  - A failed cleanup stops the fallback.
+  - A rejected renewal keeps the last accepted lifetime (tested).
+  - Whichever signal registered is kept.
+  - Multicast is not public (tested).
+  - macOS's `route` is waited for at most 2 s, its output capped.
+- **Not changed (stated):**
+  - SSDP's three search datagrams, inside igd-next, bounded by its 2 s search.
+  - hyper's internal `tokio::spawn` (the dependency's, not Kestrel's).
+  - Probes on at most 8 OS threads, not runtime tasks.
+- **Live (network namespace, no gateway):** `node check` gives the router line and six `✔` peer lines, exit 1, in 3.8 s. Node 0 logged its failed mapping once and exited on SIGTERM.
+
+No further Codex round (budget used).
