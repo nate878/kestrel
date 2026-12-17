@@ -21,14 +21,15 @@ use crate::devnet::{CLIENTS, GENESIS, client_key_path};
 /// The archive's kind and version.
 const KIND: &str = "kestrel-devnet-wallet";
 const VERSION: u64 = 1;
-/// The largest archive read: a genesis and `devnet.json` of 19 validators are far smaller.
-pub const ARCHIVE_MAX: u64 = 4 * 1024 * 1024;
+/// The largest archive read: a genesis, `devnet.json` and a never-started validator's
+/// directory (about 150 KB) are far smaller.
+pub const ARCHIVE_MAX: u64 = 16 * 1024 * 1024;
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -96,18 +97,23 @@ struct Access {
 /// Reads and checks an archive: at most [`ARCHIVE_MAX`] bytes; its kind and version; the
 /// genesis decodes; `devnet.json` loads as a devnet build's; the key is a client key that
 /// `devnet.json` lists as that client.
-fn read(file: &Path) -> Result<Access, String> {
+/// An archive's JSON: at most [`ARCHIVE_MAX`] bytes.
+pub(crate) fn read_json(file: &Path) -> Result<Value, String> {
     let mut bytes = Zeroizing::new(Vec::new());
     File::open(file)
         .map_err(|e| format!("Cannot read {}: {e}.", file.display()))?
         .take(ARCHIVE_MAX + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Cannot read {}: {e}.", file.display()))?;
-    let bad = |why: &str| format!("{} is not a devnet wallet export: {why}.", file.display());
+    let bad = |why: &str| format!("{} is not a devnet export: {why}.", file.display());
     if bytes.len() as u64 > ARCHIVE_MAX {
         return Err(bad("too large"));
     }
-    let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad("not JSON"))?;
+    serde_json::from_slice(&bytes).map_err(|_| bad("not JSON"))
+}
+
+fn read(file: &Path, v: &Value) -> Result<Access, String> {
+    let bad = |why: &str| format!("{} is not a devnet wallet export: {why}.", file.display());
     if v["kind"] != KIND || v["version"] != VERSION {
         return Err(bad("another kind or version"));
     }
@@ -155,8 +161,26 @@ fn read(file: &Path) -> Result<Access, String> {
 /// `import-unfinished` marker, writes and syncs the genesis, `devnet.json` and the client key,
 /// syncs the directories, removes the marker, then makes it the current devnet with that
 /// client. Returns the client.
-pub fn import(home: &Path, file: &Path, dir: &Path) -> Result<usize, String> {
-    let access = read(file)?;
+/// What an import brought.
+#[derive(Debug)]
+pub enum Imported {
+    /// A wallet's access, with this client (now the current devnet).
+    Wallet(usize),
+    /// A validator: this node.
+    Validator(usize),
+}
+
+/// Imports either kind of export into `dir`, which must not exist.
+pub fn import(home: &Path, file: &Path, dir: &Path) -> Result<Imported, String> {
+    let v = read_json(file)?;
+    if v["kind"] == crate::devnet_move_node::KIND {
+        return crate::devnet_move_node::import(file, &v, dir).map(Imported::Validator);
+    }
+    import_wallet(home, file, &v, dir).map(Imported::Wallet)
+}
+
+fn import_wallet(home: &Path, file: &Path, v: &Value, dir: &Path) -> Result<usize, String> {
+    let access = read(file, v)?;
     crate::devnet_trust::selector_line(dir)?;
     let parent = dir
         .parent()
@@ -187,7 +211,7 @@ pub fn import(home: &Path, file: &Path, dir: &Path) -> Result<usize, String> {
 }
 
 /// Creates `path` owner-only (it must not exist), writes `bytes` and syncs it.
-fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -199,7 +223,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("Cannot write {}: {e}.", path.display()))
 }
 
-fn sync_dir(dir: &Path) -> Result<(), String> {
+pub(crate) fn sync_dir(dir: &Path) -> Result<(), String> {
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| format!("Cannot sync {}: {e}.", dir.display()))
