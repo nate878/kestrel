@@ -31,6 +31,8 @@ comfy-table = { version = "8.0.1", default-features = false }
 commonware-cryptography = "=2026.11.0"
 commonware-p2p = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
+# SIGINT and SIGTERM for a public devnet node, which removes its port mappings (network D5).
+tokio = { version = "1.54.1", features = ["signal"] }
 futures = "0.3.34"
 getrandom = { version = "0.4.4", default-features = false, features = ["sys_rng"] }
 kestrel-consensus = { path = "../consensus" }

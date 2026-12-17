@@ -12,6 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Port mapping on a public devnet (network D5; owner, 2026-12-16): PCP with NAT-PMP fallback,
+# then UPnP-IGD.
+crab_nat = "0.8.2"
+igd-next = { version = "0.18.0", default-features = false, features = ["aio_tokio"] }
+# Their timeouts (`portmap`), on the tokio runtime Commonware already runs on.
+tokio = { version = "1.54.1", features = ["time"] }
 bytes = "1.12.2"
 commonware-actor = "=2026.11.0"
 commonware-codec = "=2026.11.0"

@@ -24,7 +24,13 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("devnet init", "Create a local devnet"),
         ],
     ),
-    ("Node", &[("node start", "Run a devnet node")]),
+    (
+        "Node",
+        &[
+            ("node start", "Run a devnet node"),
+            ("node check", "Check a node is reachable"),
+        ],
+    ),
 ];
 
 /// The command column's width: the longest command, plus two spaces.
