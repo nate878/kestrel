@@ -146,3 +146,9 @@ The owner changed the scope on 2026-12-15, after PR 8:
   - network D1 and D4, and handshake I1–I3 brought into force (9b);
   - wallet-trust X1 for the devnet's chain (9c).
 - **Until S3 lands,** devnet traffic between processes on one PC has classical confidentiality only. Its identities are still composite-signed.
+
+## Owner rulings after M2's stops (2026-12-16, evening)
+
+- **Port mapping, option A** (M2-1b, process-rule-3 stop on UPnP lease ownership). Kestrel keeps PCP, then NAT-PMP, then UPnP. UPnP never touches a forward Kestrel did not create: it reads the router's table first, uses (never renews or removes) a forward to this computer that someone else made, and fails on one to another device. `kestrel node check` maps nothing: it reports the router's public address and the peer connections. Network D5.
+- **P-8, option (a): a dated devnet exception for moving a validator.** Devnet builds only, test keys only, until bind after restart lands (M2's O1 design). `kestrel devnet export <i> <file>` moves a validator that has never started, once: a `moved` marker that `node start` refuses, then an owner-only archive, then the source removed. The open gap is one archive imported twice. The root `CLAUDE.md` carries the exception beside the transport's. Network D6.
+- **DNS host names: IPv4 only for now** (M2-1a, process-rule-3 stop on Commonware's unbounded resolver). Revisit with a bounded resolver (a small CW patch). Network D1.

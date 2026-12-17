@@ -1,16 +1,15 @@
-//! `kestrel node check <dir> <i>` (network D5; plan P-7): node i's port mapping, one line per
-//! port, then a TCP connection to each port of every other node, each on its own line. A
-//! mapping is what the router reports, not proof that the internet reaches this computer: the
-//! other machine's check is that proof.
+//! `kestrel node check <dir> <i>` (network D5; plan P-7; owner option A): the router's public
+//! address and what it means, then a TCP connection to each port of every other node, each on
+//! its own line. It maps nothing; the other machine's check is the proof of reachability.
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use commonware_runtime::{Runner as _, tokio};
 use kestrel_node::config::{Devnet, NodeEntry, dial, is_loopback, shown};
-use kestrel_node::portmap::{self, Lease, Reach};
+use kestrel_node::portmap::{self, Reach};
 
 use crate::ui::{self, Ink};
 
@@ -63,8 +62,8 @@ pub fn check(dir: &Path, index: usize) -> ExitCode {
     }
 }
 
-/// The mapping lines. Both ports are held (bound) for the whole check, so a node starting
-/// meanwhile fails visibly instead of racing it; nothing is mapped while node i runs here.
+/// The router lines: its public address, asked by NAT-PMP or UPnP, mapping nothing (owner,
+/// 2026-12-16, option A): the running node maps, and its log says how.
 fn mapping(me: &NodeEntry) -> Vec<Line> {
     if is_loopback(me.host.as_deref()) {
         return vec![Line::Note(
@@ -72,88 +71,53 @@ fn mapping(me: &NodeEntry) -> Vec<Line> {
         )];
     }
     let ports = [me.consensus, me.ingress];
-    let mut held = Vec::new();
-    for port in ports {
-        match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
-            Ok(listener) => held.push(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                return vec![Line::Note(format!(
-                    "Port {port} is in use: if this node runs here, its log shows its mapping."
-                ))];
-            }
-            Err(e) => return vec![Line::Bad(format!("Cannot check port {port}: {e}."))],
-        }
-    }
     let (Some(gateway), Some(local)) = (portmap::default_gateway(), portmap::local_ipv4()) else {
         return vec![Line::Bad(
             "No router found: this computer has no default route.".into(),
         )];
     };
-    let (mapped, removed) = tokio::Runner::default().start(|_| async move {
-        match portmap::map(gateway, local, &ports).await {
-            Ok(leases) => {
-                let shown: Vec<(u16, std::net::SocketAddrV4, String)> = leases
-                    .iter()
-                    .map(|l: &Lease| (l.port, l.external, l.protocol.to_string()))
-                    .collect();
-                (Ok(shown), portmap::remove(leases).await)
-            }
-            Err(e) => (Err(e), Ok(())),
+    let asked = tokio::Runner::default().start(|_| async move { portmap::external(gateway).await });
+    let (ip, protocol) = match asked {
+        Ok(found) => found,
+        Err(e) => {
+            return vec![
+                Line::Bad(format!(
+                    "The router answered neither NAT-PMP nor UPnP ({e})."
+                )),
+                Line::Warn(format!(
+                    "Turn on UPnP or NAT-PMP in the router's settings. Last resort: forward TCP ports {} and {} to {local}.",
+                    ports[0], ports[1]
+                )),
+            ];
         }
-    });
-    drop(held);
-    let mut lines = match mapped {
-        Ok(shown) => judged(me, &shown, ports),
-        Err(e) => vec![
-            Line::Bad(format!("The router mapped no ports ({e}).")),
-            Line::Warn(format!(
-                "Turn on UPnP or NAT-PMP in the router's settings. Last resort: forward TCP ports {} and {} to {local}.",
-                ports[0], ports[1]
-            )),
-        ],
-    };
-    if let Err(left) = removed {
-        lines.push(Line::Warn(format!("The check's own mapping: {left}.")));
-    }
-    lines
-}
-
-fn judged(
-    me: &NodeEntry,
-    shown: &[(u16, std::net::SocketAddrV4, String)],
-    ports: [u16; 2],
-) -> Vec<Line> {
-    let mut lines: Vec<Line> = shown
-        .iter()
-        .map(|(port, external, protocol)| {
-            Line::Ok(format!("Port {port} maps to {external} ({protocol})"))
-        })
-        .collect();
-    let Some(ip) = shown.first().map(|(_, e, _)| *e.ip()) else {
-        return lines;
     };
     match portmap::reach(ip) {
         Reach::Public => {
-            lines.push(Line::Ok("Reachable from the internet".into()));
-            lines.push(Line::Note(
-                "The router says so; `kestrel node check` on another machine proves it.".into(),
-            ));
+            let mut lines = vec![
+                Line::Ok(format!(
+                    "The router answers {protocol} at the public address {ip}"
+                )),
+                Line::Note(format!(
+                    "The node maps ports {} and {} when it starts; its log says how. `kestrel node check` on another machine proves it is reachable.",
+                    ports[0], ports[1]
+                )),
+            ];
             if me.host.as_deref().is_some_and(|h| h != ip.to_string()) {
                 lines.push(Line::Warn(format!(
                     "devnet.json gives this node's host as {}, but the internet sees this computer at {ip}.",
                     me.host.as_deref().unwrap_or_default()
                 )));
             }
+            lines
         }
-        Reach::Cgnat => lines.push(Line::Bad(format!(
+        Reach::Cgnat => vec![Line::Bad(format!(
             "Your provider shares one public address among many homes (carrier-grade NAT; the router got {ip}), so no mapping opens ports {} and {}. A relay comes later; until then run this node where there is a public IPv4 address.",
             ports[0], ports[1]
-        ))),
-        Reach::DoubleNat => lines.push(Line::Bad(format!(
+        ))],
+        Reach::DoubleNat => vec![Line::Bad(format!(
             "Another router sits between this one and the internet (the router's outside address {ip} is not public). Turn on UPnP on the outer router too, or set this router to bridge mode."
-        ))),
+        ))],
     }
-    lines
 }
 
 /// One line per port of every other node: whether a TCP connection completes within 3 s, at
