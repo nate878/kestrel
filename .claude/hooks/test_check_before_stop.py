@@ -7,6 +7,7 @@ records its calls, runs the script `during` beside it if there is one, and fails
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,8 +20,17 @@ echo "$@" >> "$dir/calls"
 if [ -e "$dir/during" ]; then sh "$dir/during"; fi
 test ! -e "$dir/fail"
 """
+# Runs the script `listed` beside it right after the hook lists the changed files.
+FAKE_GIT = """#!/bin/sh
+dir=$(dirname "$0")
+"{git}" "$@"
+code=$?
+case "$*" in *--name-only*) if [ -e "$dir/listed" ]; then sh "$dir/listed"; fi ;; esac
+exit $code
+"""
 
 
+@unittest.skipIf(os.name == "nt", "the fake cargo is a shell script")
 class CheckBeforeStopTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -105,7 +115,7 @@ class CheckBeforeStopTest(unittest.TestCase):
         during.unlink()
         self.assertEqual(self.stop(), (0, True))
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root reads every file")
     def test_unreadable_file_still_runs_the_checks(self):
         self.source.write_text("// two\n")
         secret = self.repo / "unreadable"
@@ -119,6 +129,23 @@ class CheckBeforeStopTest(unittest.TestCase):
         (self.repo / ".git" / "kestrel-checks-passed").write_bytes(b"\xff")
         self.assertEqual(self.stop(), (0, True))
         self.assertEqual(self.stop(), (0, False))
+
+    def test_crate_changed_after_the_listing_is_checked_next_time(self):
+        self.source.write_text("// two\n")
+        git = self.bin / "git"
+        git.write_text(FAKE_GIT.format(git=shutil.which("git")))
+        git.chmod(0o755)
+        other = self.repo / "crates" / "other"
+        listed = self.bin / "listed"
+        listed.write_text(f"mkdir -p '{other}/src' && echo '// new' > '{other}/src/lib.rs'\n")
+        self.assertEqual(self.stop(), (0, True))
+        listed.unlink()
+        self.assertEqual(self.stop(), (0, True))
+
+    def test_unwritable_record_does_not_fail_the_stop(self):
+        self.source.write_text("// two\n")
+        (self.repo / ".git" / "kestrel-checks-passed").mkdir()
+        self.assertEqual(self.stop(), (0, True))
 
     def test_works_in_a_worktree(self):
         tree = self.repo.with_name("tree")

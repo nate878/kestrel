@@ -27,25 +27,6 @@ def run(cmd):
     return subprocess.run(cmd, cwd=root, capture_output=True, text=True)
 
 
-changed = run(["git", "diff", "--name-only", "HEAD"]).stdout.split()
-changed += run(["git", "ls-files", "--others", "--exclude-standard"]).stdout.split()
-dirs = sorted({p.split("/")[1] for p in changed if p.startswith("crates/") and p.endswith(".rs")})
-if not dirs:
-    sys.exit(0)
-
-packages = []
-for d in dirs:
-    try:
-        with open(os.path.join(root, "crates", d, "Cargo.toml"), encoding="utf-8") as f:
-            match = re.search(r'^name\s*=\s*"([^"]+)"', f.read(), re.MULTILINE)
-        if match:
-            packages.append(match.group(1))
-    except OSError:
-        pass
-if not packages:
-    sys.exit(0)
-
-
 def tree_hash():
     """A hash of HEAD, `git diff HEAD` and every untracked file's name and contents.
 
@@ -69,16 +50,38 @@ def tree_hash():
                 if os.path.islink(path):
                     add(os.readlink(path))
                 elif os.path.isfile(path):
+                    contents = hashlib.sha256()
                     with open(path, "rb") as f:
-                        add(f.read())
+                        while chunk := f.read(1 << 20):
+                            contents.update(chunk)
+                    add(contents.digest())
     except (OSError, subprocess.CalledProcessError):
         return None
     return digest.hexdigest().encode()
 
 
+# Taken before the changed crates are listed, so a crate changed later is never counted as checked.
+state = tree_hash()
+changed = run(["git", "diff", "--name-only", "HEAD"]).stdout.split()
+changed += run(["git", "ls-files", "--others", "--exclude-standard"]).stdout.split()
+dirs = sorted({p.split("/")[1] for p in changed if p.startswith("crates/") and p.endswith(".rs")})
+if not dirs:
+    sys.exit(0)
+
+packages = []
+for d in dirs:
+    try:
+        with open(os.path.join(root, "crates", d, "Cargo.toml"), encoding="utf-8") as f:
+            match = re.search(r'^name\s*=\s*"([^"]+)"', f.read(), re.MULTILINE)
+        if match:
+            packages.append(match.group(1))
+    except OSError:
+        pass
+if not packages:
+    sys.exit(0)
+
 # `--git-path` also resolves in a linked worktree, where `.git` is a file.
 passed_file = os.path.join(root, run(["git", "rev-parse", "--git-path", "kestrel-checks-passed"]).stdout.strip())
-state = tree_hash()
 try:
     with open(passed_file, "rb") as f:
         if f.read() == state:
@@ -106,6 +109,9 @@ for step in steps:
         sys.exit(2)
 # A file edited while the checks ran was not checked, so remember only an unchanged tree.
 if state is not None and tree_hash() == state:
-    with open(passed_file, "wb") as f:
-        f.write(state)
+    try:
+        with open(passed_file, "wb") as f:
+            f.write(state)
+    except OSError as e:
+        print(f"The checks passed, but the pass was not saved: {e}", file=sys.stderr)
 sys.exit(0)

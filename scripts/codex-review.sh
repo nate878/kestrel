@@ -101,5 +101,5 @@ if codex_can_run; then
 else
     echo "The codex CLI is missing, or its help does not show the non-interactive mode and flags used here." >&2
 fi
-echo "Paste $dir/prompt.md into Codex, attach the other files in $dir,"
-echo "and save the answer as $output"
+echo "Input folder: $dir"
+echo "Paste its prompt.md into Codex, attach the files that prompt lists, and save the answer as $output"
