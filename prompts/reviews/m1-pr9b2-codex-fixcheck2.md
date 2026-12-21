@@ -1,8 +1,0 @@
-You are checking one change in Kestrel (Rust, on Commonware v2026.11.0 in `~/.cargo/registry/src/*/commonware-*-2026.11.0`). Read-only. **Narrow fix check of this change only, not a review round.**
-
-The first fix check (`prompts/reviews/m1-pr9b2-codex-fixcheck-output.md`) found the staged init racy. The owner replaced it (decision 0054, "Owner rulings after the process-rule-3 stops"): init creates the devnet directory itself with one exclusive, owner-only `mkdir`, writes `init-unfinished` first and removes it last; `Devnet::load` refuses a directory holding it; an interrupted init is removed by hand. Review only `git diff HEAD -- crates/cli/src/devnet.rs crates/cli/src/devnet_tests.rs crates/node/src/config.rs docs/spec/network.md` (uncommitted) and answer:
-1. **Exclusive and owner-only:** can two inits of one directory both proceed, or can any file under it be created before the directory is 0700? Can anything delete or recreate the directory during init?
-2. **The marker:** is it durable (file and directory synced) before any signer record, key or store is written, and removed only after every node is provisioned and bound and `devnet.json` and `genesis` are written? Can a crash or an error leave a directory without the marker that is not a complete devnet? Does every start path (`kestrel node start` via `Devnet::load`) refuse the marker, whatever path reaches the directory?
-3. Do `interrupted_init_is_refused`, `concurrent_inits_one_wins` and `devnet_dir_is_owner_only` fail with their fix removed? Does network D1/D2's text match the code?
-
-Output under about 200 words: verified or not verified, then one line per item with file:line evidence.

@@ -2,6 +2,7 @@
 
 Status: draft (revised after Codex round 1)
 Owner approval: pending
+Scheduling: the trust-window, checkpoint and trust-update parts are opt-in and deferred past M5 (decision 0055).
 
 ## Purpose
 

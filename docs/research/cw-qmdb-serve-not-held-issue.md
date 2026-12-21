@@ -1,6 +1,6 @@
 # Upstream issue draft: qmdb sync `serve` does not tell "not held" from a store failure
 
-For the owner to file on `commonwarexyz/monorepo`; not filed. Codex found the gap in two rounds of reviewing Kestrel M1 PR 8a (#103; `prompts/reviews/m1-pr8a-codex-findings.md`). Kestrel's workaround: the server checks a request against its own record of servable sizes before calling `serve`, and treats every error after that check as a local failure (decision 0053, owner 2026-12-15).
+For the owner to file on `commonwarexyz/monorepo`; not filed. Codex found the gap in two rounds of reviewing Kestrel M1 PR 8a (#103; `docs/reviews/m1-pr8a-codex-findings.md`). Kestrel's workaround: the server checks a request against its own record of servable sizes before calling `serve`, and treats every error after that check as a local failure (decision 0053, owner 2026-12-15).
 
 ---
 
