@@ -1,0 +1,101 @@
+"""Tests for check_before_stop.py. Run: python3 -m unittest discover -s .claude/hooks
+
+Each test runs the hook in a scratch git repository, with a fake `cargo` first on PATH that
+records its calls and fails while the file `fail` exists beside it.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HOOK = pathlib.Path(__file__).with_name("check_before_stop.py")
+FAKE_CARGO = """#!/bin/sh
+dir=$(dirname "$0")
+echo "$@" >> "$dir/calls"
+test ! -e "$dir/fail"
+"""
+
+
+class CheckBeforeStopTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = pathlib.Path(tmp.name, "repo")
+        self.bin = pathlib.Path(tmp.name, "bin")
+        self.source = self.repo / "crates" / "demo" / "src" / "lib.rs"
+        self.source.parent.mkdir(parents=True)
+        self.bin.mkdir()
+        cargo = self.bin / "cargo"
+        cargo.write_text(FAKE_CARGO)
+        cargo.chmod(0o755)
+        (self.repo / "crates" / "demo" / "Cargo.toml").write_text('[package]\nname = "demo"\n')
+        self.source.write_text("// one\n")
+        self.git("init", "-q")
+        self.commit("first")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", *args],
+                       cwd=self.repo, check=True, capture_output=True)
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def stop(self):
+        """Run the hook; return its exit code and whether it ran cargo."""
+        calls = self.bin / "calls"
+        calls.unlink(missing_ok=True)
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.repo),
+                   PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}")
+        code = subprocess.run([sys.executable, str(HOOK)], input=json.dumps({}), env=env,
+                              capture_output=True, text=True).returncode
+        return code, calls.exists()
+
+    def test_unchanged_tree_is_checked_once(self):
+        self.source.write_text("// two\n")
+        self.assertEqual(self.stop(), (0, True))
+        self.assertEqual(self.stop(), (0, False))
+
+    def test_tracked_change_is_checked_again(self):
+        self.source.write_text("// two\n")
+        self.stop()
+        self.source.write_text("// three\n")
+        self.assertEqual(self.stop(), (0, True))
+
+    def test_untracked_contents_are_checked_again(self):
+        extra = self.source.with_name("extra.rs")
+        extra.write_text("// a\n")
+        self.assertEqual(self.stop(), (0, True))
+        self.assertEqual(self.stop(), (0, False))
+        extra.write_text("// b\n")
+        self.assertEqual(self.stop(), (0, True))
+
+    def test_same_change_on_another_commit_is_checked_again(self):
+        self.source.write_text("// two\n")
+        self.stop()
+        (self.repo / "other.txt").write_text("x\n")
+        self.git("add", "other.txt")
+        self.git("commit", "-q", "-m", "second", "--", "other.txt")
+        self.assertEqual(self.stop(), (0, True))
+
+    def test_failure_is_never_remembered(self):
+        self.source.write_text("// two\n")
+        (self.bin / "fail").touch()
+        self.assertEqual(self.stop(), (2, True))
+        self.assertEqual(self.stop(), (2, True))
+
+    def test_works_in_a_worktree(self):
+        tree = self.repo.with_name("tree")
+        self.git("worktree", "add", "-q", str(tree))
+        self.repo = tree
+        (tree / "crates" / "demo" / "src" / "lib.rs").write_text("// two\n")
+        self.assertEqual(self.stop(), (0, True))
+        self.assertEqual(self.stop(), (0, False))
+
+
+if __name__ == "__main__":
+    unittest.main()

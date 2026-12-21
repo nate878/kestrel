@@ -46,6 +46,10 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 | F7 | An archive index entry with a wrong size | **Closed** 2026-12-14 as an accepted residual |
 | Store throughput | The store writer must stay under 50% of the view time; 49% measured on one consumer QLC SSD (decision 0042) | Measured on friends' machines in M2, again before M5 |
 
+## Follow-ups
+
+- `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
+
 ## Questions for the owner
 
 - KSTL supply and the staking reward rate (needed by M3).

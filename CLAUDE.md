@@ -14,9 +14,13 @@ Kestrel is a post-quantum proof-of-stake payments chain for a small community.
 
 ## Start every session
 
-1. Read `docs/STATUS.md`. It holds the current milestone and next step.
+1. Read `docs/STATUS.md` and the current step's block in `docs/ROADMAP.md`. Read `docs/history/` only when a task needs it.
 2. Read the spec for the area you will touch, plus that crate's `CLAUDE.md`.
 3. For any milestone work, use the `kestrel-dev` skill. It holds the whole workflow.
+
+## Scope
+
+Deliver what was asked, at the scope intended. If the request looks wrong or a better approach exists, say so in a sentence and continue as asked. Anything out of scope goes to STATUS as a follow-up.
 
 ## Hard rules (never weaken; changing one needs a spec update and owner approval)
 
@@ -40,18 +44,16 @@ Kestrel is a post-quantum proof-of-stake payments chain for a small community.
 
 ## Repository map
 
-| Path | Owns |
-| --- | --- |
-| `crates/crypto` | Suite labels, composite signatures, addresses, key derivation |
-| `crates/protocol` | Transaction, block, certificate and handoff formats; canonical encodings |
-| `crates/consensus` | Kestrel's Simplex patches: stake weighting, post-quantum vote scheme, local certificates |
-| `crates/execution` | Ledger, staking, fees, canonical state root over QMDB |
-| `crates/signer` | Signing rules on top of Commonware's vote journal; key rotation |
-| `crates/node` | Validator and public-node runtime, sync, setup wizard |
-| `crates/wallet` | Light-client verification, wallet keys, payment requests |
-| `crates/cli` | The `kestrel` binary and its output style |
-| `sim/` | The single deterministic simulation suite |
-| `fuzz/` | Fuzz targets for every wire format |
+- `crates/crypto`: composite signatures, addresses, key derivation
+- `crates/protocol`: wire formats and canonical encodings
+- `crates/consensus`: Kestrel's Simplex patches and vote scheme
+- `crates/execution`: ledger, fees, state root and storage
+- `crates/signer`: signing rules and key rotation
+- `crates/node`: validator and public-node runtime, sync
+- `crates/wallet`: light-client verification and wallet keys
+- `crates/cli`: the `kestrel` binary and its output style
+- `sim/`: the one deterministic simulation suite
+- `fuzz/`: fuzz targets for every wire format
 
 Commonware is pinned at v2026.11.0 (`2a4fd93`). Every patch to it is listed in `docs/spec/consensus.md`.
 

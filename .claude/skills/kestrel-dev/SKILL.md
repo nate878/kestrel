@@ -9,9 +9,11 @@ Kestrel is built spec-first, in small reviewed steps, with lean tests and a care
 
 ## 1. Orient (every session)
 
-1. Read `docs/STATUS.md` and the spec pages for the task.
+1. Read `docs/STATUS.md`, the current step's block in `docs/ROADMAP.md`, and the spec pages for the task.
 2. Read the `CLAUDE.md` and README of every crate you will touch.
 3. State the task in one sentence, the spec section it implements, and what "done" means.
+
+**Effort:** xhigh for signer, consensus, crypto, storage, execution and handshake work; medium for CLI, docs and tooling. Tell the owner if the task's effort looks wrong.
 
 If the task changes consensus, signing, a wire format, a storage format or economics, and no approved spec section covers it, **stop and write or update the spec first**.
 
@@ -23,7 +25,7 @@ If the task changes consensus, signing, a wire format, a storage format or econo
 - Byte layouts are exact.
 - Record why something is done in a new `docs/decisions/NNNN-title.md` (template in `docs/templates/decision.md`). Never edit an accepted decision; supersede it.
 - When the spec is ready:
-  - fill `prompts/codex-review.md` for Codex in **spec mode**;
+  - run `scripts/codex-review.sh spec <spec pages>`, which fills `prompts/codex-review.md` for Codex in **spec mode**;
   - stop and tell the owner it is ready for review.
 - Do not write code against an unapproved spec.
 
@@ -56,25 +58,29 @@ If the task changes consensus, signing, a wire format, a storage format or econo
 
 ## 6. Finish a pull request
 
-1. Use `superpowers:verification-before-completion`: run the affected tests and Clippy, then read the output before claiming anything works.
+1. Put the exact test and Clippy commands and their results in the PR body.
 2. Update the spec, the crate README and the crate `CLAUDE.md` if behaviour or invariants changed.
 3. Fill `.github/pull_request_template.md` completely.
-4. Prepare a Codex review with `prompts/codex-review.md` in **diff mode**. The input is the diff plus the spec pages it touches, never the whole repository.
-5. When findings come back, use `superpowers:receiving-code-review`:
+4. Run the `reviewer` agent once on the diff. Save the diff with `mkdir -p target && git diff main...HEAD > target/review.diff`, and give the agent that path and the spec sections it touches. Fix or answer each finding.
+5. Run the Codex review: `scripts/codex-review.sh diff <spec pages>`. The input is the diff plus the spec pages it touches, never the whole repository. If the script only prints a folder, give the owner that path.
+6. When findings come back, use `superpowers:receiving-code-review`:
    - verify each finding against the code and spec;
    - fix it with a test, or answer it in the pull request with evidence.
-6. Use `superpowers:finishing-a-development-branch`. Merges are merge commits: no squash, no force-push.
+7. Use `superpowers:finishing-a-development-branch`. Merges are merge commits: no squash, no force-push.
    - Auto-merge only a pull request that touches nothing but `docs/` (except `docs/design/`, `docs/spec/` and `docs/decisions/`), README files, `prompts/` and the CLI's output style: after opening it, run `gh pr merge <n> --auto --merge`.
    - Everything else waits for Codex review and the owner's merge, explicitly including `.claude/` (hooks, settings, skills), every `CLAUDE.md`, `.github/workflows/`, `deny.toml`, `supply-chain/`, `Cargo.toml`, `Cargo.lock`, `docs/design/`, `docs/spec/` and `docs/decisions/`.
    - A pull request that mixes both waits for the owner.
-7. Update `docs/STATUS.md`: what is done, the next step, open issues, and the production line count at a milestone end.
+8. Update `docs/STATUS.md`, the dashboard:
+   - replace lines rather than append, 10 lines or fewer per pull request;
+   - move done items to `docs/history/YYYY-MM.md`, 5 to 10 lines per merged pull request;
+   - update the production line count at a milestone end.
 
 ## Usage budget
 
 - Do one milestone task per session.
 - Read only the files the task touches.
 - Don't re-read whole specs once you have the relevant section.
-- Don't use parallel subagents or subagent-driven development unless the owner asks.
+- No subagents unless the owner asks. The one exception is the `reviewer` agent (section 6, step 4).
 - Keep benchmark output and logs out of git; put a small results table in the pull request.
 
 ## Stop and ask the owner when
