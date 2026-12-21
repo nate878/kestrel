@@ -55,7 +55,7 @@
   },
   "enabledPlugins": {
     "rust-analyzer-lsp@claude-plugins-official": true,
-    "superpowers@superpowers-marketplace": false,
+    "superpowers@superpowers-marketplace": true,
     "constant-time-analysis@trailofbits": true,
     "zeroize-audit@trailofbits": true
   }

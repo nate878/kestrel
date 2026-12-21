@@ -13,7 +13,7 @@ Kestrel is built spec-first, in small reviewed steps, with lean tests and a care
 2. Read the `CLAUDE.md` and README of every crate you will touch.
 3. State the task in one sentence, the spec section it implements, and what "done" means.
 
-**Effort:** xhigh for signer, consensus, crypto, storage, execution and handshake work; medium for CLI, docs and tooling. Tell the owner if the task's effort looks wrong.
+**Effort:** high is the default for all work; xhigh for signer, consensus, crypto, storage, execution, handshake, node and protocol work. Tell the owner if the task's effort looks wrong.
 
 If the task changes consensus, signing, a wire format, a storage format or economics, and no approved spec section covers it, **stop and write or update the spec first**.
 
@@ -61,8 +61,8 @@ If the task changes consensus, signing, a wire format, a storage format or econo
 1. Put the exact test and Clippy commands and their results in the PR body.
 2. Update the spec, the crate README and the crate `CLAUDE.md` if behaviour or invariants changed.
 3. Fill `.github/pull_request_template.md` completely.
-4. Run the `reviewer` agent once on the diff. Save the diff with `mkdir -p target && git diff main...HEAD > target/review.diff`, and give the agent that path and the spec sections it touches. Fix or answer each finding.
-5. Run the Codex review: `scripts/codex-review.sh diff <spec pages>`. The input is the diff plus the spec pages it touches, never the whole repository. If the script only prints a folder, give the owner that path.
+4. Run the `reviewer` agent once on the diff. Save the diff with `mkdir -p target && git diff <base>...HEAD > target/review.diff`, where `<base>` is the branch the pull request merges into (`main`, or the pull request below it in a stack), and give the agent that path and the spec sections it touches. Fix or answer each finding.
+5. Run the Codex review: `scripts/codex-review.sh diff [--base <base>] <spec pages>`, with the same base (default `main`). The input is the diff plus the spec pages it touches, never the whole repository. If the script only prints a folder, give the owner that path.
 6. When findings come back, use `superpowers:receiving-code-review`:
    - verify each finding against the code and spec;
    - fix it with a test, or answer it in the pull request with evidence.

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Prepare a Codex review of this branch and, where the codex CLI can, run it.
 #
-#   scripts/codex-review.sh diff [spec pages...]   review `git diff main...HEAD`
-#   scripts/codex-review.sh spec <spec pages...>   review the spec pages themselves
+#   scripts/codex-review.sh diff [--base <branch>] [spec pages...]   review `git diff <base>...HEAD`
+#   scripts/codex-review.sh spec [--base <branch>] <spec pages...>   review the spec pages themselves
+#
+# The base is main unless given: for a stacked pull request, name the branch it merges into. The
+# subjects of the commits since the base describe the change to Codex, in both modes.
 #
 # The input goes to target/codex-review/<branch>-r<n>/: CLAUDE.md, the spec pages, the diff (diff
 # mode) and the filled prompts/codex-review.md as prompt.md. Codex's answer is saved as
@@ -10,13 +13,19 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: scripts/codex-review.sh diff [spec pages...]" >&2
-    echo "       scripts/codex-review.sh spec <spec pages...>" >&2
+    echo "usage: scripts/codex-review.sh diff [--base <branch>] [spec pages...]" >&2
+    echo "       scripts/codex-review.sh spec [--base <branch>] <spec pages...>" >&2
     exit 2
 }
 
 mode="${1:-}"
 [ $# -gt 0 ] && shift
+base=main
+if [ "${1:-}" = --base ]; then
+    [ $# -ge 2 ] || usage
+    base="$2"
+    shift 2
+fi
 case "$mode" in
     diff) ;;
     spec) [ $# -gt 0 ] || usage ;;
@@ -24,6 +33,8 @@ case "$mode" in
 esac
 
 cd "$(git rev-parse --show-toplevel)"
+git rev-parse --quiet --verify --end-of-options "$base^{commit}" > /dev/null ||
+    { echo "no such base branch: $base" >&2; exit 2; }
 for page in "$@"; do
     case "$page" in
         /* | ../* | */../*) echo "give spec pages as paths from the repository root: $page" >&2; exit 2 ;;
@@ -46,17 +57,17 @@ for page in "$@"; do
     cp "$page" "$dir/$page"
 done
 if [ "$mode" = diff ]; then
-    git diff main...HEAD > "$dir/change.diff"
-    [ -s "$dir/change.diff" ] || { echo "no changes against main" >&2; exit 1; }
+    git diff "$base...HEAD" > "$dir/change.diff"
+    [ -s "$dir/change.diff" ] || { echo "no changes against $base" >&2; exit 1; }
     [ -z "$(git status --porcelain)" ] || echo "warning: uncommitted changes are not in the review" >&2
 fi
 
-git log --reverse --format=%s --no-merges main..HEAD > "$dir/subjects"
-python3 -I - "$mode" "$dir" "$@" <<'PY'
+git log --reverse --format=%s --no-merges "$base..HEAD" > "$dir/subjects"
+python3 -I - "$mode" "$base" "$dir" "$@" <<'PY'
 import pathlib
 import sys
 
-mode, folder, *pages = sys.argv[1:]
+mode, base, folder, *pages = sys.argv[1:]
 folder = pathlib.Path(folder)
 text = pathlib.Path("prompts/codex-review.md").read_text(encoding="utf-8")
 text = text.split("\n---\n", 1)[1].lstrip()
@@ -71,6 +82,7 @@ for blank, value in {
     if blank not in text:
         sys.exit(f"prompts/codex-review.md no longer has the blank {blank}")
     text = text.replace(blank, value)
+text = text.replace("git diff main...HEAD", f"git diff {base}...HEAD")
 files = sorted(p for p in folder.rglob("*") if p.is_file() and p.name != "subjects")
 text += "\n## Files\n\nThe attached files, from the repository root:\n\n"
 text += "".join(f"- `{path}`\n" for path in files)
