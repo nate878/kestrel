@@ -52,5 +52,5 @@ These files go at the root of the new Kestrel repository. They give Claude Code 
 2. Claude writes or updates the spec, then stops for review.
 3. Claude runs `scripts/codex-review.sh`. Without the Codex CLI, it prints a folder for you to paste into Codex.
 4. Claude verifies each finding, then fixes it or answers it. If you ran Codex yourself, bring the findings back first.
-5. Claude builds in small pull requests, and Codex reviews each diff.
+5. Claude builds in small pull requests. The reviewer agent checks each diff, then Codex reviews it.
 6. You merge. Claude updates `docs/STATUS.md`.

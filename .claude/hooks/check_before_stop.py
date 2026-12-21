@@ -6,7 +6,8 @@ to fix the failure; a second consecutive stop is allowed through with a warning 
 the hook can never loop forever.
 
 After a full pass it saves a hash of the working tree's state in the git directory, and
-skips the checks while that state is unchanged.
+skips the checks while that state is unchanged. A changed toolchain, Cargo configuration or
+git-ignored file does not count as a change.
 """
 import hashlib
 import json
@@ -46,7 +47,10 @@ if not packages:
 
 
 def tree_hash():
-    """A hash of HEAD, `git diff HEAD` and every untracked file's name and contents."""
+    """A hash of HEAD, `git diff HEAD` and every untracked file's name and contents.
+
+    None if something cannot be read: then the checks run and no pass is saved.
+    """
     def git(*args):
         return subprocess.run(["git", *args], cwd=root, capture_output=True, check=True).stdout
 
@@ -55,25 +59,28 @@ def tree_hash():
     def add(part):
         digest.update(len(part).to_bytes(8, "big") + part)
 
-    add(git("rev-parse", "HEAD"))
-    add(git("diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"))
-    for name in sorted(git("ls-files", "-z", "--others", "--exclude-standard").split(b"\0")):
-        if name:
-            path = os.path.join(os.fsencode(root), name)
-            add(name)
-            if os.path.islink(path):
-                add(os.readlink(path))
-            elif os.path.isfile(path):
-                with open(path, "rb") as f:
-                    add(f.read())
-    return digest.hexdigest()
+    try:
+        add(git("rev-parse", "HEAD"))
+        add(git("diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"))
+        for name in sorted(git("ls-files", "-z", "--others", "--exclude-standard").split(b"\0")):
+            if name:
+                path = os.path.join(os.fsencode(root), name)
+                add(name)
+                if os.path.islink(path):
+                    add(os.readlink(path))
+                elif os.path.isfile(path):
+                    with open(path, "rb") as f:
+                        add(f.read())
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    return digest.hexdigest().encode()
 
 
 # `--git-path` also resolves in a linked worktree, where `.git` is a file.
 passed_file = os.path.join(root, run(["git", "rev-parse", "--git-path", "kestrel-checks-passed"]).stdout.strip())
 state = tree_hash()
 try:
-    with open(passed_file, encoding="ascii") as f:
+    with open(passed_file, "rb") as f:
         if f.read() == state:
             sys.exit(0)
 except OSError:
@@ -98,7 +105,7 @@ for step in steps:
         print("Not done: " + " ".join(step) + " failed. Fix it before finishing.\n" + tail, file=sys.stderr)
         sys.exit(2)
 # A file edited while the checks ran was not checked, so remember only an unchanged tree.
-if tree_hash() == state:
-    with open(passed_file, "w", encoding="ascii") as f:
+if state is not None and tree_hash() == state:
+    with open(passed_file, "wb") as f:
         f.write(state)
 sys.exit(0)

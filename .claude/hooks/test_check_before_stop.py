@@ -1,7 +1,8 @@
 """Tests for check_before_stop.py. Run: python3 -m unittest discover -s .claude/hooks
 
 Each test runs the hook in a scratch git repository, with a fake `cargo` first on PATH that
-records its calls and fails while the file `fail` exists beside it.
+records its calls, runs the script `during` beside it if there is one, and fails while the file
+`fail` exists there.
 """
 import json
 import os
@@ -15,6 +16,7 @@ HOOK = pathlib.Path(__file__).with_name("check_before_stop.py")
 FAKE_CARGO = """#!/bin/sh
 dir=$(dirname "$0")
 echo "$@" >> "$dir/calls"
+if [ -e "$dir/during" ]; then sh "$dir/during"; fi
 test ! -e "$dir/fail"
 """
 
@@ -45,13 +47,13 @@ class CheckBeforeStopTest(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
 
-    def stop(self):
+    def stop(self, **payload):
         """Run the hook; return its exit code and whether it ran cargo."""
         calls = self.bin / "calls"
         calls.unlink(missing_ok=True)
         env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.repo),
                    PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}")
-        code = subprocess.run([sys.executable, str(HOOK)], input=json.dumps({}), env=env,
+        code = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), env=env,
                               capture_output=True, text=True).returncode
         return code, calls.exists()
 
@@ -87,6 +89,36 @@ class CheckBeforeStopTest(unittest.TestCase):
         (self.bin / "fail").touch()
         self.assertEqual(self.stop(), (2, True))
         self.assertEqual(self.stop(), (2, True))
+
+    def test_failure_let_through_is_not_remembered(self):
+        self.source.write_text("// two\n")
+        (self.bin / "fail").touch()
+        self.assertEqual(self.stop(stop_hook_active=True), (0, True))
+        (self.bin / "fail").unlink()
+        self.assertEqual(self.stop(), (0, True))
+
+    def test_edit_during_the_checks_is_checked_again(self):
+        self.source.write_text("// two\n")
+        during = self.bin / "during"
+        during.write_text(f"echo '// three' > '{self.source}'\n")
+        self.assertEqual(self.stop(), (0, True))
+        during.unlink()
+        self.assertEqual(self.stop(), (0, True))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_unreadable_file_still_runs_the_checks(self):
+        self.source.write_text("// two\n")
+        secret = self.repo / "unreadable"
+        secret.touch()
+        secret.chmod(0)
+        (self.bin / "fail").touch()
+        self.assertEqual(self.stop(), (2, True))
+
+    def test_damaged_record_still_runs_the_checks(self):
+        self.source.write_text("// two\n")
+        (self.repo / ".git" / "kestrel-checks-passed").write_bytes(b"\xff")
+        self.assertEqual(self.stop(), (0, True))
+        self.assertEqual(self.stop(), (0, False))
 
     def test_works_in_a_worktree(self):
         tree = self.repo.with_name("tree")

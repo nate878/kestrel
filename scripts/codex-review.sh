@@ -98,6 +98,8 @@ if codex_can_run; then
         exit 0
     fi
     echo "Codex did not finish; its log is $dir/run.log" >&2
+else
+    echo "The codex CLI is missing, or its help does not show the non-interactive mode and flags used here." >&2
 fi
 echo "Paste $dir/prompt.md into Codex, attach the other files in $dir,"
 echo "and save the answer as $output"

@@ -49,6 +49,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
+- CI does not run the hook tests (`python3 -m unittest discover -s .claude/hooks`).
 
 ## Questions for the owner
 
