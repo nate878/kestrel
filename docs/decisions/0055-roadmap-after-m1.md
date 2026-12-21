@@ -4,13 +4,13 @@ Date: 2026-12-21
 Status: accepted
 
 ## Context
-M1's PRs 1 to 9 are merged. Before more is built, the owner set the order of the remaining work and removed from the start what a small friends testnet does not need: designs for very large validator sets, and the wallet's heavier trust machinery.
+M1's PRs 1 to 9 are merged. Before more is built, the owner set the order of the remaining work and left out of the start what a small friends testnet does not need: designs for very large validator sets, and the wallet's trust-window, checkpoint and trust-update work.
 
 ## Decision
 Owner decisions, 2026-12-21:
 
 - **No large-committee design at the start.** No rotating 1,000-seat committees and no 20,000-validator design. The current limits stay (19 consensus peers, 127-member committees) until real load says otherwise.
-- **A simple wallet by default.** The wallet keeps the simple validator-signature check and trusts the user's own node by default. The heavy trust-window and checkpoint work becomes an opt-in feature after M5. In the owner's words: "Now it just over complicates everything."
+- **The wallet's trust-window, checkpoint and trust-update work is deferred.** It becomes an opt-in feature after M5. No wallet rule changes: the wallet keeps its existing validator-signature and receipt checks. In the owner's words: "Now it just over complicates everything."
 - **Order of work:** steps 0 to 6 in `docs/ROADMAP.md`: dev setup; finish M1; M2; M3; M4; M6 when real traffic calls for it; M5 after the outside review.
 
 This changes when things are built. It changes no spec rule.
@@ -36,6 +36,6 @@ This changes when things are built. It changes no spec rule.
 ## Consequences
 - M3 is smaller: staking, epochs, handoffs, slashing and F2.
 - F2 is still needed in M3 for slashing, even though the trust window no longer waits on it.
-- From M3, stake can unbond, and until the opt-in feature exists no trust window protects a wallet that has been offline longer than the unbonding period. Such a wallet relies on the user's own node. The M3 staking spec must say so.
-- wallet-trust's rules are unchanged and stay in force. If trusting the user's own node should relax any check the wallet makes today, that is a spec change with its own approval.
-- Revisit when real load nears a limit, or when users ask for a wallet that trusts no node.
+- From M3, stake can unbond, and until the opt-in feature exists no trust window protects a wallet that has been offline longer than the unbonding period. The M3 staking spec must say so.
+- wallet-trust's rules are unchanged and stay in force.
+- Revisit when real load nears a limit, or when users ask for the opt-in feature.

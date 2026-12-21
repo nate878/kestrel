@@ -36,11 +36,12 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   3. Provisioning on a validator's own machine, and `kestrel validator setup`, which also measures the store writer (decision 0042).
   4. The hybrid post-quantum handshake (S3). Parked until Commonware releases #6030 and #6031; the latest release is still v2026.11.0. Spec review, the pin bump in its own PR, then the code. It replaces the devnet's classical exception.
   5. One public node, with admission of any wallet, the recent-receipt account index and incoming payments in `history` (decisions 0052, 0054).
-  6. The measurements on friends' home links and machines: the rest of spikes S1 and S5. S1 brings shard pacing, which re-enables `t9_votes_keep_flowing`.
-  7. The operator note: balances may be reset, never restore or clone a validator, never edit its data folder.
+  6. A relay for home connections behind carrier-grade NAT, which port mapping cannot reach. Spec first.
+  7. The measurements on friends' home links and machines: the rest of spikes S1 and S5. S1 brings shard pacing, which re-enables `t9_votes_keep_flowing`.
+  8. The operator note: balances may be reset, never restore or clone a validator, never edit its data folder.
 - **Out of scope:** staking, committee changes, the updater, public sign-up.
 - **Exit check:** at least 4 validators on different home networks finalize for a week over the hybrid handshake; a new wallet gets faucet funds and pays another with a verified receipt; a power cut and a restart cause no double vote.
-- **Size:** about 12 to 15 new PRs, plus the 6 open ones.
+- **Size:** about 14 to 18 new PRs, plus the 6 open ones.
 
 ## Step 3: M3, staking
 
@@ -95,7 +96,8 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
 ## Later, not scheduled
 
 - Falcon votes.
-- The opt-in trustless wallet: the trust window, checkpoints and trust updates (decision 0055).
+- The opt-in trust window, checkpoints and trust updates for the wallet (decision 0055).
+- Token creation.
 - Contracts.
 - M7, the mainnet crypto checkpoint, about a year after M5.
 
