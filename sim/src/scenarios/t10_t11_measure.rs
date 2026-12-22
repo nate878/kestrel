@@ -196,6 +196,13 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
         report.finality.p99
     );
     if load.rate > 0 {
+        // Every finalized payment is in the percentile, from every member.
+        let expected = report.payments * report.live as u64;
+        assert!(
+            expected > 0 && report.payment.count as u64 == expected,
+            "{name}: {} payment samples of {expected}",
+            report.payment.count
+        );
         let bar = payment_p50_ms(report.n);
         assert!(
             report.payment.p50 <= bar,
