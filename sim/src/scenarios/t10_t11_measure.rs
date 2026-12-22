@@ -8,10 +8,10 @@
 //! What is measured, from outside the engine (`meter.rs`):
 //! - block finality: from the leader proposing a block (its notarize vote) to each validator's
 //!   report of its finalization;
-//! - payment-in-wallet proxy: from a transfer's submission to every member's admission (300
-//!   real transfers a second, `load.rs`) to marshal delivering its finalized block at each
-//!   validator. It leaves out the wallet's hops to and from a public node (one way 20–60 ms each
-//!   on the home profile);
+//! - payment-in-wallet proxy: from the client sending a transfer to every member (300 real
+//!   transfers a second, `load.rs`) to marshal delivering its finalized block at each validator.
+//!   It includes the client's link to the members (decision 0052, D-3), and leaves out the way
+//!   back to the wallet (one way 20–60 ms on the home profile);
 //! - upload: bytes each validator handed to the network on all five channels, per second.
 
 use std::time::Duration;
@@ -28,8 +28,12 @@ use crate::network::Home;
 /// The design's S1 pass bars.
 const FINALITY_P50_MS: u64 = 350;
 const FINALITY_P99_MS: u64 = 1_000;
-const PAYMENT_P50_MS: u64 = 500;
 const UPLOAD_MBPS: f64 = 25.0;
+
+/// The payment p50 bar at `n` validators: 500 ms at 7, 600 ms at 13 (owner; decision 0058).
+const fn payment_p50_ms(n: usize) -> u64 {
+    if n <= 7 { 500 } else { 600 }
+}
 
 const WARM_UP: Duration = Duration::from_secs(10);
 /// Time after the window for its last blocks to finalize everywhere.
@@ -191,9 +195,10 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
         report.finality.p99
     );
     if load.rate > 0 {
+        let bar = payment_p50_ms(report.n);
         assert!(
-            report.payment.p50 <= PAYMENT_P50_MS,
-            "{name}: payment p50 {} ms over {PAYMENT_P50_MS} ms",
+            report.payment.p50 <= bar,
+            "{name}: payment p50 {} ms over {bar} ms",
             report.payment.p50
         );
     }
@@ -250,7 +255,8 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
         }
     }
     println!(
-        "bars: finality p50 <= {FINALITY_P50_MS} ms, p99 <= {FINALITY_P99_MS} ms; payment p50 <= {PAYMENT_P50_MS} ms; upload <= {UPLOAD_MBPS} Mbps"
+        "bars: finality p50 <= {FINALITY_P50_MS} ms, p99 <= {FINALITY_P99_MS} ms; payment p50 <= {} ms; upload <= {UPLOAD_MBPS} Mbps",
+        payment_p50_ms(n)
     );
     for (name, f, p, up, (views, finalized)) in lines {
         println!(

@@ -16,21 +16,25 @@
 //!   stay up, during the stall or after it lifts. A miss is a view whose notarization a member
 //!   reported without its finalize vote following: CW's voter votes finalize only once
 //!   certification succeeded, and nullifies instead at the certification timeout (1.5 s from view
-//!   entry) or on a refusal; a cancelled certification sends neither. The restarted member may
-//!   miss only from its restart until 10 s after its first certification (its first finalize
-//!   vote), besides the certifications in flight when it was killed; the run reports the window
-//!   it used.
+//!   entry) or on a refusal; a cancelled certification sends neither. One cancellation is no miss
+//!   (decision 0056): the member reported that view's finalization within 1.5 s of entering the
+//!   view, with no nullify vote of its own there and no refusal of the view logged by any member
+//!   (a voter may hold the nullify after a refusal). The run reports how many it excused. The
+//!   restarted member may miss only from its restart until 10 s after its first certification (its
+//!   first finalize vote), besides the certifications in flight when it was killed; the run
+//!   reports the window it used.
 //!
 //! It reports the stall's depth, each store's deepest rebuild, the time from the lift to the
 //! first new commit, and the process's resident memory through the run.
 
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use commonware_runtime::{Clock as _, Metrics as _, Runner as _};
 use kestrel_execution::store::EMPTY_PAST;
 use kestrel_node::engine::Timeouts;
 
+use crate::capture::Refusals;
 use crate::coded::probe::Costs;
 use crate::coded::run::Coded;
 use crate::coded::votes::Kind;
@@ -78,15 +82,45 @@ async fn highest(sim: &Coded) -> u64 {
         .unwrap_or(0)
 }
 
-/// Member `i`'s certification misses: (view, when it reported the notarization) of each view it
-/// reported notarized from `from` on, up to `until`, with no finalize vote of its own.
-fn misses(sim: &Coded, i: usize, from: u64, until: u64) -> Vec<(u64, u64)> {
+/// Whether `view`'s certification, which sent no finalize vote, was cancelled harmlessly (decision
+/// 0056): the member saw that view's block finalized within the deadline from entering the view,
+/// sent no nullify vote there, and no member refused it (`refused`).
+fn cancelled_in_time(
+    view: u64,
+    entered: Option<SystemTime>,
+    finalized: Option<SystemTime>,
+    nullified: bool,
+    refused: &BTreeSet<u64>,
+) -> bool {
+    let in_time = entered.zip(finalized).is_some_and(|(entered, finalized)| {
+        finalized
+            .duration_since(entered)
+            .is_ok_and(|after| after <= Timeouts::HOME.certification)
+    });
+    in_time && !nullified && !refused.contains(&view)
+}
+
+/// Views with no finalize vote: (view, when the member reported the notarization).
+type Views = Vec<(u64, u64)>;
+
+/// Member `i`'s certification misses, and the cancelled certifications excused: the views it
+/// reported notarized from `from` on, up to `until`, with no finalize vote of its own. `refused`
+/// is every view some member refused to certify.
+fn misses(sim: &Coded, refused: &BTreeSet<u64>, i: usize, from: u64, until: u64) -> (Views, Views) {
     sim.probe
         .notarized(i)
         .into_iter()
         .filter(|&(_, at)| at >= from && at + SETTLING <= until)
         .filter(|&(view, _)| sim.votes.sent(i, view, Kind::Finalize).is_none())
-        .collect()
+        .partition(|&(view, _)| {
+            !cancelled_in_time(
+                view,
+                sim.probe.entered_at(i, view),
+                sim.probe.finalized_at(i, view),
+                sim.votes.sent(i, view, Kind::Nullify).is_some(),
+                refused,
+            )
+        })
 }
 
 /// The finalized blocks, by digest, with their build records.
@@ -102,6 +136,9 @@ fn blocks(sim: &Coded) -> Vec<Built> {
 /// One run: a stall of `minutes`, with `RESTARTED` killed one minute in and restarted 10 s
 /// later.
 fn stall_recover(seed: u64, minutes: u64) {
+    let refusals = Refusals::default();
+    let refused = refusals.0.clone();
+    let _capture = tracing::subscriber::set_default(refusals);
     runner(seed, Duration::from_secs(minutes * 60 + 900)).start(|context| async move {
         let mut sim = Coded::new(
             context,
@@ -277,14 +314,22 @@ fn stall_recover(seed: u64, minutes: u64) {
             - frozen;
 
         // Decision 0042's premise: no deadline misses for the members that stayed up.
-        let stayed: BTreeMap<usize, Vec<(u64, u64)>> = (0..N)
-            .filter(|&i| i != RESTARTED)
-            .map(|i| (i, misses(&sim, i, stalled_at, end)))
-            .filter(|(_, m)| !m.is_empty())
-            .collect();
+        let refused = refused.lock().clone();
+        let mut stayed: BTreeMap<usize, Views> = BTreeMap::new();
+        let mut excused: BTreeMap<usize, Views> = BTreeMap::new();
+        for i in (0..N).filter(|&i| i != RESTARTED) {
+            let (missed, cancelled) = misses(&sim, &refused, i, stalled_at, end);
+            if !missed.is_empty() {
+                stayed.insert(i, missed);
+            }
+            if !cancelled.is_empty() {
+                excused.insert(i, cancelled);
+            }
+        }
         assert!(
             stayed.is_empty(),
-            "certifications missed their deadline, (member, [(view, at)]): {stayed:?}"
+            "certifications missed their deadline, (member, [(view, at)]): {stayed:?}; \
+             cancelled in time and excused: {excused:?}"
         );
         // The restarted member: only from its restart until 10 s after its first certification,
         // and the certifications its kill cut short.
@@ -293,7 +338,8 @@ fn stall_recover(seed: u64, minutes: u64) {
         // A view notarized within one certification timeout of the kill was certifying then.
         let timeout = Timeouts::HOME.certification.as_millis() as u64;
         let cut_short = killed.saturating_sub(timeout);
-        let restarted_misses = misses(&sim, RESTARTED, stalled_at, end);
+        let (restarted_misses, restarted_excused) =
+            misses(&sim, &refused, RESTARTED, stalled_at, end);
         let outside: Vec<_> = restarted_misses
             .iter()
             .filter(|&&(_, at)| at < cut_short || at > window_end)
@@ -311,7 +357,9 @@ fn stall_recover(seed: u64, minutes: u64) {
              deepest per store {:?}, at {} ms a block and {} ms a commit; a member's first \
              commit {} ms after the lift; the members that stayed up at height {target} {} ms \
              after it, and the restarted one {} ms after it; no deadline miss for the members \
-             that stayed up; the restarted member missed {} views, the last {} ms after its \
+             that stayed up, {} of their certifications cancelled by a finalization in time and \
+             excused, (member, [(view, at)]): {excused:?}; the restarted member missed {} views \
+             ({} more excused), the last {} ms after its \
              restart (its window: until {} ms after it, 10 s after its first certification); \
              the process's resident memory (VmRSS, VmHWM) {started} MiB at start, {healthy} MiB \
              after the healthy minute, {stalled} MiB at the stall's end (peak {peak}), {ended} \
@@ -322,15 +370,57 @@ fn stall_recover(seed: u64, minutes: u64) {
             resumed.as_millis(),
             stayed_up.as_millis(),
             caught_up - lifted_ms,
+            excused.values().map(Vec::len).sum::<usize>(),
             restarted_misses.len(),
-            used.map_or(0, |at| at - restarted),
+            restarted_excused.len(),
+            used.map_or(0, |at| at.saturating_sub(restarted)),
             window_end - restarted,
         );
         sim.check().await;
     });
 }
 
-/// Nightly since 6e: about 14 minutes of wall-clock with the real node.
+/// Decision 0056's rule. The first two cases are what the nightly runs of 2026-12-16, 12-17,
+/// 12-19 and 12-20 counted as misses (seed 0x2d3, member 5 in view 429 and member 1 in view 430).
+#[test]
+fn only_a_timely_finalization_excuses_a_certification() {
+    let at = |ms: u64| Some(UNIX_EPOCH + Duration::from_millis(ms));
+    let none = BTreeSet::new();
+    let in_time = |entered, finalized| cancelled_in_time(429, entered, finalized, false, &none);
+    assert!(in_time(at(191_316), at(192_311)));
+    assert!(in_time(at(192_269), at(192_747)));
+    // The deadline itself, and a nanosecond past it.
+    let deadline = at(1_000).map(|t| t + Timeouts::HOME.certification);
+    assert!(in_time(at(1_000), deadline));
+    let late = deadline.map(|t| t + Duration::from_nanos(1));
+    assert!(!in_time(at(1_000), late));
+    // No finalization, no entry, and a finalization before the entry recorded (the member jumped
+    // past the view).
+    assert!(!in_time(at(1_000), None));
+    assert!(!in_time(None, at(1_200)));
+    assert!(!in_time(at(1_000), at(999)));
+    // A nullify vote (a timeout, or a refusal), and a refusal no nullify vote shows.
+    assert!(!cancelled_in_time(429, at(1_000), at(1_200), true, &none));
+    let refused = BTreeSet::from([429]);
+    assert!(!cancelled_in_time(
+        429,
+        at(1_000),
+        at(1_200),
+        false,
+        &refused
+    ));
+    assert!(cancelled_in_time(
+        430,
+        at(1_000),
+        at(1_200),
+        false,
+        &refused
+    ));
+}
+
+/// Nightly since 6e: about 14 minutes of wall-clock with the real node. Seed 0x2d3 is decision
+/// 0056's regression run: when that was written, two certifications were cancelled by a
+/// finalization in time.
 #[test]
 #[ignore = "long simulation: nightly (about 15 minutes; owner, #91)"]
 fn m1_stall_recover() {
