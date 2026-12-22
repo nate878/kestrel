@@ -12,7 +12,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 ## Open pull requests
 
-From `gh`, 2026-12-21. All 13 form one stack, each based on the one above it, and all wait for the owner.
+From `gh`, 2026-12-21, besides step 0's own two (#128, #129). These 13 form one stack, each based on the one above it, and all wait for the owner.
 
 | PR | Branch | State |
 | --- | --- | --- |
@@ -46,6 +46,11 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 | F7 | An archive index entry with a wrong size | **Closed** 2026-12-14 as an accepted residual |
 | Store throughput | The store writer must stay under 50% of the view time; 49% measured on one consumer QLC SSD (decision 0042) | Measured on friends' machines in M2, again before M5 |
 
+## Follow-ups
+
+- CI: check that joint debug builds keep Commonware's `mocks` and `test-hedged-vote` out of the node (consensus spec H1).
+- Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
+
 ## Questions for the owner
 
 - KSTL supply and the staking reward rate (needed by M3).
@@ -56,6 +61,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - Funding for the independent review before the public testnet (M5).
 - How the M3 staking spec keeps epochs at about one day when block intervals vary.
 - Whether the runtime's retention rule should also keep b within `SPAN_MAX`.
+- Whether to add a staging format marker, so that a handover interrupted by an upgrade is detected (storage spec).
 
 ## Production line count
 

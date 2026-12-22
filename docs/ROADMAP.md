@@ -37,7 +37,7 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   4. The hybrid post-quantum handshake (S3). Parked until Commonware releases #6030 and #6031; the latest release is still v2026.11.0. Spec review, the pin bump in its own PR, then the code. It replaces the devnet's classical exception.
   5. One public node, with admission of any wallet, the recent-receipt account index and incoming payments in `history` (decisions 0052, 0054).
   6. A relay for home connections behind carrier-grade NAT, which port mapping cannot reach. Spec first.
-  7. The measurements on friends' home links and machines: the rest of spikes S1 and S5. S1 brings shard pacing, which re-enables `t9_votes_keep_flowing`.
+  7. The measurements on friends' home links and machines: the rest of spikes S1 and S5. S1 brings shard pacing, which re-enables `t9_votes_keep_flowing`, and the measurements still missing from T10 and T11.
   8. The operator note: balances may be reset, never restore or clone a validator, never edit its data folder.
 - **Out of scope:** staking, committee changes, the updater, public sign-up.
 - **Exit check:** at least 4 validators on different home networks finalize for a week over the hybrid handshake; a new wallet gets faucet funds and pays another with a verified receipt; a power cut and a restart cause no double vote.
@@ -52,7 +52,8 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   3. Delegation and unbonding.
   4. Commission and rewards.
   5. Slashing with F2 fork evidence across views; retiring a key that evidence names (signer K4).
-  6. `kestrel validator rotate-key` (decision 0040).
+  6. `kestrel validator rotate-key`, with K6's record tests turned into tests of the command (decision 0040).
+  7. Storage's open points on R3: how a syncing node learns b, and the history pins' yearly growth once the epoch length is set.
 - **Out of scope:** checkpoints, the trust window and trust updates (decision 0055).
 - **Exit check:** the committee changes daily for a week on the friends testnet; the simulation slashes a fork across two views; F2 is closed.
 - **Size:** about 15 to 20 PRs.
