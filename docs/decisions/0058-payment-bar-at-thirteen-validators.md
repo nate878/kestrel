@@ -29,5 +29,5 @@ Status: accepted (owner, 2026-12-22)
 
 ## Consequences
 - Both sizes keep a margin of about 60 ms: 436–437 ms against 500, and 535–543 ms against 600.
-- The figure still leaves out the way back to the wallet (one way 20–60 ms on the home profile) and all CPU time. So it is a lower bound, and at n = 13 a real wallet's p50 may be close to 600 ms. ROADMAP's PR 10 measures real processes; revisit the bar with its figures.
+- **The figure is a lower bound for a real wallet.** The simulated client sends straight to every member. A wallet reaches the chain through a public node (design, Architecture), so the hop from that node to the leader and the answer's way back are not counted (one way 20–60 ms each on the home profile), nor is any CPU time. At n = 13 a real wallet's p50 may well be above 600 ms (inferred, not measured). ROADMAP's PR 10 measures real processes; revisit the bar with its figures.
 - The scenario applies 600 ms to any size above 7. Only 7 and 13 are run.

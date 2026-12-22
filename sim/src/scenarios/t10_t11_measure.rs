@@ -10,8 +10,9 @@
 //!   report of its finalization;
 //! - payment-in-wallet proxy: from the client sending a transfer to every member (300 real
 //!   transfers a second, `load.rs`) to marshal delivering its finalized block at each validator.
-//!   It includes the client's link to the members (decision 0052, D-3), and leaves out the way
-//!   back to the wallet (one way 20–60 ms on the home profile);
+//!   It includes the client's link to the members (decision 0052, D-3). It leaves out the other
+//!   hops of a wallet behind a public node: from that node to the leader, and the answer's way
+//!   back (one way 20–60 ms each on the home profile);
 //! - upload: bytes each validator handed to the network on all five channels, per second.
 
 use std::time::Duration;
@@ -195,6 +196,13 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
         report.finality.p99
     );
     if load.rate > 0 {
+        // Every finalized payment is in the percentile, from every member.
+        let expected = report.payments * report.live as u64;
+        assert!(
+            expected > 0 && report.payment.count as u64 == expected,
+            "{name}: {} payment samples of {expected}",
+            report.payment.count
+        );
         let bar = payment_p50_ms(report.n);
         assert!(
             report.payment.p50 <= bar,
