@@ -63,6 +63,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - Funding for the independent review before the public testnet (M5).
 - How the M3 staking spec keeps epochs at about one day when block intervals vary.
 - Whether the runtime's retention rule should also keep b within `SPAN_MAX`.
+- How to fit the nightly long simulations in CI. All 17 pass locally, but one after another they take about 9 hours there and `t10_t11_n13_long` peaks at 17.7 GiB (three others reach 10 to 16); the job has GitHub's default 6 hours and a 16 GB machine. Options: split the job, shorten the longest runs, or use a larger machine.
 - Whether the pause after a finality stall is acceptable. In `m1_stall_recover` (seed 0x2d3) nothing new finalized for about 11 s after a 2-minute stall: the first finalization covers the whole stall, and execution AP5 keeps members from proposing and verifying until their stores are within 64 blocks of it, at about 38 ms a commit. The longer the stall, the longer the pause. No check judges it.
 
 ## Production line count
