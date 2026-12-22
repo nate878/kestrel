@@ -116,7 +116,8 @@ for _ in $(seq 30); do
   kill -0 "$flooder" 2>/dev/null || fail "the flooding client stopped: $(cat "$dir/logs/flood.log")"
   for i in 0 1 2 3; do
     pid=$(cat "$dir/logs/node-$i.pid")
-    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null) || fail "node $i is not running"
+    # Resident memory in kB, from `ps` (Linux and macOS alike).
+    rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ') || fail "node $i is not running"
     [ -n "$rss" ] || fail "node $i is not running"
     peak=$(( rss > peak ? rss : peak ))
   done
