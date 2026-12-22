@@ -1,4 +1,4 @@
-# 0057: no byte bound on queued network input for now
+# 0057: no tighter byte bound on queued network input for now
 
 Date: 2026-12-22
 Status: declined (owner, 2026-12-22): network C2 stays as it is
@@ -11,7 +11,7 @@ Network C2 bounds queued input by counting every queued frame at its network's `
 - The only size limit is one per network (`lookup/config.rs:61`). `register` takes a channel and a rate, no size (`channels.rs:207-212`).
 - `deliver` knows the frame's channel and length when it queues it, but checks neither against a limit (`connection.rs:219-235`).
 
-So it cannot bound bytes, by total or by channel, without a patch.
+So it cannot enforce a byte budget, or a channel's own frame limit before queueing, without a patch.
 
 ## Decision
 **Declined: dropping a frame over its channel's frame limit before queueing it,** which would make C2 the sum over channels of burst × `max_peers` × the channel's frame limit.
@@ -23,7 +23,7 @@ So it cannot bound bytes, by total or by channel, without a patch.
 | Both | 212,604,928 | 70,614,722 |
 
 - **The cost is a second patched crate.** The patch itself is about 25 lines (an estimate, not written): a `register` that also takes a frame limit, and one comparison in `deliver`. But `commonware-p2p`, about 41,000 lines, would have to be vendored like `commonware-consensus`, and the patch carried through every Commonware update.
-- **The gain is small.** C2 already holds. The patch would save 142 MB in the worst case on an 8 GB machine, and only while a node's readers are stalled and peers keep sending the largest frames.
+- **The gain is small.** C2 already holds. The patch would save at most 142 MB on an 8 GB machine, and that only with every queue full of the largest frames.
 - **C2 has room.** It stays within its 320 MiB up to 30 peers, so up to a committee of 28. Network D1 stops at 19.
 
 **Instead:** ask Commonware for the limit (`docs/research/cw-channel-frame-limit-issue.md`, for the owner to file).
