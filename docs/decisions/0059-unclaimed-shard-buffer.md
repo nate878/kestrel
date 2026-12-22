@@ -1,14 +1,14 @@
 # 0059: at most 16 unclaimed shards a peer
 
 Date: 2026-12-22
-Status: accepted (owner, 2026-12-22: "lower the 64 if it's safe")
+Status: accepted (the owner asked on 2026-12-22 to lower the 64 if it is safe; the value 16 follows from the measurement below)
 
 ## Context
-Commonware's shard engine keeps the shards that arrive before consensus names their block, one ring per validator peer, unverified; a full ring drops its oldest shard (vendored `marshal/coding/shards/engine.rs`, `buffer_peer_shard`). We set 64, the value of Commonware's own tests, without a reason of our own. A faulty peer can fill its ring with shards of the widest frame, 524,508 bytes, for blocks that never exist (Commonware #5223). Network C2 does not count this memory.
+Commonware's shard engine keeps the shards that arrive before consensus names their block, one ring per validator peer, unverified; a full ring drops the shard at its front, usually the oldest (vendored `marshal/coding/shards/engine.rs`, `buffer_peer_shard`). We set 64, the value of Commonware's own tests, without a reason of our own. A faulty peer can fill its ring with shards of the widest frame, 524,508 bytes, for blocks that never exist (Commonware #5223). Network C2 does not count this memory.
 
-Commonware's advice is to size the ring for the number of blocks a node can trail its peers by. Too small a ring drops shards before they are needed, and the node then fetches those blocks whole instead of rebuilding them. That costs time and bandwidth, never safety.
+Commonware's advice is to size the ring for the number of blocks a node can trail its peers by. Too small a ring drops shards before they are needed, and the node then fetches those blocks whole instead of rebuilding them. If the lost shard is the member's own, from the leader, the member may also not vote to notarize that block (consensus B1). That costs time, bandwidth or one vote, never safety.
 
-**Measured** in the simulator with a temporary probe, not committed. "Lost" counts shards dropped before their block was named.
+**Measured** in the simulator with a temporary probe, not committed. "Lost" counts dropped shards whose block consensus named later.
 
 | Run | Ring | Dropped | Lost |
 | --- | ---: | ---: | ---: |
@@ -35,6 +35,6 @@ Commonware's advice is to size the ring for the number of blocks a node can trai
 - **A limit in bytes:** Commonware has none here, and it would need a larger vendored patch.
 
 ## Consequences
-- The worst case falls by three quarters. Unit test `unclaimed_shards_are_bounded` pins it.
+- The worst case falls by three quarters. Unit test `unclaimed_shards_are_bounded` pins the figures; Commonware's `issue_5223_regression_peer_buffer_bound` shows a ring never holds more than its size.
 - The fastest simulated chain (idle, about 120 ms a block) fills 16 slots in about 2 s. A node whose consensus lags its network by more than that fetches the blocks it missed.
-- Not measured: real processes. ROADMAP's PR 10 should watch block fetches on a loaded node; raise the value if they appear in healthy runs.
+- Not measured: real processes. ROADMAP's PR 10 watches block fetches on a loaded node; raise the value if they appear in healthy runs.
