@@ -48,7 +48,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Follow-ups
 
-- CI: check that joint debug builds keep Commonware's `mocks` and `test-hedged-vote` out of the node (consensus spec H1).
+- CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
 - Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
 
 ## Questions for the owner
@@ -61,7 +61,6 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - Funding for the independent review before the public testnet (M5).
 - How the M3 staking spec keeps epochs at about one day when block intervals vary.
 - Whether the runtime's retention rule should also keep b within `SPAN_MAX`.
-- Whether to add a staging format marker, so that a handover interrupted by an upgrade is detected (storage spec).
 
 ## Production line count
 
