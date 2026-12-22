@@ -18,7 +18,6 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 - the simulation's test-only hooks (Patch 5, H1–H5);
 - a skipped block write in marshal reports failure (Patch 6, D1);
 - marshal keeps at most 16 certification gates (Patch 7, E1);
-- the transport drops a frame over its channel's limit before queueing it (Patch 8, N1);
 - how a block travels from proposal to finalization under weights (B1–B4);
 - the Quint model (M1–M5) and the deterministic simulation suite for S1 part 1 (T1–T17);
 - requirements carried from the signer spec, and upstream issue drafts.
@@ -53,7 +52,6 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | Crate | Version | Carried as |
 | --- | --- | --- |
 | `commonware-consensus` | 2026.11.0 | patched copy in `vendor/commonware-consensus/`, used through `[patch.crates-io]` |
-| `commonware-p2p` | 2026.11.0 | patched copy in `vendor/commonware-p2p/`, carried the same way (Patch 8) |
 | every other `commonware-*` crate | 2026.11.0 | crates.io, unmodified |
 
 `vendor/commonware-consensus/` is the published crate's source plus the patches in `vendor/commonware-consensus.patches/`, one file per patch, applied in numeric order:
@@ -65,8 +63,6 @@ Kestrel finalizes blocks with Commonware Simplex. A block is final once validato
 | `0005-test-only-l3-hooks.patch` | Patch 5 | `simplex/mod.rs`, `simplex/actors/resolver/actor.rs`, `simplex/actors/voter/actor.rs`, `simplex/actors/voter/ingress.rs`, `simplex/actors/voter/state.rs`; new `simplex/kestrel_test.rs` |
 | `0006-skipped-verified-write-fails.patch` | Patch 6 | `marshal/core/cache.rs`; comments and a log line in `marshal/core/durability.rs` and `marshal/application/gates.rs`; its test in `marshal/standard/mod.rs` |
 | `0007-gate-cap.patch` | Patch 7 | `marshal/application/gates.rs`; its tests there and in `marshal/coding/mod.rs`, with the coding tests' `gates()` accessor in `marshal/coding/marshaled.rs` |
-
-`vendor/commonware-p2p.patches/` holds `0008-channel-frame-limit.patch` (Patch 8): `authenticated/channels.rs`, `authenticated/connection.rs` and `authenticated/lookup/network.rs`, with its tests.
 
 Patches 1 and 2 change no upstream file. Patch 1 is a committee check plus Patch 2's weighted verification; Patch 2 is a new `certificate::Scheme` in `kestrel-consensus`, which the voter takes as a type parameter.
 
@@ -120,10 +116,10 @@ A *code review* item is a reading of pinned CW code, not a test.
 
 ### Fork (F)
 
-F1. **Exact source.** Each vendored tree equals its published 2026.11.0 crate (`commonware-consensus`, `commonware-p2p`) with its listed patch files applied in order, byte for byte. No other upstream file differs.
-- Evidence (test): CI check `vendor-check` (for each crate: download the published crate, verify its crates.io checksum, apply the patches, compare trees).
+F1. **Exact source.** The vendored tree equals the published `commonware-consensus` 2026.11.0 crate with the listed patch files applied in order, byte for byte. No other upstream file differs.
+- Evidence (test): CI check `vendor-check` (download the published crate, verify its crates.io checksum, apply the patches, compare trees).
 
-F2. **Upstream behaviour kept.** With Kestrel's patches applied, CW's own test suites for both crates pass, except tests that assert a routine certificate broadcast, which Patch 3 removes. Each excepted test is listed in the patch file's header with the reason.
+F2. **Upstream behaviour kept.** With Kestrel's patches applied, CW's own `commonware-consensus` test suite passes, except tests that assert a routine certificate broadcast, which Patch 3 removes. Each excepted test is listed in the patch file's header with the reason.
 - Evidence (test): CI job `vendor-upstream-tests`.
 
 F3. **Patch list.** Every diff against CW is listed in this spec with its reason and tests. A new diff needs a spec update and owner approval first.
@@ -348,12 +344,6 @@ E1. Marshal's registry of unclaimed certification gates holds at most 16; regist
 - Evidence (test): `test_gates_past_cap_drop_the_lowest_round`, `test_gate_cap_keeps_staged_block`, `test_coding_gate_cap_cancels_verification`, `test_coding_gate_cap_round_still_certifies`; CW's marshal suite; `kestrel-sim`'s coded scenarios.
 - **Upstream:** issue draft 6 below. Kestrel drops the patch when upstream merges an equivalent change.
 
-### Patch 8: a frame limit per channel (N)
-
-N1. A channel may be registered on the authenticated transport with a frame limit of its own. A received frame whose payload is over that limit and at most `MAX_MESSAGE` is charged to its sender's rate, then dropped before the channel's queue, and the connection stays up. Everything else is as shipped: a channel without its own limit, sending, a payload over `MAX_MESSAGE`, and an envelope that does not decode (network C2; decision 0057).
-- Evidence (test), in simulated time with a burst of 1: `test_deliver_drops_frame_over_channel_limit` (one byte over is dropped without an error, and the next frame waits for the rate; exactly at the limit is queued) and `test_channel_limit_is_inbound_only` (a sender with a limit delivers a frame over it to a receiver without one); CW's p2p suite, which covers `MAX_MESSAGE`; network C2's `oversized_frame_never_queued`.
-- **Upstream:** Kestrel drops the patch when upstream offers an equivalent limit.
-
 ### Block path under weights (B)
 
 B1. **Notarize.** A member votes notarize only after CW's coded checks: the commitment's context matches, and its own assigned shard is valid, after which it relays that shard to all (CW `marshal/coding/marshaled.rs:18-30`). Kestrel keeps this as shipped.
@@ -500,7 +490,7 @@ T5, T6 and T17 have a shorter run in pull-request CI and the spec's full length 
 | T13 Conflicting own-vote replay | Write two different own notarizes (then finalizes) for a view above the replay floor into a member's journal, both orders. Then the same pairs exactly at and below a configured replay floor | Above the floor: that member stops at replay, before it votes; the rest continue. At and below the floor: startup completes, the member votes above the floor, and the pair produces no replay reports | R1–R3 |
 | T14 Weighted acceptance | Feed every member certificates of weight Q − 1, wrong bitmap length, extra signatures, and one bad signature | Every one rejected before voting on it | V5, V7 |
 | T15 Model | Quint lemmas and safety runs (M1–M5) | M5's conditions, each night in CI | M1–M5 |
-| T16 Upstream suite | CW's own tests on each vendored crate | Pass except the listed broadcast tests | F2 |
+| T16 Upstream suite | CW's consensus tests on the vendored crate | Pass except the listed broadcast tests | F2 |
 | T17 Long stall without finalization | n = 7 for 30 simulated minutes (3 in pull-request CI). After minute 1, a test filter on the vote channel drops every finalize vote, so views advance on certified notarizations and nullifications but nothing finalizes. One member is cut off for 10 s every 30 s, so it stalls in many views; the cut-off view is left by notarization in some cycles and by nullification in others | No safety violation and nothing finalized while the filter holds. At every sample (each second), the cut-off member's resolver holds at most one stalled-ask subscriber open (Patch 5, H4: counted through delivery verdicts and retirement, not the fetch gauges); its stalled views only rise. Every cut makes it report a fresh stall, which it leaves within 20 s of the cut lifting. Over the run, counted replies cause its exits (H2) both by notarization and by nullification. After the filter lifts, finalization resumes and its open stalled asks fall to zero | L3 |
 
 Fuzz targets: `consensus_certificate_decode`, `consensus_vote_decode` (nightly).
@@ -655,4 +645,3 @@ The issue and the offered PR are `docs/research/cw-dropped-verification-issue.md
 - 2026-12-14: Patch 7, at most 16 certification gates (E1; decision 0044), and upstream issue draft 6.
 - 2026-12-14 (M1 PR 6d; owner, decision 0047): B4 prunes marshal's finalized archives on the store's schedule.
 - 2026-12-14: L3 asks from the first timeout that constructs a nullify in a view, not only from the nullify retry (owner, option 1 of `docs/research/slow-rejoin-findings.md`; decision 0049).
-- 2026-12-22 (proposed, decision 0057): Patch 8, a frame limit per channel in `commonware-p2p` (N1), the second vendored crate (F1, F2).

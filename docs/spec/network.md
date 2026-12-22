@@ -21,9 +21,9 @@ What M1's nodes send each other, on which channel, under which bounds, and how t
 
 - **Client**: a non-validator peer that may only submit transactions and request proofs. In M1 it is the devnet's load client.
 - **Envelope hash**: SHA-256 over a transaction's exact bytes, signature included. It is used only to drop exact duplicates, never as an ID.
-- **Frame limit**: the largest frame a channel accepts. Commonware applies one message limit, `MAX_MESSAGE`, to every channel. The channel's own limit is checked before the frame is queued (C2) and again when Kestrel takes it from the channel, before decoding; the simulated network has only the second check. The transport cannot tell a request from a reply, so a channel with a limit for each queues frames up to the larger, and a request's own limit applies once Kestrel takes the frame.
+- **Frame limit**: the largest frame a channel accepts. Commonware applies one message limit, `MAX_MESSAGE`, to every channel. The channel's own limit is checked when Kestrel takes the frame from the channel, before decoding.
 - **Networks**: the consensus network, whose peer set is the genesis committee, and the ingress network, a second instance of Commonware's authenticated p2p on its own port, whose peers are clients (decision 0052). Commonware accepts a connection only from a peer it tracks. In M1 a client is on the ingress network only if it is listed: the sim's run lists its clients, and the devnet's configuration lists up to 4 client keys with their loopback addresses (D1).
-- **`max_peers`**: Commonware's `max_peers_per_set`. It is 19 on the consensus network (D1's largest committee) and 5 on the ingress network (its 4 clients and the node itself, as Commonware counts it), and each network tracks a single peer set.
+- **`max_peers`**: Commonware's `max_peers_per_set`. It is 19 on the consensus network (D1's largest committee) and 4 on the ingress network, and each network tracks a single peer set.
 
 ## State and formats
 
@@ -52,9 +52,9 @@ C1. Each Commonware component runs on its own channel, with the frame limit and 
 - A frame over its channel's limit is dropped undecoded.
 - Proved by: unit test `channels_distinct_and_bounded`; sim scenario `m1_flooded_peer` (one peer floods every channel with frames of `MAX_MESSAGE`; the others keep finalizing).
 
-C2. Every channel's burst is 1, except votes', which is 3: a member's own votes in one view (notarize, nullify, finalize), so CW's sender never drops one for its rate. Commonware's authenticated transport gives each channel one mailbox, shared by all peers, of the channel's burst × `max_peers` frames, and drops a frame over the channel's frame limit before queueing it (consensus N1). Queued input is therefore at most the sum over channels of burst × `max_peers` × frame limit: 67,952,322 bytes on the consensus network (19 peers) and 2,662,400 on the ingress network (5), 70,614,722 bytes in all, within 80 MiB. Each network retains one peer set (CW's `tracked_peer_sets` = 1; decision 0054).
-- Proved by: unit tests `queues_within_c2` (the real networks' mailbox capacities, each at its channel's frame limit, add up to C2's bound), `oversized_frame_never_queued` (new; the real transport, for every channel whose limit is below its network's `MAX_MESSAGE`, under one deadline for the whole test: with nothing reading, one peer sends on one connection a frame one byte over the limit, then marked frames at the limit until the mailbox's capacity is reached; the transport's received count rises by exactly the frames sent, and the raw channel then yields every marked frame, in order, and nothing else) and `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); sim (M1 PR 6e): a healthy run drops no own vote at the sender's rate limit; CI job `devnet_smoke` (under a client flooding every node's ingress channels on real transport, every node keeps committing and its memory stays bounded; it does not measure the queues).
-- **Scope:** the bound is on channel payloads queued by the authenticated transport, the only path production input takes. It leaves out framing and allocation overhead, the one frame each connection is receiving, and what a component keeps after taking a frame (listed in decision 0057). Commonware's simulated network is test-only and queues without bound. There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
+C2. Every channel's burst is 1, except votes', which is 3: a member's own votes in one view (notarize, nullify, finalize), so CW's sender never drops one for its rate. Commonware's authenticated transport gives each channel one mailbox, shared by all peers, of the channel's burst × `max_peers` frames, each at most its network's `MAX_MESSAGE`. Queued input is therefore at most, per network, the sum of its channels' bursts × `max_peers` × its `MAX_MESSAGE`: 8 × 19 × 1,364,224 bytes on the consensus network and 2 × 5 × 524,288 on the ingress network (its 4 clients and the node itself, as CW counts it), 212,604,928 bytes in all, within 320 MiB. Each network retains one peer set (CW's `tracked_peer_sets` = 1; decision 0054).
+- Proved by: unit tests `queues_within_c2` (the real networks' configuration is C2's) and `message_limits_cover_every_kind` (each limit is at least its type's largest encoding, certificates at n = 127 and marshal's and the resolver's framing included, and the bound holds); sim (M1 PR 6e): a healthy run drops no own vote at the sender's rate limit; CI job `devnet_smoke` (under a client flooding every node's ingress channels on real transport, every node keeps committing and its memory stays bounded; it does not measure the queues).
+- **Scope:** the bound is on channel payloads on the authenticated transport, the only path production input takes. Commonware's simulated network is test-only and queues without bound. There, the simulation proves liveness under flooding, and Kestrel's own queues (T3–T5) stay bounded.
 
 C3. A sync server serves at most 4 requests at once, from all peers together. Beyond them, or before its store opens, the request gets Commonware's error reply, and the requester asks another peer (decision 0053).
 - Proved by: unit test `sync_serving_bounded`.
@@ -137,7 +137,7 @@ D7. **Faucet.** On a devnet build, `kestrel faucet <amount>` sends `amount` to t
 | --- | --- |
 | Frame over its limit, or channel full | Dropped undecoded (C1) |
 | Peer over its rate | Made to wait (C1) |
-| Malformed frame within its limit | Dropped; on votes, certificates and shards the peer is blocked (T6) |
+| Malformed frame on a consensus channel | Dropped; the peer is blocked (T6) |
 | Malformed or inadmissible transaction | Dropped before verification (T2) |
 | Verification queue full | The arrival is dropped (T3) |
 | Pool full | The lowest tip per byte is evicted (T5) |
@@ -146,13 +146,13 @@ D7. **Faucet.** On a devnet build, `kestrel faucet <amount>` sends `amount` to t
 
 ## Security argument
 
-- **Bounds:** queued frames (C2), the verification queue (T3), the caches (T4) and the pool (T5) each have a fixed bound, so the memory network input can hold there is bounded. Outside them are the one frame each connection is receiving, its payload at most `MAX_MESSAGE`, and the shards no block has claimed yet, which Commonware's shard engine caps at 64 a peer (decision 0057). Consensus's own state during a finality stall is open finding F6. Rates (C1) and T3's budget bound the CPU it can take.
+- **Bounds:** queued frames (C2), the verification queue (T3), the caches (T4) and the pool (T5) each have a fixed bound, so the memory network input can hold is bounded. Rates (C1) and T3's budget bound the CPU it can take.
 - **Cheap checks first:** T2 drops duplicates and stale or impossible transactions before the expensive signature check (design, Resource admission).
 - **Invalid copies:** the ID cache (T4) stops a forged copy of a valid transaction from blocking it.
 - **Role separation:** clients never touch consensus channels (PS1).
 - **No key reuse:** each devnet's consensus keys are new, so no published phrase can recreate a key with a fresh journal (D1).
 
-Assumption: Commonware's p2p enforces its per-channel quotas, backlogs and frame limits (consensus N1) and its message limit as configured.
+Assumption: Commonware's p2p enforces its per-channel quotas, backlogs and message limit as configured.
 
 ## Test plan
 
@@ -182,4 +182,3 @@ Each rule names its proving tests.
 - 2026-12-15 (M1 PR 9b-2; owner, after the fix check): init creates the devnet directory itself, exclusively and owner-only, with an `init-unfinished` marker written first and removed last; an interrupted init is removed by hand (D1, D2). The staging directory and its rename are gone.
 - 2026-12-16 (owner, decision 0054): D1 takes a host per node (any address in devnet builds, loopback only in release builds; listen on all interfaces; no IP check); D5 port mapping, D6 moving a wallet's access, D7 faucet (Codex plan rounds 1 and 2).
 - 2026-12-16 (owner, decision 0054): D5 option A after M2-1b's process-rule-3 stop (UPnP never touches a forward Kestrel did not create; `node check` maps nothing); D1 IPv4 hosts only for now.
-- 2026-12-22 (proposed, decision 0057): C2 bounds queued input by each channel's frame limit, checked before queueing (consensus Patch 8): 70,614,722 bytes in place of 212,604,928.

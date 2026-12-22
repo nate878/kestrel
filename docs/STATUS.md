@@ -50,12 +50,12 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
-- Commonware's shard engine keeps up to 64 unclaimed shards per peer, by our setting: at the widest shard, 201 MB from 6 faulty members of 19 and 604 MB from all 18 peers (read from the code, not measured; decision 0057). See whether a smaller setting is enough.
+- Owner: file `docs/research/cw-channel-frame-limit-issue.md` with Commonware (a size limit per channel; decision 0057).
+- Network spec: Definitions gives the ingress network's `max_peers` as 4 where C2 counts 5, and the failure table says any malformed consensus frame blocks its sender, against T6 (found in #131's review).
 - Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
 
 ## Questions for the owner
 
-- Byte-based queue limits (network C2): adopt the draft bound or close the item? Decision 0057, proposed, recommends closing it for now.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.
