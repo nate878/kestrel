@@ -1,0 +1,7 @@
+You are checking one change in Kestrel (Rust, on Commonware v2026.11.0 in `~/.cargo/registry/src/*/commonware-*-2026.11.0`). Read-only. **Narrow fix check, not a review round** (9b-2's one round is used).
+
+Codex round 1 (`docs/reviews/m1-pr9b2-codex-r1-output.md`) found two Highs in `kestrel devnet init`. Review only the fixes in `git show 6802d0c -- crates/cli/src/devnet.rs crates/cli/src/devnet_tests.rs crates/node/src/config.rs` and answer:
+1. **Owner-only directory:** is the staging directory, and so the devnet after the rename, created 0700 before any signer record, key or store file is written in it, whatever the umask? Can any file under it (`clients/*.key`, `node-<i>/` signer and stores, `genesis`, `devnet.json`) be reached by another user? Does `devnet_dir_is_owner_only` fail with the mode removed under umask 022?
+2. **Per-init staging and start refusing it:** does each init stage in its own `.<name>.staging-<pid>`, so two inits never write one staging directory? Can `remove_stale_staging` remove a directory another init is still building, and if so can that leave a startable or half-written devnet? Does `Devnet::node` (`node start`'s only path) refuse every staging directory, including one reached through a relative path or a trailing `/`? Does `staging_is_not_startable` fail with the refusal removed?
+
+Output under about 200 words: verified or not verified, then one line per item with file:line evidence. Report only these two fixes; nothing else.
