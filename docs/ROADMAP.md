@@ -53,7 +53,7 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   4. Commission and rewards.
   5. Slashing with F2 fork evidence across views; retiring a key that evidence names (signer K4).
   6. `kestrel validator rotate-key`, with K6's record tests turned into tests of the command (decision 0040).
-  7. Storage's open points on R3: how a syncing node learns b, and the history pins' yearly growth once the epoch length is set.
+  7. The bound on the history pins' yearly growth, once the epoch length is set (storage R3).
 - **Out of scope:** checkpoints, the trust window and trust updates (decision 0055).
 - **Exit check:** the committee changes daily for a week on the friends testnet; the simulation slashes a fork across two views; F2 is closed.
 - **Size:** about 15 to 20 PRs.
