@@ -79,9 +79,9 @@ pub const CACHE_SECTION: NonZeroU64 = NZU64!(256);
 pub const MAX_PENDING_ACKS: usize = 4;
 /// Shards the shard engine keeps from each peer for blocks consensus has not named yet; one more
 /// drops that peer's front one, usually the oldest. A faulty peer can fill its own with shards of
-/// the widest frame, so this bounds memory. One dropped too early costs a fetch of that block, and
-/// maybe this member's notarize vote for it (decision 0059).
-pub const UNCLAIMED_SHARDS: NonZeroUsize = NZUsize!(16);
+/// the widest frame, so this bounds memory. One dropped too early may cost a fetch of that
+/// block, or this member's notarize vote for it (decision 0059).
+const UNCLAIMED_SHARDS: NonZeroUsize = NZUsize!(16);
 
 /// O-C6's leader configuration: round robin with rotating terms (term length 1, no stall
 /// timeout, no optimistic views). `Marshaled` answers a handoff only at an epoch boundary,
