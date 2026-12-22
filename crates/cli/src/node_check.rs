@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use commonware_runtime::{Runner as _, tokio};
-use kestrel_node::config::{Devnet, NodeEntry, dial, is_loopback, shown};
+use kestrel_node::config::{Devnet, NodeEntry, dial, shown};
 use kestrel_node::portmap::{self, Reach};
 
 use crate::ui::{self, Ink};
@@ -65,9 +65,14 @@ pub fn check(dir: &Path, index: usize) -> ExitCode {
 /// The router lines: its public address, asked by NAT-PMP or UPnP, mapping nothing (owner,
 /// 2026-12-16, option A): the running node maps, and its log says how.
 fn mapping(me: &NodeEntry) -> Vec<Line> {
-    if is_loopback(me.host.as_deref()) {
+    let public = me
+        .host
+        .as_deref()
+        .and_then(|h| h.parse::<std::net::Ipv4Addr>().ok())
+        .is_some_and(|ip| portmap::reach(ip) == Reach::Public);
+    if !public {
         return vec![Line::Note(
-            "This node is on loopback: nothing to map.".into(),
+            "This node is at a loopback or local address: nothing to map.".into(),
         )];
     }
     let ports = [me.consensus, me.ingress];
