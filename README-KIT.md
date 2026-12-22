@@ -7,12 +7,17 @@ These files go at the root of the new Kestrel repository. They give Claude Code 
 | `CLAUDE.md` | Read every session: what Kestrel is, the hard rules, the repository map and the commands |
 | `.claude/skills/kestrel-dev/SKILL.md` | The full workflow, loaded only for milestone work |
 | `.claude/settings.json` + `.claude/hooks/` | Automatic guards (see below) |
+| `.claude/agents/reviewer.md` | A read-only reviewer that checks each diff against its spec before Codex |
 | `crates/*/CLAUDE.md` | Extra rules, loaded only when working inside the signer, consensus or crypto crate |
-| `docs/STATUS.md` | The one status page; shown to Claude at the start of every session |
+| `docs/STATUS.md` | The one-page dashboard; shown to Claude at the start of every session |
+| `docs/ROADMAP.md` | The order of work, one block per step |
+| `docs/history/` | Finished work, one file per month; read only when a task needs it |
+| `docs/reviews/` | Codex prompts, answers and findings |
 | `docs/design/` | The approved design |
 | `docs/decisions/` | Decision records |
 | `docs/templates/` | Spec and decision templates |
 | `.github/pull_request_template.md` | Every pull request fills this in |
+| `scripts/codex-review.sh` | Gathers the input for a Codex review, and runs Codex if its CLI is installed |
 | `prompts/` | Ready-to-paste prompts: task 1 (repo setup), task 2 (signer spec), task 3 (wallet trust spec), a general task template and the Codex review template |
 
 ## Install
@@ -35,17 +40,17 @@ These files go at the root of the new Kestrel repository. They give Claude Code 
 
 | When | What happens |
 | --- | --- |
-| Session start | Claude sees the top of `docs/STATUS.md` |
+| Session start | Claude sees `docs/STATUS.md` in full |
 | Before a write or edit | Blocked if the file looks like a key, wallet, signer journal, `.env` or node data, or contains a private key |
 | Before a shell command | Blocked: force-push, pushing to `main`, a bare `git push`, `reset --hard`, `clean -f`, rebase, amend, deleting branches or tags |
 | After editing Rust | `cargo fmt --all` runs |
-| Before Claude says it is done | Clippy and the tests of the changed crates run, plus the simulation suite for consensus, signer, execution or node changes. On failure Claude is sent back once; a second failure is let through with a warning, so it can never loop. |
+| Before Claude says it is done | Clippy and the tests of the changed crates run, plus the simulation suite for consensus, signer, execution or node changes. On failure Claude is sent back once; a second failure is let through with a warning, so it can never loop. After a pass, nothing runs again until a file or commit changes. |
 
 ## How each milestone flows
 
 1. Fill `prompts/milestone-task.md` (or use one of the numbered prompts) and paste it into a fresh Claude Code session.
 2. Claude writes or updates the spec, then stops for review.
-3. Paste the prepared `prompts/codex-review.md` into Codex with the files it lists.
-4. Bring the findings back to Claude Code. It verifies each one, then fixes it or answers it.
-5. Claude builds in small pull requests, and Codex reviews each diff.
+3. Claude runs `scripts/codex-review.sh`. Without the Codex CLI, it prints a folder for you to paste into Codex.
+4. Claude verifies each finding, then fixes it or answers it. If you ran Codex yourself, bring the findings back first.
+5. Claude builds in small pull requests. The reviewer agent checks each diff, then Codex reviews it.
 6. You merge. Claude updates `docs/STATUS.md`.
