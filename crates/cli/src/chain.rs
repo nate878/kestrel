@@ -3,8 +3,8 @@
 //! A devnet build takes both from the machine's current devnet (`devnet_trust`); any other
 //! build pins no chain yet, so the commands that need one refuse.
 
+use commonware_p2p::Address;
 use std::fs::File;
-use std::net::SocketAddr;
 use std::path::Path;
 
 use commonware_runtime::{Runner as _, Supervisor as _, tokio};
@@ -18,11 +18,19 @@ use kestrel_wallet::anchor::Pins;
 pub struct Chain {
     pub pins: Pins,
     pub params: Params,
-    /// Each node's key and ingress address, in the devnet's order.
-    pub nodes: Vec<(ValidatorKey, SocketAddr)>,
+    /// Each node's key and ingress address (an IP address, or a name CW resolves at each dial),
+    /// in the devnet's order.
+    pub nodes: Vec<(ValidatorKey, Address)>,
+    /// Each of `nodes`' number in the devnet (`--node <i>` keeps one).
+    pub numbers: Vec<usize>,
+    /// Whether the nodes may be beyond loopback (network D1: a devnet build's public devnet).
+    pub public: bool,
     /// The wallets' client key, the command's ingress identity (network D1); taken by the
     /// session that uses it.
     pub client: Option<CompositeSigningKey>,
+    /// The genesis's funded accounts, from the genesis file read once (the faucet's check, D7).
+    #[cfg(feature = "devnet")]
+    pub funded: Vec<kestrel_crypto::address::Address>,
     /// Held until the command ends (X1e).
     pub _lock: File,
 }
@@ -32,12 +40,11 @@ pub struct Chain {
 #[cfg(feature = "devnet")]
 pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
     let selected = crate::devnet_trust::select(home)?;
-    let mut nodes: Vec<(ValidatorKey, SocketAddr)> = selected
+    let mut nodes: Vec<(ValidatorKey, Address)> = selected
         .devnet
-        .nodes
-        .iter()
-        .map(|n| (n.key.clone(), kestrel_node::config::loopback(n.ingress)))
-        .collect();
+        .ingress_addresses()
+        .map_err(|e| format!("The current devnet: {e}."))?;
+    let public = selected.devnet.public();
     if let Some(i) = node {
         if i >= nodes.len() {
             return Err(format!(
@@ -47,11 +54,24 @@ pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
         }
         nodes = vec![nodes.swap_remove(i)];
     }
+    let numbers = match node {
+        Some(i) => vec![i],
+        None => (0..nodes.len()).collect(),
+    };
     let (pins, params) = pins(&selected.genesis)?;
+    let funded = kestrel_protocol::genesis::Genesis::decode(&selected.genesis)
+        .map_err(|e| format!("The devnet's genesis is not valid: {e:?}."))?
+        .accounts
+        .iter()
+        .map(|a| a.address)
+        .collect();
     Ok(Chain {
+        funded,
         pins,
         params,
         nodes,
+        numbers,
+        public,
         client: Some(selected.client),
         _lock: selected.lock,
     })

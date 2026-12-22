@@ -1,6 +1,6 @@
 //! The CLI's look (`crates/cli/README.md`, output style; owner, 2026-12-16): a dim header, dim
 //! section rules, a two-space margin, prose wrapped at the terminal's width (at most 60
-//! columns), `›` prompts, `✓` green, `!` yellow and `✗` red marks, label columns and amounts
+//! columns), a `◆` title, `?` prompts, `✔` green, `!` yellow and `✗` red marks, label columns and amounts
 //! aligned. Colour only on a terminal without `NO_COLOR`; `--json` never passes through here.
 
 use std::io::{self, Write};
@@ -31,6 +31,8 @@ pub enum Style {
     Warn,
     Err,
     Dim,
+    Bold,
+    Accent,
 }
 
 pub fn paint(ink: Ink, style: Style, text: &str) -> String {
@@ -42,6 +44,8 @@ pub fn paint(ink: Ink, style: Style, text: &str) -> String {
         Style::Warn => "33",
         Style::Err => "31",
         Style::Dim => "2",
+        Style::Bold => "1",
+        Style::Accent => "36",
     };
     format!("\x1b[{code}m{text}\x1b[0m")
 }
@@ -61,6 +65,21 @@ fn terminal_columns() -> Option<usize> {
         return Some(usize::from(size.ws_col));
     }
     std::env::var("COLUMNS").ok()?.parse().ok()
+}
+
+/// `◆ Kestrel · rest`: the `◆` in the accent colour, `Kestrel` bold, the rest dim.
+pub fn title(ink: Ink, text: &str) -> String {
+    let (name, rest) = text.split_at(text.find(' ').unwrap_or(text.len()));
+    format!(
+        "{MARGIN}{} {}{}",
+        paint(ink, Style::Accent, "◆"),
+        paint(ink, Style::Bold, name),
+        if rest.is_empty() {
+            String::new()
+        } else {
+            paint(ink, Style::Dim, rest)
+        }
+    )
 }
 
 /// `── Title ────`, dim, across `width`.
@@ -142,11 +161,15 @@ pub fn write_words(out: &mut dyn Write, words: &[&str]) -> io::Result<()> {
 }
 
 pub fn ok(ink: Ink, text: &str) -> String {
-    marked(paint(ink, Style::Ok, "✓"), text)
+    marked(paint(ink, Style::Ok, "✔"), text)
 }
 
 pub fn warn(ink: Ink, text: &str) -> String {
     marked(paint(ink, Style::Warn, "!"), text)
+}
+
+pub fn bad(ink: Ink, text: &str) -> String {
+    marked(paint(ink, Style::Err, "✗"), text)
 }
 
 /// `mark text`, the text wrapped at the layout's width and aligned after the mark.
@@ -154,7 +177,7 @@ fn marked(mark: String, text: &str) -> String {
     format!("{MARGIN}{mark} {}", wrap(text, 4, width()).trim_start())
 }
 
-/// `› text`, wrapped at the layout's width, the answer typed after its last line.
+/// `? text`, wrapped at the layout's width, the answer typed after its last line.
 pub fn prompt(text: &str) -> String {
     prompt_at(text, width())
 }
@@ -162,7 +185,21 @@ pub fn prompt(text: &str) -> String {
 pub fn prompt_at(text: &str, width: usize) -> String {
     let wrapped = wrap(text, 4, width);
     let tail = if text.ends_with(' ') { " " } else { "" };
-    format!("{MARGIN}› {}{tail}", wrapped.trim_start())
+    format!("{MARGIN}? {}{tail}", wrapped.trim_start())
+}
+
+/// `dialoguer`'s look, in ours: `? prompt`, `❯` on the chosen item, `✔` once answered, in the
+/// two-space margin. Its colours follow `console`, which `main` turns off as ours are.
+pub fn prompt_theme() -> dialoguer::theme::ColorfulTheme {
+    use console::style;
+    dialoguer::theme::ColorfulTheme {
+        prompt_prefix: style(format!("{MARGIN}?")).cyan(),
+        success_prefix: style(format!("{MARGIN}✔")).green(),
+        error_prefix: style(format!("{MARGIN}✗")).red(),
+        active_item_prefix: style(format!("{MARGIN}  ❯")).cyan(),
+        inactive_item_prefix: style(format!("{MARGIN}   ")),
+        ..dialoguer::theme::ColorfulTheme::default()
+    }
 }
 
 /// Secondary text: dim, in the margin, wrapped.

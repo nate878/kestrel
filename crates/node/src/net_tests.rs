@@ -33,6 +33,25 @@ fn free() -> SocketAddr {
         .unwrap()
 }
 
+/// One frame within 100 ms, or within `left` if less (Codex 10a: no frame is credited after the
+/// deadline). A closed receiver fails the test at once rather than spinning to the deadline.
+async fn recv_within(
+    context: &tokio::Context,
+    receiver: &mut lookup::Receiver<ValidatorKey>,
+    left: Duration,
+) -> Result<Option<(ValidatorKey, Vec<u8>)>, String> {
+    let recv = receiver.recv();
+    let sleep = context.sleep(left.min(Duration::from_millis(100)));
+    futures::pin_mut!(recv, sleep);
+    match futures::future::select(recv, sleep).await {
+        futures::future::Either::Left((Ok((from, frame)), _)) => {
+            Ok(Some((from, frame.as_ref().to_vec())))
+        }
+        futures::future::Either::Left((Err(e), _)) => Err(format!("the receiver closed: {e}")),
+        futures::future::Either::Right(_) => Ok(None),
+    }
+}
+
 #[test]
 fn two_nodes_handshake_over_loopback() {
     set_process_chain(CHAIN).unwrap();
@@ -42,8 +61,9 @@ fn two_nodes_handshake_over_loopback() {
         let start = |seed: u8, listen, chain: ChainId, primary: Vec<(ValidatorKey, SocketAddr)>| {
             let peers = Peers {
                 listen,
-                primary,
+                primary: primary.into_iter().map(|(k, a)| (k, a.into())).collect(),
                 secondary: Vec::new(),
+                public: false,
             };
             let signer = HandshakeSigner::new(key(seed)).unwrap();
             let (mut net, oracle) = network(
@@ -53,6 +73,7 @@ fn two_nodes_handshake_over_loopback() {
                 &peers,
                 8,
                 1_024,
+                None,
             )
             .unwrap();
             let channel = net.register(CHANNEL, crate::channels::quota(VOTES));
@@ -71,29 +92,24 @@ fn two_nodes_handshake_over_loopback() {
         let ((mut from_c, _), _c, _hc) = start(3, c, CHAIN, me_and((3, c), (2, b)));
         let ((mut from_d, _), _d, _hd) = start(4, d, OTHER, me_and((4, d), (2, b)));
 
-        // Each sender retries until its frame is accepted or 10 s pass; only A's arrives.
-        let mut got = Vec::new();
-        for _ in 0..100 {
+        // Each sender retries for the whole 10 s window (a monotonic deadline, not a count of
+        // iterations: while A's frames arrive at once an iteration takes microseconds, which
+        // ended the window early on CI); only A's arrives.
+        let mut a_arrived = false;
+        let window = std::time::Instant::now() + Duration::from_secs(10);
+        while let Some(left) = window.checked_duration_since(std::time::Instant::now()) {
             for (sender, tag) in [(&mut from_a, 1u8), (&mut from_c, 3), (&mut from_d, 4)] {
                 let _ = sender.send(Recipients::One(public(2)), vec![tag], false);
             }
-            let recv = at_b.recv();
-            let sleep = context.sleep(Duration::from_millis(100));
-            futures::pin_mut!(recv, sleep);
-            if let futures::future::Either::Left((Ok((from, frame)), _)) =
-                futures::future::select(recv, sleep).await
-            {
-                got.push((from, frame.as_ref().to_vec()));
+            if let Some((from, frame)) = recv_within(&context, &mut at_b, left).await.unwrap() {
+                assert!(
+                    from == public(1) && frame == [1],
+                    "a frame from outside the peer set or another chain arrived: {frame:?}"
+                );
+                a_arrived = true;
             }
         }
-        assert!(
-            got.iter().any(|(from, f)| *from == public(1) && f == &[1]),
-            "A's frame never arrived"
-        );
-        assert!(
-            got.iter().all(|(from, _)| *from == public(1)),
-            "a frame from outside the peer set or another chain arrived: {got:?}"
-        );
+        assert!(a_arrived, "A's frame never arrived");
 
         // Controls (Codex round 3): E (key 5) tracks C and D, and both dial it under CHAIN's
         // namespace. Both frames arrive, so above C was refused only for being untracked, and
@@ -107,20 +123,17 @@ fn two_nodes_handshake_over_loopback() {
         );
         let ((mut c_to_e, _), _c2, _hc2) = start(3, c2, CHAIN, me_and((3, c2), (5, e)));
         let ((mut d_to_e, _), _d2, _hd2) = start(4, d2, CHAIN, me_and((4, d2), (5, e)));
+        // Until both arrive, or 30 s pass (a monotonic deadline: C's frames arriving at once
+        // must not use up D's time to dial; CI runs 49715420507 and 49695620563).
         let mut from = std::collections::BTreeSet::new();
-        for _ in 0..100 {
-            if from.len() == 2 {
-                break;
-            }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while from.len() < 2
+            && let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+        {
             for (sender, tag) in [(&mut c_to_e, 3u8), (&mut d_to_e, 4)] {
                 let _ = sender.send(Recipients::One(public(5)), vec![tag], false);
             }
-            let recv = at_e.recv();
-            let sleep = context.sleep(Duration::from_millis(100));
-            futures::pin_mut!(recv, sleep);
-            if let futures::future::Either::Left((Ok((peer, _)), _)) =
-                futures::future::select(recv, sleep).await
-            {
+            if let Some((peer, _)) = recv_within(&context, &mut at_e, left).await.unwrap() {
                 from.insert(peer);
             }
         }
@@ -143,8 +156,9 @@ fn queues_within_c2() {
     let limits = Limits::compute(&public(1));
     let peers = |listen| Peers {
         listen,
-        primary: vec![(public(1), listen)],
+        primary: vec![(public(1), listen.into())],
         secondary: Vec::new(),
+        public: false,
     };
     let (consensus, ingress) = (peers(free()), peers(free()));
     tokio::Runner::default().start(|context| async move {
@@ -181,13 +195,14 @@ fn oversized_peer_set_refused() {
         let listen = free();
         let peers = Peers {
             listen,
-            primary: vec![(public(1), listen), (public(2), free())],
+            primary: vec![(public(1), listen.into()), (public(2), free().into())],
             secondary: vec![public(3)],
+            public: false,
         };
         let signer = || HandshakeSigner::new(key(1)).unwrap();
-        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
+        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024, None);
         assert!(refused.is_err());
-        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 3, 1_024).is_ok());
+        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 3, 1_024, None).is_ok());
     });
 }
 
@@ -201,13 +216,168 @@ fn occupied_port_refused() {
         let listen = held.local_addr().unwrap();
         let peers = Peers {
             listen,
-            primary: vec![(public(1), listen)],
+            primary: vec![(public(1), listen.into())],
             secondary: Vec::new(),
+            public: false,
         };
         let signer = || HandshakeSigner::new(key(1)).unwrap();
-        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024);
+        let refused = network(context.child("a"), signer(), &CHAIN, &peers, 2, 1_024, None);
         assert!(refused.err().unwrap().contains("in use"));
         drop(held);
-        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 2, 1_024).is_ok());
+        assert!(network(context.child("b"), signer(), &CHAIN, &peers, 2, 1_024, None).is_ok());
+    });
+}
+
+/// PR 10b: a client links every node quickly. CW's dialer dials one peer per tick, so at
+/// `local`'s 500 ms the fourth of four nodes cannot link before 1.5 s; at
+/// `CLIENT_DIAL_FREQUENCY` all four take a few ticks and their handshakes (a loopback
+/// measurement with a wide margin, once every listener is bound).
+#[test]
+fn client_links_four_nodes_within_a_second() {
+    use crate::channels::{INGRESS_PEERS, TRANSACTIONS};
+    set_process_chain(CHAIN).unwrap();
+    let client_key = public(9);
+    let nodes: Vec<(u8, SocketAddr)> = (1..=4).map(|s| (s, free())).collect();
+    tokio::Runner::default().start(|context| async move {
+        let mut receivers = Vec::new();
+        let mut keep = Vec::new();
+        for &(seed, listen) in &nodes {
+            let peers = Peers {
+                listen,
+                primary: vec![(public(seed), listen.into())],
+                secondary: vec![client_key.clone()],
+                public: false,
+            };
+            let signer = HandshakeSigner::new(key(seed)).unwrap();
+            let (mut net, oracle) = network(
+                context.child("node").with_attribute("seed", seed),
+                signer,
+                &CHAIN,
+                &peers,
+                INGRESS_PEERS,
+                1_024,
+                None,
+            )
+            .unwrap();
+            let (_, receiver) = net.register(TRANSACTIONS, quota(TRANSACTIONS));
+            receivers.push(receiver);
+            keep.push((oracle, net.start()));
+        }
+        // Each node's listener is bound before the timer starts (Codex 10b): a refused early
+        // dial would spend the node's 1 s reservation cooldown, which is not what this measures.
+        for &(_, listen) in &nodes {
+            while std::net::TcpStream::connect(listen).is_err() {
+                context.sleep(Duration::from_millis(5)).await;
+            }
+        }
+        let limits = Limits::compute(&client_key);
+        let started = std::time::Instant::now();
+        let mut client = client(
+            &context,
+            HandshakeSigner::new(key(9)).unwrap(),
+            &CHAIN,
+            &limits,
+            &nodes
+                .iter()
+                .map(|&(s, a)| (public(s), a.into()))
+                .collect::<Vec<_>>(),
+            false,
+        )
+        .unwrap();
+        let mut linked = [false; 4];
+        let deadline = started + Duration::from_secs(10);
+        while linked.iter().any(|l| !l)
+            && let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+        {
+            for (i, &(seed, _)) in nodes.iter().enumerate() {
+                if !linked[i] {
+                    let _ =
+                        client
+                            .transactions
+                            .0
+                            .send(Recipients::One(public(seed)), vec![1], false);
+                }
+            }
+            for (i, receiver) in receivers.iter_mut().enumerate() {
+                if !linked[i]
+                    && recv_within(&context, receiver, left.min(Duration::from_millis(10)))
+                        .await
+                        .unwrap()
+                        .is_some()
+                {
+                    linked[i] = true;
+                }
+            }
+        }
+        let took = started.elapsed();
+        assert!(linked.iter().all(|l| *l), "a node never linked: {linked:?}");
+        assert!(took < Duration::from_secs(1), "took {took:?}");
+    });
+}
+
+/// This computer's LAN IPv4 address, if it has one (the address a UDP socket would send from;
+/// nothing is sent).
+fn lan_ip() -> Option<std::net::Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Network D1, handshake B1: on a public devnet two nodes listen on all interfaces and meet at
+/// this computer's LAN address; without `public` the same peers are refused.
+#[test]
+fn two_nodes_handshake_over_lan() {
+    let Some(ip) = lan_ip() else {
+        eprintln!("no LAN address: skipped");
+        return;
+    };
+    set_process_chain(CHAIN).unwrap();
+    let port = |p: SocketAddr| SocketAddr::from((ip, p.port()));
+    let (a, b) = (free(), free());
+    tokio::Runner::default().start(|context| async move {
+        let start = |seed: u8, me: SocketAddr, other: (u8, SocketAddr), beyond: bool| {
+            let peers = Peers {
+                listen: SocketAddr::from(([0, 0, 0, 0], me.port())),
+                primary: vec![
+                    (public(seed), port(me).into()),
+                    (public(other.0), port(other.1).into()),
+                ],
+                secondary: Vec::new(),
+                public: beyond,
+            };
+            network(
+                context.child("lan").with_attribute("seed", seed),
+                HandshakeSigner::new(key(seed)).unwrap(),
+                &CHAIN,
+                &peers,
+                8,
+                1_024,
+                None,
+            )
+        };
+        assert!(
+            start(1, a, (2, b), false).is_err(),
+            "release: loopback only"
+        );
+        let (mut net_a, _oa) = start(1, a, (2, b), true).unwrap();
+        let (mut net_b, _ob) = start(2, b, (1, a), true).unwrap();
+        let (mut from_a, _) = net_a.register(CHANNEL, quota(VOTES));
+        let (_, mut at_b) = net_b.register(CHANNEL, quota(VOTES));
+        let (_ha, _hb) = (net_a.start(), net_b.start());
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut arrived = false;
+        while !arrived
+            && let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+        {
+            let _ = from_a.send(Recipients::One(public(2)), vec![7], false);
+            arrived = recv_within(&context, &mut at_b, left)
+                .await
+                .unwrap()
+                .is_some_and(|(from, frame)| from == public(1) && frame == [7]);
+        }
+        assert!(arrived, "A's frame never arrived over the LAN address {ip}");
     });
 }
