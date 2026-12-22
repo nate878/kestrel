@@ -215,7 +215,7 @@ jobs:
   long-simulation:
     # Consensus spec "Test plan": the long kestrel-sim scenarios. They are #[ignore]d, so PR CI
     # runs only their short variants (T1: the full twins campaign, about 75 s).
-    # Split so that each part fits a runner's 6 hours and 16 GB. Together the parts' filters take
+    # Split to fit each part in a runner's 6 hours and 16 GB. Together the parts' filters take
     # every long scenario once: a new one lands in "the rest", or beside its own kind.
     name: long simulation (${{ matrix.part }})
     strategy:
@@ -223,15 +223,15 @@ jobs:
       matrix:
         include:
           - part: n = 13, faulty links
-            filter: test(/_n13_long_(lossy|tcp_like|loss_only|jitter_only)$/)
+            filter: test(/::t10_t11_n13_long_(lossy|tcp_like|loss_only|jitter_only)$/)
           - part: n = 13, healthy, idle and cut
-            filter: test(/_n13_long_/) - test(/_n13_long_(lossy|tcp_like|loss_only|jitter_only)$/) - test(/_extra_n13_long_/)
+            filter: test(/::t10_t11_n13_long_/) - test(/::t10_t11_n13_long_(lossy|tcp_like|loss_only|jitter_only)$/)
           - part: n = 13, first sends and one off
-            filter: test(/_extra_n13_long_/)
+            filter: test(/::t10_t11_extra_n13_long_/)
           - part: n = 7
             filter: test(/::t10_t11_n7_long$/)
           - part: n = 7, first sends and one off; short windows
-            filter: test(/::t10_t11_/) - test(/_n13_long_/) - test(/::t10_t11_n7_long$/)
+            filter: test(/::t10_t11_/) - test(/::t10_t11_(extra_)?n13_long_/) - test(/::t10_t11_n7_long$/)
           - part: the rest
             filter: all() - test(/::t10_t11_/)
     runs-on: ubuntu-latest

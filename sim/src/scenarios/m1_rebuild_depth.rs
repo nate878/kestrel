@@ -96,8 +96,8 @@ fn m1_rebuild_depth() {
     rebuild_depth(181, 3);
 }
 
-/// T17's 30 minutes. Run by hand, not nightly: it peaks at about 15.2 GiB, and grows with the
-/// stall (F6: Simplex keeps every view above the last finalization, and the simulation keeps
+/// The depth bound over 30 minutes, as long as T17's stall. Run by hand, not nightly: it peaks
+/// at about 15.2 GiB, and its memory grows with the stall (F6: Simplex keeps every view above the last finalization, and the simulation keeps
 /// the members' disks and every certificate in RAM).
 #[test]
 #[ignore = "long simulation: by hand, about 15.2 GiB (docs/STATUS.md)"]

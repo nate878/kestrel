@@ -290,7 +290,8 @@ fn t10_t11_n13() {
 /// The nightly runs' window.
 const LONG: Duration = Duration::from_secs(300);
 /// The window of a loaded nightly run at n = 13. Its memory grows with simulated time, as the
-/// members' disks are in RAM: at 300 s it does not fit CI's 16 GB machine.
+/// members' disks are in RAM: at 300 s the healthy run alone peaked at 15.7 GiB, too near CI's
+/// 16 GB.
 const LONG_13: Duration = Duration::from_secs(200);
 
 /// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, every run at both
@@ -319,62 +320,43 @@ fn n13_long(name: &str, window: Duration) {
     run_all(13, window, &[std::slice::from_ref(run)]);
 }
 
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_healthy() {
-    n13_long("loaded healthy", LONG_13);
+/// A nightly test for each named run, and `N13_LONG`, their names.
+macro_rules! n13_long {
+    ($($test:ident: $name:literal, $window:expr;)*) => {
+        const N13_LONG: &[&str] = &[$($name),*];
+        $(
+            #[test]
+            #[ignore = "long simulation: nightly"]
+            fn $test() {
+                n13_long($name, $window);
+            }
+        )*
+    };
 }
 
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_idle() {
-    n13_long("idle healthy", LONG);
+n13_long! {
+    t10_t11_n13_long_healthy: "loaded healthy", LONG_13;
+    t10_t11_n13_long_idle: "idle healthy", LONG;
+    t10_t11_n13_long_lossy: "loaded lossy (T8)", LONG_13;
+    t10_t11_n13_long_tcp_like: "loaded lossy, TCP-like (T8)", LONG_13;
+    t10_t11_n13_long_cut: "loaded 1/3 cut", LONG_13;
+    t10_t11_n13_long_loss_only: "loaded loss only", LONG_13;
+    t10_t11_n13_long_jitter_only: "loaded jitter only", LONG_13;
+    t10_t11_extra_n13_long_first_sends: "loaded healthy, half first sends", LONG_13;
+    t10_t11_extra_n13_long_skip_on: "loaded 1 off, skip on", LONG_13;
+    t10_t11_extra_n13_long_skip_off: "loaded 1 off, skip off", LONG_13;
 }
 
+/// Every run has exactly one nightly test at n = 13.
 #[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_lossy() {
-    n13_long("loaded lossy (T8)", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_tcp_like() {
-    n13_long("loaded lossy, TCP-like (T8)", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_cut() {
-    n13_long("loaded 1/3 cut", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_loss_only() {
-    n13_long("loaded loss only", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long_jitter_only() {
-    n13_long("loaded jitter only", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_extra_n13_long_first_sends() {
-    n13_long("loaded healthy, half first sends", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_extra_n13_long_skip_on() {
-    n13_long("loaded 1 off, skip on", LONG_13);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_extra_n13_long_skip_off() {
-    n13_long("loaded 1 off, skip off", LONG_13);
+fn every_run_has_its_n13_long_test() {
+    let mut runs: Vec<&str> = [CORE, SPLIT, EXTRA]
+        .into_iter()
+        .flatten()
+        .map(|(name, _, _)| *name)
+        .collect();
+    let mut tests = N13_LONG.to_vec();
+    runs.sort_unstable();
+    tests.sort_unstable();
+    assert_eq!(tests, runs);
 }
