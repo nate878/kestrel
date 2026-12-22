@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 
 use commonware_runtime::Supervisor as _;
 use kestrel_crypto::address::Address;
+use kestrel_crypto::composite::CompositeSigningKey;
 use kestrel_execution::ledger::execute::cost;
 use kestrel_protocol::receipts::Fields;
-use kestrel_protocol::tx::TRANSFER;
+use kestrel_protocol::tx::{Keys, TRANSFER};
 use kestrel_wallet::store::{Change, Kind};
 use kestrel_wallet::tx::Transfer;
 use serde_json::json;
 
 use crate::account::{self, Failed, hex};
+use crate::chain::Chain;
 use crate::output::{self, Stream, amounts};
 use crate::session::{Found, Lookup, Session};
 use crate::ui::{self, Ink};
@@ -130,57 +132,101 @@ pub fn run(
         };
         let keys = account::unlock(&ctx, passphrase.as_deref().map(String::as_str)).await?;
         drop(passphrase);
-        let me = account::address(&keys)?;
         let key_error = |e| Failed::from(format!("Cannot open the wallet: {e}."));
-        let signing = keys.spending_key().map_err(key_error)?;
-        let tx_keys = keys.tx_keys().map_err(key_error)?;
-        drop(keys);
-        let store = account::store(&ctx, &chain.pins, json).await?;
-        let mut session = Session::connect(ctx.child("net"), &mut chain)?;
-        let mine = session.state(store.anchor(), &me, FIRST).await?;
-        let Some(leaf) = mine.leaf else {
-            return Err(Failed::from(
-                "This wallet has no KSTL yet. Run kestrel receive and ask someone to send you some."
-                    .to_string(),
-            ));
+        let payer = Payer {
+            address: account::address(&keys)?,
+            signing: keys.spending_key().map_err(key_error)?,
+            tx_keys: keys.tx_keys().map_err(key_error)?,
+            own: true,
+            empty: "This wallet has no KSTL yet. Run kestrel receive and ask someone to send you some.",
         };
-        let base = mine.anchor;
-        let store = account::commit(
-            store,
-            Change {
-                anchor: mine.finalization.map(|f| (base, f)),
-                balance: Some((base.header.height, leaf.balance)),
-                objects: Vec::new(),
-            },
-        )
-        .await?;
-        let exists = session.state(&base, &to, FIRST).await?.leaf.is_some();
-        let transfer = Transfer {
-            sender: me,
-            nonce: leaf.nonce,
-            recent: base.digest,
-            keys: (!leaf.has_keys).then_some(tx_keys),
+        drop(keys);
+        pay(
+            &ctx,
+            &mut chain,
+            json,
+            payer,
             to,
             amount,
-            tip: 0,
-        };
-        let fee = cost(&chain.params, &transfer.unsigned(&chain.params), !exists)
-            .ok_or_else(|| Failed::from("That amount is too large.".to_string()))?;
-        let total = amount.saturating_add(fee);
-        if total > leaf.balance {
-            return Err(Failed::from(format!(
-                "Not enough KSTL: the balance is {} and this payment needs {} with its fee.",
-                output::amount(leaf.balance),
-                output::amount(total)
-            )));
-        }
-        // With --json stdout holds only the object: the confirmation goes to stderr.
-        let (say, stream): (fn(&str), Stream) = if json {
-            (output::err, Stream::Err)
-        } else {
-            (output::out, Stream::Out)
-        };
-        if guided_here {
+            Some((&mut term, guided_here)),
+        )
+        .await
+    })?
+}
+
+/// Who pays: this wallet's account, or (the faucet, network D7) the devnet's test account 65.
+pub struct Payer {
+    pub address: Address,
+    pub signing: CompositeSigningKey,
+    pub tx_keys: Keys,
+    /// Whether it is this wallet's own account: only then is its balance stored (W2).
+    pub own: bool,
+    /// Said when the payer's account does not exist.
+    pub empty: &'static str,
+}
+
+/// Proves the payer's state, shows the payment and (with `ask`: the terminal and whether the
+/// prompts ran) asks, then sends it and waits for its verified, saved receipt (H2; P3).
+pub async fn pay(
+    ctx: &commonware_runtime::tokio::Context,
+    chain: &mut Chain,
+    json: bool,
+    payer: Payer,
+    to: Address,
+    amount: u64,
+    ask: Option<(&mut Term<'_>, bool)>,
+) -> Result<(), Failed> {
+    let Payer {
+        address: me,
+        signing,
+        tx_keys,
+        own,
+        empty,
+    } = payer;
+    let store = account::store(ctx, &chain.pins, json).await?;
+    let mut session = Session::connect(ctx.child("net"), chain)?;
+    let mine = session.state(store.anchor(), &me, FIRST).await?;
+    let Some(leaf) = mine.leaf else {
+        return Err(Failed::from(empty.to_string()));
+    };
+    let base = mine.anchor;
+    let store = account::commit(
+        store,
+        Change {
+            anchor: mine.finalization.map(|f| (base, f)),
+            balance: own.then_some((base.header.height, leaf.balance)),
+            objects: Vec::new(),
+        },
+    )
+    .await?;
+    let exists = session.state(&base, &to, FIRST).await?.leaf.is_some();
+    let transfer = Transfer {
+        sender: me,
+        nonce: leaf.nonce,
+        recent: base.digest,
+        keys: (!leaf.has_keys).then_some(tx_keys),
+        to,
+        amount,
+        tip: 0,
+    };
+    let fee = cost(&chain.params, &transfer.unsigned(&chain.params), !exists)
+        .ok_or_else(|| Failed::from("That amount is too large.".to_string()))?;
+    let total = amount.saturating_add(fee);
+    if total > leaf.balance {
+        return Err(Failed::from(format!(
+            "Not enough KSTL: the balance is {} and this payment needs {} with its fee.",
+            output::amount(leaf.balance),
+            output::amount(total)
+        )));
+    }
+    // With --json stdout holds only the object: the confirmation goes to stderr.
+    let (say, stream): (fn(&str), Stream) = if json {
+        (output::err, Stream::Err)
+    } else {
+        (output::out, Stream::Out)
+    };
+    if let Some((term, guided)) = ask {
+        if guided {
             // A blank line after the answered prompts.
             say("");
         }
@@ -196,75 +242,81 @@ pub fn run(
             return Err(Failed::from("Nothing was sent.".to_string()));
         }
         session.exclude(asked.elapsed());
-        let tx = transfer
-            .sign(&signing, &chain.params)
-            .map_err(|e| Failed::from(format!("Cannot sign the payment: {e}.")))?;
-        let (tx_id, bytes) = (tx.id(), tx.encode());
-        let started = Instant::now();
-        let progress = Progress::new(json);
-        let found = wait(
-            &mut session,
-            &base,
-            &me,
-            leaf.nonce,
-            &tx_id,
-            &bytes,
-            &progress,
-        )
-        .await?;
-        progress.clear();
-        let seconds = started.elapsed().as_secs_f64();
-        let Some(found) = found.receipt else {
-            let line = unconfirmed(&tx_id, found.nonce_advanced);
-            return Err(Failed::from(line));
-        };
-        let saved = found
-            .proof
-            .encode()
-            .map_err(|e| Failed::from(format!("Cannot save the receipt: {e:?}.")))?;
-        let height = found.verified.height;
-        account::commit(
-            store,
-            Change {
-                anchor: Some((found.anchor, found.finalization)),
-                balance: None,
-                objects: vec![(Kind::Proof, saved)],
-            },
-        )
-        .await?;
-        let fields = Fields::decode(&found.verified.receipt).ok_or_else(|| {
-            Failed::from("The node sent a receipt of an unknown version.".to_string())
-        })?;
-        if json {
-            output::out(&output::json(json!({
-                "tx": hex(&tx_id),
-                "status": fields.status,
-                "finalized": fields.status == 0 && fields.tx_type == TRANSFER,
-                "seconds": (seconds * 10.0).round() / 10.0,
-                "height": height,
-                "amount": amount,
-                "fee": fields.fee_paid,
-                "to": to.encode(),
-            })));
-        } else if fields.status == 0 && fields.tx_type == TRANSFER {
-            output::out(&format!(
-                "\n{}",
-                ui::ok(
-                    Ink::of(Stream::Out),
-                    &format!(
-                        "Finalized in {seconds:.1} s · block {}",
-                        output::thousands(height)
-                    )
+    }
+    let tx = transfer
+        .sign(&signing, &chain.params)
+        .map_err(|e| Failed::from(format!("Cannot sign the payment: {e}.")))?;
+    let (tx_id, bytes) = (tx.id(), tx.encode());
+    let started = Instant::now();
+    let progress = Progress::new(json);
+    let found = wait(
+        &mut session,
+        &base,
+        &me,
+        leaf.nonce,
+        &tx_id,
+        &bytes,
+        &progress,
+    )
+    .await?;
+    progress.clear();
+    let seconds = started.elapsed().as_secs_f64();
+    let Some(found) = found.receipt else {
+        let line = unconfirmed(&tx_id, found.nonce_advanced);
+        return Err(Failed::from(line));
+    };
+    let fields = Fields::decode(&found.verified.receipt).ok_or_else(|| {
+        Failed::from("The node sent a receipt of an unknown version.".to_string())
+    })?;
+    // H2: the proved receipt is this payment's, to this recipient, before it is saved.
+    if fields.recipient != *to.hash() || fields.amount != amount {
+        return Err(Failed::from(
+            "The proved receipt names another payment; nothing is shown as verified.".to_string(),
+        ));
+    }
+    let saved = found
+        .proof
+        .encode()
+        .map_err(|e| Failed::from(format!("Cannot save the receipt: {e:?}.")))?;
+    let height = found.verified.height;
+    account::commit(
+        store,
+        Change {
+            anchor: Some((found.anchor, found.finalization)),
+            balance: None,
+            objects: vec![(Kind::Proof, saved)],
+        },
+    )
+    .await?;
+    if json {
+        output::out(&output::json(json!({
+            "tx": hex(&tx_id),
+            "status": fields.status,
+            "finalized": fields.status == 0 && fields.tx_type == TRANSFER,
+            "seconds": (seconds * 10.0).round() / 10.0,
+            "height": height,
+            "amount": amount,
+            "fee": fields.fee_paid,
+            "to": to.encode(),
+        })));
+    } else if fields.status == 0 && fields.tx_type == TRANSFER {
+        output::out(&format!(
+            "\n{}",
+            ui::ok(
+                Ink::of(Stream::Out),
+                &format!(
+                    "Finalized in {seconds:.1} s · block {}",
+                    output::thousands(height)
                 )
-            ));
-        } else {
-            return Err(Failed::from(format!(
-                "The payment was finalized but failed (status {}, type {}); only its fee was charged.",
-                fields.status, fields.tx_type
-            )));
-        }
-        Ok(())
-    })?
+            )
+        ));
+    } else {
+        return Err(Failed::from(format!(
+            "The payment was finalized but failed (status {}, type {}); only its fee was charged.",
+            fields.status, fields.tx_type
+        )));
+    }
+    Ok(())
 }
 
 /// What the wait found: the verified receipt, or whether the nonce advanced without one.
