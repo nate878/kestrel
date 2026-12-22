@@ -14,6 +14,7 @@ pub mod own_votes;
 #[cfg(test)]
 mod own_votes_tests;
 pub mod pool;
+pub mod portmap;
 pub mod proofs;
 pub mod propose;
 #[cfg(test)]
