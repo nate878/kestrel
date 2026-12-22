@@ -12,6 +12,6 @@ Spec only. Round budget: 2 (specs); 1 used. Codex round 1 (verbatim in `m1-byte-
 
 Missing tests: filling every slot after an oversized frame, the inbound-only case and the rate case are in the named tests. A request over its own limit is storage P2's (dropped when taken). `MAX_MESSAGE` itself is covered by Commonware's own suite, which F2 runs.
 
-**Afterwards (owner, 2026-12-22):** the proposal was declined (decision 0057), so the spec changes these findings improved were dropped from the pull request. Findings 1 to 3 apply if the patch is ever taken up.
+**Afterwards (owner, 2026-12-22):** the proposal was declined (decision 0057), so the spec changes these findings improved were dropped from the pull request. Findings 1 to 3 apply if the patch is ever taken up, finding 4 is open again as a STATUS follow-up, and finding 5's wording is kept in 0057.
 
 Before Codex, the `reviewer` agent ran once: no High, 3 Mediums and 6 Lows, all fixed in the commit after the first.

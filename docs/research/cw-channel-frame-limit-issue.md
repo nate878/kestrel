@@ -1,6 +1,6 @@
 # Upstream issue draft: a message size limit per channel in `register`
 
-For the owner to file on `commonwarexyz/monorepo`. Not filed. Decision 0057 declined patching this in Kestrel. No similar issue or PR was found on 2026-12-22 (searches: `channel message size p2p`, `max_message_size channel`, `p2p register limit`, `inbound mailbox p2p`, `backlog p2p channel`); #5292 and #5498 concern how many messages those mailboxes hold, not how large each is.
+For the owner to file on `commonwarexyz/monorepo`. Not filed. Decision 0057 declined patching this in Kestrel. No similar issue or PR was found on 2026-12-22 (searches: `channel message size p2p`, `max_message_size channel`, `p2p register limit`, `inbound mailbox p2p`, `backlog p2p channel`); #5292 and #5498 concern queue capacity and drops, not message size.
 
 ---
 
@@ -10,13 +10,13 @@ For the owner to file on `commonwarexyz/monorepo`. Not filed. Decision 0057 decl
 
 Version: v2026.11.0 (`2a4fd93`). On `main` (`e8a221123`, 2026-12-22) `register`, `deliver` and the mailbox policy still work the same way.
 
-**What happens.** An authenticated network has one size limit, `max_message_size`, for every channel (`p2p/src/authenticated/lookup/config.rs:61`), and it has to fit the largest message of the largest channel. `Network::register` takes a channel and a rate (`channels.rs:207-212`). Each channel's inbound mailbox holds `max_peers × burst` messages (`channels.rs:216-226`), and `Inbox::deliver` queues a message of any size up to the network's limit (`connection.rs:219-235`).
+**What happens.** An authenticated network has one size limit, `max_message_size`, for every channel (`p2p/src/authenticated/lookup/config.rs:61`), and it has to fit the largest message of the largest channel. `Network::register` takes a channel and a rate, no size (`lookup/network.rs:155-168`). Each channel's inbound mailbox holds `max_peers × burst` messages, where `max_peers` is `max_peers_per_set × tracked_peer_sets` (`channels.rs:216-226`), and `Inbox::deliver` queues a message of any size up to the network's limit (`connection.rs:219-235`).
 
 So a channel that only ever carries small messages can be filled with messages of the largest size. The receiver can reject them by size only after taking them from the mailbox. An application's worst case for queued input is therefore
 
 `sum over channels of (burst × max_peers) × max_message_size`
 
-even when most channels' real messages are hundreds of times smaller.
+even when a channel's largest message is hundreds of times smaller.
 
 **Example.** One network, 19 peers, six channels. Votes are at most 2,620 bytes with a burst of 3; the other channels have a burst of 1 and limits from about 316 KB to 1,364,224 bytes, which is therefore `max_message_size`.
 

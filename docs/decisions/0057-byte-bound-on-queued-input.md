@@ -4,7 +4,7 @@ Date: 2026-12-22
 Status: declined (owner, 2026-12-22): network C2 stays as it is
 
 ## Context
-Network C2 bounds queued input by counting every queued frame at its network's `MAX_MESSAGE`: 212,604,928 bytes at 19 validators. Most channels' own frame limits are far smaller (a vote is 2,620 bytes, `MAX_MESSAGE` 1,364,224), but those limits are checked only after a frame leaves the queue, so an oversized frame does occupy it. ROADMAP step 1 asked for a bound in bytes.
+Network C2 bounds queued input by counting every queued frame at its network's `MAX_MESSAGE`: 212,604,928 bytes at 19 validators. The channels' own frame limits are smaller, votes' most of all (2,620 bytes against 1,364,224), but they are checked only after a frame leaves the queue, so an oversized frame does occupy it. ROADMAP step 1 asked for a bound in bytes.
 
 **What Commonware v2026.11.0 can do** (paths in `commonware-p2p/src/authenticated/`):
 - A channel's mailbox is bounded by frames, burst × `max_peers`, and refuses the arrival when full (`channels.rs:30-36`, `216-226`).
@@ -36,4 +36,4 @@ So it cannot bound bytes, by total or by channel, without a patch.
 ## Consequences
 - No rule or code changes. ROADMAP step 1 item 2 is closed.
 - **Revisit** when a committee over 28 is planned, when `commonware-p2p` has to be patched for another reason, or when Commonware offers the limit.
-- C2 counts application payload in the channel queues only. It leaves out framing and allocation overhead; the one frame each connection is receiving (payload at most `MAX_MESSAGE`, about 26.7 MB at 18 validators and 4 clients); each connection's 64 KiB read buffer; and what a component keeps after taking a frame. The largest of those found is the shard engine's buffer of shards no block has claimed yet: 64 a peer by our setting (`crates/node/src/engine.rs:323`), measured and set in its own pull request.
+- C2 counts application payload in the channel queues only. It leaves out framing and allocation overhead; the one frame each connection is receiving (payload at most `MAX_MESSAGE`, about 26.7 MB at 18 validators and 4 clients); each connection's 64 KiB read buffer; and what a component keeps after taking a frame. The largest of those found is the shard engine's buffer of shards no block has claimed yet: 64 a peer by our setting (`crates/node/src/engine.rs:323`), to be measured and set in its own pull request.
