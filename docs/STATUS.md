@@ -14,6 +14,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 - #130 (draft): the `m1_stall_recover` fix (decision 0056), the payment bar at 13 validators (decision 0058), and the first full nightly set since the scenarios behind the failure stopped running.
 - #131 (draft, stacked on #130): decision 0057, no tighter byte bound on queued input for now, with an issue draft for Commonware.
 - #132 (draft, stacked on #131): at most 16 unclaimed shards a peer, was 64 (decision 0059).
+- #133 (draft, stacked on #132): the nightly long simulations split across six runners, so each part fits 6 hours and 16 GB.
 
 ## Landed ahead of the roadmap
 
@@ -46,9 +47,13 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 | F7 | An archive index entry with a wrong size | **Closed** 2026-12-14 as an accepted residual |
 | Store throughput | The store writer must stay under 50% of the view time; 49% measured on one consumer QLC SSD (decision 0042) | Measured on friends' machines in M2, again before M5 |
 
+## Nightly long simulations
+
+- **Shortened (owner, 2026-12-22):** the nine loaded 13-validator long runs (`t10_t11_n13_long_*`, `t10_t11_extra_n13_long_*`) measure 200 simulated seconds each, was 300, to fit a 16 GB machine. That loses 15 of the 50 simulated minutes these ten runs measured; the idle run stays at 300 s. In the one-third cut, the cut lasts 67 s, was 100 s.
+- **Local-only runs:** `m1_rebuild_depth_thirty_minutes`, about 15.2 GiB at its peak and 10 minutes on the development machine. Run it by hand: `cargo nextest run -p kestrel-sim --run-ignored only -E 'test(m1_rebuild_depth_thirty_minutes)'`. Its memory grows with the stall as expected: Simplex keeps every view above the last finalization (F6) and releases them once finalization resumes; the rest is the simulated disks and the tests' own record of certificates. Its 3-minute version runs on every pull request.
+
 ## Follow-ups
 
-- `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
@@ -66,7 +71,6 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - Funding for the independent review before the public testnet (M5).
 - How the M3 staking spec keeps epochs at about one day when block intervals vary.
 - Whether the runtime's retention rule should also keep b within `SPAN_MAX`.
-- How to fit the nightly long simulations in CI. All 17 pass locally, but one after another they take about 9 hours there and `t10_t11_n13_long` peaks at 17.7 GiB (three others reach 10 to 16); the job has GitHub's default 6 hours and a 16 GB machine. Options: split the job, shorten the longest runs, or use a larger machine.
 - Whether the pause after a finality stall is acceptable. In `m1_stall_recover` (seed 0x2d3) nothing new finalized for about 11 s after a 2-minute stall: the first finalization covers the whole stall, and execution AP5 keeps members from proposing and verifying until their stores are within 64 blocks of it, at about 38 ms a commit. The longer the stall, the longer the pause. No check judges it.
 
 ## Production line count

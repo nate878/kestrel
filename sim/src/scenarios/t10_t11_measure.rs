@@ -287,28 +287,94 @@ fn t10_t11_n13() {
     run_all(13, Duration::from_secs(20), &[CORE]);
 }
 
-/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, 5 minutes per run,
-/// every run at both sizes.
+/// The nightly runs' window.
+const LONG: Duration = Duration::from_secs(300);
+/// The window of a loaded nightly run at n = 13. Its memory grows with simulated time, as the
+/// members' disks are in RAM: at 300 s it does not fit CI's 16 GB machine.
+const LONG_13: Duration = Duration::from_secs(200);
+
+/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, every run at both
+/// sizes: 5 minutes per run at n = 7.
 #[test]
 #[ignore = "long simulation: nightly"]
 fn t10_t11_n7_long() {
-    run_all(7, Duration::from_secs(300), &[CORE, SPLIT]);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long() {
-    run_all(13, Duration::from_secs(300), &[CORE, SPLIT]);
+    run_all(7, LONG, &[CORE, SPLIT]);
 }
 
 #[test]
 #[ignore = "long simulation: nightly"]
 fn t10_t11_extra_n7_long() {
-    run_all(7, Duration::from_secs(300), &[EXTRA]);
+    run_all(7, LONG, &[EXTRA]);
+}
+
+/// One nightly run at n = 13, found by its name. Each is a test of its own, so nextest gives it
+/// its own process: in a shared one, memory freed by one run stays with the process and adds to
+/// the next run's peak.
+fn n13_long(name: &str, window: Duration) {
+    let run = [CORE, SPLIT, EXTRA]
+        .into_iter()
+        .flatten()
+        .find(|(run, _, _)| *run == name)
+        .expect("a run's name");
+    run_all(13, window, &[std::slice::from_ref(run)]);
 }
 
 #[test]
 #[ignore = "long simulation: nightly"]
-fn t10_t11_extra_n13_long() {
-    run_all(13, Duration::from_secs(300), &[EXTRA]);
+fn t10_t11_n13_long_healthy() {
+    n13_long("loaded healthy", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long_idle() {
+    n13_long("idle healthy", LONG);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long_lossy() {
+    n13_long("loaded lossy (T8)", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long_tcp_like() {
+    n13_long("loaded lossy, TCP-like (T8)", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long_cut() {
+    n13_long("loaded 1/3 cut", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long_loss_only() {
+    n13_long("loaded loss only", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_n13_long_jitter_only() {
+    n13_long("loaded jitter only", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_extra_n13_long_first_sends() {
+    n13_long("loaded healthy, half first sends", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_extra_n13_long_skip_on() {
+    n13_long("loaded 1 off, skip on", LONG_13);
+}
+
+#[test]
+#[ignore = "long simulation: nightly"]
+fn t10_t11_extra_n13_long_skip_off() {
+    n13_long("loaded 1 off, skip off", LONG_13);
 }
