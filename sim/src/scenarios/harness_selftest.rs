@@ -148,6 +148,7 @@ fn refusals_are_captured() {
         context.sleep(Duration::from_secs(5)).await;
         let refused = views.lock().clone();
         assert_eq!(refused.first(), Some(&40), "refused views: {refused:?}");
+        assert!(refused.len() > 1, "refused views: {refused:?}");
         sim.refuse.lift();
         sim.check(&[]);
     });

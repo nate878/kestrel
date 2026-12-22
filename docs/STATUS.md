@@ -62,6 +62,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - Funding for the independent review before the public testnet (M5).
 - How the M3 staking spec keeps epochs at about one day when block intervals vary.
 - Whether the runtime's retention rule should also keep b within `SPAN_MAX`.
+- Whether the pause after a finality stall is acceptable. In `m1_stall_recover` (seed 0x2d3) nothing new finalized for about 11 s after a 2-minute stall: the first finalization covers the whole stall, and execution AP5 keeps members from proposing and verifying until their stores are within 64 blocks of it, at about 38 ms a commit. The longer the stall, the longer the pause. No check judges it.
 
 ## Production line count
 

@@ -28,7 +28,7 @@
 //! first new commit, and the process's resident memory through the run.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use commonware_runtime::{Clock as _, Metrics as _, Runner as _};
 use kestrel_execution::store::EMPTY_PAST;
@@ -49,8 +49,6 @@ const RESTARTED: usize = 6;
 const STEP: Duration = Duration::from_millis(100);
 /// The restarted member's allowance after its first certification (decision 0042).
 const REBUILD_GRACE: u64 = 10_000;
-/// Simplex's certification deadline, from view entry.
-const DEADLINE: u64 = Timeouts::HOME.certification.as_millis() as u64;
 /// Notarizations this recent at the end are still within their deadline, so not judged.
 const SETTLING: u64 = 2_000;
 
@@ -84,14 +82,22 @@ async fn highest(sim: &Coded) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether a certification that sent no finalize vote was cancelled harmlessly (decision 0056):
-/// the member saw that view's block finalized within the deadline from entering the view.
-/// `failed` is a nullify vote of its own there, or a refusal of the view.
-fn cancelled_in_time(entered: Option<u64>, finalized: Option<u64>, failed: bool) -> bool {
-    !failed
-        && entered
-            .zip(finalized)
-            .is_some_and(|(entered, finalized)| (entered..=entered + DEADLINE).contains(&finalized))
+/// Whether `view`'s certification, which sent no finalize vote, was cancelled harmlessly (decision
+/// 0056): the member saw that view's block finalized within the deadline from entering the view,
+/// sent no nullify vote there, and no member refused it (`refused`).
+fn cancelled_in_time(
+    view: u64,
+    entered: Option<SystemTime>,
+    finalized: Option<SystemTime>,
+    nullified: bool,
+    refused: &BTreeSet<u64>,
+) -> bool {
+    let in_time = entered.zip(finalized).is_some_and(|(entered, finalized)| {
+        finalized
+            .duration_since(entered)
+            .is_ok_and(|after| after <= Timeouts::HOME.certification)
+    });
+    in_time && !nullified && !refused.contains(&view)
 }
 
 /// Views with no finalize vote: (view, when the member reported the notarization).
@@ -108,9 +114,11 @@ fn misses(sim: &Coded, refused: &BTreeSet<u64>, i: usize, from: u64, until: u64)
         .filter(|&(view, _)| sim.votes.sent(i, view, Kind::Finalize).is_none())
         .partition(|&(view, _)| {
             !cancelled_in_time(
+                view,
                 sim.probe.entered_at(i, view),
                 sim.probe.finalized_at(i, view),
-                sim.votes.sent(i, view, Kind::Nullify).is_some() || refused.contains(&view),
+                sim.votes.sent(i, view, Kind::Nullify).is_some(),
+                refused,
             )
         })
 }
@@ -328,7 +336,8 @@ fn stall_recover(seed: u64, minutes: u64) {
         let first_certification = first_finalize(&sim).unwrap_or(end);
         let window_end = first_certification + REBUILD_GRACE;
         // A view notarized within one certification timeout of the kill was certifying then.
-        let cut_short = killed.saturating_sub(DEADLINE);
+        let timeout = Timeouts::HOME.certification.as_millis() as u64;
+        let cut_short = killed.saturating_sub(timeout);
         let (restarted_misses, restarted_excused) =
             misses(&sim, &refused, RESTARTED, stalled_at, end);
         let outside: Vec<_> = restarted_misses
@@ -375,24 +384,38 @@ fn stall_recover(seed: u64, minutes: u64) {
 /// 12-19 and 12-20 counted as misses (seed 0x2d3, member 5 in view 429 and member 1 in view 430).
 #[test]
 fn only_a_timely_finalization_excuses_a_certification() {
-    assert!(cancelled_in_time(Some(191_316), Some(192_311), false));
-    assert!(cancelled_in_time(Some(192_269), Some(192_747), false));
-    assert!(cancelled_in_time(
-        Some(1_000),
-        Some(1_000 + DEADLINE),
-        false
-    ));
-    // A late finalization, a timeout or refusal (a nullify vote), no finalization, no entry.
+    let at = |ms: u64| Some(UNIX_EPOCH + Duration::from_millis(ms));
+    let none = BTreeSet::new();
+    let in_time = |entered, finalized| cancelled_in_time(429, entered, finalized, false, &none);
+    assert!(in_time(at(191_316), at(192_311)));
+    assert!(in_time(at(192_269), at(192_747)));
+    // The deadline itself, and a nanosecond past it.
+    let deadline = at(1_000).map(|t| t + Timeouts::HOME.certification);
+    assert!(in_time(at(1_000), deadline));
+    let late = deadline.map(|t| t + Duration::from_nanos(1));
+    assert!(!in_time(at(1_000), late));
+    // No finalization, no entry, and a finalization before the entry recorded (the member jumped
+    // past the view).
+    assert!(!in_time(at(1_000), None));
+    assert!(!in_time(None, at(1_200)));
+    assert!(!in_time(at(1_000), at(999)));
+    // A nullify vote (a timeout, or a refusal), and a refusal no nullify vote shows.
+    assert!(!cancelled_in_time(429, at(1_000), at(1_200), true, &none));
+    let refused = BTreeSet::from([429]);
     assert!(!cancelled_in_time(
-        Some(1_000),
-        Some(1_001 + DEADLINE),
-        false
+        429,
+        at(1_000),
+        at(1_200),
+        false,
+        &refused
     ));
-    assert!(!cancelled_in_time(Some(1_000), Some(1_200), true));
-    assert!(!cancelled_in_time(Some(1_000), None, false));
-    // Finalized before the entry recorded: the member jumped past the view.
-    assert!(!cancelled_in_time(Some(1_000), Some(999), false));
-    assert!(!cancelled_in_time(None, Some(1_200), false));
+    assert!(cancelled_in_time(
+        430,
+        at(1_000),
+        at(1_200),
+        false,
+        &refused
+    ));
 }
 
 /// Nightly since 6e: about 14 minutes of wall-clock with the real node. Seed 0x2d3 is decision
