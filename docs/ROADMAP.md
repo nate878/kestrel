@@ -18,7 +18,7 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
 
 - **Goal:** M1 closed with a green nightly run and real measurements.
 - **PRs, in order:**
-  1. The nightly `m1_stall_recover` failure. Reproduce it first: members 1 and 5 miss certification deadlines at views 430 and 429, the same in the three nightly logs read. The run stops there with 5 of its 17 scenarios run, so the other 12 did not run on those nights.
+  1. The nightly run. `m1_stall_recover`: a fault in the check, fixed in #130 (decision 0056). The 12 scenarios behind it had not run since; run locally, two fail: `t10_t11_n13` and `t10_t11_n13_long`, on the n = 13 payment bar. That needs the owner's decision (STATUS, Questions for the owner) before the nightly run can be green.
   2. Byte-based queue limits. Network C2 bounds queued input by frame count times the largest message; bound it by bytes instead. Spec change first, with the owner's approval.
   3. PR 10a to 10f (#115 to #121: loopback test, send speed, install, macOS, CLI). **Merged 2026-12-21.**
   4. PR 10, real-process characterization at n = 7 and 13: real crypto, execution, storage and transport, first-time senders included, and one sync with a handover. Report CPU per core, memory (peak and steady), finality and upload against 4 cores, 8 GB and 50 Mbps. Decision 0042's two ways to cut certification cost are measured here before any code.
