@@ -1,9 +1,11 @@
 //! What a run says about itself beyond its reporters: panics (T13 asserts the exact Patch 4
-//! stop) and the peer blocks CW logs with their reasons (V10 asserts which comparison blocked).
+//! stop), the peer blocks CW logs with their reasons (V10 asserts which comparison blocked), and
+//! the views whose certification a voter logs as refused (decision 0056).
 //! The panic buffer is per thread and the log subscriber is installed per thread
 //! (`tracing::subscriber::with_default`), so tests in parallel threads do not mix.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Once};
 
 use commonware_utils::sync::Mutex;
@@ -120,6 +122,70 @@ impl tracing::Subscriber for Blocks {
                 file: metadata.file().unwrap_or_default().to_owned(),
                 line: metadata.line().unwrap_or_default(),
             });
+        }
+    }
+
+    fn enter(&self, _: &Id) {}
+
+    fn exit(&self, _: &Id) {}
+}
+
+/// A tracing subscriber that keeps every view whose certification some member's application or
+/// marshal refused: CW's voter logs each refusal (`voter/actor.rs`, `process_certified`) and
+/// reports only successes. The log names the view, not the member. Install it as `Blocks`;
+/// `refusals_are_captured` proves it against the pinned voter.
+#[derive(Clone, Default)]
+pub struct Refusals(pub Arc<Mutex<BTreeSet<u64>>>);
+
+#[derive(Default)]
+struct Refused {
+    view: Option<u64>,
+    message: String,
+}
+
+impl Visit for Refused {
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            // `Round`'s derived form: its epoch, then its view.
+            "round" => {
+                self.view = format!("{value:?}")
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter_map(|n| n.parse().ok())
+                    .next_back();
+            }
+            "message" => self.message = format!("{value:?}"),
+            _ => {}
+        }
+    }
+}
+
+impl tracing::Subscriber for Refusals {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if self.enabled(metadata) {
+            Interest::always()
+        } else {
+            Interest::never()
+        }
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.is_event() && *metadata.level() == Level::WARN
+    }
+
+    fn new_span(&self, _: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+
+    fn record(&self, _: &Id, _: &Record<'_>) {}
+
+    fn record_follows_from(&self, _: &Id, _: &Id) {}
+
+    fn event(&self, event: &Event<'_>) {
+        let mut fields = Refused::default();
+        event.record(&mut fields);
+        if fields.message == "proposal failed certification" {
+            let view = fields.view.expect("the voter names the round");
+            self.0.lock().insert(view);
         }
     }
 
