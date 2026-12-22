@@ -13,11 +13,12 @@ Commonware's advice is to size the ring for the number of blocks a node can trai
 | Run | Ring | Dropped | Lost |
 | --- | ---: | ---: | ---: |
 | `t10_t11_n13`: healthy, idle, lossy, TCP-like, 1/3 cut | 64, 16, 8 | 0, 0, 0 | 0, 0, 0 |
-| `t10_t11_n7`: the same, first sends, one member off | 64 | 0 | 0 |
+| `t10_t11_n7`: the same, first sends, one member off | 64, 8 | 0, 0 | 0, 0 |
 | `m1_stall_recover`: 2-minute finality stall, then a restart | 64, 16, 8 | 204, 492, 540 | 0, 0, 0 |
 | `m1_staggered_start`, `t9_flooded_slow_leader`, `t5_coded_block_sync`, T6's B2 control | 64 | 0 | 0 |
 
-- `t10_t11_n13` prints the same figures at all three sizes.
+- `t10_t11_n13` and `t10_t11_n7` print the same figures at every size run.
+- In the four scenarios run only at 64, at most 4 shards from the same peer arrived after a shard before its block was named, so a ring of 8 would have lost none.
 - **One peer flooding one member** with 100 of the widest shards that decode (524,466 bytes): the process grew by 96,704 KiB at 64 and 71,708 KiB at 16. The difference, 24,996 KiB, is what 48 such shards take (24,584 KiB).
 
 ## Decision
