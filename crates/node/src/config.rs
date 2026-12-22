@@ -1,14 +1,17 @@
 //! The devnet's configuration, `devnet.json` (network D1, PS2; decision 0054, D-3): the genesis
-//! file's name, each node's public key and loopback ports, and the client keys. It holds ports
-//! only, so every address is loopback by construction.
+//! file's name, each node's public key, host and ports, and the client keys. A node without a
+//! host is on loopback. Only a devnet build loads a host that is not a literal loopback address
+//! (`Devnet::load`'s `public`).
 //!
 //! ```json
 //! { "genesis": "genesis",
-//!   "nodes": [ { "key": "<hex>", "consensus": 30000, "ingress": 31000 } ],
+//!   "nodes": [ { "key": "<hex>", "host": "pc.example", "consensus": 30000, "ingress": 30001 } ],
 //!   "clients": [ "<hex>" ] }
 //! ```
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
+
+use commonware_p2p::Address;
 use std::path::{Path, PathBuf};
 
 use kestrel_consensus::key::ValidatorKey;
@@ -27,8 +30,44 @@ pub const FILE: &str = "devnet.json";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeEntry {
     pub key: ValidatorKey,
+    /// An IPv4 address; `None` is loopback.
+    pub host: Option<String>,
     pub consensus: u16,
     pub ingress: u16,
+}
+
+/// Whether `host` is an IPv4 address (of loopback, only `127.0.0.1`, where a loopback node
+/// listens). DNS names are not accepted: Commonware's resolver bounds neither its answers nor
+/// its lookups still running after a dial times out (Codex M2-1a round 2; network input rule),
+/// so a name waits for the owner (decision 0054).
+pub fn valid_host(host: &str) -> bool {
+    host.parse::<Ipv4Addr>()
+        .is_ok_and(|ip| !ip.is_loopback() || ip == Ipv4Addr::LOCALHOST)
+}
+
+/// Whether `host` (none: loopback) is the loopback address.
+pub fn is_loopback(host: Option<&str>) -> bool {
+    host.is_none_or(|h| h.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()))
+}
+
+/// What a peer dials for `host` at `port` (network D1): loopback without a host, else the
+/// IPv4 address. Nothing is resolved.
+pub fn dial(host: Option<&str>, port: u16) -> Result<Address, String> {
+    let ip = match host {
+        None => Ipv4Addr::LOCALHOST,
+        Some(h) => h
+            .parse::<Ipv4Addr>()
+            .map_err(|_| format!("{h:.64} is not an IPv4 address"))?,
+    };
+    Ok(Address::Symmetric(SocketAddr::from((ip, port))))
+}
+
+/// An address as a person reads it: `ip:port`.
+pub fn shown(address: &Address) -> String {
+    match address {
+        Address::Symmetric(a) => a.to_string(),
+        other => format!("{:?}", other.ingress()),
+    }
 }
 
 /// The whole devnet.
@@ -106,8 +145,9 @@ pub fn read_plain_file(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl Devnet {
-    /// Reads `dir/devnet.json`.
-    pub fn load(dir: &Path) -> Result<Self, String> {
+    /// Reads `dir/devnet.json`. Only with `public` (a devnet build) may a host be other than a
+    /// literal loopback address (network D1; decision 0054).
+    pub fn load(dir: &Path, public: bool) -> Result<Self, String> {
         let path = dir.join(FILE);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -123,7 +163,34 @@ impl Devnet {
             }
             Err(e) => return Err(format!("cannot check {}: {e}", dir.display())),
         }
-        Self::parse(&text)
+        let devnet = Self::parse(&text)?;
+        devnet.check(public)?;
+        Ok(devnet)
+    }
+
+    /// Network D1's boundary: without `public`, every host is a literal loopback address.
+    pub fn check(&self, public: bool) -> Result<(), String> {
+        match self.nodes.iter().find(|n| !is_loopback(n.host.as_deref())) {
+            Some(n) if !public => Err(format!(
+                "node host {} is not loopback: only a devnet build runs a devnet beyond this computer",
+                n.host.as_deref().unwrap_or_default()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether any node is beyond loopback: the networks then listen on all interfaces and
+    /// authenticate peers by key alone (CW's IP check off; network D1).
+    pub fn public(&self) -> bool {
+        self.nodes.iter().any(|n| !is_loopback(n.host.as_deref()))
+    }
+
+    /// Each node's key and ingress address, for a client.
+    pub fn ingress_addresses(&self) -> Result<Vec<(ValidatorKey, Address)>, String> {
+        self.nodes
+            .iter()
+            .map(|n| Ok((n.key.clone(), dial(n.host.as_deref(), n.ingress)?)))
+            .collect()
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -139,16 +206,40 @@ impl Devnet {
             .ok_or("no nodes")?
             .iter()
             .map(|n| {
-                Ok(NodeEntry {
+                let host = match &n["host"] {
+                    Value::Null => None,
+                    v => {
+                        let h = v.as_str().ok_or("a host is not a string")?;
+                        if !valid_host(h) {
+                            return Err(format!(
+                                "{h:.64} is not an IPv4 address (127.0.0.1 for loopback)"
+                            ));
+                        }
+                        Some(h.to_string())
+                    }
+                };
+                let entry = NodeEntry {
                     key: key(&n["key"])?,
+                    host,
                     consensus: port(&n["consensus"], "consensus")?,
                     ingress: port(&n["ingress"], "ingress")?,
-                })
+                };
+                // A node with a host uses its port and the next (network D1), as init writes.
+                if entry.host.is_some() && entry.consensus.checked_add(1) != Some(entry.ingress) {
+                    return Err(
+                        "a node with a host has its ingress at its consensus port + 1".into(),
+                    );
+                }
+                Ok(entry)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut ports: Vec<u16> = nodes
+        // No two listeners share a port on one host (no host: loopback).
+        let mut ports: Vec<(&str, u16)> = nodes
             .iter()
-            .flat_map(|n| [n.consensus, n.ingress])
+            .flat_map(|n| {
+                let host = n.host.as_deref().unwrap_or("127.0.0.1");
+                [(host, n.consensus), (host, n.ingress)]
+            })
             .collect();
         ports.sort_unstable();
         if ports.windows(2).any(|w| w[0] == w[1]) {
@@ -171,7 +262,10 @@ impl Devnet {
         let nodes: Vec<Value> = self
             .nodes
             .iter()
-            .map(|n| json!({ "key": hex(n.key.as_ref()), "consensus": n.consensus, "ingress": n.ingress }))
+            .map(|n| match &n.host {
+                None => json!({ "key": hex(n.key.as_ref()), "consensus": n.consensus, "ingress": n.ingress }),
+                Some(h) => json!({ "key": hex(n.key.as_ref()), "host": h, "consensus": n.consensus, "ingress": n.ingress }),
+            })
             .collect();
         let clients: Vec<String> = self.clients.iter().map(|c| hex(c.as_ref())).collect();
         let v = json!({ "genesis": self.genesis, "nodes": nodes, "clients": clients });
@@ -179,7 +273,8 @@ impl Devnet {
     }
 
     /// Node `index` of the devnet in `dir`: its storage directory `dir/node-<index>`, the
-    /// genesis, and both networks' peers on loopback.
+    /// genesis, and both networks' peers. On a public devnet every node listens on all
+    /// interfaces, as its IP check is off (one decision, `public`).
     pub fn node(&self, dir: &Path, index: usize) -> Result<Node, String> {
         let me = self
             .nodes
@@ -197,23 +292,34 @@ impl Devnet {
         let consensus = self
             .nodes
             .iter()
-            .map(|n| (n.key.clone(), loopback(n.consensus)))
-            .collect();
+            .map(|n| Ok((n.key.clone(), dial(n.host.as_deref(), n.consensus)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let public = self.public();
+        let listen = |port| {
+            if public {
+                SocketAddr::from(([0, 0, 0, 0], port))
+            } else {
+                loopback(port)
+            }
+        };
+        let my_ingress = dial(me.host.as_deref(), me.ingress)?;
         Ok(Node {
             index,
             data,
             genesis,
             key: me.key.clone(),
             consensus: Peers {
-                listen: loopback(me.consensus),
+                listen: listen(me.consensus),
                 primary: consensus,
                 secondary: Vec::new(),
+                public,
             },
             // Validators do not meet on the ingress network: only clients dial in.
             ingress: Peers {
-                listen: loopback(me.ingress),
-                primary: vec![(me.key.clone(), loopback(me.ingress))],
+                listen: listen(me.ingress),
+                primary: vec![(me.key.clone(), my_ingress)],
                 secondary: self.clients.clone(),
+                public,
             },
         })
     }

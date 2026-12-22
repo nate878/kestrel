@@ -24,8 +24,8 @@ fn devnet_init_admits_w1_sizes() {
         assert!(!admits(n), "{n}");
     }
     let dir = scratch("sizes");
-    assert!(init(&dir, 5).is_err());
-    assert!(init(&dir, 22).is_err());
+    assert!(init(&dir, 5, &[]).is_err());
+    assert!(init(&dir, 22, &[]).is_err());
     assert!(!dir.exists());
 }
 
@@ -35,15 +35,15 @@ fn devnet_init_admits_w1_sizes() {
 fn interrupted_init_is_refused() {
     let dir = scratch("interrupted");
     begin(&dir).unwrap();
-    stage(&dir, 4).unwrap();
+    stage(&dir, 4, endpoints(4, &[]).unwrap()).unwrap();
     assert!(dir.join(kestrel_node::config::UNFINISHED).exists());
-    let err = Devnet::load(&dir).unwrap_err();
+    let err = Devnet::load(&dir, false).unwrap_err();
     assert!(err.contains("unfinished"), "{err}");
-    assert!(init(&dir, 4).unwrap_err().contains("exists"));
+    assert!(init(&dir, 4, &[]).unwrap_err().contains("exists"));
     std::fs::remove_dir_all(&dir).unwrap();
-    let devnet = init(&dir, 4).unwrap();
+    let devnet = init(&dir, 4, &[]).unwrap();
     assert!(!dir.join(kestrel_node::config::UNFINISHED).exists());
-    assert_eq!(Devnet::load(&dir).unwrap(), devnet);
+    assert_eq!(Devnet::load(&dir, false).unwrap(), devnet);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -55,13 +55,13 @@ fn concurrent_inits_one_wins() {
     let runs: Vec<_> = (0..2)
         .map(|_| {
             let dir = dir.clone();
-            std::thread::spawn(move || init(&dir, 4))
+            std::thread::spawn(move || init(&dir, 4, &[]))
         })
         .collect();
     let results: Vec<_> = runs.into_iter().map(|r| r.join().unwrap()).collect();
     let won: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
     assert_eq!(won.len(), 1, "{results:?}");
-    assert_eq!(&Devnet::load(&dir).unwrap(), won[0]);
+    assert_eq!(&Devnet::load(&dir, false).unwrap(), won[0]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -70,7 +70,7 @@ fn concurrent_inits_one_wins() {
 #[test]
 fn init_provisions_then_binds() {
     let dir = scratch("binds");
-    let devnet = init(&dir, 4).unwrap();
+    let devnet = init(&dir, 4, &[]).unwrap();
     let genesis = std::fs::read(dir.join(&devnet.genesis)).unwrap();
     let chain = chain_id(&genesis);
     for (i, entry) in devnet.nodes.iter().enumerate() {
@@ -110,14 +110,14 @@ fn init_draws_fresh_identities() {
             .chain(d.clients.iter().cloned())
             .collect()
     };
-    let (first, second) = (init(&a, 4).unwrap(), init(&b, 4).unwrap());
+    let (first, second) = (init(&a, 4, &[]).unwrap(), init(&b, 4, &[]).unwrap());
     assert_eq!(keys(&first).len(), 4 + CLIENTS);
     assert!(keys(&first).is_disjoint(&keys(&second)));
     for (k, client) in first.clients.iter().enumerate() {
         let key: ValidatorKey = client_key(&a, k).unwrap().public_key().into();
         assert_eq!(&key, client);
     }
-    assert!(init(&a, 4).unwrap_err().contains("exists"));
+    assert!(init(&a, 4, &[]).unwrap_err().contains("exists"));
     std::fs::remove_dir_all(&a).unwrap();
     std::fs::remove_dir_all(&b).unwrap();
 }
@@ -128,8 +128,42 @@ fn init_draws_fresh_identities() {
 fn devnet_dir_is_owner_only() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = scratch("mode");
-    init(&dir, 4).unwrap();
+    init(&dir, 4, &[]).unwrap();
     let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Network D1: `--host` gives each node its host and port, in order; the next port is its
+/// ingress. Bad input is refused before anything is created, and a build without the `devnet`
+/// feature refuses any host beyond loopback.
+#[test]
+fn devnet_hosts_checked_before_init() {
+    let hosts = |h: &[&str]| h.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    let four = hosts(&[
+        "127.0.0.1:30000",
+        "127.0.0.1:30002",
+        "127.0.0.1:30004",
+        "127.0.0.1:40000",
+    ]);
+    let got = endpoints(4, &four).unwrap();
+    assert_eq!(got[1], (Some("127.0.0.1".into()), 30_002, 30_003));
+    assert!(endpoints(4, &four[..3]).is_err(), "one per node");
+    for bad in [
+        "127.0.0.1",
+        "127.0.0.1:0",
+        "127.0.0.1:65535",
+        "[::1]:30000",
+        "a b:30000",
+    ] {
+        let mut h = four.clone();
+        h[0] = bad.into();
+        assert!(endpoints(4, &h).is_err(), "{bad}");
+    }
+    let mut overlap = four.clone();
+    overlap[1] = "127.0.0.1:30001".into();
+    assert!(endpoints(4, &overlap).unwrap_err().contains("overlaps"));
+    let mut public = four;
+    public[3] = "203.0.113.7:30000".into();
+    assert_eq!(endpoints(4, &public).is_ok(), crate::output::devnet());
 }
