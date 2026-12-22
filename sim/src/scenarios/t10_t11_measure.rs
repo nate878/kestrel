@@ -10,8 +10,9 @@
 //!   report of its finalization;
 //! - payment-in-wallet proxy: from the client sending a transfer to every member (300 real
 //!   transfers a second, `load.rs`) to marshal delivering its finalized block at each validator.
-//!   It includes the client's link to the members (decision 0052, D-3), and leaves out the way
-//!   back to the wallet (one way 20–60 ms on the home profile);
+//!   It includes the client's link to the members (decision 0052, D-3). It leaves out the other
+//!   hops of a wallet behind a public node: from that node to the leader, and the answer's way
+//!   back (one way 20–60 ms each on the home profile);
 //! - upload: bytes each validator handed to the network on all five channels, per second.
 
 use std::time::Duration;

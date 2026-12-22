@@ -130,7 +130,7 @@ pub struct Report {
     pub finality: Quantiles,
     /// Build to marshal's delivery of the stored, finalized block at each validator.
     pub delivery: Quantiles,
-    /// The payment-in-wallet proxy: payment arrival at the leader to marshal's delivery of its
+    /// The payment-in-wallet proxy: from the client's send to marshal's delivery of its
     /// finalized block at each validator.
     pub payment: Quantiles,
     /// Bytes per second each validator sent, all channels: mean, and the largest sender's.

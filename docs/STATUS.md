@@ -8,7 +8,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 - PR 10's real-process run (10a to 10f are merged);
 - the M1 tag.
 
-**Next step:** `docs/ROADMAP.md` step 1 (finish M1), with #130, then PR 10's real-process run. Step 0 (dev setup) is done.
+**Next step:** `docs/ROADMAP.md` step 1 (finish M1), with #130, then the rest of step 1 in order. Step 0 (dev setup) is done.
 
 ## Open pull requests
 
@@ -48,6 +48,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
+- Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
 - Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
