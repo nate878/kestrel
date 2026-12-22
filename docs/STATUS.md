@@ -50,10 +50,12 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
+- Commonware's shard engine keeps up to 64 unclaimed shards per peer, by our setting: up to 604 MB from 18 peers at the widest shard (read from the code, not measured; decision 0057). See whether a smaller setting is enough.
 - Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
 
 ## Questions for the owner
 
+- Byte-based queue limits (network C2): adopt the draft bound or close the item? Decision 0057, proposed, recommends closing it for now.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.
