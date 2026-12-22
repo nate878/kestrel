@@ -13,7 +13,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 - #130 (draft): the `m1_stall_recover` fix (decision 0056), the payment bar at 13 validators (decision 0058), and the first full nightly set since the scenarios behind the failure stopped running.
 - #131 (draft, stacked on #130): decision 0057, no tighter byte bound on queued input for now, with an issue draft for Commonware.
-- The shard buffer's pull request (draft, stacked on #131): at most 16 unclaimed shards a peer, was 64 (decision 0059).
+- #132 (draft, stacked on #131): at most 16 unclaimed shards a peer, was 64 (decision 0059).
 
 ## Landed ahead of the roadmap
 
