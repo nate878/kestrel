@@ -350,8 +350,8 @@ E1. Marshal's registry of unclaimed certification gates holds at most 16; regist
 
 ### Patch 8: a frame limit per channel (N)
 
-N1. A channel may be registered on the authenticated transport with a frame limit of its own. A frame over it is charged to its sender's rate, then dropped without entering the channel's queue; the connection stays up. A channel registered without one behaves as shipped, and sending is as shipped on every channel (network C2; decision 0057).
-- Evidence (test): `test_deliver_drops_frame_over_channel_limit` (one byte over is dropped without an error and uses up the sender's burst, exactly at the limit is queued, a channel without a limit takes both, and sending over the limit does not panic); CW's p2p suite; network C2's `oversized_frame_never_queued`.
+N1. A channel may be registered on the authenticated transport with a frame limit of its own. A received frame whose payload is over that limit and at most `MAX_MESSAGE` is charged to its sender's rate, then dropped before the channel's queue, and the connection stays up. Everything else is as shipped: a channel without its own limit, sending, a payload over `MAX_MESSAGE`, and an envelope that does not decode (network C2; decision 0057).
+- Evidence (test), in simulated time with a burst of 1: `test_deliver_drops_frame_over_channel_limit` (one byte over is dropped without an error, and the next frame waits for the rate; exactly at the limit is queued) and `test_channel_limit_is_inbound_only` (a sender with a limit delivers a frame over it to a receiver without one); CW's p2p suite, which covers `MAX_MESSAGE`; network C2's `oversized_frame_never_queued`.
 - **Upstream:** Kestrel drops the patch when upstream offers an equivalent limit.
 
 ### Block path under weights (B)
