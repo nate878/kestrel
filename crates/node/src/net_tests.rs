@@ -33,6 +33,25 @@ fn free() -> SocketAddr {
         .unwrap()
 }
 
+/// One frame within 100 ms, or within `left` if less (Codex 10a: no frame is credited after the
+/// deadline). A closed receiver fails the test at once rather than spinning to the deadline.
+async fn recv_within(
+    context: &tokio::Context,
+    receiver: &mut lookup::Receiver<ValidatorKey>,
+    left: Duration,
+) -> Result<Option<(ValidatorKey, Vec<u8>)>, String> {
+    let recv = receiver.recv();
+    let sleep = context.sleep(left.min(Duration::from_millis(100)));
+    futures::pin_mut!(recv, sleep);
+    match futures::future::select(recv, sleep).await {
+        futures::future::Either::Left((Ok((from, frame)), _)) => {
+            Ok(Some((from, frame.as_ref().to_vec())))
+        }
+        futures::future::Either::Left((Err(e), _)) => Err(format!("the receiver closed: {e}")),
+        futures::future::Either::Right(_) => Ok(None),
+    }
+}
+
 #[test]
 fn two_nodes_handshake_over_loopback() {
     set_process_chain(CHAIN).unwrap();
@@ -71,29 +90,24 @@ fn two_nodes_handshake_over_loopback() {
         let ((mut from_c, _), _c, _hc) = start(3, c, CHAIN, me_and((3, c), (2, b)));
         let ((mut from_d, _), _d, _hd) = start(4, d, OTHER, me_and((4, d), (2, b)));
 
-        // Each sender retries until its frame is accepted or 10 s pass; only A's arrives.
-        let mut got = Vec::new();
-        for _ in 0..100 {
+        // Each sender retries for the whole 10 s window (a monotonic deadline, not a count of
+        // iterations: while A's frames arrive at once an iteration takes microseconds, which
+        // ended the window early on CI); only A's arrives.
+        let mut a_arrived = false;
+        let window = std::time::Instant::now() + Duration::from_secs(10);
+        while let Some(left) = window.checked_duration_since(std::time::Instant::now()) {
             for (sender, tag) in [(&mut from_a, 1u8), (&mut from_c, 3), (&mut from_d, 4)] {
                 let _ = sender.send(Recipients::One(public(2)), vec![tag], false);
             }
-            let recv = at_b.recv();
-            let sleep = context.sleep(Duration::from_millis(100));
-            futures::pin_mut!(recv, sleep);
-            if let futures::future::Either::Left((Ok((from, frame)), _)) =
-                futures::future::select(recv, sleep).await
-            {
-                got.push((from, frame.as_ref().to_vec()));
+            if let Some((from, frame)) = recv_within(&context, &mut at_b, left).await.unwrap() {
+                assert!(
+                    from == public(1) && frame == [1],
+                    "a frame from outside the peer set or another chain arrived: {frame:?}"
+                );
+                a_arrived = true;
             }
         }
-        assert!(
-            got.iter().any(|(from, f)| *from == public(1) && f == &[1]),
-            "A's frame never arrived"
-        );
-        assert!(
-            got.iter().all(|(from, _)| *from == public(1)),
-            "a frame from outside the peer set or another chain arrived: {got:?}"
-        );
+        assert!(a_arrived, "A's frame never arrived");
 
         // Controls (Codex round 3): E (key 5) tracks C and D, and both dial it under CHAIN's
         // namespace. Both frames arrive, so above C was refused only for being untracked, and
@@ -107,20 +121,17 @@ fn two_nodes_handshake_over_loopback() {
         );
         let ((mut c_to_e, _), _c2, _hc2) = start(3, c2, CHAIN, me_and((3, c2), (5, e)));
         let ((mut d_to_e, _), _d2, _hd2) = start(4, d2, CHAIN, me_and((4, d2), (5, e)));
+        // Until both arrive, or 30 s pass (a monotonic deadline: C's frames arriving at once
+        // must not use up D's time to dial; CI runs 49715420507 and 49695620563).
         let mut from = std::collections::BTreeSet::new();
-        for _ in 0..100 {
-            if from.len() == 2 {
-                break;
-            }
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while from.len() < 2
+            && let Some(left) = deadline.checked_duration_since(std::time::Instant::now())
+        {
             for (sender, tag) in [(&mut c_to_e, 3u8), (&mut d_to_e, 4)] {
                 let _ = sender.send(Recipients::One(public(5)), vec![tag], false);
             }
-            let recv = at_e.recv();
-            let sleep = context.sleep(Duration::from_millis(100));
-            futures::pin_mut!(recv, sleep);
-            if let futures::future::Either::Left((Ok((peer, _)), _)) =
-                futures::future::select(recv, sleep).await
-            {
+            if let Some((peer, _)) = recv_within(&context, &mut at_e, left).await.unwrap() {
                 from.insert(peer);
             }
         }
