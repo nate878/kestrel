@@ -53,7 +53,7 @@ fn history_labels() {
     let text = history_text(&[entry(0), entry(3)], &me, Stream::Out);
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("  ── History ─"), "{text}");
-    assert_eq!(lines[2], "  ✓ Sent      5.00 KSTL   fee 0.002762 KSTL");
+    assert_eq!(lines[2], "  ✔ Sent      5.00 KSTL   fee 0.002762 KSTL");
     let to = to.encode();
     assert_eq!(
         lines[3],
@@ -74,7 +74,7 @@ fn history_labels() {
     assert!(history_text(&[], &me, Stream::Out).contains("\n  No payments sent"));
 }
 
-/// H2: "Sent ✓" and "Received ✓" only for a transfer this account sent or received; any other
+/// H2: "Sent ✔" and "Received ✔" only for a transfer this account sent or received; any other
 /// receipt is shown as what it is.
 #[test]
 fn failed_or_non_transfer_receipt_not_received() {
@@ -103,5 +103,5 @@ fn failed_or_non_transfer_receipt_not_received() {
     };
     let text = history_text(&[entry], &me, Stream::Out);
     assert!(text.contains("! Type 7"), "{text}");
-    assert!(!text.contains('✓'), "{text}");
+    assert!(!text.contains('✔'), "{text}");
 }

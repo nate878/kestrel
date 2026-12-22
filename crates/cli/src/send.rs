@@ -3,7 +3,7 @@
 //! The address is checked before anything else, offline. The command then proves the
 //! account's state, shows the full address, amount and fee, and asks. After a yes it sends the
 //! signed transfer to every node, watches the account's proven nonce, and once it has
-//! advanced finds the transfer's receipt in the blocks since. "✓" means that receipt was
+//! advanced finds the transfer's receipt in the blocks since. "✔" means that receipt was
 //! verified on a finalized block and saved (H2); 30 s without one gives P3's lines.
 
 use std::time::{Duration, Instant};

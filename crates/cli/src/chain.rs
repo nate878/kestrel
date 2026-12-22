@@ -20,6 +20,8 @@ pub struct Chain {
     pub params: Params,
     /// Each node's key and ingress address, in the devnet's order.
     pub nodes: Vec<(ValidatorKey, SocketAddr)>,
+    /// Each of `nodes`' number in the devnet (`--node <i>` keeps one).
+    pub numbers: Vec<usize>,
     /// The wallets' client key, the command's ingress identity (network D1); taken by the
     /// session that uses it.
     pub client: Option<CompositeSigningKey>,
@@ -47,11 +49,16 @@ pub fn select(home: &Path, node: Option<usize>) -> Result<Chain, String> {
         }
         nodes = vec![nodes.swap_remove(i)];
     }
+    let numbers = match node {
+        Some(i) => vec![i],
+        None => (0..nodes.len()).collect(),
+    };
     let (pins, params) = pins(&selected.genesis)?;
     Ok(Chain {
         pins,
         params,
         nodes,
+        numbers,
         client: Some(selected.client),
         _lock: selected.lock,
     })
