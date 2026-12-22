@@ -1,7 +1,7 @@
 # 0048: the sim drives the real node: its view of the engine, the members' storage and the load (M1 PR 6e)
 
 Date: 2026-12-14
-Status: accepted (decided by Claude on the owner's standing instructions, 2026-12-14; for the owner's review with PR 6e)
+Status: accepted (decided by Claude on the owner's standing instructions, 2026-12-14; for the owner's review with PR 6e); its deadline miss amended by decision 0056 (owner, 2026-12-21)
 
 ## Context
 6e switches the sim's coded runs from its stand-ins to `kestrel_node::start` and `engine` (plan Task 7; decisions 0041 D-2 and D-5, 0042, 0047). Four points were not fixed by the plan:

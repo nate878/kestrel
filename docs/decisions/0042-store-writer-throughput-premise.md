@@ -1,7 +1,7 @@
 # 0042: the store writer stays first in, first out; its throughput premise
 
 Date: 2026-12-14
-Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the premise restated after round 3; the setup check approved and the walk back to polling after round 4, with decision 0044)
+Status: accepted (owner, 2026-12-14: option (a) after 6b's Codex round 2; the premise restated after round 3; the setup check approved and the walk back to polling after round 4, with decision 0044); the sentence on cancelled certifications replaced by decision 0056 (owner, 2026-12-21)
 
 ## Context
 6a's store writer serves requests one at a time, in the order they take its write lock (execution AP3). 6a's Codex round 3 found that nothing bounds the verifications waiting on it.
