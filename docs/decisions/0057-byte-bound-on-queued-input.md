@@ -30,7 +30,7 @@ So it cannot bound bytes, by total or by channel, without a patch. A received fr
 **Recommendation: not now. Keep C2 as it is.**
 - The bound already holds. What the patch saves is 142 MB in the worst case, on an 8 GB machine, and only while a node's readers are stalled and peers keep sending the largest frames.
 - C2 stays within its 320 MiB up to 30 peers, so up to a committee of 28. D1 stops at 19.
-- It is not the largest buffer peers can fill. Behind the shard channel, Commonware's shard engine keeps up to 64 shards per peer that no block has claimed yet (vendored `marshal/coding/shards/engine.rs:1075-1088`; our setting, `crates/node/src/engine.rs:323`). At the widest shard that is 33.6 MB a peer, 604 MB from 18 peers. This is from reading the code, not measured. Lowering that setting needs no patch.
+- It is not the largest buffer peers can fill. Behind the shard channel, Commonware's shard engine keeps up to 64 shards per peer that no block has claimed yet (vendored `marshal/coding/shards/engine.rs:1075-1088`; our setting, `crates/node/src/engine.rs:323`). At the widest shard that is 33.6 MB a peer: 201 MB from the 6 faulty members a committee of 19 tolerates, 604 MB if all 18 peers did it. This is from reading the code, not measured. Lowering that setting needs no patch.
 - **Revisit** when a committee over 28 is planned, when `commonware-p2p` has to be patched for another reason, or when upstream offers a limit per channel.
 
 ## Alternatives considered
@@ -39,6 +39,7 @@ So it cannot bound bytes, by total or by channel, without a patch. A received fr
 - **More networks, grouped by frame size:** each adds a port, a handshake and a connection per peer.
 
 ## Consequences
-- If accepted: rules added 1 (Patch 8's N1), changed 2 (network C2, consensus F1–F2), removed 0. Kestrel's check after the queue stays, because the simulated network has no per-channel limit.
+- If accepted: rules added 1 (Patch 8's N1), changed 3 (network C2, consensus F1 and F2), removed 0. Kestrel's check after the queue stays, because the simulated network has no per-channel limit.
+- The code pull request then also updates `vendor/README.md`, `crates/node/README.md`, the comment in `crates/consensus/Cargo.toml`, `scripts/devnet-smoke.sh`'s figure, and both vendor scripts, which name one crate today.
 - If declined: this record is kept as declined, the spec changes are dropped from the pull request, and ROADMAP step 1 item 2 closes.
-- Neither bound counts the one frame each connection is receiving, at most `MAX_MESSAGE` each: 26.7 MB at 18 validators and 4 clients.
+- Neither bound counts: the one frame each connection is receiving, at most `MAX_MESSAGE` (26.7 MB at 18 validators and 4 clients); each connection's 64 KiB read buffer; the shard engine's second mailbox, of decoded shards (10.0 MB); and the unclaimed shards above.
