@@ -4,7 +4,6 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 **Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 are merged, the last with #114 on 2026-12-16. Left:
 - the nightly long-simulation job, red on `main` every night since 2026-12-16. #130 fixes `m1_stall_recover`, where all four readable logs stop, and sets the payment bar the two `t10_t11_n13` runs behind it missed (decisions 0056, 0058);
-- byte-based queue limits;
 - PR 10's real-process run (10a to 10f are merged);
 - the M1 tag.
 
@@ -13,6 +12,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 ## Open pull requests
 
 - #130 (draft): the `m1_stall_recover` fix (decision 0056), the payment bar at 13 validators (decision 0058), and the first full nightly set since the scenarios behind the failure stopped running.
+- #131 (draft, stacked on #130): decision 0057, no byte bound on queued input for now, with an issue draft for Commonware.
 
 ## Landed ahead of the roadmap
 
