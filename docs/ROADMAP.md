@@ -4,7 +4,7 @@ The order of work from 2026-12-21 (decision 0055). Current state: `docs/STATUS.m
 
 Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Build plan). **The order differs in one place:** M6 (batch spreading) comes before M5 (public testnet). The design plan lists it after M5, but already allows it "before a wider public push".
 
-## Step 0: Dev setup
+## Step 0: Dev setup (done with #128 and #129)
 
 - **Goal:** a short status page, a roadmap, and a Claude Code setup tuned for Opus 5.6.
 - **PRs, in order:**

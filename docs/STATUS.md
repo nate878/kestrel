@@ -8,11 +8,11 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 - PR 10's real-process run (10a to 10f are merged);
 - the M1 tag.
 
-**Next step:** finish `docs/ROADMAP.md` step 0 (dev setup), then step 1 (finish M1).
+**Next step:** `docs/ROADMAP.md` step 1 (finish M1), starting with the nightly failure. Step 0 (dev setup) is done.
 
 ## Open pull requests
 
-From `gh`, 2026-12-21: only step 0's own two, #128 and #129.
+None once #129 is merged (`gh`, 2026-12-21).
 
 ## Landed ahead of the roadmap
 
