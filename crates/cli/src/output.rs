@@ -1,6 +1,6 @@
 //! The CLI's output style (`crates/cli/README.md`): addresses in full in groups of four,
 //! amounts aligned on their decimal point, colour only on a terminal without `NO_COLOR`, and in
-//! a devnet build the header `Kestrel · DEVNET` first on every stream (wallet-trust X1e). The
+//! a devnet build the header `◆ Kestrel · DEVNET` first on every stream (wallet-trust X1e). The
 //! look itself is `ui`'s.
 
 use std::io::{self, IsTerminal as _, Write};
@@ -111,7 +111,7 @@ pub fn stale_mark(header_ms: u64, now_ms: u64) -> Option<String> {
     }
 }
 
-fn span(ms: u64) -> String {
+pub fn span(ms: u64) -> String {
     let s = ms / 1_000;
     match s {
         0..120 => format!("{s} s"),
@@ -168,18 +168,22 @@ pub fn set_json(json: bool) {
     JSON.store(json, Ordering::SeqCst);
 }
 
-/// The header every text stream starts with, then a blank line: `Kestrel · DEVNET` in a
+/// The header every text stream starts with, then a blank line: `◆ Kestrel · DEVNET` in a
 /// devnet build (X1e), `Kestrel` otherwise; dim on a terminal.
 pub fn header(stream: Stream) -> String {
-    let title = if devnet() {
+    format!(
+        "{}\n\n",
+        crate::ui::title(crate::ui::Ink::of(stream), title_text())
+    )
+}
+
+/// `Kestrel · DEVNET` in a devnet build, `Kestrel` otherwise (X1e).
+pub const fn title_text() -> &'static str {
+    if devnet() {
         "Kestrel · DEVNET"
     } else {
         "Kestrel"
-    };
-    format!(
-        "  {}\n\n",
-        crate::ui::paint(crate::ui::Ink::of(stream), crate::ui::Style::Dim, title)
-    )
+    }
 }
 static ERR_LABELLED: AtomicBool = AtomicBool::new(false);
 /// Every stream that is a terminal shares one label: they all reach the same screen.
@@ -234,6 +238,19 @@ impl Stream {
         } else {
             header(self)
         }
+    }
+
+    /// Takes the stream's label for a screen that writes its own title line (the home
+    /// screen): true if it was not written yet, so the caller writes it now.
+    pub fn claim_label(self) -> bool {
+        let flag = if self.is_terminal() {
+            &TERMINAL_LABELLED
+        } else if self == Self::Out {
+            &OUT_LABELLED
+        } else {
+            &ERR_LABELLED
+        };
+        !flag.swap(true, Ordering::SeqCst)
     }
 
     /// Writes `text`, after the label if this is the stream's first text.

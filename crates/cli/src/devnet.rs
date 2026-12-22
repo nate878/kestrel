@@ -32,8 +32,8 @@ pub const TEST_PHRASE: &str = "abandon abandon abandon abandon abandon abandon a
      abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon art";
 /// The test phrase's accounts funded at genesis: account 0 is the wallets' (9c), 1–64 the
-/// load client's.
-pub const ACCOUNTS: u32 = 65;
+/// load client's, 65 the faucet's (network D7).
+pub const ACCOUNTS: u32 = 66;
 /// Each account's genesis balance.
 pub const FUNDS: u64 = 1_000_000_000_000;
 /// The devnet's client keys (decision 0052): client 0 is the load client's, 1–3 the wallets'.
@@ -86,8 +86,12 @@ pub fn client_key(dir: &Path, k: usize) -> Result<CompositeSigningKey, String> {
     let bytes = Zeroizing::new(
         std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?,
     );
+    client_key_from(&bytes, &path)
+}
+
+/// A client key from the bytes of its file at `path` (named in errors).
+pub fn client_key_from(bytes: &[u8], path: &Path) -> Result<CompositeSigningKey, String> {
     let seed: &[u8; PRIVATE_KEY_LEN] = bytes
-        .as_slice()
         .try_into()
         .map_err(|_| format!("{} does not hold a key", path.display()))?;
     CompositeSigningKey::from_bytes(seed, CompositePurpose::ValidatorConsensus)
@@ -95,14 +99,69 @@ pub fn client_key(dir: &Path, k: usize) -> Result<CompositeSigningKey, String> {
 }
 
 /// Creates the devnet of `n` validators in `dir`, which must not exist.
-pub fn init(dir: &Path, n: usize) -> Result<Devnet, String> {
+/// Each node's host (`None`: loopback) and consensus port; its ingress port is the next one
+/// (network D1). Without `hosts`, loopback at the fixed bases. Checked before anything is
+/// created: one `host:port` per node, an IPv4 address, ports 1 to 65,534, no overlapping
+/// pair on one host, and (in a build without the `devnet` feature) loopback only.
+pub fn endpoints(n: usize, hosts: &[String]) -> Result<Vec<(Option<String>, u16, u16)>, String> {
+    use kestrel_node::config::{is_loopback, valid_host};
+    if hosts.is_empty() {
+        return (0..n)
+            .map(|i| {
+                let i = u16::try_from(i).map_err(|e| e.to_string())?;
+                Ok((None, CONSENSUS_BASE + i, INGRESS_BASE + i))
+            })
+            .collect();
+    }
+    if hosts.len() != n {
+        return Err(format!(
+            "{} --host given for {n} validators: give one host:port per node, in order",
+            hosts.len()
+        ));
+    }
+    let mut out: Vec<(Option<String>, u16, u16)> = Vec::with_capacity(n);
+    for typed in hosts {
+        let (host, port) = typed
+            .rsplit_once(':')
+            .ok_or_else(|| format!("{typed}: give host:port, such as pc.example:30000"))?;
+        let port: u16 = port
+            .parse()
+            .ok()
+            .filter(|p| (1..=65_534).contains(p))
+            .ok_or_else(|| {
+                format!("{typed}: the port must be 1 to 65534 (the next one is its ingress)")
+            })?;
+        if !valid_host(host) {
+            return Err(format!(
+                "{typed}: the host must be an IPv4 address (127.0.0.1 for loopback); host names are not supported yet"
+            ));
+        }
+        if !crate::output::devnet() && !is_loopback(Some(host)) {
+            return Err(format!(
+                "{typed}: only a devnet build runs a devnet beyond this computer (scripts/install.sh builds one)"
+            ));
+        }
+        for (other, p, _) in &out {
+            if other.as_deref() == Some(host) && port.abs_diff(*p) < 2 {
+                return Err(format!(
+                    "{typed}: overlaps another node's ports on {host} (each node uses its port and the next)"
+                ));
+            }
+        }
+        out.push((Some(host.to_string()), port, port + 1));
+    }
+    Ok(out)
+}
+
+pub fn init(dir: &Path, n: usize, hosts: &[String]) -> Result<Devnet, String> {
     if !admits(n) {
         return Err(format!(
             "{n} validators: a devnet has 4, 7, 10, 13, 16 or 19 (n = 3f + 1)"
         ));
     }
+    let endpoints = endpoints(n, hosts)?;
     begin(dir)?;
-    let devnet = stage(dir, n)?;
+    let devnet = stage(dir, n, endpoints)?;
     let marker = dir.join(kestrel_node::config::UNFINISHED);
     std::fs::remove_file(&marker)
         .and_then(|()| sync_dir(dir))
@@ -138,7 +197,11 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Everything after `begin` but removing the marker: an interrupted init stops here.
-pub(crate) fn stage(dir: &Path, n: usize) -> Result<Devnet, String> {
+pub(crate) fn stage(
+    dir: &Path,
+    n: usize,
+    endpoints: Vec<(Option<String>, u16, u16)>,
+) -> Result<Devnet, String> {
     // Each node in its own runtime: provision, export the public key, wait for the genesis,
     // bind, create the stores.
     let mut keys = Vec::with_capacity(n);
@@ -173,16 +236,14 @@ pub(crate) fn stage(dir: &Path, n: usize) -> Result<Devnet, String> {
         genesis: GENESIS.into(),
         nodes: keys
             .into_iter()
-            .enumerate()
-            .map(|(i, key)| {
-                let i = u16::try_from(i).map_err(|e| e.to_string())?;
-                Ok(NodeEntry {
-                    key,
-                    consensus: CONSENSUS_BASE + i,
-                    ingress: INGRESS_BASE + i,
-                })
+            .zip(endpoints)
+            .map(|(key, (host, consensus, ingress))| NodeEntry {
+                key,
+                host,
+                consensus,
+                ingress,
             })
-            .collect::<Result<_, String>>()?,
+            .collect(),
         clients,
     };
     write(&dir.join(&devnet.genesis), &genesis)?;

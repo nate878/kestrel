@@ -53,28 +53,39 @@ fn history_labels() {
     let text = history_text(&[entry(0), entry(3)], &me, Stream::Out);
     let lines: Vec<&str> = text.lines().collect();
     assert!(lines[0].starts_with("  ── History ─"), "{text}");
-    assert_eq!(lines[2], "  ✓ Sent      5.00 KSTL   fee 0.002762 KSTL");
+    // A bordered table: header, then one row per payment, aligned.
+    assert!(lines[2].starts_with("  ╭"), "{text}");
+    assert!(
+        lines[3].contains("Payment") && lines[3].contains("Fee"),
+        "{text}"
+    );
+    let sent = lines
+        .iter()
+        .find(|l| l.contains("✔ Sent"))
+        .expect("the sent row");
+    assert!(
+        sent.contains("5.00 KSTL") && sent.contains("0.002762 KSTL"),
+        "{sent}"
+    );
+    assert!(sent.contains("1970-01-01 00:00"), "{sent}");
+    assert!(lines.iter().any(|l| l.contains("✗ Failed 3")), "{text}");
+    // Each address in full, in groups of four, under its number.
     let to = to.encode();
-    assert_eq!(
-        lines[3],
-        format!("    To    {}", crate::output::group(&to[..32]))
+    assert!(
+        text.contains(&format!("  1 To  {}", crate::output::group(&to[..32]))),
+        "{text}"
     );
-    assert_eq!(
-        lines[4],
-        format!("          {}", crate::output::group(&to[32..]))
-    );
-    assert_eq!(lines[5], "    1970-01-01 00:00 UTC · block 7");
-    assert!(lines[7].starts_with("  ✗ Failed 3"), "{}", lines[7]);
+    assert!(text.contains(&crate::output::group(&to[32..])), "{text}");
     assert!(
         text.ends_with(
-            "  Payments to this wallet are not listed yet; your balance\n  includes them."
+            "  Payments others sent to this wallet are not listed yet;\n  your balance includes them."
         ),
         "{text}"
     );
     assert!(history_text(&[], &me, Stream::Out).contains("\n  No payments sent"));
 }
 
-/// H2: "Sent ✓" and "Received ✓" only for a transfer this account sent or received; any other
+/// H2: "Sent ✔" and "Received ✔" only for a transfer this account sent or received; any other
 /// receipt is shown as what it is.
 #[test]
 fn failed_or_non_transfer_receipt_not_received() {
@@ -103,5 +114,5 @@ fn failed_or_non_transfer_receipt_not_received() {
     };
     let text = history_text(&[entry], &me, Stream::Out);
     assert!(text.contains("! Type 7"), "{text}");
-    assert!(!text.contains('✓'), "{text}");
+    assert!(!text.contains('✔'), "{text}");
 }

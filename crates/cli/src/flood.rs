@@ -13,7 +13,7 @@ use kestrel_consensus::handshake::{HandshakeSigner, set_process_chain};
 use kestrel_consensus::key::ValidatorKey;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_node::channels::{INGRESS, Limits};
-use kestrel_node::config::{Devnet, loopback};
+use kestrel_node::config::Devnet;
 use kestrel_node::net;
 
 /// How often the frames sent are printed.
@@ -21,7 +21,7 @@ const REPORT: Duration = Duration::from_secs(10);
 
 /// Floods the devnet in `dir` from client `client` until stopped.
 pub fn run(dir: &Path, client: usize) -> Result<(), String> {
-    let devnet = Devnet::load(dir)?;
+    let devnet = Devnet::load(dir, crate::output::devnet())?;
     let genesis = std::fs::read(dir.join(&devnet.genesis))
         .map_err(|e| format!("cannot read the genesis: {e}"))?;
     let chain = Chain::of(&genesis).map_err(|e| format!("the genesis: {e:?}"))?;
@@ -35,16 +35,13 @@ pub fn run(dir: &Path, client: usize) -> Result<(), String> {
         ));
     }
     let signer = HandshakeSigner::new(key).map_err(|e| format!("the client key: {e:?}"))?;
-    let nodes: Vec<_> = devnet
-        .nodes
-        .iter()
-        .map(|n| (n.key.clone(), loopback(n.ingress)))
-        .collect();
+    let nodes: Vec<_> = devnet.ingress_addresses()?;
+    let public = devnet.public();
     commonware_runtime::Runner::start(
         tokio::Runner::new(tokio::Config::new()),
         |context| async move {
             let limits = Limits::compute(&me);
-            let net = net::client(&context, signer, &chain_id, &limits, &nodes)?;
+            let net = net::client(&context, signer, &chain_id, &limits, &nodes, public)?;
             let frame = vec![0xff; limits.max_message_of(&INGRESS)];
             let (mut transactions, mut proofs) = (net.transactions.0, net.proofs.0);
             let (mut sent, mut since) = (0usize, context.current());

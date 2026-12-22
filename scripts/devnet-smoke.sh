@@ -73,6 +73,21 @@ grep -q '"finalized":true' <<<"$sent" || fail "the payment was not finalized: $s
 grep -q '"balance":5000000000' <(HOME=$b "$KESTREL" balance --json) || fail "wallet B's balance is not 5 KSTL"
 tx=$(grep -o '"tx":"[0-9a-f]*"' <<<"$sent")
 grep -q "$tx" <("$KESTREL" history --json) || fail "wallet A's history does not list the payment $tx"
+# Network D6 and D7: an empty wallet in a home that imported this devnet's access (client 2)
+# takes 7 KSTL from the faucet (its account created by the payment), verifies exactly 7, and
+# lists the faucet's verified receipt.
+LETTER_ADVICE="letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid letter advice cage absurd amount doctor acoustic bless"
+d=$work/d
+mkdir -p "$d"
+"$KESTREL" devnet export --wallet "$work/access" >/dev/null || fail "kestrel devnet export failed"
+HOME=$d "$KESTREL" devnet import "$work/access" "$work/imported" >/dev/null || fail "kestrel devnet import failed"
+printf '%s\n' "$LETTER_ADVICE" n | HOME=$d "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet D's restore failed"
+faucet=$(HOME=$d "$KESTREL" faucet 7 --json 2>&1) || fail "kestrel faucet failed: $faucet"
+grep -q '"finalized":true' <<<"$faucet" && grep -q '"amount":7000000000' <<<"$faucet" \
+  || fail "the faucet payment was not finalized: $faucet"
+grep -q '"balance":7000000000[,}]' <(HOME=$d "$KESTREL" balance --json) || fail "the imported wallet's balance is not exactly 7 KSTL"
+ftx=$(grep -o '"tx":"[0-9a-f]*"' <<<"$faucet")
+grep -q "$ftx" <(HOME=$d "$KESTREL" history --json) || fail "the imported wallet's history does not list the faucet's receipt $ftx"
 other=$work/other mixed=$work/mixed
 mkdir -p "$work/c/.kestrel"
 HOME=$work/c "$KESTREL" devnet init "$other" --validators 4 >/dev/null
@@ -81,7 +96,7 @@ echo "$mixed" >"$work/c/.kestrel/devnet"
 printf '%s\n' "$TEST_WORDS" n | HOME=$work/c "$KESTREL" wallet restore >/dev/null 2>&1 || fail "wallet C's restore failed"
 rc=0; untrusted=$(HOME=$work/c "$KESTREL" balance --node 0 2>&1) || rc=$?
 [ "$rc" -eq 2 ] && ! grep -q Balance <<<"$untrusted" || fail "another devnet's node list was trusted (exit $rc): $untrusted"
-echo "1b. wallet: sent 5 KSTL, verified ($(grep -o '"seconds":[0-9.]*' <<<"$sent")); B's balance 5 KSTL; another devnet's node list verified nothing"
+echo "1b. wallet: sent 5 KSTL, verified ($(grep -o '"seconds":[0-9.]*' <<<"$sent")); B's balance 5 KSTL; an empty imported wallet (client 2) took 7 from the faucet, verified 7 and listed its receipt; another devnet's node list verified nothing"
 
 # 2. kill -9 one node, restart it, and it rejoins.
 kill -9 "$(cat "$dir/logs/node-3.pid")"
@@ -116,7 +131,8 @@ for _ in $(seq 30); do
   kill -0 "$flooder" 2>/dev/null || fail "the flooding client stopped: $(cat "$dir/logs/flood.log")"
   for i in 0 1 2 3; do
     pid=$(cat "$dir/logs/node-$i.pid")
-    rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null) || fail "node $i is not running"
+    # Resident memory in kB, from `ps` (Linux and macOS alike).
+    rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ') || fail "node $i is not running"
     [ -n "$rss" ] || fail "node $i is not running"
     peak=$(( rss > peak ? rss : peak ))
   done

@@ -111,6 +111,15 @@ pub async fn my_address(context: &tokio::Context) -> Result<Address, Failed> {
         .map_err(key_error)
 }
 
+/// The wallet's address, or `None` when there is no wallet yet; any other failure stops.
+pub async fn maybe_address(context: &tokio::Context) -> Result<Option<Address>, Failed> {
+    match Keys::address_only(context.child("keys")).await {
+        Ok(address) => Ok(Some(address)),
+        Err(kestrel_wallet::keys::Error::NoWallet) => Ok(None),
+        Err(e) => Err(key_error(e)),
+    }
+}
+
 pub fn address(keys: &Keys) -> Result<Address, Failed> {
     keys.address()
         .map_err(|e| Failed::from(format!("Cannot open the wallet: {e}.")))
@@ -357,50 +366,62 @@ pub fn history(json: bool, node: Option<usize>) -> Result<(), Failed> {
     })?
 }
 
+/// The history as a bordered table (owner, 2026-12-16), then each payment's address in full,
+/// in groups of four, under its number: an address is never shortened.
 fn history_text(entries: &[Entry], me: &Address, stream: Stream) -> String {
+    use comfy_table::{CellAlignment, Table, presets};
     let (ink, width) = (Ink::of(stream), ui::width());
     let mut blocks = vec![ui::rule(ink, "History", width)];
     if entries.is_empty() {
         blocks.push(ui::wrap("No payments sent from this wallet yet.", 2, width));
-    }
-    // Each column aligned on its own decimal point; the amounts padded so the fees line up.
-    let sent = amounts(&entries.iter().map(|e| e.fields.amount).collect::<Vec<_>>());
-    let fees = amounts(
-        &entries
+    } else {
+        // Each column aligned on its own decimal point: the integer parts are padded alike.
+        let sent = amounts(&entries.iter().map(|e| e.fields.amount).collect::<Vec<_>>());
+        let fees = amounts(
+            &entries
+                .iter()
+                .map(|e| e.fields.fee_paid)
+                .collect::<Vec<_>>(),
+        );
+        let mut table = Table::new();
+        table
+            .load_style(presets::UTF8_FULL_CONDENSED.with_rounded_corners())
+            .set_header(vec!["", "Payment", "Amount", "Fee", "Block", "Time (UTC)"]);
+        for (n, ((e, amount), fee)) in entries.iter().zip(&sent).zip(&fees).enumerate() {
+            let payment = match (e.fields.status, direction(&e.fields, me)) {
+                (_, "other") => format!("! Type {}", e.fields.tx_type),
+                (0, "sent") => "✔ Sent".into(),
+                (0, _) => "✔ Received".into(),
+                (code, _) => format!("✗ Failed {code}"),
+            };
+            let time = output::utc(e.time_ms);
+            table.add_row(vec![
+                (n + 1).to_string(),
+                payment,
+                amount.clone(),
+                fee.clone(),
+                output::thousands(e.height),
+                time.trim_end_matches(" UTC").to_string(),
+            ]);
+        }
+        if let Some(column) = table.column_mut(4) {
+            column.set_cell_alignment(CellAlignment::Right);
+        }
+        let rows: Vec<String> = table.lines().map(|l| format!("  {l}")).collect();
+        blocks.push(rows.join("\n"));
+        let to: Vec<String> = entries
             .iter()
-            .map(|e| e.fields.fee_paid)
-            .collect::<Vec<_>>(),
-    );
-    let column = sent.iter().map(|a| a.chars().count()).max().unwrap_or(0);
-    for ((e, amount), fee) in entries.iter().zip(&sent).zip(&fees) {
-        let (mark, kind) = match (e.fields.status, direction(&e.fields, me)) {
-            (_, "other") => (
-                paint(ink, Style::Warn, "!"),
-                format!("Type {}", e.fields.tx_type),
-            ),
-            (0, "sent") => (paint(ink, Style::Ok, "✓"), "Sent".into()),
-            (0, _) => (paint(ink, Style::Ok, "✓"), "Received".into()),
-            (code, _) => (paint(ink, Style::Err, "✗"), format!("Failed {code}")),
-        };
-        let to = Address::from_hash(e.fields.recipient).encode();
-        blocks.push(format!(
-            "  {mark} {kind:<8}  {amount:<column$}   {}\n{}\n{}",
-            paint(ink, Style::Dim, &format!("fee {fee}")),
-            ui::field_address("  To", 6, &to, width),
-            paint(
-                ink,
-                Style::Dim,
-                &format!(
-                    "    {} · block {}",
-                    output::utc(e.time_ms),
-                    output::thousands(e.height)
-                )
-            ),
-        ));
+            .enumerate()
+            .map(|(n, e)| {
+                let address = Address::from_hash(e.fields.recipient).encode();
+                ui::field_address(&format!("{} To", n + 1), 4, &address, width)
+            })
+            .collect();
+        blocks.push(to.join("\n"));
     }
     blocks.push(ui::note(
         ink,
-        "Payments to this wallet are not listed yet; your balance includes them.",
+        "Payments others sent to this wallet are not listed yet; your balance includes them.",
         width,
     ));
     blocks.join("\n\n")

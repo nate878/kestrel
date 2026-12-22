@@ -81,19 +81,19 @@ fn error_is_a_cross_and_what_to_do() {
 
 #[test]
 fn marks_and_prompts() {
-    assert_eq!(ok(Plain, "Wallet created"), "  ✓ Wallet created");
+    assert_eq!(ok(Plain, "Wallet created"), "  ✔ Wallet created");
     assert_eq!(warn(Plain, "Stale"), "  ! Stale");
-    assert_eq!(prompt_at("Send? [y/n] ", 60), "  › Send? [y/n] ");
+    assert_eq!(prompt_at("Send? [y/n] ", 60), "  ? Send? [y/n] ");
     assert_eq!(
         prompt_at(
             "Add a separate recovery phrase? It takes the account back. [y/n] ",
             40
         ),
-        "  › Add a separate recovery phrase? It\n    takes the account back. [y/n] "
+        "  ? Add a separate recovery phrase? It\n    takes the account back. [y/n] "
     );
     assert_eq!(
-        paint(Styled, Style::Ok, "✓"),
-        "\x1b[32m✓\x1b[0m",
+        paint(Styled, Style::Ok, "✔"),
+        "\x1b[32m✔\x1b[0m",
         "colour only when the stream takes it"
     );
 }

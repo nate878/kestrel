@@ -66,6 +66,8 @@ impl<F: FnMut(&str, &str) -> String + Send + 'static> Script<F> {
         let (screen, answer) = (self.shown.clone(), self.answer.clone());
         Term {
             ink: crate::ui::Plain,
+            interactive: false,
+            tty: false,
             out: Box::new(self.shown.clone()),
             ask: Box::new(move |prompt, _hidden| {
                 let reply = (answer.lock().unwrap())(prompt, &screen.text());
@@ -128,7 +130,7 @@ fn create_then_open() {
     )
     .unwrap();
     let printed = String::from_utf8(stdout).unwrap();
-    assert!(printed.contains("✓ Wallet created"), "{printed}");
+    assert!(printed.contains("✔ Wallet created"), "{printed}");
     let address = open_address(&dir, PASS);
     for half in [&address[..39], &address[40..]] {
         assert!(printed.contains(half), "{printed}");
@@ -241,7 +243,7 @@ fn restore_test_phrase() {
     assert_eq!(
         printed,
         format!(
-            "\n  ✓ Wallet restored\n\n  Address  {}\n           {}\n",
+            "\n  ✔ Wallet restored\n\n  Address  {}\n           {}\n",
             &ABANDON_ART_ADDRESS[..39],
             &ABANDON_ART_ADDRESS[40..]
         )

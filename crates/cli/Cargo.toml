@@ -24,9 +24,15 @@ devnet = []
 [dependencies]
 # Parsing and `kestrel help <command>` with examples (decision 0054, D-6).
 clap = { version = "4.6.10", features = ["derive"] }
+# `kestrel completions <shell>` for `scripts/install.sh` (plan P-2; the clap maintainers' crate).
+clap_complete = "4.6.12"
+# `status` and `history` tables (owner, 2026-12-16; decision 0054). No styling feature: plain text.
+comfy-table = { version = "8.0.1", default-features = false }
 commonware-cryptography = "=2026.11.0"
 commonware-p2p = "=2026.11.0"
 commonware-runtime = "=2026.11.0"
+# SIGINT and SIGTERM for a public devnet node, which removes its port mappings (network D5).
+tokio = { version = "1.54.1", features = ["signal"] }
 futures = "0.3.34"
 getrandom = { version = "0.4.4", default-features = false, features = ["sys_rng"] }
 kestrel-consensus = { path = "../consensus" }
@@ -42,6 +48,12 @@ libc = "0.2.191"
 qrcode = { version = "0.14.1", default-features = false }
 # Reads the passphrase and the phrases without echo (decision 0054, D-6).
 rpassword = "7.5.5"
+# Arrow-key prompts on a terminal (owner, 2026-12-16; plan P-1): one prompt library, sharing
+# `console` with `indicatif`. No default features: no fuzzy search, no history, no editor.
+dialoguer = { version = "0.12.1", default-features = false }
+# `send`'s spinner (owner, 2026-12-16), drawn by our own ticks: no ticker thread.
+indicatif = { version = "0.18.6", default-features = false }
+console = { version = "0.16", default-features = false, features = ["std"] }
 # `--json` output.
 serde_json = "1"
 zeroize = "1.9.2"
