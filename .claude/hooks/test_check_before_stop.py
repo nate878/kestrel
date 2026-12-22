@@ -20,12 +20,12 @@ echo "$@" >> "$dir/calls"
 if [ -e "$dir/during" ]; then sh "$dir/during"; fi
 test ! -e "$dir/fail"
 """
-# Runs the script `listed` beside it right after the hook lists the changed files.
+# Runs the script `listed` beside it right after the hook lists the changed and untracked files.
 FAKE_GIT = """#!/bin/sh
 dir=$(dirname "$0")
 "{git}" "$@"
 code=$?
-case "$*" in *--name-only*) if [ -e "$dir/listed" ]; then sh "$dir/listed"; fi ;; esac
+case "$*" in "ls-files --others"*) if [ -e "$dir/listed" ]; then sh "$dir/listed"; fi ;; esac
 exit $code
 """
 
@@ -121,8 +121,19 @@ class CheckBeforeStopTest(unittest.TestCase):
         secret = self.repo / "unreadable"
         secret.touch()
         secret.chmod(0)
+        self.assertEqual(self.stop(), (0, True))
+        self.assertEqual(self.stop(), (0, True))
         (self.bin / "fail").touch()
         self.assertEqual(self.stop(), (2, True))
+
+    def test_nested_repository_always_runs_the_checks(self):
+        self.source.write_text("// two\n")
+        nested = self.repo / "nested"
+        nested.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        (nested / "a").write_text("a\n")
+        self.assertEqual(self.stop(), (0, True))
+        self.assertEqual(self.stop(), (0, True))
 
     def test_damaged_record_still_runs_the_checks(self):
         self.source.write_text("// two\n")
@@ -137,10 +148,13 @@ class CheckBeforeStopTest(unittest.TestCase):
         git.chmod(0o755)
         other = self.repo / "crates" / "other"
         listed = self.bin / "listed"
-        listed.write_text(f"mkdir -p '{other}/src' && echo '// new' > '{other}/src/lib.rs'\n")
+        listed.write_text(f"mkdir -p '{other}/src' && echo '// new' > '{other}/src/lib.rs' && "
+                          f"echo 'name = \"other\"' > '{other}/Cargo.toml'\n")
         self.assertEqual(self.stop(), (0, True))
+        self.assertNotIn("-p other", (self.bin / "calls").read_text())
         listed.unlink()
         self.assertEqual(self.stop(), (0, True))
+        self.assertIn("-p other", (self.bin / "calls").read_text())
 
     def test_unwritable_record_does_not_fail_the_stop(self):
         self.source.write_text("// two\n")

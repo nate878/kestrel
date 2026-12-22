@@ -25,7 +25,7 @@ If the task changes consensus, signing, a wire format, a storage format or econo
 - Byte layouts are exact.
 - Record why something is done in a new `docs/decisions/NNNN-title.md` (template in `docs/templates/decision.md`). Never edit an accepted decision; supersede it.
 - When the spec is ready:
-  - run `scripts/codex-review.sh spec <spec pages>`, which fills `prompts/codex-review.md` for Codex in **spec mode**;
+  - run `scripts/codex-review.sh spec [--base <base>] <spec pages>`, which fills `prompts/codex-review.md` for Codex in **spec mode**;
   - stop and tell the owner it is ready for review.
 - Do not write code against an unapproved spec.
 
@@ -72,6 +72,7 @@ If the task changes consensus, signing, a wire format, a storage format or econo
    - A pull request that mixes both waits for the owner.
 8. Update `docs/STATUS.md`, the dashboard:
    - replace lines rather than append, 10 lines or fewer per pull request;
+   - keep it to 150 lines or fewer, without worktree paths, build directories or test counts;
    - move done items to `docs/history/YYYY-MM.md`, 5 to 10 lines per merged pull request;
    - update the production line count at a milestone end.
 

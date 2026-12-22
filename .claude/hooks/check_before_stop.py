@@ -7,7 +7,7 @@ the hook can never loop forever.
 
 After a full pass it saves a hash of the working tree's state in the git directory, and
 skips the checks while that state is unchanged. A changed toolchain, Cargo configuration or
-git-ignored file does not count as a change.
+git-ignored file does not count as a change, nor does an edit undone while the checks run.
 """
 import hashlib
 import json
@@ -49,6 +49,8 @@ def tree_hash():
                 add(name)
                 if os.path.islink(path):
                     add(os.readlink(path))
+                elif os.path.isdir(path):
+                    return None  # a nested repository, whose contents git does not list
                 elif os.path.isfile(path):
                     contents = hashlib.sha256()
                     with open(path, "rb") as f:

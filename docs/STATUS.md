@@ -12,7 +12,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 ## Open pull requests
 
-From `gh`, 2026-12-21. All 13 form one stack, each based on the one above it, and all wait for the owner.
+From `gh`, 2026-12-21, besides step 0's own two (#128, #129). These 13 form one stack, each based on the one above it, and all wait for the owner.
 
 | PR | Branch | State |
 | --- | --- | --- |
@@ -49,7 +49,9 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
-- CI does not run the hook tests (`python3 -m unittest discover -s .claude/hooks`).
+- CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
+- CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
+- Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
 
 ## Questions for the owner
 
