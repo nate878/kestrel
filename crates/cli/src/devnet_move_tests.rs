@@ -76,7 +76,10 @@ fn wallet_import_writes_selector() {
     let file = root.join("access");
     export(&pc, &file, 2).unwrap();
     let there = root.join("imported");
-    assert_eq!(import(&mac, &file, &there).unwrap(), 2);
+    assert!(matches!(
+        import(&mac, &file, &there).unwrap(),
+        Imported::Wallet(2)
+    ));
     let selected = crate::devnet_trust::select(&mac).unwrap();
     assert_eq!(selected.client_index, 2);
     assert_eq!(selected.genesis, std::fs::read(dir.join(GENESIS)).unwrap());

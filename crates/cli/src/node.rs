@@ -58,7 +58,15 @@ fn start(dir: PathBuf, index: usize) -> ExitCode {
         .then(|| [node.consensus.listen.port(), node.ingress.listen.port()]);
     let config = tokio::Config::new().with_storage_directory(&node.data);
     crate::output::out(&format!("node {index}: starting"));
+    let moved = node.data.join(kestrel_node::config::MOVED);
     let stop = tokio::Runner::new(config).start(|context| async move {
+        // Checked again now that the runtime holds the directory (CW `storage/hold.rs`): an
+        // export that held it first has marked the node moved (network D6a).
+        if std::fs::symlink_metadata(&moved).is_ok() {
+            return kestrel_node::start::Stop::Genesis(format!(
+                "node {index} was moved to another machine (kestrel devnet export)"
+            ));
+        }
         // The first height report comes once the networks are up: then the holder maps.
         let (running, ran) = futures::channel::oneshot::channel();
         let running = std::sync::Mutex::new(Some(running));
