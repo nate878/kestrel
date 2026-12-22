@@ -5,6 +5,20 @@
 use crate::ui::{self, Ink, Style, paint};
 
 /// The groups, in order: each command as typed and its one line.
+/// The network commands; a devnet build moves a wallet's access too (network D6).
+#[cfg(feature = "devnet")]
+const NETWORK: &[(&str, &str)] = &[
+    ("status", "Show each node's height and last block"),
+    ("devnet init", "Create a local devnet"),
+    ("devnet export", "Let another machine's wallet in"),
+    ("devnet import", "Use another machine's devnet"),
+];
+#[cfg(not(feature = "devnet"))]
+const NETWORK: &[(&str, &str)] = &[
+    ("status", "Show each node's height and last block"),
+    ("devnet init", "Create a local devnet"),
+];
+
 pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "Wallet",
@@ -17,13 +31,7 @@ pub const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("wallet restore", "Restore a wallet from its words"),
         ],
     ),
-    (
-        "Network",
-        &[
-            ("status", "Show each node's height and last block"),
-            ("devnet init", "Create a local devnet"),
-        ],
-    ),
+    ("Network", NETWORK),
     (
         "Node",
         &[

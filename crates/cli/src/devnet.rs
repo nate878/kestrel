@@ -86,8 +86,12 @@ pub fn client_key(dir: &Path, k: usize) -> Result<CompositeSigningKey, String> {
     let bytes = Zeroizing::new(
         std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?,
     );
+    client_key_from(&bytes, &path)
+}
+
+/// A client key from the bytes of its file at `path` (named in errors).
+pub fn client_key_from(bytes: &[u8], path: &Path) -> Result<CompositeSigningKey, String> {
     let seed: &[u8; PRIVATE_KEY_LEN] = bytes
-        .as_slice()
         .try_into()
         .map_err(|_| format!("{} does not hold a key", path.display()))?;
     CompositeSigningKey::from_bytes(seed, CompositePurpose::ValidatorConsensus)
