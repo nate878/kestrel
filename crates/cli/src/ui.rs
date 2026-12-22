@@ -184,6 +184,20 @@ pub fn prompt_at(text: &str, width: usize) -> String {
     format!("{MARGIN}? {}{tail}", wrapped.trim_start())
 }
 
+/// `dialoguer`'s look, in ours: `? prompt`, `❯` on the chosen item, `✔` once answered, in the
+/// two-space margin. Its colours follow `console`, which `main` turns off as ours are.
+pub fn prompt_theme() -> dialoguer::theme::ColorfulTheme {
+    use console::style;
+    dialoguer::theme::ColorfulTheme {
+        prompt_prefix: style(format!("{MARGIN}?")).cyan(),
+        success_prefix: style(format!("{MARGIN}✔")).green(),
+        error_prefix: style(format!("{MARGIN}✗")).red(),
+        active_item_prefix: style(format!("{MARGIN}  ❯")).cyan(),
+        inactive_item_prefix: style(format!("{MARGIN}   ")),
+        ..dialoguer::theme::ColorfulTheme::default()
+    }
+}
+
 /// Secondary text: dim, in the margin, wrapped.
 pub fn note(ink: Ink, text: &str, width: usize) -> String {
     paint(ink, Style::Dim, &wrap(text, MARGIN.len(), width))

@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::account::{self, Failed, hex};
 use crate::output::{self, Stream, amounts};
 use crate::session::{Found, Lookup, Session};
-use crate::ui::{self, Ink, Style, paint};
+use crate::ui::{self, Ink};
 use crate::wallet::{self, Term};
 
 /// P3: how long `send` waits for the receipt.
@@ -68,12 +68,60 @@ pub fn unconfirmed(tx_id: &[u8; 32], nonce_advanced: bool) -> String {
     }
 }
 
-pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Result<(), Failed> {
-    let to = parse_address(to)?;
-    let amount = output::parse_amount(amount)?;
+/// What `send` was given, or, at a terminal, asks for: the address first, then the amount,
+/// each checked as it is typed (owner, 2026-12-16). A script must pass both.
+fn guided(
+    term: &mut Term<'_>,
+    amount: Option<&str>,
+    to: &[String],
+) -> Result<(Address, u64), Failed> {
+    let missing = || {
+        Failed::from(
+            "kestrel send needs an amount and an address, such as kestrel send 5 k1q7…; at a terminal it asks for them."
+                .to_string(),
+        )
+    };
+    let to = if to.is_empty() {
+        term.typed("To", |t| {
+            parse_address(&[t.to_string()]).map_err(|f| f.text)
+        })?
+        .ok_or_else(missing)?
+    } else {
+        parse_address(to)?
+    };
+    let amount = match amount {
+        Some(a) => output::parse_amount(a)?,
+        None => term
+            .typed("Amount (KSTL)", output::parse_amount)?
+            .ok_or_else(missing)?,
+    };
+    Ok((to, amount))
+}
+
+pub fn run(
+    json: bool,
+    node: Option<usize>,
+    amount_arg: Option<&str>,
+    to: &[String],
+) -> Result<(), Failed> {
+    // `kestrel send <address>` alone: the one argument is the address, not an amount.
+    let only_address;
+    let (amount, to) = match (amount_arg, to) {
+        (Some(a), []) if a.starts_with("k1") => {
+            only_address = [a.to_string()];
+            (None, &only_address[..])
+        }
+        (a, t) => (a, t),
+    };
+    // A typed address is checked offline before anything else (crypto A2).
+    if !to.is_empty() {
+        parse_address(to)?;
+    }
+    let mut term = Term::answers()?;
+    let guided_here = to.is_empty() || amount.is_none();
+    let (to, amount) = guided(&mut term, amount, to)?;
     let mut chain = crate::chain::select(&account::home()?, node)?;
     let dir = wallet::wallet_dir()?;
-    let mut term = Term::answers()?;
     wallet::with_runtime(&dir, move |ctx| async move {
         let passphrase = if account::sealed(&ctx).await? {
             Some(term.ask("Passphrase: ", true)?)
@@ -126,15 +174,25 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
                 output::amount(total)
             )));
         }
-        output::out(&confirmation(
-            Ink::of(Stream::Out),
+        // With --json stdout holds only the object: the confirmation goes to stderr.
+        let (say, stream): (fn(&str), Stream) = if json {
+            (output::err, Stream::Err)
+        } else {
+            (output::out, Stream::Out)
+        };
+        if guided_here {
+            // A blank line after the answered prompts.
+            say("");
+        }
+        say(&confirmation(
+            Ink::of(stream),
             &to,
             amount,
             fee,
             ui::width(),
         ));
         let asked = Instant::now();
-        if !yes(&mut term)? {
+        if !term.choose_once("Send?", "Yes, send it", "No")? {
             return Err(Failed::from("Nothing was sent.".to_string()));
         }
         session.exclude(asked.elapsed());
@@ -193,7 +251,10 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
                 "\n{}",
                 ui::ok(
                     Ink::of(Stream::Out),
-                    &format!("Finalized in {seconds:.1} s")
+                    &format!(
+                        "Finalized in {seconds:.1} s · block {}",
+                        output::thousands(height)
+                    )
                 )
             ));
         } else {
@@ -204,14 +265,6 @@ pub fn run(json: bool, node: Option<usize>, amount: &str, to: &[String]) -> Resu
         }
         Ok(())
     })?
-}
-
-fn yes(term: &mut Term<'_>) -> Result<bool, Failed> {
-    match term.ask("Send? [y/n] ", false)?.trim() {
-        "y" | "Y" => Ok(true),
-        "n" | "N" => Ok(false),
-        _ => Err(Failed::from("Answer y or n. Nothing was sent.".to_string())),
-    }
 }
 
 /// What the wait found: the verified receipt, or whether the nonce advanced without one.
@@ -308,37 +361,42 @@ async fn wait(
     })
 }
 
-/// The single progress line while `send` waits, on a terminal only.
+/// The spinner while `send` waits, on a terminal only. It moves when `wait` polls (about every
+/// 50–100 ms): no ticker thread.
 struct Progress {
-    on: bool,
+    bar: Option<indicatif::ProgressBar>,
 }
 
 impl Progress {
     fn new(json: bool) -> Self {
-        Self {
-            on: !json && Stream::Out.is_terminal(),
-        }
+        let bar = (!json && Stream::Out.is_terminal()).then(|| {
+            let bar = indicatif::ProgressBar::with_draw_target(
+                None,
+                indicatif::ProgressDrawTarget::stdout(),
+            );
+            if let Ok(style) =
+                indicatif::ProgressStyle::with_template("  {spinner:.cyan} {msg:.dim}")
+            {
+                bar.set_style(style.tick_chars("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏ "));
+            }
+            bar
+        });
+        Self { bar }
     }
 
     fn show(&self, started: Instant) {
-        if self.on {
-            let _ = Stream::Out.write(&format!(
-                "\r\x1b[2K  {}",
-                paint(
-                    Ink::of(Stream::Out),
-                    Style::Dim,
-                    &format!(
-                        "Waiting for verified finality… {:.1} s",
-                        started.elapsed().as_secs_f64()
-                    )
-                )
+        if let Some(bar) = &self.bar {
+            bar.set_message(format!(
+                "Waiting for verified finality… {:.1} s",
+                started.elapsed().as_secs_f64()
             ));
+            bar.tick();
         }
     }
 
     fn clear(&self) {
-        if self.on {
-            let _ = Stream::Out.write("\r\x1b[2K");
+        if let Some(bar) = &self.bar {
+            bar.finish_and_clear();
         }
     }
 }
