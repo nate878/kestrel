@@ -10,3 +10,6 @@ target/
 # Quint and Apalache tool output
 node_modules/
 _apalache-out/
+
+# Python bytecode
+__pycache__/

@@ -118,3 +118,11 @@ Then `kestrel send` on either machine. Both wallets run at the same time: they u
 Ctrl-C stops a node. `kestrel node start` with the same directory and index starts it again; it catches up with the others. The MacBook can sleep: the PC's three validators keep finalizing, and node 3 catches up when it wakes.
 
 A new devnet means steps 2–5 again: the old one's keys and files are not reused.
+
+### If a validator loses its data
+
+A validator that lost its blocks and state can copy them from the others. **`kestrel node start` cannot do this yet:** it stops when they are missing. That comes with the friends testnet (`docs/ROADMAP.md`, step 2). When it does, expect this:
+
+- **It takes several starts.** Each start syncs for at most 30 minutes, then stops with a sync error. Start it again: each restart resumes from what is already stored. Nothing is lost.
+- **How long:** about 4 hours for a week of a busy chain's blocks, and at least 50 minutes for a million accounts. Both are estimates from short syncs.
+- **Never delete a validator's files to start over, and never restore them from a backup.** Its folder also holds the record of its votes. Without that record it must not vote again with the same key.

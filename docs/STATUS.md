@@ -2,19 +2,13 @@
 
 One page: where the project stands now. The plan is `docs/ROADMAP.md`; the record of finished work is `docs/history/`.
 
-**Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 are merged, the last with #114 on 2026-12-16. Left:
-- the nightly long-simulation job, red on `main` every night since 2026-12-16. #130 fixes `m1_stall_recover`, where all four readable logs stop, and sets the payment bar the two `t10_t11_n13` runs behind it missed (decisions 0056, 0058);
-- PR 10's real-process run (10a to 10f are merged);
-- the M1 tag.
+**Milestone:** M1, local devnet (decision 0033). Every PR is merged, the last being PR 10's real-process run (#134). Left: the M1 tag.
 
-**Next step:** `docs/ROADMAP.md` step 1 (finish M1), with #130, then the rest of step 1 in order. Step 0 (dev setup) is done.
+**Next step:** tag M1 on the `main` commit of the next green scheduled nightly that includes #134, and report the production line count. Meanwhile decision 0060's two follow-ups, each its own draft PR: the simulated first-send load, and the count of disk syncs.
 
 ## Open pull requests
 
-- #130 (draft): the `m1_stall_recover` fix (decision 0056), the payment bar at 13 validators (decision 0058), and the first full nightly set since the scenarios behind the failure stopped running.
-- #131 (draft, stacked on #130): decision 0057, no tighter byte bound on queued input for now, with an issue draft for Commonware.
-- #132 (draft, stacked on #131): at most 16 unclaimed shards a peer, was 64 (decision 0059).
-- #133 (draft, stacked on #132): the nightly long simulations split across six runners, to fit each part in 6 hours and 16 GB.
+None. The last merged, #134, ran real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM. On a consumer QLC drive at its best it is just met at n = 7 (496 ms) and missed at n = 13 (679 to 846 ms); in the drive's slow state it is missed, and the chain commits only 80 to 90 transfers a second. Its first emulated-drive figures were wrong and are corrected in `docs/history/2026-12.md`.
 
 ## Landed ahead of the roadmap
 
@@ -41,7 +35,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 | O1 | Cloned or rolled-back signing state can double-sign (signer spec AR1–AR5); on devnets, a moved validator's archive imported twice is one more way (decision 0054) | The signer guard in ROADMAP step 2 narrows it; reassessed before M5 |
 | F2 | No slashable evidence for forks across views (decision 0016) | The M3 staking spec, before M5 |
 | F3 | Commonware's persisted MMR keeps old pins | **Closed** 2026-12-11: pruning at most once per period |
-| F4 | Open files at full retention; the backup is raising the file limit at start | Built (`kestrel-node::limits`); confirmed by the real-process run |
+| F4 | Open files at full retention; the backup is raising the file limit at start | Built (`kestrel-node::limits`). 125 at most after 15 minutes of real load (#134); full retention not yet run |
 | F5 | The state log was never pruned | **Closed** 2026-12-12 by #48 |
 | F6 | A validator's memory grows while finalization stalls; target under 16 GB (decision 0037) | Before M2 if feasible, required before M5 |
 | F7 | An archive index entry with a wrong size | **Closed** 2026-12-14 as an accepted residual |
@@ -54,6 +48,11 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Follow-ups
 
+- The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR, then a bar proposed from the new figures (decision 0060, D-2).
+- `scripts/measure.py`, before the disk-write figures are used (#134, Codex round 3): one final block for coverage, rate and payment times, taken after the window closes, with a check from the block before the window; and each send time written before its transfer leaves.
+- Disk writes: payment p50 misses the bar at n = 13 on a consumer QLC drive, and at both sizes in its slow state (#134). Measure the syncs per block and per payment by source, then choose what to cut; no faster-drive requirement for now (decision 0060, D-1).
+- Sync serving: p99 was 86, 98, 204 and 282 ms over four short runs on the emulated consumer drive, against 187.5 ms. The tool left out part of the disk time, so the real figures may be higher. The limit stays for M2; measure again after the disk-write work (decision 0061).
+- `kestrel node start` cannot sync a validator that lost its stores; only the measuring tool can. M2 needs it (ROADMAP step 2). Several 30-minute starts are acceptable there (decision 0060, D-3).
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
