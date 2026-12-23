@@ -287,28 +287,76 @@ fn t10_t11_n13() {
     run_all(13, Duration::from_secs(20), &[CORE]);
 }
 
-/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, 5 minutes per run,
-/// every run at both sizes.
+/// The nightly runs' window.
+const LONG: Duration = Duration::from_secs(300);
+/// The window of a loaded nightly run at n = 13. Its memory grows with simulated time, as the
+/// members' disks are in RAM: at 300 s the healthy run alone peaked at 15.7 GiB, too near CI's
+/// 16 GB.
+const LONG_13: Duration = Duration::from_secs(200);
+
+/// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, every run at both
+/// sizes: 5 minutes per run at n = 7.
 #[test]
 #[ignore = "long simulation: nightly"]
 fn t10_t11_n7_long() {
-    run_all(7, Duration::from_secs(300), &[CORE, SPLIT]);
-}
-
-#[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_n13_long() {
-    run_all(13, Duration::from_secs(300), &[CORE, SPLIT]);
+    run_all(7, LONG, &[CORE, SPLIT]);
 }
 
 #[test]
 #[ignore = "long simulation: nightly"]
 fn t10_t11_extra_n7_long() {
-    run_all(7, Duration::from_secs(300), &[EXTRA]);
+    run_all(7, LONG, &[EXTRA]);
 }
 
+/// One nightly run at n = 13, found by its name. Each is a test of its own, so nextest gives it
+/// its own process: in a shared one, memory freed by one run stays with the process and adds to
+/// the next run's peak.
+fn n13_long(name: &str, window: Duration) {
+    let run = [CORE, SPLIT, EXTRA]
+        .into_iter()
+        .flatten()
+        .find(|(run, _, _)| *run == name)
+        .expect("a run's name");
+    run_all(13, window, &[std::slice::from_ref(run)]);
+}
+
+/// A nightly test for each named run, and `N13_LONG`, their names.
+macro_rules! n13_long {
+    ($($test:ident: $name:literal, $window:expr;)*) => {
+        const N13_LONG: &[&str] = &[$($name),*];
+        $(
+            #[test]
+            #[ignore = "long simulation: nightly"]
+            fn $test() {
+                n13_long($name, $window);
+            }
+        )*
+    };
+}
+
+n13_long! {
+    t10_t11_n13_long_healthy: "loaded healthy", LONG_13;
+    t10_t11_n13_long_idle: "idle healthy", LONG;
+    t10_t11_n13_long_lossy: "loaded lossy (T8)", LONG_13;
+    t10_t11_n13_long_tcp_like: "loaded lossy, TCP-like (T8)", LONG_13;
+    t10_t11_n13_long_cut: "loaded 1/3 cut", LONG_13;
+    t10_t11_n13_long_loss_only: "loaded loss only", LONG_13;
+    t10_t11_n13_long_jitter_only: "loaded jitter only", LONG_13;
+    t10_t11_extra_n13_long_first_sends: "loaded healthy, half first sends", LONG_13;
+    t10_t11_extra_n13_long_skip_on: "loaded 1 off, skip on", LONG_13;
+    t10_t11_extra_n13_long_skip_off: "loaded 1 off, skip off", LONG_13;
+}
+
+/// Every run has exactly one nightly test at n = 13.
 #[test]
-#[ignore = "long simulation: nightly"]
-fn t10_t11_extra_n13_long() {
-    run_all(13, Duration::from_secs(300), &[EXTRA]);
+fn every_run_has_its_n13_long_test() {
+    let mut runs: Vec<&str> = [CORE, SPLIT, EXTRA]
+        .into_iter()
+        .flatten()
+        .map(|(name, _, _)| *name)
+        .collect();
+    let mut tests = N13_LONG.to_vec();
+    runs.sort_unstable();
+    tests.sort_unstable();
+    assert_eq!(tests, runs);
 }
