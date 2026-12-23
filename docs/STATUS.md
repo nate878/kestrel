@@ -8,7 +8,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 ## Open pull requests
 
-None. The last merged, #134, ran real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM and missed on a consumer QLC drive, whose slow state also holds the chain to about 125 to 180 transfers a second. Its first emulated-drive figures were wrong and are corrected in `docs/history/2026-12.md`.
+None. The last merged, #134, ran real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM. On a consumer QLC drive at its best it is just met at n = 7 (450 to 496 ms) and missed at n = 13 (679 to 846 ms); in the drive's slow state it is missed, and the chain commits only 80 to 90 transfers a second. Its first emulated-drive figures were wrong and are corrected in `docs/history/2026-12.md`.
 
 ## Landed ahead of the roadmap
 
