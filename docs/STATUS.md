@@ -54,7 +54,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Follow-ups
 
-- Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
+- Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.55 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
 - Owner: file `docs/research/cw-channel-frame-limit-issue.md` with Commonware (a size limit per channel; decision 0057).
@@ -63,7 +63,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
-- A bar for first-time senders (simulated, half the transfers first sends)? Proposed: finality p50 at most 400 ms at n = 7 and 600 ms at n = 13, payment p50 at most 600 and 950 ms, with the design's finality p99 (1 s) and upload (25 Mbps). Measured with the fixed load: finality 350 and 552 ms, payment 554 and 861 ms, upload 17.1 and 20.5 Mbps. Until then these figures are reported, not enforced.
+- A bar for first-time senders (simulated, half the transfers first sends)? Proposed: finality p50 at most 400 ms at n = 7 and 600 ms at n = 13, payment p50 at most 600 and 950 ms, with the design's finality p99 (1 s) and upload (25 Mbps). Measured with the fixed load: finality 350 and 552 ms, payment 554 and 861 ms, upload 17.1 and 20.5 Mbps (20 s window at n = 7, 200 s at n = 13). Until then these figures are reported, not enforced.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.

@@ -226,9 +226,11 @@ struct Sending {
 }
 
 impl Sending {
-    /// Takes the account's `committed` nonce as read at `now`, and moves `next` back to it when
-    /// the account has waited `STALE` for a commit.
-    fn update(&mut self, committed: u64, now: u64) {
+    /// Takes the account's committed nonce as `read` at `now`, and moves `next` back to it when
+    /// the account has waited `STALE` for a commit. A committed nonce never falls: a lower one
+    /// is read when the most advanced member went down.
+    fn update(&mut self, read: u64, now: u64) {
+        let committed = read.max(self.committed);
         if committed > self.committed {
             self.committed = committed;
             self.since = now;
@@ -379,9 +381,9 @@ impl Generator {
             self.cursor = (i + 1) % n;
             let address = self.wallets.addresses[i];
             let account = view.account(&address).await.ok()??;
-            let committed = account.leaf.nonce;
             let sending = &mut self.sending[i];
-            sending.update(committed, now);
+            sending.update(account.leaf.nonce, now);
+            let committed = sending.committed;
             let window = if account.leaf.has_keys { WINDOW } else { 1 };
             if sending.next - committed >= window {
                 continue;

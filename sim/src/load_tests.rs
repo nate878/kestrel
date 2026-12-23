@@ -36,3 +36,16 @@ fn only_an_account_that_stopped_committing_sends_again() {
     sending.update(99, 99_001 + stale);
     assert_eq!(sending.next, 99);
 }
+
+/// A lower committed nonce, read from a member behind, sends nothing again that has committed;
+/// one past `next` (the first copies of transfers sent again) moves it on.
+#[test]
+fn a_committed_nonce_is_never_sent_again() {
+    let mut sending = Sending::default();
+    sending.update(5, 0);
+    sending.next = 7;
+    sending.update(4, STALE.as_millis() as u64 + 1);
+    assert_eq!((sending.next, sending.committed), (5, 5));
+    sending.update(8, STALE.as_millis() as u64 + 2);
+    assert_eq!(sending.next, 8);
+}

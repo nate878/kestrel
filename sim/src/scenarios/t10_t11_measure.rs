@@ -36,7 +36,7 @@ const fn payment_p50_ms(n: usize) -> u64 {
     if n <= 7 { 500 } else { 600 }
 }
 
-/// The least share of first sends in a run that offers half: each needs a funding before it.
+/// The least share of the offered transfers that commit as first sends in a run that offers half.
 const FIRST_SENDS_MIN_PERCENT: u64 = 45;
 
 const WARM_UP: Duration = Duration::from_secs(10);
@@ -246,12 +246,12 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
                     "{name}: own votes refused at the rate limit: {refused:?}"
                 );
             }
-            // The load is what the run's name says: half first sends to the window's end.
+            // The load is what the run's name says: about half of what it offers, first sends.
             if load.fresh {
-                let (first, all) = (report.first_sends, report.payments);
+                let (first, offered) = (report.first_sends, load.rate * window.as_secs());
                 assert!(
-                    first * 100 >= all * FIRST_SENDS_MIN_PERCENT,
-                    "{name}: {first} first sends of {all} payments"
+                    first * 100 >= offered * FIRST_SENDS_MIN_PERCENT,
+                    "{name}: {first} first sends of {offered} transfers offered"
                 );
             }
             // The bars are the design's, for plain transfers on healthy links.
