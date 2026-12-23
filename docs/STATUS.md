@@ -49,8 +49,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR, then a bar proposed from the new figures (decision 0060, D-2).
-- `scripts/measure.py`, before the disk-write figures are used (#134, Codex round 3): one final block for coverage, rate and payment times, taken after the window closes, with a check from the block before the window; and each send time written before its transfer leaves.
-- Disk writes: payment p50 misses the bar on a consumer QLC drive (#134). Measure the syncs per block and per payment by source, then choose what to cut; no faster-drive requirement for now (decision 0060, D-1).
+- Disk writes (decision 0060, D-1): measured in `docs/research/disk-syncs-per-block.md`. A block takes 32 durable operations, and a payment mostly waits for the store's 12 in a row, under its lock. The owner chooses what to build (Questions).
 - Sync serving: p99 was 86, 98, 204 and 282 ms over four short runs on the emulated consumer drive, against 187.5 ms. The tool left out part of the disk time, so the real figures may be higher. The limit stays for M2; measure again after the disk-write work (decision 0061).
 - `kestrel node start` cannot sync a validator that lost its stores; only the measuring tool can. M2 needs it (ROADMAP step 2). Several 30-minute starts are acceptable there (decision 0060, D-3).
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
@@ -62,6 +61,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
+- Disk writes: build options 1 to 3 of `docs/research/disk-syncs-per-block.md`, in that order? They weaken no sync. Measured on the emulated drive: payment p50 about 396 ms at n = 7 and 558 ms at n = 13 at its best (bars 500 and 600), about 700 and 955 ms in its slow state. 1 and 2 need a storage spec change, 3 a consensus one.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.

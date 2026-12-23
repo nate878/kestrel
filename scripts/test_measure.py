@@ -49,6 +49,17 @@ class FiguresTest(unittest.TestCase):
             self.assertEqual((pay["stored_keys"]["samples"], pay["first_sends"]["samples"]), (2, 2))
             self.assertEqual(pay["stored_keys"]["p50"], 500)
 
+    def test_disk_syncs_are_counted_by_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            (out / "node-0.syncs").write_text(
+                "900000 5 data voter-ab-0\n1000000 1000 data voter-ab-0\n1100000 3000 data voter-ab-0\n"
+                "1200000 2000 directory marshal-cache-cache-0-verified-key\n1300000 9 data store-wal")
+            disk = measure.disk_syncs(out, 1, 1, 2, 2, 10)
+            self.assertEqual((disk["per_block"], disk["per_payment"]), (1.5, 0.3))
+            self.assertEqual(disk["by_source"][1],
+                             {"source": "vote journal", "kind": "data", "per_block": 1.0, "mean_ms": 2.0})
+
 
 if __name__ == "__main__":
     unittest.main()

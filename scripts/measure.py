@@ -35,6 +35,12 @@ BIN = ROOT / "target" / "release"
 WORDS = "abandon " * 23 + "art"
 TICKS = os.sysconf("SC_CLK_TCK")
 MARSHAL_FETCH = "engine_engine_resolver_resolver_"
+# Each partition's owner, by the start of its name: the first match counts.
+SOURCES = (("voter-", "vote journal"), ("marshal-cache", "marshal: blocks and certificates by view"),
+           ("marshal-application", "marshal: progress"), ("marshal-", "marshal: finalized archives"),
+           ("store-wal", "store: WAL"), ("store-boundary", "store: commit point"),
+           ("store-state", "store: state"), ("store-history", "store: history"),
+           ("store-archive", "store: receipts"))
 
 
 def sh(*args, **kw):
@@ -135,6 +141,8 @@ class Run:
             env["SYNC_LOG"] = str(self.out / "sync-times")
         elif self.a.sync_times and i < self.a.slow:
             env["SYNC_TIMES"] = str(Path(self.a.sync_times).resolve())
+            env["SYNC_FREE"] = self.a.free
+        env["SYNC_TRACE"] = str(self.out / f"node-{i}.syncs")
         args = [BIN / "kestrel-measure", "node", self.dir, i, self.out] + (["--sync"] if sync else [])
         # One node that uses no drive lists every transaction, for the payment times.
         args += ["--txs"] if i == 1 else []
@@ -451,7 +459,7 @@ def summarise(run, out):
                       "mean_s": round(sum(xs) / len(xs), 3) if xs else None, "errors": failed[:3],
                       "whole_command_p50_s": round(quantile([s["whole"] for s in sends if s["kind"] == kind], .5) or 0, 2)}
     syncs = [int(x) for x in (out / "sync-times").read_text().split()] if run.a.drive else []
-    blocks = nodes[1]["blocks"]
+    blocks, rate = nodes[1]["blocks"], load_rate(run, out, window)
     result = {
         "nodes": n, "load": run.a.load, "window_s": round(window, 1),
         "machine_busy": round(1 - (samples[-1]["idle"] - samples[0]["idle"]) / (samples[-1]["total"] - samples[0]["total"]), 3),
@@ -459,15 +467,36 @@ def summarise(run, out):
                                   "mean": round(1000 * finality["sum"] / finality["count"]), "count": finality["count"]},
         "commit_after_block_time_ms": {"p50": quantile(lags, .5), "p99": quantile(lags, .99)},
         "block_interval_ms": round(1000 * (window - 2) / blocks) if blocks else None,
-        "load_committed_per_s": load_rate(run, out, window),
+        "load_committed_per_s": rate,
         "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed),
         "drive_sync_us": {"count": len(syncs), "p50": quantile(syncs, .5), "p99": quantile(syncs, .99),
                           "mean": round(sum(syncs) / len(syncs))} if syncs else None,
         "sync": run.events.get("sync"), "per_node": nodes,
+        "disk": disk_syncs(out, n, opened["t"], closed["t"], len(run.blocks), (rate or 0) * window),
     }
     if run.a.sync:
         result["sync_serving"] = serving(run, out)
     return result
+
+
+def disk_syncs(out, n, opened, closed, blocks, payments):
+    """The durable operations of the window by source and kind (`syncshim.c`): how many a block
+    takes at one node, their mean time, and one payment's share of them."""
+    found = {}
+    for i in range(n):
+        for at, us, kind, *partition in rows(out / f"node-{i}.syncs"):
+            if opened * 1e6 <= int(at) <= closed * 1e6:
+                name = partition[0] if partition else ""
+                source = next((s for start, s in SOURCES if name.startswith(start)), "other")
+                xs = found.setdefault((source, kind), [0, 0])
+                xs[0] += 1
+                xs[1] += int(us)
+    per = n * max(1, blocks)
+    total = sum(k for k, _ in found.values())
+    return {"per_block": round(total / per, 2),
+            "per_payment": round(total / n / payments, 3) if payments else None,
+            "by_source": [{"source": s, "kind": k, "per_block": round(c / per, 2), "mean_ms": round(us / c / 1000, 2)}
+                          for (s, k), (c, us) in sorted(found.items())]}
 
 
 def load_rate(run, out, window):
@@ -523,6 +552,7 @@ def main():
     p.add_argument("--sync", action="store_true", help="then lose one node's stores and sync them")
     p.add_argument("--drive", action="store_true", help="node 0 uses this machine's drive, under OUT")
     p.add_argument("--sync-times", help="an earlier run's OUT/sync-times, for the nodes in RAM")
+    p.add_argument("--free", default="", help="sources whose syncs take none of --sync-times' time")
     p.add_argument("--slow", type=int, default=99, help="only the first SLOW nodes use --sync-times")
     p.add_argument("--seed", type=int, default=0x5C10)
     p.add_argument("--ram", type=int, default=12, help="the RAM disk's limit, GiB")
