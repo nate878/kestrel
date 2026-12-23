@@ -323,6 +323,8 @@ impl Load {
         sender.first.get_or_insert(leaf.nonce);
         if sender.committed.is_none_or(|c| leaf.nonce > c) {
             sender.committed = Some(leaf.nonce);
+            // Its oldest uncommitted transfer is now a later one: `STALE` counts from here.
+            sender.since = now;
             sender.has_keys = leaf.has_keys;
         }
     }

@@ -128,7 +128,7 @@ class Run:
         env = {"LD_PRELOAD": str(self.ram / "shim.so")}
         if i == 0 and self.a.drive:
             env["SYNC_LOG"] = str(self.out / "sync-times")
-        elif self.a.sync_times:
+        elif self.a.sync_times and i < self.a.slow:
             env["SYNC_TIMES"] = str(Path(self.a.sync_times).resolve())
         args = [BIN / "kestrel-measure", "node", self.dir, i, self.out] + (["--sync"] if sync else [])
         # One node that uses no drive lists every transaction, for the payment times.
@@ -382,7 +382,7 @@ def summarise(run, out):
         rss = [x["rss"] / 1024 for x in s if x["rss"]]
         fifth = max(1, len(rss) // 5)
         nodes.append({
-            "node": i, "drive": "real" if i == 0 and run.a.drive else "RAM",
+            "node": i, "drive": "real" if i == 0 and run.a.drive else f"RAM{', delayed' if run.a.sync_times and i < run.a.slow else ''}",
             "commit_lag_ms": {"p50": quantile(lag, .5), "p99": quantile(lag, .99)}, "blocks": len(mine),
             "missed_heights": mine[-1][0] - mine[0][0] + 1 - len(mine) if mine else None,
             "cores": round((closed["threads"][i][0] - opened["threads"][i][0]) / window, 3),
@@ -478,6 +478,7 @@ def main():
     p.add_argument("--sync", action="store_true", help="then lose one node's stores and sync them")
     p.add_argument("--drive", action="store_true", help="node 0 uses this machine's drive, under OUT")
     p.add_argument("--sync-times", help="an earlier run's OUT/sync-times, for the nodes in RAM")
+    p.add_argument("--slow", type=int, default=99, help="only the first SLOW nodes use --sync-times")
     p.add_argument("--seed", type=int, default=0x5C10)
     p.add_argument("--ram", type=int, default=12, help="the RAM disk's limit, GiB")
     a = p.parse_args()
