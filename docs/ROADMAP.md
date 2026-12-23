@@ -21,7 +21,7 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   1. The nightly run. `m1_stall_recover`: a fault in the check, fixed in #130 (decision 0056). The 12 scenarios behind it had not run since; run locally, `t10_t11_n13` and `t10_t11_n13_long` missed the 500 ms payment bar, now 600 ms at 13 validators (owner; decision 0058). The set did not fit one CI machine: #133 splits it across six (STATUS, "Nightly long simulations").
   2. Byte-based queue limits. **Closed 2026-12-22:** declined for now (decision 0057); network C2 stays as it is.
   3. PR 10a to 10f (#115 to #121: loopback test, send speed, install, macOS, CLI). **Merged 2026-12-21.**
-  4. PR 10, real-process characterization at n = 7 and 13: real crypto, execution, storage and transport, first-time senders included, and one sync with a handover. Report CPU per core, memory (peak and steady), finality, payment p50 and upload against 4 cores, 8 GB and 50 Mbps. Count block fetches in healthy runs (decision 0059). Decision 0042's two ways to cut certification cost are measured here before any code. **Measured in #134 (draft).**
+  4. PR 10, real-process characterization at n = 7 and 13: real crypto, execution, storage and transport, first-time senders included, and one sync with a handover. Report CPU per core, memory (peak and steady), finality, payment p50 and upload against 4 cores, 8 GB and 50 Mbps. Count block fetches in healthy runs (decision 0059). Decision 0042's two ways to cut certification cost are measured here before any code. **Done (#134).**
   5. Tag M1 and report the production line count.
 - **Out of scope:** internet networking, new wallet features, batch spreading.
 - **Exit check:** the nightly run passes with every scenario run, except the local-only one in STATUS; the n = 7 and n = 13 results table is in PR 10; the `m1` tag exists.
@@ -40,7 +40,7 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   7. The measurements on friends' home links and machines: the rest of spikes S1 and S5. S1 brings shard pacing, which re-enables `t9_votes_keep_flowing`, and the measurements still missing from T10 and T11.
   8. The operator note: balances may be reset, never restore or clone a validator, never edit its data folder.
   9. A syncing start in `kestrel node start`, for a validator that lost its stores but kept its signer record and vote journal (decision 0053, D-5). Several 30-minute starts are acceptable in M2 (decision 0060, D-3).
-  10. Fewer disk writes per payment, measured before any code (decision 0060, D-1).
+  10. Fewer disk writes per payment, measured before any code (decision 0060, D-1). Then sync serve times are measured again (decision 0061).
 - **Out of scope:** staking, committee changes, the updater, public sign-up.
 - **Exit check:** at least 4 validators on different home networks finalize for a week over the hybrid handshake; a new wallet gets faucet funds and pays another with a verified receipt; a power cut and a restart cause no double vote.
 - **Size:** about 14 to 18 PRs left.
