@@ -63,6 +63,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
+- A bar for first-time senders (simulated, half the transfers first sends)? Proposed: finality p50 at most 400 ms at n = 7 and 600 ms at n = 13, payment p50 at most 600 and 950 ms, with the design's finality p99 (1 s) and upload (25 Mbps). Measured with the fixed load: finality 350 and 552 ms, payment 554 and 861 ms, upload 17.1 and 20.5 Mbps. Until then these figures are reported, not enforced.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.
