@@ -10,7 +10,9 @@
 //!   ID and its block's height), read back from its store.
 //! - With `--sync`, a node that lost its store and marshal's data, but kept its signer record and
 //!   vote journal, takes a peer's state first (decision 0053, D-5). `kestrel node start` never
-//!   syncs (network D2): syncing over real networks is M2's. This is test keys only.
+//!   syncs (network D2): syncing over real networks is M2's. K1 runs
+//!   before any store exists, so before a store's chain check: a wrong genesis file would retire
+//!   the key. Test keys only.
 //! - `kestrel-measure phrase <N>` prints the Nth test wallet's 24 words.
 
 use std::io::Write as _;

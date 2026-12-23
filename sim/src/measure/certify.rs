@@ -18,7 +18,8 @@ use kestrel_crypto::context::{ChainId, CompositeContext, CompositeRole};
 
 use super::writer;
 
-/// Rounds timed; the median is reported.
+/// Rounds of signature checks timed; the median is reported (`run_case`'s certify time is a mean
+/// over its blocks).
 const ROUNDS: usize = 9;
 /// The bytes a transfer's signature covers, near enough: checking hashes them once.
 const MESSAGE: usize = 200;

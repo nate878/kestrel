@@ -417,6 +417,9 @@ impl Load {
             let stale = now.duration_since(sender.since).unwrap_or_default() > STALE;
             if sender.next < committed || (sender.next > committed && stale) {
                 sender.next = committed;
+                // Its later fundings are sent again, for other new accounts.
+                self.funded
+                    .retain(|&(f, nonce, _)| f != i || nonce < committed);
             }
             if sender.next == committed {
                 sender.since = now;

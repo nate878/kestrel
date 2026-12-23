@@ -27,7 +27,7 @@ workspace = true
 # `release_has_no_devnet`).
 devnet = []
 # Builds `kestrel-measure`, by hand only.
-measure = ["dep:commonware-parallel", "dep:commonware-storage"]
+measure = ["devnet", "dep:commonware-parallel", "dep:commonware-storage"]
 
 [dependencies]
 # Parsing and `kestrel help <command>` with examples (decision 0054, D-6).

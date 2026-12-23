@@ -396,6 +396,7 @@ def summarise(run, out):
             "build_ms": round(1000 * build["sum"] / build["count"], 1) if build["count"] else None,
             "verify_and_build_share": round((verify["sum"] + build["sum"]) / f.seconds, 3),
             "block_fetches": f.sum(MARSHAL_FETCH + "fetch_total"),
+            "block_fetches_since_start": sum(v for k, v in f.b.items() if k.startswith(MARSHAL_FETCH + "fetch_total")),
             "block_requests_sent": f.sum(MARSHAL_FETCH + "fetcher_requests_sent"),
             "timeouts": f.sum("engine_engine_simplex_voter_state_timeouts_total"),
             "nullifications": f.sum("engine_engine_simplex_voter_state_nullifications_total"),
@@ -483,8 +484,8 @@ def main():
     p.add_argument("--seed", type=int, default=0x5C10)
     p.add_argument("--ram", type=int, default=12, help="the RAM disk's limit, GiB")
     a = p.parse_args()
-    if os.environ.get("KESTREL_MEASURE") != "inside":
-        # A process namespace of its own ends every process with the run.
+    # Inside, this is process 1 of its own process namespace, which ends every process with the run.
+    if os.environ.get("KESTREL_MEASURE") != "inside" or os.getpid() != 1:
         os.environ["KESTREL_MEASURE"] = "inside"
         os.execvp("unshare", ["unshare", "-Urnm", "--pid", "--fork", "--kill-child", "--mount-proc",
                               sys.executable, *sys.argv])
