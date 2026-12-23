@@ -25,6 +25,7 @@ use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Metrics as _, Runner as _, Spawner as _, Supervisor as _};
 use commonware_runtime::{Handle, tokio};
 use commonware_storage::translator::EightCap;
+use futures::future::{self, Either};
 use kestrel_crypto::kdf::Phrase;
 use kestrel_node::config::{Devnet, Node};
 use kestrel_node::run;
@@ -115,14 +116,25 @@ fn node(dir: &Path, index: usize, out: PathBuf, sync: bool, txs: bool) -> Result
         },
     );
     let stop = tokio::Runner::new(config).start(|context| async move {
+        if let Err(stop) = run::refuse_moved(&node.data, index) {
+            return stop;
+        }
         let _metrics = metrics(&context, index, out);
         match start(&context, node, index, sync).await {
             Ok((node, running, key, links)) => {
                 let store = running.store.clone();
-                let _blocks = context
+                let blocks = context
                     .child("blocks")
                     .spawn(move |context| blocks(context, store, commits, txs));
-                run::serve(context, node, running, key, links, |_| {}).await
+                let serve = run::serve(context, node, running, key, links, |_| {});
+                futures::pin_mut!(serve);
+                match future::select(serve, blocks).await {
+                    Either::Left((stop, _)) => stop,
+                    // Figures that cannot be read or written stop the node: a corrupt archive
+                    // must never keep voting, and a run with gaps is no measurement.
+                    Either::Right((Ok(stop), _)) => stop,
+                    Either::Right((Err(e), _)) => Stop::Corrupt(format!("the block log: {e}")),
+                }
             }
             Err(stop) => stop,
         }
@@ -194,42 +206,60 @@ fn metrics(context: &tokio::Context, index: usize, out: PathBuf) -> Handle<()> {
 }
 
 /// Writes each block this node commits, as it commits it, and (with `txs`) its transactions.
-async fn blocks(context: tokio::Context, store: Store, mut commits: Lines, mut txs: Option<Lines>) {
+/// Returns only when a block cannot be read back or a line cannot be written.
+async fn blocks(
+    context: tokio::Context,
+    store: Store,
+    mut commits: Lines,
+    mut txs: Option<Lines>,
+) -> Stop {
     let published = store.published();
     let mut last = published.tip().header.height;
     loop {
         context.sleep(STEP).await;
         let tip: Header = published.tip().header;
         let now = ms(context.current());
-        if tip.height > last {
-            commits.line(&format!("{} {} {now}", tip.height, tip.timestamp_ms), now);
-            if let Some(txs) = &mut txs {
-                for height in last + 1..=tip.height {
-                    for id in ids(&store, height).await {
-                        txs.line(&format!("{} {height}", kestrel_node::config::hex(&id)), now);
-                    }
+        if tip.height <= last {
+            continue;
+        }
+        let mut wrote = commits.line(&format!("{} {} {now}", tip.height, tip.timestamp_ms), now);
+        if let Some(txs) = &mut txs {
+            for height in last + 1..=tip.height {
+                let ids = match ids(&store, height).await {
+                    Ok(Some(ids)) => ids,
+                    // The store has stopped, and `serve` returns why.
+                    Ok(None) => return future::pending().await,
+                    Err(e) => return Stop::Corrupt(format!("committed block {height}: {e}")),
+                };
+                for id in ids {
+                    let line = format!("{} {height}", kestrel_node::config::hex(&id));
+                    wrote = wrote.and_then(|()| txs.line(&line, now));
                 }
             }
-            last = tip.height;
         }
+        if let Err(e) = wrote {
+            return Stop::Corrupt(format!("cannot write the figures: {e}"));
+        }
+        last = tip.height;
     }
 }
 
-/// The IDs of the committed block at `height`.
-async fn ids(store: &Store, height: u64) -> Vec<[u8; 32]> {
+/// The IDs of the committed block at `height`, or `None` once the store has stopped.
+async fn ids(store: &Store, height: u64) -> Result<Option<Vec<[u8; 32]>>, String> {
     let shared = store.shared();
     let slot = shared.read().await;
     let Some(store) = slot.as_ref() else {
-        return Vec::new();
+        return Ok(None);
     };
-    let Ok(Some(retained)) = store.retained(height).await else {
-        return Vec::new();
-    };
+    let retained = store.retained(height).await.map_err(|e| e.to_string())?;
+    let retained = retained.ok_or("not in the archive")?;
     retained
         .receipts
         .iter()
-        .filter_map(|receipt| Some(Fields::decode(receipt)?.tx_id))
-        .collect()
+        .map(|receipt| Fields::decode(receipt).map(|fields| fields.tx_id))
+        .collect::<Option<Vec<_>>>()
+        .map(Some)
+        .ok_or_else(|| "a receipt does not decode".into())
 }
 
 /// A file of lines, flushed at most once a second.
@@ -251,11 +281,12 @@ impl Lines {
         })
     }
 
-    fn line(&mut self, line: &str, now: u128) {
-        let _ = writeln!(self.file, "{line}");
+    fn line(&mut self, line: &str, now: u128) -> std::io::Result<()> {
+        writeln!(self.file, "{line}")?;
         if now >= self.flushed + 1_000 {
             self.flushed = now;
-            let _ = self.file.flush();
+            self.file.flush()?;
         }
+        Ok(())
     }
 }

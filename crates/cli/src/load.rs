@@ -123,13 +123,6 @@ struct Load {
 
 /// Runs the load against the devnet in `dir` until it stops.
 pub fn run(dir: &Path, first_sends: bool, times: Option<&Path>) -> Result<(), String> {
-    let times = times
-        .map(|path| {
-            std::fs::File::create(path)
-                .map(std::io::BufWriter::new)
-                .map_err(|e| format!("cannot create {}: {e}", path.display()))
-        })
-        .transpose()?;
     let devnet = Devnet::load(dir, crate::output::devnet())?;
     let genesis = std::fs::read(dir.join(&devnet.genesis))
         .map_err(|e| format!("cannot read the genesis: {e}"))?;
@@ -141,6 +134,7 @@ pub fn run(dir: &Path, first_sends: bool, times: Option<&Path>) -> Result<(), St
     if devnet.clients.first() != Some(&me) {
         return Err("client 0's key file does not match devnet.json".into());
     }
+    let times = times.map(create_new).transpose()?;
     let signer = HandshakeSigner::new(key).map_err(|e| format!("the client key: {e:?}"))?;
     let senders = (FIRST..FIRST + ACCOUNTS)
         .map(|i| {
@@ -185,6 +179,30 @@ pub fn run(dir: &Path, first_sends: bool, times: Option<&Path>) -> Result<(), St
     })
 }
 
+/// The file at `path`, which must not exist: a mistyped path never empties another file.
+fn create_new(path: &Path) -> Result<std::io::BufWriter<std::fs::File>, String> {
+    std::fs::File::create_new(path)
+        .map(std::io::BufWriter::new)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))
+}
+
+/// The new account that `funder`'s transfer at `nonce` funds: when that nonce is sent again, the
+/// same account as before, so whichever copy commits funds it.
+fn fund(
+    funded: &mut VecDeque<(usize, u64, u64)>,
+    next: &mut u64,
+    funder: usize,
+    nonce: u64,
+) -> u64 {
+    if let Some(&(.., j)) = funded.iter().find(|&&(f, n, _)| (f, n) == (funder, nonce)) {
+        return j;
+    }
+    let j = *next;
+    *next += 1;
+    funded.push_back((funder, nonce, j));
+    j
+}
+
 /// Milliseconds since the Unix epoch.
 fn now_ms() -> u64 {
     let since = SystemTime::now()
@@ -210,10 +228,10 @@ impl Load {
                     let elapsed = now.duration_since(start).unwrap_or_default();
                     self.expire(now);
                     self.poll(elapsed).await;
-                    self.send(elapsed, now).await;
+                    self.send(elapsed, now).await?;
                     if now >= next_report {
                         next_report = now + REPORT;
-                        self.report();
+                        self.report()?;
                     }
                     next_tick = now + TICK;
                 }
@@ -221,9 +239,9 @@ impl Load {
         }
     }
 
-    fn report(&mut self) {
+    fn report(&mut self) -> Result<(), String> {
         if let Some(times) = &mut self.times {
-            let _ = std::io::Write::flush(times);
+            std::io::Write::flush(times).map_err(|e| format!("the send times: {e}"))?;
         }
         let committed: u64 = self
             .senders
@@ -239,6 +257,7 @@ impl Load {
         crate::output::out(&format!(
             "load: {committed} transfers committed, height {height}{firsts}"
         ));
+        Ok(())
     }
 
     fn expire(&mut self, now: SystemTime) {
@@ -340,7 +359,7 @@ impl Load {
     }
 
     /// Sends the transfers due at `RATE` a second, each to every node.
-    async fn send(&mut self, elapsed: Duration, now: SystemTime) {
+    async fn send(&mut self, elapsed: Duration, now: SystemTime) -> Result<(), String> {
         let due = elapsed.as_millis() as u64 * RATE / 1_000;
         while self.sent < due {
             self.sent += 1;
@@ -348,7 +367,7 @@ impl Load {
                 // The offered load is the cap: a slot with no account free is skipped.
                 continue;
             };
-            self.time(&tx);
+            self.time(&tx)?;
             let frame = tx.encode();
             for node in self.nodes.clone() {
                 loop {
@@ -362,6 +381,7 @@ impl Load {
                 }
             }
         }
+        Ok(())
     }
 
     /// First sends: the oldest new account sends once its funder's committed nonce has passed the
@@ -391,12 +411,14 @@ impl Load {
     }
 
     /// Writes `tx`'s ID, the time now and whether it carries keys.
-    fn time(&mut self, tx: &Transaction) {
+    fn time(&mut self, tx: &Transaction) -> Result<(), String> {
         use std::io::Write as _;
         if let Some(times) = &mut self.times {
             let id = kestrel_node::config::hex(&tx.id());
-            let _ = writeln!(times, "{id} {} {}", now_ms(), u8::from(tx.keys.is_some()));
+            writeln!(times, "{id} {} {}", now_ms(), u8::from(tx.keys.is_some()))
+                .map_err(|e| format!("the send times: {e}"))?;
         }
+        Ok(())
     }
 
     /// The next transfer: from the first account, after the last one served, that may send.
@@ -417,9 +439,6 @@ impl Load {
             let stale = now.duration_since(sender.since).unwrap_or_default() > STALE;
             if sender.next < committed || (sender.next > committed && stale) {
                 sender.next = committed;
-                // Its later fundings are sent again, for other new accounts.
-                self.funded
-                    .retain(|&(f, nonce, _)| f != i || nonce < committed);
             }
             if sender.next == committed {
                 sender.since = now;
@@ -429,12 +448,10 @@ impl Load {
                 continue;
             }
             let (to, amount) = if self.first_sends {
-                let j = self.funded_next;
+                let j = fund(&mut self.funded, &mut self.funded_next, i, sender.next);
                 let Ok((_, address)) = fresh(j) else {
                     continue;
                 };
-                self.funded_next += 1;
-                self.funded.push_back((i, sender.next, j));
                 (address, FUNDING)
             } else {
                 (next, 1)
@@ -457,3 +474,7 @@ impl Load {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "load_tests.rs"]
+mod tests;

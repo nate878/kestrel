@@ -3,6 +3,7 @@
 //! handshake signs with the consensus key (handshake I2), so no network starts before K1 has
 //! authorized it. There is no syncing start: a node whose stores are lost stops.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,7 +23,7 @@ use kestrel_execution::state::Layout;
 
 use crate::channels::Limits;
 use crate::clients::Clients;
-use crate::config::Node;
+use crate::config::{MOVED, Node};
 use crate::engine::{self, Network, Timeouts};
 use crate::net::Oracle;
 use crate::pool::Admission;
@@ -109,6 +110,21 @@ pub fn config(node: &Node, begin: Begin) -> start::Config<EightCap, Sequential> 
 
 type Sender = lookup::Sender<ValidatorKey, tokio::Context>;
 type Receiver = lookup::Receiver<ValidatorKey>;
+
+/// Refuses a node that an export moved to another machine (network D6a). Called first inside the
+/// node's runtime, which holds its directory (CW `storage/hold.rs`): an export that held it
+/// before has left the marker by then, even if it stopped before emptying the directory.
+pub fn refuse_moved(data: &Path, index: usize) -> Result<(), Stop> {
+    match std::fs::symlink_metadata(data.join(MOVED)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(Stop::Genesis(format!(
+            "cannot check node {index}'s marker: {e}"
+        ))),
+        Ok(_) => Err(Stop::Genesis(format!(
+            "node {index} was moved to another machine (kestrel devnet export)"
+        ))),
+    }
+}
 
 /// The node's networks: the engine's channels, the clients', and sync on its own.
 pub struct Links {

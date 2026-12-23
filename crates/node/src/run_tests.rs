@@ -114,3 +114,17 @@ fn config_keys_must_match_the_committee() {
     inbound.consensus.secondary.push(public(4));
     assert!(committee_matches(&inbound, &signing(1)).is_err());
 }
+
+/// Network D6a: a node whose export finished its marker never starts here, whatever is left.
+#[test]
+fn a_moved_node_is_refused() {
+    let dir = std::env::temp_dir().join(format!("kestrel-run-moved-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let before = super::refuse_moved(&dir, 2);
+    std::fs::write(dir.join(crate::config::MOVED), b"").unwrap();
+    let after = super::refuse_moved(&dir, 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(before.is_ok());
+    let stop = after.unwrap_err();
+    assert!(stop.to_string().contains("node 2 was moved"), "{stop}");
+}

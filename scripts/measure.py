@@ -253,6 +253,9 @@ class Run:
         self.mark("open")
         time.sleep(self.a.window)
         self.mark("close")
+        for p in self.others:
+            if p.poll() is not None:
+                sys.exit(f"the load stopped: {(self.out / 'load.log').read_text()[-500:]}")
         if self.a.sync:
             self.sync_one()
         self.done.set()
@@ -319,6 +322,8 @@ class Figures:
     def __init__(self, out, i, opened, closed):
         files = sorted((int(p.stem.split("-")[2]), p) for p in out.glob(f"node-{i}-*.prom"))
         inside = [(t, p) for t, p in files if opened * 1000 <= t <= closed * 1000]
+        if len(inside) < 2:
+            sys.exit("the window is too short: it needs two metrics files, 10 s apart")
         (t0, a), (t1, b) = inside[0], inside[-1]
         self.seconds, self.a, self.b = (t1 - t0) / 1000, prom(a), prom(b)
 
@@ -412,7 +417,6 @@ def summarise(run, out):
         pays[kind] = {"count": len(xs), "failed": len(failed), "p50_s": quantile(xs, .5), "p90_s": quantile(xs, .9),
                       "mean_s": round(sum(xs) / len(xs), 3) if xs else None, "errors": failed[:3],
                       "whole_command_p50_s": round(quantile([s["whole"] for s in sends if s["kind"] == kind], .5) or 0, 2)}
-    loads = re.findall(r"load: (\d+) transfers committed", (out / "load.log").read_text()) if (out / "load.log").exists() else []
     syncs = [int(x) for x in (out / "sync-times").read_text().split()] if run.a.drive else []
     blocks = nodes[1]["blocks"]
     result = {
@@ -422,8 +426,8 @@ def summarise(run, out):
                                   "mean": round(1000 * finality["sum"] / finality["count"]), "count": finality["count"]},
         "commit_after_block_time_ms": {"p50": quantile(lags, .5), "p99": quantile(lags, .99)},
         "block_interval_ms": round(1000 * (window - 2) / blocks) if blocks else None,
-        "load_committed_per_s": round((int(loads[-1]) - int(loads[0])) / (10 * (len(loads) - 1)), 1) if len(loads) > 1 else None,
-        "payments": pays, "load_payments_ms": load_payments(out, opened["t"], closed["t"], committed),
+        "load_committed_per_s": load_rate(run, out, opened["t"], closed["t"], committed[1]),
+        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed),
         "drive_sync_us": {"count": len(syncs), "p50": quantile(syncs, .5), "p99": quantile(syncs, .99),
                           "mean": round(sum(syncs) / len(syncs))} if syncs else None,
         "sync": run.events.get("sync"), "per_node": nodes,
@@ -433,13 +437,24 @@ def summarise(run, out):
     return result
 
 
-def load_payments(out, opened, closed, committed):
+def load_rate(run, out, opened, closed, committed):
+    """The load's transfers in the blocks node 1 committed inside the window, a second."""
+    if run.a.load == "idle":
+        return None
+    ours = {l.split()[0] for l in (out / "sent").read_text().splitlines() if len(l.split()) == 3}
+    rows = (l.split() for l in (out / "node-1.txs").read_text().splitlines())
+    inside = sum(1 for r in rows if len(r) == 2 and r[0] in ours
+                 and opened * 1000 <= committed.get(int(r[1]), 0) <= closed * 1000)
+    return round(inside / (closed - opened), 1)
+
+
+def load_payments(run, out, opened, closed, committed):
     """From the load sending each transfer to every node having committed its block, as the
     simulation's payment figure: sent in the window, until 5 s before its end."""
-    if not (out / "sent").exists():
+    if run.a.load == "idle":
         return None
     heights = dict(l.split() for l in (out / "node-1.txs").read_text().splitlines() if len(l.split()) == 2)
-    times, never = {"0": [], "1": []}, 0
+    times, never, unseen = {"0": [], "1": []}, 0, 0
     for line in (out / "sent").read_text().splitlines():
         if len(line.split()) != 3:
             continue
@@ -451,7 +466,8 @@ def load_payments(out, opened, closed, committed):
             never += 1
             continue
         times[keys] += [c[height] - int(sent) for c in committed if height in c]
-    return {"never_committed": never,
+        unseen += sum(height not in c for c in committed)
+    return {"never_committed": never, "nodes_without_the_block": unseen,
             **{name: {"samples": len(xs), "p50": quantile(xs, .5), "p90": quantile(xs, .9), "p99": quantile(xs, .99)}
                for name, xs in (("stored_keys", times["0"]), ("first_sends", times["1"]))}}
 

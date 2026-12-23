@@ -8,7 +8,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 ## Open pull requests
 
-- #134 (draft): M1 PR 10, real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM and missed on a consumer QLC drive, whose slow state also holds the chain under 200 transfers a second.
+- #134 (draft): M1 PR 10, real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM and missed on a consumer QLC drive, whose slow state also holds the chain to about 160 to 200 transfers a second.
 
 ## Landed ahead of the roadmap
 
@@ -59,9 +59,9 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Questions for the owner
 
 From the real-process run (#134):
-- Consumer drives: payment p50 about 820 ms at 7 validators and 970 ms at 13 with the drive at its best, against 500 and 600 ms (decision 0058); 1.8 and 3.3 s in its slow state, where 184 and 192 of 300 transfers a second commit. The simulation charges no disk time. Require a faster drive in M2, or reduce disk writes first?
+- Consumer drives: payment p50 about 820 ms at 7 validators and 970 ms at 13 with the drive at its best, against 500 and 600 ms (decision 0058); 1.8 and 3.3 s in its slow state, where 164 and 202 transfers a second commit, against 300. The simulation charges no disk time. Require a faster drive in M2, or reduce disk writes first?
 - First-time senders at 13 validators: with half the transfers first sends, finality p50 is about 0.8 to 1 s or more, because the larger blocks' shards queue on a 50 Mbit/s uplink. No bar covers this.
-- Syncing a week of a busy chain: at the measured speed about 4 hours (an estimate), against the 30-minute limit per start (decision 0053). Each restart resumes.
+- Syncing a validator that lost its data, against the 30-minute limit per start (decision 0053): about 4 hours for a week of a busy chain's blocks and at least 50 minutes for a million accounts, both estimates from short syncs. Each restart resumes.
 
 Earlier:
 - KSTL supply and the staking reward rate (needed by M3).
