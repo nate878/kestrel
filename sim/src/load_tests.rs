@@ -46,6 +46,8 @@ fn a_committed_nonce_is_never_sent_again() {
     sending.next = 7;
     sending.update(4, STALE.as_millis() as u64 + 1);
     assert_eq!((sending.next, sending.committed), (5, 5));
+    // Nor does that member's older state bring the keys back.
+    assert!(sending.has_keys() && sending.may_send());
     sending.update(8, STALE.as_millis() as u64 + 2);
     assert_eq!(sending.next, 8);
 }

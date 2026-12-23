@@ -243,6 +243,17 @@ impl Sending {
             self.since = now;
         }
     }
+
+    /// Whether its keys are stored: a load account starts without them, and its first transfer
+    /// to commit stores them.
+    const fn has_keys(&self) -> bool {
+        self.committed > 0
+    }
+
+    /// Whether the nonces in flight leave room for `next`.
+    const fn may_send(&self) -> bool {
+        self.next - self.committed < if self.has_keys() { WINDOW } else { 1 }
+    }
 }
 
 /// The new accounts funded and not yet sending, oldest first: funder, its nonce, the account.
@@ -383,14 +394,12 @@ impl Generator {
             let account = view.account(&address).await.ok()??;
             let sending = &mut self.sending[i];
             sending.update(account.leaf.nonce, now);
-            let committed = sending.committed;
-            let window = if account.leaf.has_keys { WINDOW } else { 1 };
-            if sending.next - committed >= window {
+            if !sending.may_send() {
                 continue;
             }
             let nonce = sending.next;
             sending.next += 1;
-            let keys = (!account.leaf.has_keys).then(|| Keys {
+            let keys = (!sending.has_keys()).then(|| Keys {
                 public_key: *self.wallets.keys[i].public_key().as_bytes(),
                 recovery: RECOVERY,
             });
