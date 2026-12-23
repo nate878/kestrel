@@ -61,7 +61,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
-- Disk writes: build options 1 to 3 of `docs/research/disk-syncs-per-block.md`, in that order? They weaken no sync. Measured on the emulated drive: payment p50 about 396 ms at n = 7 and 558 ms at n = 13 at its best (bars 500 and 600), about 700 and 955 ms in its slow state. 1 and 2 need a storage spec change, 3 a consensus one.
+- Disk writes: build change 1 of `docs/research/disk-syncs-per-block.md` (the next write-ahead log file made ahead of time) on its own, then measure and decide on change 2? On the emulated drive at its best, change 1 takes the payment p99 from about 11 s to 1 s at n = 7 and 2 s at n = 13, and the p50 to about 440 and 595 ms (bars 500 and 600). No allowed change rescues the drive's slow state. Needs a storage spec change. Build nothing before the owner answers.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.

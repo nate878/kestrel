@@ -2,6 +2,8 @@
 
 import argparse
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -59,6 +61,45 @@ class FiguresTest(unittest.TestCase):
             self.assertEqual((disk["per_block"], disk["per_payment"]), (1.5, 0.3))
             self.assertEqual(disk["by_source"][1],
                              {"source": "vote journal", "kind": "data", "per_block": 1.0, "mean_ms": 2.0})
+
+    def test_a_plan_that_names_nothing_ends_the_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            (out / "node-0.syncs").write_text("1 5 data store-wal\n2 7 root store-wal\n")
+            measure.planned(out, 1, "")
+            measure.planned(out, 1, "data store=0,root store-wal=2")
+            with self.assertRaises(SystemExit):
+                measure.planned(out, 1, "data store=0,store-wal=0")
+            self.assertEqual(measure.drive_times(out), [5, 7])
+            self.assertEqual((out / "sync-times").read_text(), "5 data\n7 root\n")
+
+    @unittest.skipUnless(shutil.which("gcc") and sys.platform == "linux", "builds the shim")
+    def test_the_shim_names_and_delays_each_kind(self):
+        source = pathlib.Path(__file__).parent / "measure" / "syncshim.c"
+        steps = ("import os,sys; d=sys.argv[1]\n"
+                 "for p in (d+'/node-0/store-wal', d+'/node-0'): os.fsync(os.open(p, os.O_RDONLY))\n"
+                 "f=os.open(d+'/node-0/store-wal/1', os.O_RDWR|os.O_CREAT); os.fsync(f); os.fdatasync(f)\n"
+                 "os.pwritev(f, [b'x'], 0, os.RWF_DSYNC); os.pwritev(f, [b'x'], 0, 0)\n")
+        with tempfile.TemporaryDirectory() as d:
+            out = pathlib.Path(d)
+            (out / "node-0" / "store-wal").mkdir(parents=True)
+            subprocess.run(["gcc", "-O2", "-shared", "-fPIC", "-o", out / "shim.so", source, "-ldl"], check=True)
+            (out / "times").write_text("1000 directory\n2000 root\n3000 header\n4000 data\n5000 write\n9000 write\n")
+            env = {"LD_PRELOAD": str(out / "shim.so"), "SYNC_TIMES": str(out / "times"),
+                   "SYNC_TRACE": str(out / "trace")}
+
+            def run(**more):
+                (out / "trace").unlink(missing_ok=True)
+                code = subprocess.run([sys.executable, "-c", steps, d], env={**env, **more}).returncode
+                return code, [(l[2], l[3], int(l[1]) // 1000) for l in measure.rows(out / "trace")] if not code else None
+
+            wal = [("directory", "store-wal", 1), ("root", "store-wal", 2), ("header", "store-wal", 3),
+                   ("data", "store-wal", 4), ("write", "store-wal", 5)]
+            self.assertEqual(run(), (0, wal))
+            changed = [*wal[:3], ("data", "store-wal", 0), ("write", "store-wal", 9)]
+            self.assertEqual(run(SYNC_PLAN="data store-wal=0,write store=2"), (0, changed))
+            for bad in ("data store-wal", "data store-wal=0,"):
+                self.assertEqual(run(SYNC_PLAN=bad), (96, None))
 
 
 if __name__ == "__main__":

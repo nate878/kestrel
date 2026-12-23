@@ -1,14 +1,15 @@
-/* Preloaded into each node by scripts/measure.py. It times every durable operation: fsync (which
- * Commonware uses to create a file: its directories, then its header), fdatasync, and a write with
- * RWF_DSYNC, which Commonware uses for small appends and metadata.
- * - SYNC_LOG (node 0, with a real drive to itself): a file the times are appended to, in
- *   microseconds.
- * - SYNC_TIMES (nodes with their files in RAM): such a file. Each operation lasts as long as the
- *   next time in it, so every node behaves as if it had node 0's drive to itself.
+/* Preloaded into each node by scripts/measure.py. It times every durable operation Commonware
+ * makes while running, by kind: "directory" and "root" (making or deleting a file syncs its
+ * partition's directory; making one then syncs the storage directory), "header" (a new file's),
+ * "data" (fdatasync) and "write" (a write with RWF_DSYNC, for small appends and metadata).
  * - SYNC_TRACE: a file that gets a line an operation: when it began (microseconds since the Unix
- *   epoch), how long it took, its kind and its partition.
- * - SYNC_FREE: starts of "kind partition", split by commas, whose operations take no time from
- *   SYNC_TIMES: what a payment gains without them. */
+ *   epoch), how long it took (microseconds), its kind and its partition.
+ * - SYNC_TIMES (nodes with their files in RAM): lines of "microseconds kind". Each operation lasts
+ *   as long as the next time of its kind, from SYNC_START (0 to 999, thousandths of the file) on,
+ *   so every node behaves as if it had the recorded drive to itself.
+ * - SYNC_PLAN: "kind partition=N" items split by commas, for operations whose label starts so.
+ *   N = 0: no time from SYNC_TIMES, as if nothing waited for them. N > 1: the longest of N times,
+ *   as if N were waited for at once. The first match counts. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -25,13 +26,15 @@
 
 #define MAX 200000
 #define LABEL 320
+#define KINDS 5
+#define PLANS 32
 static int (*real_fsync)(int), (*real_fdatasync)(int);
 static ssize_t (*real_pwritev2)(int, const struct iovec *, int, off_t, int);
-static int log_fd = -1, trace_fd = -1;
-static unsigned times[MAX];
-static size_t count;
-static atomic_size_t next;
-static char *unpaid[33];
+static int trace_fd = -1;
+static const char *const kinds[KINDS] = {"directory", "root", "header", "data", "write"};
+static struct { unsigned *times; size_t count; atomic_size_t next; } pools[KINDS];
+static struct { char *start; unsigned waits; } plans[PLANS];
+static size_t planned;
 
 /* A durable write's arguments. */
 struct write {
@@ -45,30 +48,46 @@ __attribute__((constructor)) static void start(void) {
     real_fsync = dlsym(RTLD_NEXT, "fsync");
     real_fdatasync = dlsym(RTLD_NEXT, "fdatasync");
     real_pwritev2 = dlsym(RTLD_NEXT, "pwritev2");
-    const char *log = getenv("SYNC_LOG"), *from = getenv("SYNC_TIMES");
-    const char *trace = getenv("SYNC_TRACE"), *without = getenv("SYNC_FREE");
-    if (log) log_fd = open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-    if (trace) trace_fd = open(trace, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
-    if (without && *without) {
-        char *rest = strdup(without);
-        for (size_t i = 0; rest; i++) {
-            if (i == 32) _exit(96);
-            unpaid[i] = strsep(&rest, ",");
+    const char *from = getenv("SYNC_TIMES"), *trace = getenv("SYNC_TRACE");
+    const char *plan = getenv("SYNC_PLAN"), *begin = getenv("SYNC_START");
+    if (trace) {
+        trace_fd = open(trace, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (trace_fd < 0) _exit(95);
+    }
+    if (plan && *plan) {
+        char *rest = strdup(plan), *item;
+        while ((item = strsep(&rest, ","))) {
+            char *n = strchr(item, '=');
+            if (planned == PLANS || !n || n == item || n[1] < '0' || n[1] > '9') _exit(96);
+            *n = 0;
+            plans[planned].start = item;
+            plans[planned++].waits = (unsigned)atoi(n + 1);
         }
     }
     if (from) {
         FILE *f = fopen(from, "re");
         if (!f) _exit(97);
-        while (count < MAX && fscanf(f, "%u", &times[count]) == 1) count++;
+        unsigned us;
+        char kind[16];
+        while (fscanf(f, "%u %15s", &us, kind) == 2) {
+            size_t k = 0;
+            while (k < KINDS && strcmp(kind, kinds[k])) k++;
+            if (k == KINDS) _exit(98);
+            if (!pools[k].times) pools[k].times = malloc(MAX * sizeof us);
+            if (pools[k].times && pools[k].count < MAX) pools[k].times[pools[k].count++] = us;
+        }
+        if (!feof(f)) _exit(98);
         fclose(f);
-        if (!count) _exit(98);
-        next = (size_t)getpid() * 7919 % count;
+        for (size_t k = 0; k < KINDS; k++) {
+            if (!pools[k].count) _exit(98);
+            pools[k].next = pools[k].count * (size_t)(begin ? atoi(begin) : 0) / 1000;
+        }
     }
 }
 
-/* "kind partition". Creating a file syncs its partition's directory, then the storage directory
- * on the same thread: that one counts for the same partition. */
-static void name(char *label, const char *kind, int fd) {
+/* Writes "kind partition" to `label` and returns the kind. The storage directory is synced on the
+ * same thread as the new file's partition, so it counts for that partition. */
+static size_t name(char *label, size_t kind, int fd) {
     static __thread char created[LABEL / 2];
     char link[32], path[PATH_MAX];
     struct stat st;
@@ -77,31 +96,41 @@ static void name(char *label, const char *kind, int fd) {
     path[n > 0 ? n : 0] = 0;
     char *last = strrchr(path, '/'), *partition = last ? last + 1 : path;
     if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
-        if (!strncmp(partition, "node-", 5)) partition = created;
+        kind = strncmp(partition, "node-", 5) ? 0 : 1;
+        if (kind) partition = created;
         else snprintf(created, sizeof created, "%.150s", partition);
-        kind = "directory";
     } else if (last) {
         *last = 0;
         last = strrchr(path, '/');
         partition = last ? last + 1 : path;
     }
-    snprintf(label, LABEL, "%s %.200s", kind, partition);
+    snprintf(label, LABEL, "%s %.200s", kinds[kind], partition);
+    return kind;
 }
 
-static int delayed(const char *label) {
-    for (char **p = unpaid; *p; p++)
-        if (!strncmp(label, *p, strlen(*p))) return 0;
-    return count > 0;
+/* How long the operation lasts, in microseconds. */
+static unsigned wait_for(const char *label, size_t kind) {
+    unsigned waits = 1, longest = 0;
+    for (size_t i = 0; i < planned; i++)
+        if (!strncmp(label, plans[i].start, strlen(plans[i].start))) {
+            waits = plans[i].waits;
+            break;
+        }
+    while (pools[kind].count && waits--) {
+        unsigned us = pools[kind].times[atomic_fetch_add(&pools[kind].next, 1) % pools[kind].count];
+        if (us > longest) longest = us;
+    }
+    return longest;
 }
 
-static ssize_t timed(const char *kind, int (*real)(int), const struct write *w, int fd) {
-    char label[LABEL] = "", line[LABEL + 48];
-    if (trace_fd >= 0 || *unpaid) name(label, kind, fd);
+static ssize_t timed(size_t kind, int (*real)(int), const struct write *w, int fd) {
+    char label[LABEL], line[LABEL + 48];
+    kind = name(label, kind, fd);
     struct timespec wall, a, b;
     clock_gettime(CLOCK_REALTIME, &wall);
     clock_gettime(CLOCK_MONOTONIC, &a);
-    if (delayed(label)) {
-        unsigned us = times[atomic_fetch_add(&next, 1) % count];
+    if (pools[kind].count) {
+        unsigned us = wait_for(label, kind);
         struct timespec d = {us / 1000000, (long)(us % 1000000) * 1000};
         nanosleep(&d, NULL);
     }
@@ -109,26 +138,23 @@ static ssize_t timed(const char *kind, int (*real)(int), const struct write *w, 
     int failed = errno;
     clock_gettime(CLOCK_MONOTONIC, &b);
     long us = (b.tv_sec - a.tv_sec) * 1000000 + (b.tv_nsec - a.tv_nsec) / 1000;
-    if (log_fd >= 0) {
-        int n = snprintf(line, sizeof line, "%ld\n", us);
-        if (write(log_fd, line, (size_t)n) < 0) log_fd = -1;
-    }
     if (trace_fd >= 0) {
         long long at = (long long)wall.tv_sec * 1000000 + wall.tv_nsec / 1000;
         int n = snprintf(line, sizeof line, "%lld %ld %s\n", at, us, label);
-        if (write(trace_fd, line, (size_t)n) < 0) trace_fd = -1;
+        /* A trace with gaps is no measurement. */
+        if (write(trace_fd, line, (size_t)n) != n) _exit(94);
     }
     errno = failed;
     return r;
 }
 
-int fsync(int fd) { return (int)timed("header", real_fsync, NULL, fd); }
-int fdatasync(int fd) { return (int)timed("data", real_fdatasync, NULL, fd); }
+int fsync(int fd) { return (int)timed(2, real_fsync, NULL, fd); }
+int fdatasync(int fd) { return (int)timed(3, real_fdatasync, NULL, fd); }
 
 ssize_t pwritev2(int fd, const struct iovec *iov, int iovcnt, off_t offset, int flags) {
     if (!(flags & (RWF_DSYNC | RWF_SYNC))) return real_pwritev2(fd, iov, iovcnt, offset, flags);
     struct write w = {iov, iovcnt, offset, flags};
-    return timed("write", NULL, &w, fd);
+    return timed(4, NULL, &w, fd);
 }
 
 ssize_t pwritev64v2(int fd, const struct iovec *iov, int iovcnt, off_t offset, int flags) {

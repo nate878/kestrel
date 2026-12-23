@@ -8,8 +8,8 @@ Every validator is one real `kestrel-measure` process (the shipped node's own pa
 network namespace: 50 Mbit/s up, and the simulation's home latencies one way (20-40 ms within a
 region, 45-60 ms across; no jitter, no loss). Many nodes on one drive would measure the drive, so
 at most node 0 uses it (`--drive`); the others keep their files in RAM and, with `--sync-times`
-(an earlier `--drive` run's OUT/sync-times), each of their syncs lasts as long as one of that
-drive's did. The load's transfers are timed from their sending to each node's commit. Real
+(an earlier `--drive` run's OUT/sync-times), each of their syncs lasts as long as one of its
+kind did on that drive. The load's transfers are timed from their sending to each node's commit. Real
 wallets (`kestrel send`) pay beside the load, from an account whose keys are stored and from new
 accounts' first sends.
 
@@ -137,11 +137,10 @@ class Run:
 
     def start(self, i, sync=False):
         env = {"LD_PRELOAD": str(self.ram / "shim.so")}
-        if i == 0 and self.a.drive:
-            env["SYNC_LOG"] = str(self.out / "sync-times")
-        elif self.a.sync_times and i < self.a.slow:
+        if self.a.sync_times and i < self.a.slow:
             env["SYNC_TIMES"] = str(Path(self.a.sync_times).resolve())
-            env["SYNC_FREE"] = self.a.free
+            env["SYNC_PLAN"] = self.a.plan
+            env["SYNC_START"] = str(random.Random(f"{self.a.seed}/{i}").randrange(1000))
         env["SYNC_TRACE"] = str(self.out / f"node-{i}.syncs")
         args = [BIN / "kestrel-measure", "node", self.dir, i, self.out] + (["--sync"] if sync else [])
         # One node that uses no drive lists every transaction, for the payment times.
@@ -449,6 +448,7 @@ def summarise(run, out):
             "transactions_dropped": f.sum("engine_engine_clients_transactions_transactions_dropped"),
         })
     complete(committed, run.blocks)
+    planned(out, n, run.a.plan)
     finality = merged(f.histogram("engine_engine_simplex_voter_finalization_latency") for f in figures)
     sends = [s for s in run.sends if opened["t"] <= s["t"] <= closed["t"]]
     pays = {}
@@ -458,7 +458,7 @@ def summarise(run, out):
         pays[kind] = {"count": len(xs), "failed": len(failed), "p50_s": quantile(xs, .5), "p90_s": quantile(xs, .9),
                       "mean_s": round(sum(xs) / len(xs), 3) if xs else None, "errors": failed[:3],
                       "whole_command_p50_s": round(quantile([s["whole"] for s in sends if s["kind"] == kind], .5) or 0, 2)}
-    syncs = [int(x) for x in (out / "sync-times").read_text().split()] if run.a.drive else []
+    syncs = drive_times(out) if run.a.drive else []
     blocks, rate = nodes[1]["blocks"], load_rate(run, out, window)
     result = {
         "nodes": n, "load": run.a.load, "window_s": round(window, 1),
@@ -477,6 +477,21 @@ def summarise(run, out):
     if run.a.sync:
         result["sync_serving"] = serving(run, out)
     return result
+
+
+def drive_times(out):
+    """Node 0's durable operations as `sync-times`, for a later run's --sync-times."""
+    times = [(int(us), kind) for _, us, kind, *_ in rows(out / "node-0.syncs")]
+    (out / "sync-times").write_text("".join(f"{us} {kind}\n" for us, kind in times))
+    return [us for us, _ in times]
+
+
+def planned(out, n, plan):
+    """Ends the run if an item of the plan named no operation: its figures would be today's."""
+    labels = {" ".join(r[2:]) for i in range(n) for r in rows(out / f"node-{i}.syncs")}
+    for item in filter(None, plan.split(",")):
+        if not any(l.startswith(item.split("=")[0]) for l in labels):
+            sys.exit(f"--plan: no operation starts with {item!r}: no figures")
 
 
 def disk_syncs(out, n, opened, closed, blocks, payments):
@@ -552,7 +567,8 @@ def main():
     p.add_argument("--sync", action="store_true", help="then lose one node's stores and sync them")
     p.add_argument("--drive", action="store_true", help="node 0 uses this machine's drive, under OUT")
     p.add_argument("--sync-times", help="an earlier run's OUT/sync-times, for the nodes in RAM")
-    p.add_argument("--free", default="", help="sources whose syncs take none of --sync-times' time")
+    p.add_argument("--plan", default="", help="what-if for --sync-times, as `kind partition=N,...`: N = 0, "
+                   "no wait; N > 1, the longest of N waits (scripts/measure/syncshim.c)")
     p.add_argument("--slow", type=int, default=99, help="only the first SLOW nodes use --sync-times")
     p.add_argument("--seed", type=int, default=0x5C10)
     p.add_argument("--ram", type=int, default=12, help="the RAM disk's limit, GiB")
