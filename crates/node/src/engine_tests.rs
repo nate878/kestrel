@@ -51,6 +51,17 @@ fn engine_config_is_pinned() {
     assert_eq!(elector.terms(), Terms::rotating());
 }
 
+/// Decision 0059: the shards the engine keeps for blocks consensus has not named, all of the widest
+/// frame, from the 6 faulty members a committee of 19 tolerates and from all 18 peers.
+#[test]
+fn unclaimed_shards_are_bounded() {
+    let peer = UNCLAIMED_SHARDS.get() * Limits::compute(&keys()[0]).shards;
+    assert_eq!(
+        (peer, 6 * peer, 18 * peer),
+        (8_392_128, 50_352_768, 151_058_304)
+    );
+}
+
 /// A provisioned store, started without a vote record (the key is handed to the engine
 /// directly), and a simulated network for the committee.
 pub(super) async fn node(
