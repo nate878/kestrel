@@ -118,7 +118,7 @@ struct Load {
     /// The first sends made.
     firsts: u64,
     /// Where each transfer's ID and send time are written.
-    times: Option<std::io::BufWriter<std::fs::File>>,
+    times: Option<std::fs::File>,
 }
 
 /// Runs the load against the devnet in `dir` until it stops.
@@ -180,10 +180,8 @@ pub fn run(dir: &Path, first_sends: bool, times: Option<&Path>) -> Result<(), St
 }
 
 /// The file at `path`, which must not exist: a mistyped path never empties another file.
-fn create_new(path: &Path) -> Result<std::io::BufWriter<std::fs::File>, String> {
-    std::fs::File::create_new(path)
-        .map(std::io::BufWriter::new)
-        .map_err(|e| format!("cannot create {}: {e}", path.display()))
+fn create_new(path: &Path) -> Result<std::fs::File, String> {
+    std::fs::File::create_new(path).map_err(|e| format!("cannot create {}: {e}", path.display()))
 }
 
 /// The new account that `funder`'s transfer at `nonce` funds: when that nonce is sent again, the
@@ -391,10 +389,6 @@ impl Load {
                 }
             }
         }
-        // `scripts/measure.py` reads the file while the load runs.
-        if let Some(times) = &mut self.times {
-            std::io::Write::flush(times).map_err(|e| format!("the send times: {e}"))?;
-        }
         Ok(())
     }
 
@@ -419,12 +413,15 @@ impl Load {
         Some(tx)
     }
 
-    /// Writes `tx`'s ID, the time now and whether it carries keys.
+    /// Writes `tx`'s ID, the time now and whether it carries keys, with nothing left in a buffer:
+    /// it is called before `tx` leaves, so `scripts/measure.py` finds every committed one.
     fn time(&mut self, tx: &Transaction) -> Result<(), String> {
         use std::io::Write as _;
         if let Some(times) = &mut self.times {
             let id = kestrel_node::config::hex(&tx.id());
-            writeln!(times, "{id} {} {}", now_ms(), u8::from(tx.keys.is_some()))
+            let line = format!("{id} {} {}\n", now_ms(), u8::from(tx.keys.is_some()));
+            times
+                .write_all(line.as_bytes())
                 .map_err(|e| format!("the send times: {e}"))?;
         }
         Ok(())

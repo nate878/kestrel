@@ -257,10 +257,15 @@ class Run:
         self.mark("open")
         time.sleep(self.a.window)
         self.mark("close")
-        # The figures end at the last block node 1 had committed, once every node has it too.
-        self.last = self.height(1)
+        # Node 1 writes its blocks in order: one timed after the window means it has written all of
+        # the window's. Then every other node must have them too.
+        opened, closed = self.events["open"]["t"], self.events["close"]["t"]
+        log = self.out / "node-1.commits"
+        self.wait("node 1 commits a block after the window", 120,
+                  lambda: int(rows(log)[-1][2]) > closed * 1000)
+        self.blocks = window_blocks({int(h): int(c) for h, _, c in rows(log)}, opened, closed)
         self.wait("every node commits the window's blocks", 120,
-                  lambda: all(self.height(i) >= self.last for i in range(self.n)))
+                  lambda: all(self.height(i) >= self.blocks[-1] for i in range(self.n)))
         self.check_load()
         if self.a.sync:
             self.sync_one()
@@ -374,12 +379,20 @@ def hist_quantile(h, q):
     return None
 
 
-def complete(committed, opened, last):
-    """Ends the run unless every node timed every block from node 1's first in the window to
-    `last`."""
-    first = min((h for h, at in committed[1].items() if at >= opened * 1000), default=last)
+def window_blocks(times, opened, closed):
+    """The heights node 1 timed inside the window: what every figure of the load covers. They
+    follow the last block it timed before the window, so a missing first one is noticed."""
+    before = max((h for h, at in times.items() if at < opened * 1000), default=None)
+    last = max((h for h, at in times.items() if at <= closed * 1000), default=None)
+    if before is None or last == before:
+        sys.exit("node 1 timed no block before the window, or none inside it: no figures")
+    return range(before + 1, last + 1)
+
+
+def complete(committed, blocks):
+    """Ends the run unless every node timed every one of `blocks`."""
     for i, c in enumerate(committed):
-        missing = [h for h in range(first, last + 1) if h not in c]
+        missing = [h for h in blocks if h not in c]
         if missing:
             sys.exit(f"node {i} has no commit time for {len(missing)} blocks from {missing[0]}: no figures")
 
@@ -427,7 +440,7 @@ def summarise(run, out):
             "shard_failures": f.sum("engine_engine_shards_reconstruction_failures"),
             "transactions_dropped": f.sum("engine_engine_clients_transactions_transactions_dropped"),
         })
-    complete(committed, opened["t"], run.last)
+    complete(committed, run.blocks)
     finality = merged(f.histogram("engine_engine_simplex_voter_finalization_latency") for f in figures)
     sends = [s for s in run.sends if opened["t"] <= s["t"] <= closed["t"]]
     pays = {}
@@ -446,8 +459,8 @@ def summarise(run, out):
                                   "mean": round(1000 * finality["sum"] / finality["count"]), "count": finality["count"]},
         "commit_after_block_time_ms": {"p50": quantile(lags, .5), "p99": quantile(lags, .99)},
         "block_interval_ms": round(1000 * (window - 2) / blocks) if blocks else None,
-        "load_committed_per_s": load_rate(run, out, opened["t"], closed["t"], committed[1]),
-        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed, run.last),
+        "load_committed_per_s": load_rate(run, out, window),
+        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed),
         "drive_sync_us": {"count": len(syncs), "p50": quantile(syncs, .5), "p99": quantile(syncs, .99),
                           "mean": round(sum(syncs) / len(syncs))} if syncs else None,
         "sync": run.events.get("sync"), "per_node": nodes,
@@ -457,24 +470,22 @@ def summarise(run, out):
     return result
 
 
-def load_rate(run, out, opened, closed, committed):
-    """The load's transfers in the blocks node 1 committed inside the window, a second."""
+def load_rate(run, out, window):
+    """The load's transfers in the window's blocks, a second."""
     if run.a.load == "idle":
         return None
     ours = {tx for tx, _, _ in rows(out / "sent")}
-    # A block after the last timed one is after the window.
-    inside = sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours
-                 and opened * 1000 <= committed.get(int(h), 0) <= closed * 1000)
-    return round(inside / (closed - opened), 1)
+    inside = sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours and int(h) in run.blocks)
+    return round(inside / window, 1)
 
 
-def load_payments(run, out, opened, closed, committed, last):
+def load_payments(run, out, opened, closed, committed):
     """From the load sending each transfer to every node having committed its block, as the
-    simulation's payment figure: sent in the window, until 5 s before its end, and committed by
-    block `last`."""
+    simulation's payment figure: sent in the window, until 5 s before its end, and committed in
+    one of its blocks."""
     if run.a.load == "idle":
         return None
-    heights = {tx: int(h) for tx, h in rows(out / "node-1.txs") if int(h) <= last}
+    heights = {tx: int(h) for tx, h in rows(out / "node-1.txs") if int(h) in run.blocks}
     times, never = {"0": [], "1": []}, 0
     for tx, sent, keys in rows(out / "sent"):
         if not opened * 1000 <= int(sent) <= (closed - 5) * 1000:
