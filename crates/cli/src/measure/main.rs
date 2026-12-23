@@ -6,6 +6,8 @@
 //!   It writes `OUT/node-<INDEX>.commits`, one line per committed block (its height, its header's
 //!   time, and when this node had committed it, in ms since the Unix epoch), and every 10 s
 //!   Commonware's and the node's metrics as `OUT/node-<INDEX>-<ms>.prom`.
+//! - With `--txs` it also writes `OUT/node-<INDEX>.txs`, one line per committed transaction (its
+//!   ID and its block's height), read back from its store.
 //! - With `--sync`, a node that lost its store and marshal's data, but kept its signer record and
 //!   vote journal, takes a peer's state first (decision 0053, D-5). `kestrel node start` never
 //!   syncs (network D2): syncing over real networks is M2's. This is test keys only.
@@ -14,23 +16,28 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
+use commonware_parallel::Sequential;
 use commonware_runtime::{Clock as _, Metrics as _, Runner as _, Spawner as _, Supervisor as _};
 use commonware_runtime::{Handle, tokio};
+use commonware_storage::translator::EightCap;
 use kestrel_crypto::kdf::Phrase;
 use kestrel_node::config::{Devnet, Node};
-use kestrel_node::run::{self, REPORT_EVERY};
+use kestrel_node::run;
 use kestrel_node::start::{self, Begin, Stop};
+use kestrel_node::store::StoreTask;
 use kestrel_protocol::genesis::chain_id;
 use kestrel_protocol::header::Header;
+use kestrel_protocol::receipts::Fields;
 use kestrel_signer::{Record, Startup};
 
 /// How often the committed tip is read: blocks are at least 50 ms apart (BP1), so none is
 /// missed unless this node commits two within one step, which the height gap then shows.
 const STEP: Duration = Duration::from_millis(5);
+/// How often the metrics are written.
+const METRICS_EVERY: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 enum Cli {
@@ -42,6 +49,9 @@ enum Cli {
         /// Take a peer's state first: this node lost its stores.
         #[arg(long)]
         sync: bool,
+        /// Also list every committed transaction.
+        #[arg(long)]
+        txs: bool,
     },
     /// Print test wallet <N>'s words.
     Phrase { n: u64 },
@@ -54,7 +64,8 @@ fn main() -> ExitCode {
             index,
             out,
             sync,
-        } => node(&dir, index, out, sync),
+            txs,
+        } => node(&dir, index, out, sync, txs),
         Cli::Phrase { n } => phrase(n),
     };
     match done {
@@ -84,10 +95,13 @@ fn say(index: usize, what: &str) {
     let _ = writeln!(std::io::stdout(), "{now} node {index}: {what}");
 }
 
-fn node(dir: &Path, index: usize, out: PathBuf, sync: bool) -> Result<(), String> {
+fn node(dir: &Path, index: usize, out: PathBuf, sync: bool, txs: bool) -> Result<(), String> {
     kestrel_node::limits::raise_nofile().map_err(|e| e.to_string())?;
     let node = Devnet::load(dir, true)?.node(dir, index)?;
-    let commits = Mutex::new(Commits::create(&out.join(format!("node-{index}.commits")))?);
+    let commits = Lines::open(&out.join(format!("node-{index}.commits")))?;
+    let txs = txs
+        .then(|| Lines::open(&out.join(format!("node-{index}.txs"))))
+        .transpose()?;
     // The shipped node's runtime configuration (`kestrel node start`).
     let config = tokio::Config::new().with_storage_directory(&node.data);
     say(
@@ -100,14 +114,13 @@ fn node(dir: &Path, index: usize, out: PathBuf, sync: bool) -> Result<(), String
     );
     let stop = tokio::Runner::new(config).start(|context| async move {
         let _metrics = metrics(&context, index, out);
-        let report = move |tip: &Header| {
-            if let Ok(mut commits) = commits.lock() {
-                commits.seen(tip);
-            }
-        };
         match start(&context, node, index, sync).await {
             Ok((node, running, key, links)) => {
-                run::serve(context, node, running, key, links, STEP, report).await
+                let store = running.store.clone();
+                let _blocks = context
+                    .child("blocks")
+                    .spawn(move |context| blocks(context, store, commits, txs));
+                run::serve(context, node, running, key, links, |_| {}).await
             }
             Err(stop) => stop,
         }
@@ -115,13 +128,10 @@ fn node(dir: &Path, index: usize, out: PathBuf, sync: bool) -> Result<(), String
     Err(format!("node {index} stopped: {stop}"))
 }
 
+type Store = StoreTask<tokio::Context, EightCap, Sequential>;
 type Started = (
     Node,
-    start::Running<
-        tokio::Context,
-        commonware_storage::translator::EightCap,
-        commonware_parallel::Sequential,
-    >,
+    start::Running<tokio::Context, EightCap, Sequential>,
     Box<kestrel_crypto::composite::CompositeSigningKey>,
     run::Links,
 );
@@ -167,7 +177,7 @@ async fn start(
     Ok((node, running, key, links))
 }
 
-/// Writes every metric of the process to `out` every [`REPORT_EVERY`].
+/// Writes every metric of the process to `out` every [`METRICS_EVERY`].
 fn metrics(context: &tokio::Context, index: usize, out: PathBuf) -> Handle<()> {
     context.child("figures").spawn(move |context| async move {
         loop {
@@ -176,20 +186,58 @@ fn metrics(context: &tokio::Context, index: usize, out: PathBuf) -> Handle<()> {
             if let Err(e) = std::fs::write(&file, context.encode()) {
                 say(index, &format!("cannot write {}: {e}", file.display()));
             }
-            context.sleep(REPORT_EVERY).await;
+            context.sleep(METRICS_EVERY).await;
         }
     })
 }
 
-/// The committed blocks' file.
-struct Commits {
+/// Writes each block this node commits, as it commits it, and (with `txs`) its transactions.
+async fn blocks(context: tokio::Context, store: Store, mut commits: Lines, mut txs: Option<Lines>) {
+    let published = store.published();
+    let mut last = published.tip().header.height;
+    loop {
+        context.sleep(STEP).await;
+        let tip: Header = published.tip().header;
+        let now = ms(context.current());
+        if tip.height > last {
+            commits.line(&format!("{} {} {now}", tip.height, tip.timestamp_ms), now);
+            if let Some(txs) = &mut txs {
+                for height in last + 1..=tip.height {
+                    for id in ids(&store, height).await {
+                        txs.line(&format!("{} {height}", kestrel_node::config::hex(&id)), now);
+                    }
+                }
+            }
+            last = tip.height;
+        }
+    }
+}
+
+/// The IDs of the committed block at `height`.
+async fn ids(store: &Store, height: u64) -> Vec<[u8; 32]> {
+    let shared = store.shared();
+    let slot = shared.read().await;
+    let Some(store) = slot.as_ref() else {
+        return Vec::new();
+    };
+    let Ok(Some(retained)) = store.retained(height).await else {
+        return Vec::new();
+    };
+    retained
+        .receipts
+        .iter()
+        .filter_map(|receipt| Some(Fields::decode(receipt)?.tx_id))
+        .collect()
+}
+
+/// A file of lines, flushed at most once a second.
+struct Lines {
     file: std::io::BufWriter<std::fs::File>,
-    last: u64,
     flushed: u128,
 }
 
-impl Commits {
-    fn create(path: &Path) -> Result<Self, String> {
+impl Lines {
+    fn open(path: &Path) -> Result<Self, String> {
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -197,17 +245,12 @@ impl Commits {
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         Ok(Self {
             file: std::io::BufWriter::new(file),
-            last: 0,
             flushed: 0,
         })
     }
 
-    fn seen(&mut self, tip: &Header) {
-        let now = ms(SystemTime::now());
-        if tip.height > self.last {
-            self.last = tip.height;
-            let _ = writeln!(self.file, "{} {} {now}", tip.height, tip.timestamp_ms);
-        }
+    fn line(&mut self, line: &str, now: u128) {
+        let _ = writeln!(self.file, "{line}");
         if now >= self.flushed + 1_000 {
             self.flushed = now;
             let _ = self.file.flush();

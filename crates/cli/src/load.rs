@@ -14,7 +14,9 @@
 //!
 //! With `--first-sends` (M1 PR 10; the sim's `Load::FIRST_SENDS`), the accounts fund new
 //! accounts instead of paying each other, and each new account, once its funding commits, sends
-//! its first transfer, carrying its keys: about half the transfers then carry keys.
+//! its first transfer, carrying its keys: about half the transfers then carry keys. With
+//! `--times <FILE>` it writes each transfer's ID, when it was sent (ms since the Unix epoch) and
+//! whether it carries keys.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -37,7 +39,7 @@ use kestrel_node::channels::Limits;
 use kestrel_node::config::Devnet;
 use kestrel_node::net::{self, Channel};
 use kestrel_protocol::header::Header;
-use kestrel_protocol::tx::Keys;
+use kestrel_protocol::tx::{Keys, Transaction};
 use kestrel_wallet::frame::{Kind, Query, Reply, Request, Status};
 use kestrel_wallet::proof::StateProof;
 use kestrel_wallet::tx::Transfer;
@@ -115,10 +117,19 @@ struct Load {
     funded_next: u64,
     /// The first sends made.
     firsts: u64,
+    /// Where each transfer's ID and send time are written.
+    times: Option<std::io::BufWriter<std::fs::File>>,
 }
 
 /// Runs the load against the devnet in `dir` until it stops.
-pub fn run(dir: &Path, first_sends: bool) -> Result<(), String> {
+pub fn run(dir: &Path, first_sends: bool, times: Option<&Path>) -> Result<(), String> {
+    let times = times
+        .map(|path| {
+            std::fs::File::create(path)
+                .map(std::io::BufWriter::new)
+                .map_err(|e| format!("cannot create {}: {e}", path.display()))
+        })
+        .transpose()?;
     let devnet = Devnet::load(dir, crate::output::devnet())?;
     let genesis = std::fs::read(dir.join(&devnet.genesis))
         .map_err(|e| format!("cannot read the genesis: {e}"))?;
@@ -168,6 +179,7 @@ pub fn run(dir: &Path, first_sends: bool) -> Result<(), String> {
             // New accounts are this run's own: a restarted load funds others.
             funded_next: now_ms(),
             firsts: 0,
+            times,
         };
         load.run(client.proofs.1).await
     })
@@ -209,7 +221,10 @@ impl Load {
         }
     }
 
-    fn report(&self) {
+    fn report(&mut self) {
+        if let Some(times) = &mut self.times {
+            let _ = std::io::Write::flush(times);
+        }
         let committed: u64 = self
             .senders
             .iter()
@@ -327,10 +342,12 @@ impl Load {
         let due = elapsed.as_millis() as u64 * RATE / 1_000;
         while self.sent < due {
             self.sent += 1;
-            let Some(frame) = self.next(now) else {
+            let Some(tx) = self.next(now) else {
                 // The offered load is the cap: a slot with no account free is skipped.
                 continue;
             };
+            self.time(&tx);
+            let frame = tx.encode();
             for node in self.nodes.clone() {
                 loop {
                     match self.transactions.0.check(Recipients::One(node.clone())) {
@@ -347,7 +364,7 @@ impl Load {
 
     /// First sends: the oldest new account sends once its funder's committed nonce has passed the
     /// funding transfer's.
-    fn first_send(&mut self, recent: Digest) -> Option<Vec<u8>> {
+    fn first_send(&mut self, recent: Digest) -> Option<Transaction> {
         let &(funder, nonce, j) = self.funded.front()?;
         if self.senders[funder].committed? <= nonce {
             return None;
@@ -368,11 +385,20 @@ impl Load {
         };
         let tx = transfer.sign(&key, &self.params).ok()?;
         self.firsts += 1;
-        Some(tx.encode())
+        Some(tx)
+    }
+
+    /// Writes `tx`'s ID, the time now and whether it carries keys.
+    fn time(&mut self, tx: &Transaction) {
+        use std::io::Write as _;
+        if let Some(times) = &mut self.times {
+            let id = kestrel_node::config::hex(&tx.id());
+            let _ = writeln!(times, "{id} {} {}", now_ms(), u8::from(tx.keys.is_some()));
+        }
     }
 
     /// The next transfer: from the first account, after the last one served, that may send.
-    fn next(&mut self, now: SystemTime) -> Option<Vec<u8>> {
+    fn next(&mut self, now: SystemTime) -> Option<Transaction> {
         let recent = self.recent(now)?;
         if let Some(first) = self.first_send(recent) {
             return Some(first);
@@ -421,7 +447,7 @@ impl Load {
                 continue;
             };
             sender.next += 1;
-            return Some(tx.encode());
+            return Some(tx);
         }
         None
     }

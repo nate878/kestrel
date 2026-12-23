@@ -19,7 +19,6 @@ use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
 use kestrel_crypto::context::ChainId;
 use kestrel_execution::ledger::validity::Chain;
 use kestrel_execution::state::Layout;
-use kestrel_protocol::header::Header;
 
 use crate::channels::Limits;
 use crate::clients::Clients;
@@ -71,15 +70,15 @@ fn committee_matches(node: &Node, signing: &CompositeSigningKey) -> Result<(), S
     Ok(())
 }
 
-/// How often `kestrel node start` reports the committed height.
-pub const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// How often `report` hears the committed height.
+const REPORT_EVERY: Duration = Duration::from_secs(10);
 
 /// Runs node `node` until it must stop, and returns why. `report` is called with the committed
-/// tip's header every [`REPORT_EVERY`] while it runs.
+/// height every 10 s while it runs.
 pub async fn run(
     context: tokio::Context,
     node: Node,
-    report: impl Fn(&Header) + Send + 'static,
+    report: impl Fn(u64) + Send + 'static,
 ) -> Stop {
     // 1–2. The stores and their chain check, then K1 (network D2).
     let started = start::start(context.child("node"), config(&node, Begin::Genesis)).await;
@@ -94,7 +93,7 @@ pub async fn run(
         Ok(links) => links,
         Err(stop) => return stop,
     };
-    serve(context, node, running, signing, links, REPORT_EVERY, report).await
+    serve(context, node, running, signing, links, report).await
 }
 
 /// A devnet node's start: it votes, from its provisioned stores or as `begin` says.
@@ -173,15 +172,14 @@ pub fn connect(
 }
 
 /// 4. The engine, serving sync from the store it publishes, until the node must stop. `report`
-///    is called with the committed tip's header `every` so often.
+///    is called as `run`'s is.
 pub async fn serve(
     context: tokio::Context,
     node: Node,
     running: Running<tokio::Context, EightCap, Sequential>,
     signing: Box<CompositeSigningKey>,
     links: Links,
-    every: Duration,
-    report: impl Fn(&Header) + Send + 'static,
+    report: impl Fn(u64) + Send + 'static,
 ) -> Stop {
     let Links {
         consensus,
@@ -219,8 +217,8 @@ pub async fn serve(
     let published = running.store.published();
     let reporter = context.child("report").spawn(move |context| async move {
         loop {
-            context.sleep(every).await;
-            report(&published.tip().header);
+            context.sleep(REPORT_EVERY).await;
+            report(published.tip().header.height);
         }
     });
     let stop = match future::select(handle, running.stopped().boxed()).await {

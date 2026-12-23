@@ -79,11 +79,11 @@ fn start(dir: PathBuf, index: usize) -> ExitCode {
                 .child("portmap")
                 .spawn(move |context| crate::node_map::hold(context, index, ports, ran));
         }
-        kestrel_node::run::run(context, node, move |tip| {
+        kestrel_node::run::run(context, node, move |height| {
             if let Some(running) = running.lock().ok().and_then(|mut r| r.take()) {
                 let _ = running.send(());
             }
-            crate::output::out(&format!("node {index}: committed height {}", tip.height));
+            crate::output::out(&format!("node {index}: committed height {height}"));
         })
         .await
     });

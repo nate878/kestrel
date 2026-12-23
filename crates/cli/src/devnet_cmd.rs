@@ -64,6 +64,9 @@ pub enum Command {
         /// Half the transfers are new accounts' first sends, carrying their keys (M1 PR 10).
         #[arg(long)]
         first_sends: bool,
+        /// Write each transfer's ID and send time to this file.
+        #[arg(long, value_name = "FILE")]
+        times: Option<PathBuf>,
     },
     /// Flood every node's ingress channels from client <CLIENT> until stopped (CI only).
     #[command(hide = true)]
@@ -174,8 +177,12 @@ pub fn run(command: Command) -> ExitCode {
             ),
             Err(e) => moved(Err(e), "", ""),
         },
-        Command::Load { dir, first_sends } => {
-            let stop = crate::load::run(&dir, first_sends);
+        Command::Load {
+            dir,
+            first_sends,
+            times,
+        } => {
+            let stop = crate::load::run(&dir, first_sends, times.as_deref());
             err(&format!(
                 "load stopped: {}",
                 stop.err().unwrap_or_else(|| "done".into())
