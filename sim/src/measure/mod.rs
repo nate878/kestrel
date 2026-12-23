@@ -4,6 +4,7 @@
 //! runtime over real files, in a fresh directory under `std::env::temp_dir()` (`TMPDIR` picks
 //! the drive), since the deterministic runtime keeps its "disk" on the heap.
 
+mod certify;
 mod flush;
 pub(crate) mod million;
 mod receipt;
