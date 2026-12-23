@@ -54,7 +54,7 @@ def delay_ms(seed, a, b):
     return r.randint(20, 40) if a % 2 == b % 2 else r.randint(45, 60)
 
 
-def network(n, seed):
+def network(n, seed, mbit):
     """Namespaces h0..h(n-1) for the nodes and h(n) for the clients, on one bridge."""
     sh("mount", "-t", "tmpfs", "tmpfs", "/run")
     os.makedirs("/run/netns")
@@ -65,7 +65,7 @@ def network(n, seed):
         sh("ip", "netns", "add", ns)
         sh("ip", "link", "add", f"v{i}", "type", "veth", "peer", "name", "eth0", "netns", ns)
         sh("ip", "link", "set", f"v{i}", "master", "br0", "up")
-        rate = "50mbit" if i < n else "10gbit"
+        rate = f"{mbit}mbit" if i < n else "10gbit"
         tc = [f"qdisc add dev eth0 root handle 1: htb default 999",
               f"class add dev eth0 parent 1: classid 1:1 htb rate {rate} ceil {rate} quantum 1514",
               f"class add dev eth0 parent 1:1 classid 1:999 htb rate 1mbit ceil {rate} quantum 1514"]
@@ -475,6 +475,7 @@ def main():
     p.add_argument("--load", choices=["idle", "loaded", "first-sends"], default="loaded")
     p.add_argument("--window", type=int, default=60, help="seconds measured")
     p.add_argument("--warm", type=int, default=20, help="seconds of load before the window")
+    p.add_argument("--mbit", type=int, default=50, help="each node's upload")
     p.add_argument("--sync", action="store_true", help="then lose one node's stores and sync them")
     p.add_argument("--drive", action="store_true", help="node 0 uses this machine's drive, under OUT")
     p.add_argument("--sync-times", help="an earlier run's OUT/sync-times, for the nodes in RAM")
@@ -491,7 +492,7 @@ def main():
     out.mkdir(parents=True, mode=0o700)
     (out / "home").mkdir(mode=0o700)
     os.environ["HOME"] = str(out / "home")
-    network(a.nodes, a.seed)
+    network(a.nodes, a.seed, a.mbit)
     run = Run(a, out)
     run.prepare()
     run.run()

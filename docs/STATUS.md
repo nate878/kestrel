@@ -2,19 +2,13 @@
 
 One page: where the project stands now. The plan is `docs/ROADMAP.md`; the record of finished work is `docs/history/`.
 
-**Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 are merged, the last with #114 on 2026-12-16. Left:
-- the nightly long-simulation job, red on `main` every night since 2026-12-16. #130 fixes `m1_stall_recover`, where all four readable logs stop, and sets the payment bar the two `t10_t11_n13` runs behind it missed (decisions 0056, 0058);
-- PR 10's real-process run (10a to 10f are merged);
-- the M1 tag.
+**Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 and 10a to 10f are merged. Left: PR 10's real-process run (#134), and the M1 tag.
 
-**Next step:** `docs/ROADMAP.md` step 1 (finish M1), with #130, then the rest of step 1 in order. Step 0 (dev setup) is done.
+**Next step:** the owner reviews #134 and its three questions (below, "From the real-process run"); then `docs/ROADMAP.md` step 1's tag. Step 0 (dev setup) is done.
 
 ## Open pull requests
 
-- #130 (draft): the `m1_stall_recover` fix (decision 0056), the payment bar at 13 validators (decision 0058), and the first full nightly set since the scenarios behind the failure stopped running.
-- #131 (draft, stacked on #130): decision 0057, no tighter byte bound on queued input for now, with an issue draft for Commonware.
-- #132 (draft, stacked on #131): at most 16 unclaimed shards a peer, was 64 (decision 0059).
-- #133 (draft, stacked on #132): the nightly long simulations split across six runners, to fit each part in 6 hours and 16 GB.
+- #134 (draft): M1 PR 10, real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps. The payment bar is met with files in RAM and missed on a consumer QLC drive.
 
 ## Landed ahead of the roadmap
 
@@ -41,7 +35,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 | O1 | Cloned or rolled-back signing state can double-sign (signer spec AR1–AR5); on devnets, a moved validator's archive imported twice is one more way (decision 0054) | The signer guard in ROADMAP step 2 narrows it; reassessed before M5 |
 | F2 | No slashable evidence for forks across views (decision 0016) | The M3 staking spec, before M5 |
 | F3 | Commonware's persisted MMR keeps old pins | **Closed** 2026-12-11: pruning at most once per period |
-| F4 | Open files at full retention; the backup is raising the file limit at start | Built (`kestrel-node::limits`); confirmed by the real-process run |
+| F4 | Open files at full retention; the backup is raising the file limit at start | Built (`kestrel-node::limits`). 125 at most after 15 minutes of real load (#134); full retention not yet run |
 | F5 | The state log was never pruned | **Closed** 2026-12-12 by #48 |
 | F6 | A validator's memory grows while finalization stalls; target under 16 GB (decision 0037) | Before M2 if feasible, required before M5 |
 | F7 | An archive index entry with a wrong size | **Closed** 2026-12-14 as an accepted residual |
@@ -54,6 +48,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Follow-ups
 
+- The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR (found in #134).
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
@@ -63,6 +58,12 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
+From the real-process run (#134):
+- The payment bar on a consumer drive: p50 about 820 ms at 7 validators and 970 ms at 13, against 500 and 600 ms (decision 0058). The simulation charges no disk time.
+- First-time senders at 13 validators: with half the transfers first sends, finality p50 is about 0.8 to 1 s, because the larger blocks' shards queue on a 50 Mbit/s uplink. No bar covers this.
+- Syncing a week of a busy chain: at the measured speed about 4 hours (an estimate), against the 30-minute limit per start (decision 0053). Each restart resumes.
+
+Earlier:
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.
