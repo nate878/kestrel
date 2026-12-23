@@ -41,6 +41,11 @@ def sh(*args, **kw):
     return subprocess.run([str(a) for a in args], check=True, text=True, capture_output=True, **kw).stdout
 
 
+def rows(path):
+    """The fields of each whole line: a running process may be writing the last one."""
+    return [l.split() for l in path.read_text().rpartition("\n")[0].splitlines()]
+
+
 def quantile(xs, q):
     xs = sorted(xs)
     return xs[min(len(xs) - 1, int(q * len(xs)))] if xs else None
@@ -224,9 +229,8 @@ class Run:
 
     def height(self, i):
         try:
-            lines = (self.out / f"node-{i}.commits").read_text().splitlines()
-            return int(lines[-1].split()[0]) if lines else 0
-        except (OSError, ValueError, IndexError):
+            return int(rows(self.out / f"node-{i}.commits")[-1][0])
+        except (OSError, IndexError):
             return 0
 
     def wait(self, what, limit, ready):
@@ -253,12 +257,20 @@ class Run:
         self.mark("open")
         time.sleep(self.a.window)
         self.mark("close")
+        # The figures end at the last block node 1 had committed, once every node has it too.
+        self.last = self.height(1)
+        self.wait("every node commits the window's blocks", 120,
+                  lambda: all(self.height(i) >= self.last for i in range(self.n)))
+        self.check_load()
+        if self.a.sync:
+            self.sync_one()
+            self.check_load()
+        self.done.set()
+
+    def check_load(self):
         for p in self.others:
             if p.poll() is not None:
                 sys.exit(f"the load stopped: {(self.out / 'load.log').read_text()[-500:]}")
-        if self.a.sync:
-            self.sync_one()
-        self.done.set()
 
     def mark(self, name):
         self.events[name] = {"t": time.time(), "carried": carried(self.n),
@@ -288,8 +300,7 @@ class Run:
         synced = time.time()
 
         def caught():
-            lines = [l.split() for l in (self.out / f"node-{i}.commits").read_text().splitlines()]
-            return any(int(b) > synced * 1000 for _, b, c in lines if len((b, c)) == 2)
+            return any(int(b) > synced * 1000 for _, b, _ in rows(self.out / f"node-{i}.commits"))
 
         self.wait("the synced node commits a new block", 120, caught)
         time.sleep(15)
@@ -297,8 +308,7 @@ class Run:
                                "first_new_commit_s": round(self.first_after(i, synced) - at, 2)}
 
     def first_after(self, i, t):
-        for line in (self.out / f"node-{i}.commits").read_text().splitlines():
-            _, built, committed = line.split()
+        for _, built, committed in rows(self.out / f"node-{i}.commits"):
             if int(built) > t * 1000:
                 return int(committed) / 1000
         return float("nan")
@@ -364,20 +374,29 @@ def hist_quantile(h, q):
     return None
 
 
+def complete(committed, opened, last):
+    """Ends the run unless every node timed every block from node 1's first in the window to
+    `last`."""
+    first = min((h for h, at in committed[1].items() if at >= opened * 1000), default=last)
+    for i, c in enumerate(committed):
+        missing = [h for h in range(first, last + 1) if h not in c]
+        if missing:
+            sys.exit(f"node {i} has no commit time for {len(missing)} blocks from {missing[0]}: no figures")
+
+
 def summarise(run, out):
     n, opened, closed = run.n, run.events["open"], run.events["close"]
     window = closed["t"] - opened["t"]
-    rows = [r for r in run.samples if opened["t"] <= r["t"] <= closed["t"]]
+    samples = [r for r in run.samples if opened["t"] <= r["t"] <= closed["t"]]
     figures = [Figures(out, i, opened["t"], closed["t"]) for i in range(n)]
     nodes, lags, committed = [], [], []
     for i in range(n):
-        blocks = [tuple(map(int, l.split())) for l in (out / f"node-{i}.commits").read_text().splitlines()
-                  if len(l.split()) == 3]
+        blocks = [tuple(map(int, r)) for r in rows(out / f"node-{i}.commits")]
         committed.append({h: c for h, _, c in blocks})
         mine = [b for b in blocks if opened["t"] * 1000 <= b[1] <= (closed["t"] - 2) * 1000]
         lag = [c - b for _, b, c in mine]
         lags += lag
-        s = [r["nodes"][i] for r in rows]
+        s = [r["nodes"][i] for r in samples]
         up = [closed["carried"][i].get(j, 0) - opened["carried"][i].get(j, 0) for j in range(n + 1)]
         second = [(b["sent"] - a["sent"]) * 8 / 1e6 for a, b in zip(s, s[1:])]
         cpu = [(b["cpu"] - a["cpu"]) for a, b in zip(s, s[1:])]
@@ -408,6 +427,7 @@ def summarise(run, out):
             "shard_failures": f.sum("engine_engine_shards_reconstruction_failures"),
             "transactions_dropped": f.sum("engine_engine_clients_transactions_transactions_dropped"),
         })
+    complete(committed, opened["t"], run.last)
     finality = merged(f.histogram("engine_engine_simplex_voter_finalization_latency") for f in figures)
     sends = [s for s in run.sends if opened["t"] <= s["t"] <= closed["t"]]
     pays = {}
@@ -421,13 +441,13 @@ def summarise(run, out):
     blocks = nodes[1]["blocks"]
     result = {
         "nodes": n, "load": run.a.load, "window_s": round(window, 1),
-        "machine_busy": round(1 - (rows[-1]["idle"] - rows[0]["idle"]) / (rows[-1]["total"] - rows[0]["total"]), 3),
+        "machine_busy": round(1 - (samples[-1]["idle"] - samples[0]["idle"]) / (samples[-1]["total"] - samples[0]["total"]), 3),
         "finality_at_leader_ms": {"p50": hist_quantile(finality, .5), "p99": hist_quantile(finality, .99),
                                   "mean": round(1000 * finality["sum"] / finality["count"]), "count": finality["count"]},
         "commit_after_block_time_ms": {"p50": quantile(lags, .5), "p99": quantile(lags, .99)},
         "block_interval_ms": round(1000 * (window - 2) / blocks) if blocks else None,
         "load_committed_per_s": load_rate(run, out, opened["t"], closed["t"], committed[1]),
-        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed),
+        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed, run.last),
         "drive_sync_us": {"count": len(syncs), "p50": quantile(syncs, .5), "p99": quantile(syncs, .99),
                           "mean": round(sum(syncs) / len(syncs))} if syncs else None,
         "sync": run.events.get("sync"), "per_node": nodes,
@@ -441,33 +461,29 @@ def load_rate(run, out, opened, closed, committed):
     """The load's transfers in the blocks node 1 committed inside the window, a second."""
     if run.a.load == "idle":
         return None
-    ours = {l.split()[0] for l in (out / "sent").read_text().splitlines() if len(l.split()) == 3}
-    rows = (l.split() for l in (out / "node-1.txs").read_text().splitlines())
-    inside = sum(1 for r in rows if len(r) == 2 and r[0] in ours
-                 and opened * 1000 <= committed.get(int(r[1]), 0) <= closed * 1000)
+    ours = {tx for tx, _, _ in rows(out / "sent")}
+    # A block after the last timed one is after the window.
+    inside = sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours
+                 and opened * 1000 <= committed.get(int(h), 0) <= closed * 1000)
     return round(inside / (closed - opened), 1)
 
 
-def load_payments(run, out, opened, closed, committed):
+def load_payments(run, out, opened, closed, committed, last):
     """From the load sending each transfer to every node having committed its block, as the
-    simulation's payment figure: sent in the window, until 5 s before its end."""
+    simulation's payment figure: sent in the window, until 5 s before its end, and committed by
+    block `last`."""
     if run.a.load == "idle":
         return None
-    heights = dict(l.split() for l in (out / "node-1.txs").read_text().splitlines() if len(l.split()) == 2)
-    times, never, unseen = {"0": [], "1": []}, 0, 0
-    for line in (out / "sent").read_text().splitlines():
-        if len(line.split()) != 3:
-            continue
-        tx, sent, keys = line.split()
+    heights = {tx: int(h) for tx, h in rows(out / "node-1.txs") if int(h) <= last}
+    times, never = {"0": [], "1": []}, 0
+    for tx, sent, keys in rows(out / "sent"):
         if not opened * 1000 <= int(sent) <= (closed - 5) * 1000:
             continue
-        height = int(heights.get(tx, 0))
-        if not height:
+        if tx not in heights:
             never += 1
             continue
-        times[keys] += [c[height] - int(sent) for c in committed if height in c]
-        unseen += sum(height not in c for c in committed)
-    return {"never_committed": never, "nodes_without_the_block": unseen,
+        times[keys] += [c[heights[tx]] - int(sent) for c in committed]
+    return {"never_committed": never,
             **{name: {"samples": len(xs), "p50": quantile(xs, .5), "p90": quantile(xs, .9), "p99": quantile(xs, .99)}
                for name, xs in (("stored_keys", times["0"]), ("first_sends", times["1"]))}}
 

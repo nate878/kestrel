@@ -36,8 +36,7 @@ use kestrel_protocol::header::Header;
 use kestrel_protocol::receipts::Fields;
 use kestrel_signer::{Record, Startup};
 
-/// How often the committed tip is read: blocks are at least 50 ms apart (BP1), so none is
-/// missed unless this node commits two within one step, which the height gap then shows.
+/// How often the committed tip is read. Blocks committed within one step get the same time.
 const STEP: Duration = Duration::from_millis(5);
 /// How often the metrics are written.
 const METRICS_EVERY: Duration = Duration::from_secs(10);
@@ -101,9 +100,9 @@ fn say(index: usize, what: &str) {
 fn node(dir: &Path, index: usize, out: PathBuf, sync: bool, txs: bool) -> Result<(), String> {
     kestrel_node::limits::raise_nofile().map_err(|e| e.to_string())?;
     let node = Devnet::load(dir, true)?.node(dir, index)?;
-    let commits = Lines::open(&out.join(format!("node-{index}.commits")))?;
+    let commits = open(&out.join(format!("node-{index}.commits")))?;
     let txs = txs
-        .then(|| Lines::open(&out.join(format!("node-{index}.txs"))))
+        .then(|| open(&out.join(format!("node-{index}.txs"))))
         .transpose()?;
     // The shipped node's runtime configuration (`kestrel node start`).
     let config = tokio::Config::new().with_storage_directory(&node.data);
@@ -119,7 +118,7 @@ fn node(dir: &Path, index: usize, out: PathBuf, sync: bool, txs: bool) -> Result
         if let Err(stop) = run::refuse_moved(&node.data, index) {
             return stop;
         }
-        let _metrics = metrics(&context, index, out);
+        let metrics = metrics(&context, index, out);
         match start(&context, node, index, sync).await {
             Ok((node, running, key, links)) => {
                 let store = running.store.clone();
@@ -128,12 +127,14 @@ fn node(dir: &Path, index: usize, out: PathBuf, sync: bool, txs: bool) -> Result
                     .spawn(move |context| blocks(context, store, commits, txs));
                 let serve = run::serve(context, node, running, key, links, |_| {});
                 futures::pin_mut!(serve);
-                match future::select(serve, blocks).await {
+                match future::select(serve, future::select(blocks, metrics)).await {
                     Either::Left((stop, _)) => stop,
                     // Figures that cannot be read or written stop the node: a corrupt archive
                     // must never keep voting, and a run with gaps is no measurement.
-                    Either::Right((Ok(stop), _)) => stop,
-                    Either::Right((Err(e), _)) => Stop::Corrupt(format!("the block log: {e}")),
+                    Either::Right((figures, _)) => match figures.factor_first().0 {
+                        Ok(stop) => stop,
+                        Err(e) => Stop::Corrupt(format!("the figures: {e}")),
+                    },
                 }
             }
             Err(stop) => stop,
@@ -191,27 +192,31 @@ async fn start(
     Ok((node, running, key, links))
 }
 
-/// Writes every metric of the process to `out` every [`METRICS_EVERY`].
-fn metrics(context: &tokio::Context, index: usize, out: PathBuf) -> Handle<()> {
+/// Writes every metric of the process to `out` every [`METRICS_EVERY`], each file whole or not
+/// at all. Returns only when one cannot be written.
+fn metrics(context: &tokio::Context, index: usize, out: PathBuf) -> Handle<Stop> {
     context.child("figures").spawn(move |context| async move {
         loop {
             let now = context.current();
             let file = out.join(format!("node-{index}-{}.prom", ms(now)));
-            if let Err(e) = std::fs::write(&file, context.encode()) {
-                say(index, &format!("cannot write {}: {e}", file.display()));
+            let part = file.with_extension("part");
+            let wrote = std::fs::write(&part, context.encode());
+            if let Err(e) = wrote.and_then(|()| std::fs::rename(&part, &file)) {
+                return Stop::Corrupt(format!("cannot write {}: {e}", file.display()));
             }
             context.sleep(METRICS_EVERY).await;
         }
     })
 }
 
-/// Writes each block this node commits, as it commits it, and (with `txs`) its transactions.
-/// Returns only when a block cannot be read back or a line cannot be written.
+/// Writes each block this node commits, as it commits it, and (with `txs`) its transactions,
+/// which reach their file before the block's own line. No height is left out. Returns only when a
+/// block cannot be read back or a line cannot be written.
 async fn blocks(
     context: tokio::Context,
     store: Store,
-    mut commits: Lines,
-    mut txs: Option<Lines>,
+    mut commits: std::fs::File,
+    mut txs: Option<std::fs::File>,
 ) -> Stop {
     let published = store.published();
     let mut last = published.tip().header.height;
@@ -222,30 +227,33 @@ async fn blocks(
         if tip.height <= last {
             continue;
         }
-        let mut wrote = commits.line(&format!("{} {} {now}", tip.height, tip.timestamp_ms), now);
-        if let Some(txs) = &mut txs {
-            for height in last + 1..=tip.height {
-                let ids = match ids(&store, height).await {
-                    Ok(Some(ids)) => ids,
+        for height in last + 1..=tip.height {
+            let (mut time, mut ids) = (tip.timestamp_ms, Vec::new());
+            // The tip's own time is at hand; the rest is read back.
+            if height < tip.height || txs.is_some() {
+                (time, ids) = match committed(&store, height).await {
+                    Ok(Some(block)) => block,
                     // The store has stopped, and `serve` returns why.
                     Ok(None) => return future::pending().await,
                     Err(e) => return Stop::Corrupt(format!("committed block {height}: {e}")),
                 };
-                for id in ids {
-                    let line = format!("{} {height}", kestrel_node::config::hex(&id));
-                    wrote = wrote.and_then(|()| txs.line(&line, now));
-                }
             }
-        }
-        if let Err(e) = wrote {
-            return Stop::Corrupt(format!("cannot write the figures: {e}"));
+            let listed = txs.as_mut().map_or(Ok(()), |txs| {
+                let id = |id: &[u8; 32]| format!("{} {height}\n", kestrel_node::config::hex(id));
+                append(txs, &ids.iter().map(id).collect::<String>())
+            });
+            let line = format!("{height} {time} {now}\n");
+            if let Err(e) = listed.and_then(|()| append(&mut commits, &line)) {
+                return Stop::Corrupt(format!("cannot write the figures: {e}"));
+            }
         }
         last = tip.height;
     }
 }
 
-/// The IDs of the committed block at `height`, or `None` once the store has stopped.
-async fn ids(store: &Store, height: u64) -> Result<Option<Vec<[u8; 32]>>, String> {
+/// The committed block at `height`: its header's time and its transactions' IDs, or `None` once
+/// the store has stopped.
+async fn committed(store: &Store, height: u64) -> Result<Option<(u64, Vec<[u8; 32]>)>, String> {
     let shared = store.shared();
     let slot = shared.read().await;
     let Some(store) = slot.as_ref() else {
@@ -253,40 +261,26 @@ async fn ids(store: &Store, height: u64) -> Result<Option<Vec<[u8; 32]>>, String
     };
     let retained = store.retained(height).await.map_err(|e| e.to_string())?;
     let retained = retained.ok_or("not in the archive")?;
+    let header = Header::decode(&retained.header).map_err(|e| format!("its header: {e:?}"))?;
     retained
         .receipts
         .iter()
         .map(|receipt| Fields::decode(receipt).map(|fields| fields.tx_id))
         .collect::<Option<Vec<_>>>()
-        .map(Some)
+        .map(|ids| Some((header.timestamp_ms, ids)))
         .ok_or_else(|| "a receipt does not decode".into())
 }
 
-/// A file of lines, flushed at most once a second.
-struct Lines {
-    file: std::io::BufWriter<std::fs::File>,
-    flushed: u128,
+/// Opens a figures file, which a restarted node carries on.
+fn open(path: &Path) -> Result<std::fs::File, String> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
-impl Lines {
-    fn open(path: &Path) -> Result<Self, String> {
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-        Ok(Self {
-            file: std::io::BufWriter::new(file),
-            flushed: 0,
-        })
-    }
-
-    fn line(&mut self, line: &str, now: u128) -> std::io::Result<()> {
-        writeln!(self.file, "{line}")?;
-        if now >= self.flushed + 1_000 {
-            self.flushed = now;
-            self.file.flush()?;
-        }
-        Ok(())
-    }
+/// Adds `lines` to `file` at once, with nothing left in a buffer.
+fn append(file: &mut std::fs::File, lines: &str) -> std::io::Result<()> {
+    file.write_all(lines.as_bytes())
 }

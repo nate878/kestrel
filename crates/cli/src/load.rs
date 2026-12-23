@@ -203,6 +203,19 @@ fn fund(
     j
 }
 
+/// Takes the oldest new account whose funder's committed nonce has passed its funding's: its
+/// funder and itself. One funder that never commits holds up no other's accounts. Those left
+/// waiting are at most `WINDOW` a sender, as no funding is sent while one here is ready.
+fn ready(
+    funded: &mut VecDeque<(usize, u64, u64)>,
+    committed: impl Fn(usize) -> Option<u64>,
+) -> Option<(usize, u64)> {
+    let at = funded
+        .iter()
+        .position(|&(funder, nonce, _)| committed(funder).is_some_and(|c| c > nonce))?;
+    funded.remove(at).map(|(funder, _, j)| (funder, j))
+}
+
 /// Milliseconds since the Unix epoch.
 fn now_ms() -> u64 {
     let since = SystemTime::now()
@@ -240,9 +253,6 @@ impl Load {
     }
 
     fn report(&mut self) -> Result<(), String> {
-        if let Some(times) = &mut self.times {
-            std::io::Write::flush(times).map_err(|e| format!("the send times: {e}"))?;
-        }
         let committed: u64 = self
             .senders
             .iter()
@@ -381,17 +391,16 @@ impl Load {
                 }
             }
         }
+        // `scripts/measure.py` reads the file while the load runs.
+        if let Some(times) = &mut self.times {
+            std::io::Write::flush(times).map_err(|e| format!("the send times: {e}"))?;
+        }
         Ok(())
     }
 
-    /// First sends: the oldest new account sends once its funder's committed nonce has passed the
-    /// funding transfer's.
+    /// First sends: the next new account that is ready sends.
     fn first_send(&mut self, recent: Digest) -> Option<Transaction> {
-        let &(funder, nonce, j) = self.funded.front()?;
-        if self.senders[funder].committed? <= nonce {
-            return None;
-        }
-        self.funded.pop_front();
+        let (funder, j) = ready(&mut self.funded, |i| self.senders[i].committed)?;
         let (key, sender) = fresh(j).ok()?;
         let transfer = Transfer {
             sender,
