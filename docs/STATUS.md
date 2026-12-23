@@ -4,7 +4,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 **Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 and 10a to 10f are merged. Left: PR 10's real-process run (#134), and the M1 tag.
 
-**Next step:** the owner reviews #134 and its three questions (below, "From the real-process run"); then `docs/ROADMAP.md` step 1's tag. Step 0 (dev setup) is done.
+**Next step:** the owner decides on #134. Its second Codex round, on the fixes, left four Mediums in the measuring tools (`docs/reviews/m1-pr10-real-process-codex-findings.md`), and the approval to merge asked for none. Once it is merged and a scheduled nightly on `main` is green, tag M1. Then decision 0060's two follow-ups, each its own draft PR: count the disk syncs, and fix the simulated first-send load.
 
 ## Open pull requests
 
@@ -48,7 +48,9 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Follow-ups
 
-- The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR (found in #134).
+- The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR, then a bar proposed from the new figures (decision 0060, D-2).
+- Disk writes: payment p50 misses the bar on a consumer QLC drive (#134). Measure the syncs per block and per payment by source, then choose what to cut; no faster-drive requirement for now (decision 0060, D-1).
+- `kestrel node start` cannot sync a validator that lost its stores; only the measuring tool can. M2 needs it (ROADMAP step 2). Several 30-minute starts are acceptable there (decision 0060, D-3).
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
@@ -58,12 +60,6 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
-From the real-process run (#134):
-- Consumer drives: payment p50 about 820 ms at 7 validators and 970 ms at 13 with the drive at its best, against 500 and 600 ms (decision 0058); 1.8 and 3.3 s in its slow state, where 164 and 202 transfers a second commit, against 300. The simulation charges no disk time. Require a faster drive in M2, or reduce disk writes first?
-- First-time senders at 13 validators: with half the transfers first sends, finality p50 is about 0.8 to 1 s or more, because the larger blocks' shards queue on a 50 Mbit/s uplink. No bar covers this.
-- Syncing a validator that lost its data, against the 30-minute limit per start (decision 0053): about 4 hours for a week of a busy chain's blocks and at least 50 minutes for a million accounts, both estimates from short syncs. Each restart resumes.
-
-Earlier:
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.

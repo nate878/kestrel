@@ -39,6 +39,8 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   6. A relay for home connections behind carrier-grade NAT, which port mapping cannot reach. Spec first.
   7. The measurements on friends' home links and machines: the rest of spikes S1 and S5. S1 brings shard pacing, which re-enables `t9_votes_keep_flowing`, and the measurements still missing from T10 and T11.
   8. The operator note: balances may be reset, never restore or clone a validator, never edit its data folder.
+  9. A syncing start in `kestrel node start`, for a validator that lost its stores but kept its signer record and vote journal (decision 0053, D-5). Several 30-minute starts are acceptable in M2 (decision 0060, D-3).
+  10. Fewer disk writes per payment, measured before any code (decision 0060, D-1).
 - **Out of scope:** staking, committee changes, the updater, public sign-up.
 - **Exit check:** at least 4 validators on different home networks finalize for a week over the hybrid handshake; a new wallet gets faucet funds and pays another with a verified receipt; a power cut and a restart cause no double vote.
 - **Size:** about 14 to 18 PRs left.
@@ -90,6 +92,7 @@ Milestone names are the design plan's (`docs/design/kestrel-testnet-plan.md`, Bu
   2. Fixes from the outside review.
   3. Seven-day history and the phrase restore (wallet-trust RT1–RT6).
   4. Several public nodes and the full guides.
+  5. Faster state sync, required before the public testnet: today a week of a busy chain is estimated at about 4 hours, over several 30-minute starts (decision 0060, D-3).
 - **Out of scope:** mainnet, contracts.
 - **Exit check:** no open High from the review; F1, F2 and F6 closed; a stranger joins as a validator from the guide alone.
 - **Size:** about 8 to 12 PRs, plus the review's fixes.
