@@ -8,7 +8,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 ## Open pull requests
 
-None. The last merged, #134, ran real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM. On a consumer QLC drive at its best it is just met at n = 7 (496 ms) and missed at n = 13 (679 to 846 ms); in the drive's slow state it is missed, and the chain commits only 80 to 90 transfers a second. Its first emulated-drive figures were wrong and are corrected in `docs/history/2026-12.md`.
+None. The last merged, #134, ran real validators at n = 7 and 13 on emulated home links. CPU, memory and upload are far inside 4 cores, 8 GB and 50 Mbps for plain transfers. The payment bar is met with files in RAM. On a consumer QLC drive at its best it is just met at n = 7 (450 to 496 ms) and missed at n = 13 (679 to 846 ms); in the drive's slow state it is missed, and the chain commits only 80 to 90 transfers a second. Its first emulated-drive figures were wrong and are corrected in `docs/history/2026-12.md`.
 
 ## Landed ahead of the roadmap
 
@@ -49,8 +49,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR, then a bar proposed from the new figures (decision 0060, D-2).
-- `scripts/measure.py`, before the disk-write figures are used (#134, Codex round 3): one final block for coverage, rate and payment times, taken after the window closes, with a check from the block before the window; and each send time written before its transfer leaves.
-- Disk writes: payment p50 misses the bar at n = 13 on a consumer QLC drive, and at both sizes in its slow state (#134). Measure the syncs per block and per payment by source, then choose what to cut; no faster-drive requirement for now (decision 0060, D-1).
+- Disk writes (decision 0060, D-1): measured in `docs/research/disk-syncs-per-block.md`. A block takes 32 durable operations, and a payment mostly waits for the store's 12 in a row, under its lock. The owner chooses what to build (Questions).
 - Sync serving: p99 was 86, 98, 204 and 282 ms over four short runs on the emulated consumer drive, against 187.5 ms. The tool left out part of the disk time, so the real figures may be higher. The limit stays for M2; measure again after the disk-write work (decision 0061).
 - `kestrel node start` cannot sync a validator that lost its stores; only the measuring tool can. M2 needs it (ROADMAP step 2). Several 30-minute starts are acceptable there (decision 0060, D-3).
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
@@ -62,6 +61,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
+- Disk writes: build change 1 of `docs/research/disk-syncs-per-block.md` (the next write-ahead log file made ahead of time) on its own, then measure and decide on change 2? On the emulated drive at its best, change 1 takes the payment p99 from about 11 s to 1 s at n = 7 and 2 s at n = 13, and the p50 to about 440 and 595 ms (bars 500 and 600). No allowed change rescues the drive's slow state. Needs a storage spec change. Build nothing before the owner answers.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.

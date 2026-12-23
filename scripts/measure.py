@@ -8,8 +8,8 @@ Every validator is one real `kestrel-measure` process (the shipped node's own pa
 network namespace: 50 Mbit/s up, and the simulation's home latencies one way (20-40 ms within a
 region, 45-60 ms across; no jitter, no loss). Many nodes on one drive would measure the drive, so
 at most node 0 uses it (`--drive`); the others keep their files in RAM and, with `--sync-times`
-(an earlier `--drive` run's OUT/sync-times), each of their syncs lasts as long as one of that
-drive's did. The load's transfers are timed from their sending to each node's commit. Real
+(an earlier `--drive` run's OUT/sync-times), each of their syncs lasts as long as one of its
+kind did on that drive. The load's transfers are timed from their sending to each node's commit. Real
 wallets (`kestrel send`) pay beside the load, from an account whose keys are stored and from new
 accounts' first sends.
 
@@ -35,6 +35,12 @@ BIN = ROOT / "target" / "release"
 WORDS = "abandon " * 23 + "art"
 TICKS = os.sysconf("SC_CLK_TCK")
 MARSHAL_FETCH = "engine_engine_resolver_resolver_"
+# Each partition's owner, by the start of its name: the first match counts.
+SOURCES = (("voter-", "vote journal"), ("marshal-cache", "marshal: blocks and certificates by view"),
+           ("marshal-application", "marshal: progress"), ("marshal-", "marshal: finalized archives"),
+           ("store-wal", "store: WAL"), ("store-boundary", "store: commit point"),
+           ("store-state", "store: state"), ("store-history", "store: history"),
+           ("store-archive", "store: receipts"))
 
 
 def sh(*args, **kw):
@@ -131,10 +137,11 @@ class Run:
 
     def start(self, i, sync=False):
         env = {"LD_PRELOAD": str(self.ram / "shim.so")}
-        if i == 0 and self.a.drive:
-            env["SYNC_LOG"] = str(self.out / "sync-times")
-        elif self.a.sync_times and i < self.a.slow:
+        if self.a.sync_times and i < self.a.slow:
             env["SYNC_TIMES"] = str(Path(self.a.sync_times).resolve())
+            env["SYNC_PLAN"] = self.a.plan
+            env["SYNC_START"] = str(random.Random(f"{self.a.seed}/{i}").randrange(1000))
+        env["SYNC_TRACE"] = str(self.out / f"node-{i}.syncs")
         args = [BIN / "kestrel-measure", "node", self.dir, i, self.out] + (["--sync"] if sync else [])
         # One node that uses no drive lists every transaction, for the payment times.
         args += ["--txs"] if i == 1 else []
@@ -257,10 +264,15 @@ class Run:
         self.mark("open")
         time.sleep(self.a.window)
         self.mark("close")
-        # The figures end at the last block node 1 had committed, once every node has it too.
-        self.last = self.height(1)
+        # Node 1 writes its blocks in order: one timed after the window means it has written all of
+        # the window's. Then every other node must have them too.
+        opened, closed = self.events["open"]["t"], self.events["close"]["t"]
+        log = self.out / "node-1.commits"
+        self.wait("node 1 commits a block after the window", 120,
+                  lambda: int(rows(log)[-1][2]) > closed * 1000)
+        self.blocks = window_blocks({int(h): int(c) for h, _, c in rows(log)}, opened, closed)
         self.wait("every node commits the window's blocks", 120,
-                  lambda: all(self.height(i) >= self.last for i in range(self.n)))
+                  lambda: all(self.height(i) >= self.blocks[-1] for i in range(self.n)))
         self.check_load()
         if self.a.sync:
             self.sync_one()
@@ -374,12 +386,20 @@ def hist_quantile(h, q):
     return None
 
 
-def complete(committed, opened, last):
-    """Ends the run unless every node timed every block from node 1's first in the window to
-    `last`."""
-    first = min((h for h, at in committed[1].items() if at >= opened * 1000), default=last)
+def window_blocks(times, opened, closed):
+    """The heights between the last block node 1 timed before the window and the first after it:
+    what every figure of the load covers. One it has no time for stays in, for `complete`."""
+    before = max((h for h, at in times.items() if at < opened * 1000), default=None)
+    after = min((h for h, at in times.items() if at > closed * 1000), default=None)
+    if before is None or after is None or after <= before + 1:
+        sys.exit("node 1 timed no block before the window, inside it or after it: no figures")
+    return range(before + 1, after)
+
+
+def complete(committed, blocks):
+    """Ends the run unless every node timed every one of `blocks`."""
     for i, c in enumerate(committed):
-        missing = [h for h in range(first, last + 1) if h not in c]
+        missing = [h for h in blocks if h not in c]
         if missing:
             sys.exit(f"node {i} has no commit time for {len(missing)} blocks from {missing[0]}: no figures")
 
@@ -427,7 +447,8 @@ def summarise(run, out):
             "shard_failures": f.sum("engine_engine_shards_reconstruction_failures"),
             "transactions_dropped": f.sum("engine_engine_clients_transactions_transactions_dropped"),
         })
-    complete(committed, opened["t"], run.last)
+    complete(committed, run.blocks)
+    planned(out, min(n, run.a.slow), run.a.plan, opened["t"], closed["t"])
     finality = merged(f.histogram("engine_engine_simplex_voter_finalization_latency") for f in figures)
     sends = [s for s in run.sends if opened["t"] <= s["t"] <= closed["t"]]
     pays = {}
@@ -437,8 +458,8 @@ def summarise(run, out):
         pays[kind] = {"count": len(xs), "failed": len(failed), "p50_s": quantile(xs, .5), "p90_s": quantile(xs, .9),
                       "mean_s": round(sum(xs) / len(xs), 3) if xs else None, "errors": failed[:3],
                       "whole_command_p50_s": round(quantile([s["whole"] for s in sends if s["kind"] == kind], .5) or 0, 2)}
-    syncs = [int(x) for x in (out / "sync-times").read_text().split()] if run.a.drive else []
-    blocks = nodes[1]["blocks"]
+    syncs = drive_times(out) if run.a.drive else []
+    blocks, rate = nodes[1]["blocks"], load_committed(run, out) / window
     result = {
         "nodes": n, "load": run.a.load, "window_s": round(window, 1),
         "machine_busy": round(1 - (samples[-1]["idle"] - samples[0]["idle"]) / (samples[-1]["total"] - samples[0]["total"]), 3),
@@ -446,35 +467,73 @@ def summarise(run, out):
                                   "mean": round(1000 * finality["sum"] / finality["count"]), "count": finality["count"]},
         "commit_after_block_time_ms": {"p50": quantile(lags, .5), "p99": quantile(lags, .99)},
         "block_interval_ms": round(1000 * (window - 2) / blocks) if blocks else None,
-        "load_committed_per_s": load_rate(run, out, opened["t"], closed["t"], committed[1]),
-        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed, run.last),
+        "load_committed_per_s": None if run.a.load == "idle" else round(rate, 1),
+        "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed),
         "drive_sync_us": {"count": len(syncs), "p50": quantile(syncs, .5), "p99": quantile(syncs, .99),
                           "mean": round(sum(syncs) / len(syncs))} if syncs else None,
         "sync": run.events.get("sync"), "per_node": nodes,
+        "disk": disk_syncs(out, n, opened["t"], closed["t"], len(run.blocks), load_committed(run, out)),
     }
     if run.a.sync:
         result["sync_serving"] = serving(run, out)
     return result
 
 
-def load_rate(run, out, opened, closed, committed):
-    """The load's transfers in the blocks node 1 committed inside the window, a second."""
+def drive_times(out):
+    """Node 0's durable operations as `sync-times`, for a later run's --sync-times."""
+    times = [(int(us), kind) for _, us, kind, *_ in rows(out / "node-0.syncs")]
+    (out / "sync-times").write_text("".join(f"{us} {kind}\n" for us, kind in times))
+    return [us for us, _ in times]
+
+
+def planned(out, n, plan, opened, closed):
+    """Ends the run unless every item of the plan changed an operation of the window at each of the
+    `n` nodes that replay times: as in the shim, the first item that matches counts."""
+    items = [item.split("=")[0] for item in plan.split(",") if item]
+    for i in range(n if items else 0):
+        labels = {" ".join(r[2:]) for r in rows(out / f"node-{i}.syncs") if opened * 1e6 <= int(r[0]) <= closed * 1e6}
+        used = {next((item for item in items if l.startswith(item)), None) for l in labels}
+        for item in items:
+            if item not in used:
+                sys.exit(f"--plan: {item!r} changed no operation at node {i}: no figures")
+
+
+def disk_syncs(out, n, opened, closed, blocks, payments):
+    """The durable operations of the window by source and kind (`syncshim.c`): how many a block
+    takes at one node, their mean time, and one payment's share of them. An estimate at the window's
+    edges: operations count by when they began, payments by their block."""
+    found = {}
+    for i in range(n):
+        for at, us, kind, *partition in rows(out / f"node-{i}.syncs"):
+            if opened * 1e6 <= int(at) <= closed * 1e6:
+                name = partition[0] if partition else ""
+                source = next((s for start, s in SOURCES if name.startswith(start)), "other")
+                xs = found.setdefault((source, kind), [0, 0])
+                xs[0] += 1
+                xs[1] += int(us)
+    per = n * max(1, blocks)
+    total = sum(k for k, _ in found.values())
+    return {"per_block": round(total / per, 2),
+            "per_payment": round(total / n / payments, 3) if payments else None,
+            "by_source": [{"source": s, "kind": k, "per_block": round(c / per, 2), "mean_ms": round(us / c / 1000, 2)}
+                          for (s, k), (c, us) in sorted(found.items())]}
+
+
+def load_committed(run, out):
+    """How many of the load's transfers are in the window's blocks."""
     if run.a.load == "idle":
-        return None
+        return 0
     ours = {tx for tx, _, _ in rows(out / "sent")}
-    # A block after the last timed one is after the window.
-    inside = sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours
-                 and opened * 1000 <= committed.get(int(h), 0) <= closed * 1000)
-    return round(inside / (closed - opened), 1)
+    return sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours and int(h) in run.blocks)
 
 
-def load_payments(run, out, opened, closed, committed, last):
+def load_payments(run, out, opened, closed, committed):
     """From the load sending each transfer to every node having committed its block, as the
-    simulation's payment figure: sent in the window, until 5 s before its end, and committed by
-    block `last`."""
+    simulation's payment figure: sent in the window, until 5 s before its end, and committed in
+    one of its blocks."""
     if run.a.load == "idle":
         return None
-    heights = {tx: int(h) for tx, h in rows(out / "node-1.txs") if int(h) <= last}
+    heights = {tx: int(h) for tx, h in rows(out / "node-1.txs") if int(h) in run.blocks}
     times, never = {"0": [], "1": []}, 0
     for tx, sent, keys in rows(out / "sent"):
         if not opened * 1000 <= int(sent) <= (closed - 5) * 1000:
@@ -512,10 +571,16 @@ def main():
     p.add_argument("--sync", action="store_true", help="then lose one node's stores and sync them")
     p.add_argument("--drive", action="store_true", help="node 0 uses this machine's drive, under OUT")
     p.add_argument("--sync-times", help="an earlier run's OUT/sync-times, for the nodes in RAM")
+    p.add_argument("--plan", default="", help="what-if for --sync-times, as `kind partition=N,...`: N = 0, "
+                   "no wait; N > 1, the longest of N waits (scripts/measure/syncshim.c)")
     p.add_argument("--slow", type=int, default=99, help="only the first SLOW nodes use --sync-times")
     p.add_argument("--seed", type=int, default=0x5C10)
     p.add_argument("--ram", type=int, default=12, help="the RAM disk's limit, GiB")
     a = p.parse_args()
+    if a.sync_times and (a.drive or a.slow < 1):
+        p.error("--sync-times goes with neither --drive, whose recording would hold both, nor --slow 0")
+    if a.plan and not a.sync_times:
+        p.error("--plan changes the times of --sync-times: give both")
     # Inside, this is process 1 of its own process namespace, which ends every process with the run.
     if os.environ.get("KESTREL_MEASURE") != "inside" or os.getpid() != 1:
         os.environ["KESTREL_MEASURE"] = "inside"
