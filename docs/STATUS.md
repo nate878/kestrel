@@ -4,7 +4,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 **Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 and 10a to 10f are merged. Left: PR 10's real-process run (#134), and the M1 tag.
 
-**Next step:** the owner decides on #134. Its second Codex round, on the fixes, left four Mediums in the measuring tools (`docs/reviews/m1-pr10-real-process-codex-findings.md`), and the approval to merge asked for none. Once it is merged and a scheduled nightly on `main` is green, tag M1. Then decision 0060's two follow-ups, each its own draft PR: count the disk syncs, and fix the simulated first-send load.
+**Next step:** the owner decides on #134. Its last Codex round has no High and nothing in the shipped node, but a check run changed one published figure: sync serving can take longer than decision 0053 allows for (below, Questions). Once it is merged and a scheduled nightly on `main` is green, tag M1. Then decision 0060's two follow-ups, each its own draft PR: count the disk syncs, and fix the simulated first-send load.
 
 ## Open pull requests
 
@@ -49,6 +49,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR, then a bar proposed from the new figures (decision 0060, D-2).
+- `scripts/measure.py`, before the disk-write figures are used (#134, Codex round 3): one final block for coverage, rate and payment times, taken after the window closes, with a check from the block before the window; and each send time written before its transfer leaves.
 - Disk writes: payment p50 misses the bar on a consumer QLC drive (#134). Measure the syncs per block and per payment by source, then choose what to cut; no faster-drive requirement for now (decision 0060, D-1).
 - `kestrel node start` cannot sync a validator that lost its stores; only the measuring tool can. M2 needs it (ROADMAP step 2). Several 30-minute starts are acceptable there (decision 0060, D-3).
 - Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
@@ -60,6 +61,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
+- Sync serving (#134): on the emulated consumer drive a serve's p99 was 86, 98, 204 and 282 ms over four short runs. Decision 0053 (D-2) assumes at most 187.5 ms, above which one peer can hold all 4 of a validator's serving slots for a moment; others then ask another validator. Keep D-2 for M2, and measure again once disk writes are reduced?
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.
