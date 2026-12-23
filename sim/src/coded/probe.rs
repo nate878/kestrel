@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use commonware_consensus::simplex::types::Activity;
 use commonware_consensus::{CertifiableBlock as _, Reporter as _, Viewable as _};
@@ -52,6 +52,11 @@ impl Costs {
 struct Inner {
     /// (node, view) → when the node reported the view's notarization (ms).
     notarized: BTreeMap<(usize, u64), u64>,
+    /// (node, view) → when the node reported the view's finalization.
+    finalized: BTreeMap<(usize, u64), SystemTime>,
+    /// (node, view) → when the node entered the view: its first report that the view before
+    /// was certified, nullified or finalized (CW `voter/state.rs`, `enter_view`'s callers).
+    entered: BTreeMap<(usize, u64), SystemTime>,
     /// node → (view, block, when) of each certification it reported, in order, restarts
     /// included.
     certified: BTreeMap<usize, Vec<(u64, crate::ledger::D, u64)>>,
@@ -149,15 +154,28 @@ impl Probe {
                 let now = self.now();
                 let block = n.proposal.payload.block();
                 let mut inner = self.inner.lock();
+                let at = self.context.current();
+                inner.entered.entry((node, view + 1)).or_insert(at);
                 inner
                     .certified
                     .entry(node)
                     .or_default()
                     .push((view, block, now));
             }
-            Activity::Nullification(_) => self.votes.ended(node, view),
+            Activity::Nullification(_) => {
+                self.votes.ended(node, view);
+                let now = self.context.current();
+                let mut inner = self.inner.lock();
+                inner.entered.entry((node, view + 1)).or_insert(now);
+            }
             Activity::Finalization(f) => {
                 self.votes.ended(node, view);
+                {
+                    let now = self.context.current();
+                    let mut inner = self.inner.lock();
+                    inner.finalized.entry((node, view)).or_insert(now);
+                    inner.entered.entry((node, view + 1)).or_insert(now);
+                }
                 self.meter
                     .finalized(node, f.proposal.payload.block(), self.context.current());
             }
@@ -283,6 +301,16 @@ impl Probe {
             .filter(|((n, _), _)| *n == node)
             .map(|(&(_, view), &at)| (view, at))
             .collect()
+    }
+
+    /// When `node` reported the finalization of `view`, if it did.
+    pub fn finalized_at(&self, node: usize, view: u64) -> Option<SystemTime> {
+        self.inner.lock().finalized.get(&(node, view)).copied()
+    }
+
+    /// When `node` entered `view`, if it reported leaving the view before.
+    pub fn entered_at(&self, node: usize, view: u64) -> Option<SystemTime> {
+        self.inner.lock().entered.get(&(node, view)).copied()
     }
 
     /// Each certification `node` reported: (view, block, when), in order.

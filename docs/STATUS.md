@@ -3,16 +3,16 @@
 One page: where the project stands now. The plan is `docs/ROADMAP.md`; the record of finished work is `docs/history/`.
 
 **Milestone:** M1, local devnet (decision 0033). PRs 1 to 9 are merged, the last with #114 on 2026-12-16. Left:
-- the nightly `m1_stall_recover` failure: the long-simulation job failed on `main` every night from 2026-12-17 to 12-21, each time at this scenario in the three logs still readable;
+- the nightly long-simulation job, red on `main` every night since 2026-12-16. #130 fixes `m1_stall_recover`, where all four readable logs stop, and sets the payment bar the two `t10_t11_n13` runs behind it missed (decisions 0056, 0058);
 - byte-based queue limits;
 - PR 10's real-process run (10a to 10f are merged);
 - the M1 tag.
 
-**Next step:** `docs/ROADMAP.md` step 1 (finish M1), starting with the nightly failure. Step 0 (dev setup) is done.
+**Next step:** `docs/ROADMAP.md` step 1 (finish M1), with #130, then the rest of step 1 in order. Step 0 (dev setup) is done.
 
 ## Open pull requests
 
-None once #129 is merged (`gh`, 2026-12-21).
+- #130 (draft): the `m1_stall_recover` fix (decision 0056), the payment bar at 13 validators (decision 0058), and the first full nightly set since the scenarios behind the failure stopped running.
 
 ## Landed ahead of the roadmap
 
@@ -48,6 +48,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 ## Follow-ups
 
 - `.github/workflows/nightly.yml`: the comment on `t9_votes_keep_flowing` names a STATUS section that is gone; the item is in ROADMAP step 2.
+- Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
 - Owner: the tracking issue for `deny.toml`'s `paste` ignore, and the upstream issue for F6's O4.
@@ -62,6 +63,8 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 - Funding for the independent review before the public testnet (M5).
 - How the M3 staking spec keeps epochs at about one day when block intervals vary.
 - Whether the runtime's retention rule should also keep b within `SPAN_MAX`.
+- How to fit the nightly long simulations in CI. All 17 pass locally, but one after another they take about 9 hours there and `t10_t11_n13_long` peaks at 17.7 GiB (three others reach 10 to 16); the job has GitHub's default 6 hours and a 16 GB machine. Options: split the job, shorten the longest runs, or use a larger machine.
+- Whether the pause after a finality stall is acceptable. In `m1_stall_recover` (seed 0x2d3) nothing new finalized for about 11 s after a 2-minute stall: the first finalization covers the whole stall, and execution AP5 keeps members from proposing and verifying until their stores are within 64 blocks of it, at about 38 ms a commit. The longer the stall, the longer the pause. No check judges it.
 
 ## Production line count
 

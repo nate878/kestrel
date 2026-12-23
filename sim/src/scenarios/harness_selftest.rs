@@ -8,6 +8,7 @@ use commonware_consensus::simplex::types::{Artifact, Vote};
 use commonware_consensus::types::View;
 use commonware_runtime::{Clock as _, IoBuf, Runner as _, Storage as _, Supervisor as _};
 
+use crate::capture::Refusals;
 use crate::committee::Validators;
 use crate::forge;
 use crate::harness::{EPOCH, Sim, runner};
@@ -124,6 +125,31 @@ fn restart_during_certification_leaves_no_stale_writes_or_votes() {
         let others: Vec<usize> = (0..7).collect();
         let resume = sim.last_finalized(0);
         sim.finalized(&others, View::new(resume.get() + 10)).await;
+        sim.check(&[]);
+    });
+}
+
+/// Every certification a voter's application refuses is captured by view, and none before
+/// (decision 0056: a refusal is a deadline miss even when no nullify vote shows it).
+#[test]
+fn refusals_are_captured() {
+    let refusals = Refusals::default();
+    let views = refusals.0.clone();
+    let _capture = tracing::subscriber::set_default(refusals);
+    runner(0x5e14, Duration::from_secs(120)).start(|context| async move {
+        let mut sim = Sim::new(context.child("sim"), Validators::equal(4), Home::healthy(4)).await;
+        for i in 0..4 {
+            sim.start(i).await;
+        }
+        sim.finalized(&[0, 1, 2, 3], View::new(5)).await;
+        assert!(views.lock().is_empty(), "no certification is refused yet");
+        sim.refuse.from(View::new(40));
+        sim.finalized(&[0, 1, 2, 3], View::new(39)).await;
+        context.sleep(Duration::from_secs(5)).await;
+        let refused = views.lock().clone();
+        assert_eq!(refused.first(), Some(&40), "refused views: {refused:?}");
+        assert!(refused.len() > 1, "refused views: {refused:?}");
+        sim.refuse.lift();
         sim.check(&[]);
     });
 }
