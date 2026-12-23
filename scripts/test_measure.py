@@ -34,7 +34,10 @@ class FiguresTest(unittest.TestCase):
         # Node 1 has no time for the first block inside: it stays in the range, for `complete`.
         del times[5]
         self.assertEqual(measure.window_blocks(times, 1, 1.2), range(5, 8))
-        for none in ({5: 1000}, {4: 900}, {4: 900, 8: 1201}):
+        # Nor for the last one.
+        del times[7]
+        self.assertEqual(measure.window_blocks(times, 1, 1.2), range(5, 8))
+        for none in ({5: 1000, 6: 1300}, {4: 900}, {4: 900, 5: 1000}, {4: 900, 5: 1201}):
             with self.assertRaises(SystemExit):
                 measure.window_blocks(none, 1, 1.2)
 
@@ -45,7 +48,7 @@ class FiguresTest(unittest.TestCase):
             (out / "sent").write_text("a0 500 0\na1 1100 0\na2 1200 1\na3 1300 0\na4 14")
             (out / "node-1.txs").write_text("a0 1\na1 2\na2 3\nother 3\na3 4\na4 ")
             times = [{1: 900, 2: 1500, 3: 1700, 4: 11500}, {1: 900, 2: 1600, 3: 1800, 4: 11400}]
-            self.assertEqual(measure.load_rate(RUN, out, 10), 0.2)
+            self.assertEqual(measure.load_committed(RUN, out), 2)
             pay = measure.load_payments(RUN, out, 1, 11, times)
             self.assertEqual(pay["never_committed"], 1)
             self.assertEqual((pay["stored_keys"]["samples"], pay["first_sends"]["samples"]), (2, 2))
@@ -62,14 +65,17 @@ class FiguresTest(unittest.TestCase):
             self.assertEqual(disk["by_source"][1],
                              {"source": "vote journal", "kind": "data", "per_block": 1.0, "mean_ms": 2.0})
 
-    def test_a_plan_that_names_nothing_ends_the_run(self):
+    def test_a_plan_that_changes_nothing_ends_the_run(self):
         with tempfile.TemporaryDirectory() as d:
             out = pathlib.Path(d)
-            (out / "node-0.syncs").write_text("1 5 data store-wal\n2 7 root store-wal\n")
-            measure.planned(out, 1, "")
-            measure.planned(out, 1, "data store=0,root store-wal=2")
-            with self.assertRaises(SystemExit):
-                measure.planned(out, 1, "data store=0,store-wal=0")
+            (out / "node-0.syncs").write_text("1000000 5 data store-wal\n1000001 7 root store-wal\n")
+            (out / "node-1.syncs").write_text("900000 5 data store-wal\n1000001 7 root store-wal\n")
+            measure.planned(out, 2, "", 1, 2)
+            measure.planned(out, 1, "data store=0,root store-wal=2", 1, 2)
+            # No such label, one an earlier item takes, and none inside node 1's window.
+            for nodes, plan in ((1, "store-wal=0"), (1, "data store=0,data store-wal=2"), (2, "data store=0")):
+                with self.assertRaises(SystemExit):
+                    measure.planned(out, nodes, plan, 1, 2)
             self.assertEqual(measure.drive_times(out), [5, 7])
             self.assertEqual((out / "sync-times").read_text(), "5 data\n7 root\n")
 
@@ -98,8 +104,20 @@ class FiguresTest(unittest.TestCase):
             self.assertEqual(run(), (0, wal))
             changed = [*wal[:3], ("data", "store-wal", 0), ("write", "store-wal", 9)]
             self.assertEqual(run(SYNC_PLAN="data store-wal=0,write store=2"), (0, changed))
-            for bad in ("data store-wal", "data store-wal=0,"):
+            for bad in ("data store-wal", "data store-wal=0,", "data store-wal=1x", "data store-wal=100", "data store-wal=-1"):
                 self.assertEqual(run(SYNC_PLAN=bad), (96, None))
+            whole = (out / "times").read_text()
+            for bad in ("5", "5 data", "-5 data\n", "5x data\n", "999999999 data\n", "5 disk\n"):
+                (out / "times").write_text(whole + bad)
+                self.assertEqual(run(), (98, None), bad)
+
+    @unittest.skipUnless(sys.platform == "linux", "runs the script")
+    def test_arguments_that_would_measure_something_else_are_refused(self):
+        script = pathlib.Path(__file__).parent / "measure.py"
+        for bad in (["--plan", "data store=0"], ["--sync-times", "t", "--drive"], ["--sync-times", "t", "--slow", "0"]):
+            with tempfile.TemporaryDirectory() as d:
+                done = subprocess.run([sys.executable, script, pathlib.Path(d) / "out", *bad], capture_output=True, text=True)
+                self.assertEqual((done.returncode, (pathlib.Path(d) / "out").exists()), (2, False), done.stderr)
 
 
 if __name__ == "__main__":

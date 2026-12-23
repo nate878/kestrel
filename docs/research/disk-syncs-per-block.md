@@ -3,7 +3,7 @@
 Date: 2026-12-23. The measurement decision 0060 (D-1) asks for. No node code changed.
 
 ## Answer
-- **A validator makes 32 durable disk operations a block:** 0.6 to 0.7 a payment at n = 7 and 0.36 to 0.44 at n = 13, with the drive at its best and 300 transfers a second offered.
+- **A validator makes 32 durable disk operations a block:** about 0.6 to 0.7 a payment at n = 7 and 0.36 to 0.44 at n = 13, with the drive at its best and 300 transfers a second offered.
 - **What a payment mostly waits for is the store's commit:** 11 waits, one after another, before the block is published, and one more before the store is free again. For all of that time the store is locked: the validator takes in no transfer from a client, and cannot build or check a block. Validators then drop some of the transfers waiting to come in, and the load sends those again about 10 s later. That is the likely source of the 11 s p99: it goes when the store's operations are free.
 - **Change 1 (below) does most of what can be done at the drive's best:** p99 falls from about 11 s to 1 s at n = 7 and 2 s at n = 13, and p50 from 450 to 496 ms down to about 440, and from 679 to 846 ms down to about 595. Change 2 takes n = 7 to about 397 ms and shortens p99 further; at n = 13 its p50 gain is within the spread. Change 3 showed no gain.
 - **n = 13 ends up at its bar of 600 ms, not safely under it:** its runs fall between 567 and 645 ms with any of the three changes.
@@ -40,8 +40,9 @@ Every kind takes about 3 ms (p50) on this drive at its best and 18 to 23 ms in i
 Only the store's row differs from today by more than the spread.
 
 ## Options
-1. **Make the next WAL file ahead of time, and delete old ones off the lock.** A block then waits for one sync there instead of 4. The block's own sync stays where it is. Two conditions keep it safe:
+1. **Make the next WAL file ahead of time, and delete old ones off the lock.** A block then waits for one sync there instead of 4. The block's own sync stays where it is. Three conditions keep it safe:
    - The new file must be fully durable (both directories and its header) before a block is written to it. If it is not ready, the block waits, as today.
+   - Restart must accept a file made ahead and never written to, and must still tell it from a damaged entry (storage G4, step 5). A crash test must stop the node at that point.
    - The deletion must finish before the next block is written to the WAL. Restart accepts at most 3 WAL entries and calls more corruption (storage G4), so deletions must never fall behind.
 
    Kestrel's code only; a storage spec change (G2) and crash tests for a stop during both.

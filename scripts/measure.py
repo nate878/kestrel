@@ -387,13 +387,13 @@ def hist_quantile(h, q):
 
 
 def window_blocks(times, opened, closed):
-    """The heights node 1 timed inside the window: what every figure of the load covers. They
-    follow the last block it timed before the window, so a missing first one is noticed."""
+    """The heights between the last block node 1 timed before the window and the first after it:
+    what every figure of the load covers. One it has no time for stays in, for `complete`."""
     before = max((h for h, at in times.items() if at < opened * 1000), default=None)
-    last = max((h for h, at in times.items() if at <= closed * 1000), default=None)
-    if before is None or last == before:
-        sys.exit("node 1 timed no block before the window, or none inside it: no figures")
-    return range(before + 1, last + 1)
+    after = min((h for h, at in times.items() if at > closed * 1000), default=None)
+    if before is None or after is None or after <= before + 1:
+        sys.exit("node 1 timed no block before the window, inside it or after it: no figures")
+    return range(before + 1, after)
 
 
 def complete(committed, blocks):
@@ -448,7 +448,7 @@ def summarise(run, out):
             "transactions_dropped": f.sum("engine_engine_clients_transactions_transactions_dropped"),
         })
     complete(committed, run.blocks)
-    planned(out, n, run.a.plan)
+    planned(out, min(n, run.a.slow), run.a.plan, opened["t"], closed["t"])
     finality = merged(f.histogram("engine_engine_simplex_voter_finalization_latency") for f in figures)
     sends = [s for s in run.sends if opened["t"] <= s["t"] <= closed["t"]]
     pays = {}
@@ -459,7 +459,7 @@ def summarise(run, out):
                       "mean_s": round(sum(xs) / len(xs), 3) if xs else None, "errors": failed[:3],
                       "whole_command_p50_s": round(quantile([s["whole"] for s in sends if s["kind"] == kind], .5) or 0, 2)}
     syncs = drive_times(out) if run.a.drive else []
-    blocks, rate = nodes[1]["blocks"], load_rate(run, out, window)
+    blocks, rate = nodes[1]["blocks"], load_committed(run, out) / window
     result = {
         "nodes": n, "load": run.a.load, "window_s": round(window, 1),
         "machine_busy": round(1 - (samples[-1]["idle"] - samples[0]["idle"]) / (samples[-1]["total"] - samples[0]["total"]), 3),
@@ -467,12 +467,12 @@ def summarise(run, out):
                                   "mean": round(1000 * finality["sum"] / finality["count"]), "count": finality["count"]},
         "commit_after_block_time_ms": {"p50": quantile(lags, .5), "p99": quantile(lags, .99)},
         "block_interval_ms": round(1000 * (window - 2) / blocks) if blocks else None,
-        "load_committed_per_s": rate,
+        "load_committed_per_s": None if run.a.load == "idle" else round(rate, 1),
         "payments": pays, "load_payments_ms": load_payments(run, out, opened["t"], closed["t"], committed),
         "drive_sync_us": {"count": len(syncs), "p50": quantile(syncs, .5), "p99": quantile(syncs, .99),
                           "mean": round(sum(syncs) / len(syncs))} if syncs else None,
         "sync": run.events.get("sync"), "per_node": nodes,
-        "disk": disk_syncs(out, n, opened["t"], closed["t"], len(run.blocks), (rate or 0) * window),
+        "disk": disk_syncs(out, n, opened["t"], closed["t"], len(run.blocks), load_committed(run, out)),
     }
     if run.a.sync:
         result["sync_serving"] = serving(run, out)
@@ -486,17 +486,22 @@ def drive_times(out):
     return [us for us, _ in times]
 
 
-def planned(out, n, plan):
-    """Ends the run if an item of the plan named no operation: its figures would be today's."""
-    labels = {" ".join(r[2:]) for i in range(n) for r in rows(out / f"node-{i}.syncs")}
-    for item in filter(None, plan.split(",")):
-        if not any(l.startswith(item.split("=")[0]) for l in labels):
-            sys.exit(f"--plan: no operation starts with {item!r}: no figures")
+def planned(out, n, plan, opened, closed):
+    """Ends the run unless every item of the plan changed an operation of the window at each of the
+    `n` nodes that replay times: as in the shim, the first item that matches counts."""
+    items = [item.split("=")[0] for item in plan.split(",") if item]
+    for i in range(n if items else 0):
+        labels = {" ".join(r[2:]) for r in rows(out / f"node-{i}.syncs") if opened * 1e6 <= int(r[0]) <= closed * 1e6}
+        used = {next((item for item in items if l.startswith(item)), None) for l in labels}
+        for item in items:
+            if item not in used:
+                sys.exit(f"--plan: {item!r} changed no operation at node {i}: no figures")
 
 
 def disk_syncs(out, n, opened, closed, blocks, payments):
     """The durable operations of the window by source and kind (`syncshim.c`): how many a block
-    takes at one node, their mean time, and one payment's share of them."""
+    takes at one node, their mean time, and one payment's share of them. An estimate at the window's
+    edges: operations count by when they began, payments by their block."""
     found = {}
     for i in range(n):
         for at, us, kind, *partition in rows(out / f"node-{i}.syncs"):
@@ -514,13 +519,12 @@ def disk_syncs(out, n, opened, closed, blocks, payments):
                           for (s, k), (c, us) in sorted(found.items())]}
 
 
-def load_rate(run, out, window):
-    """The load's transfers in the window's blocks, a second."""
+def load_committed(run, out):
+    """How many of the load's transfers are in the window's blocks."""
     if run.a.load == "idle":
-        return None
+        return 0
     ours = {tx for tx, _, _ in rows(out / "sent")}
-    inside = sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours and int(h) in run.blocks)
-    return round(inside / window, 1)
+    return sum(1 for tx, h in rows(out / "node-1.txs") if tx in ours and int(h) in run.blocks)
 
 
 def load_payments(run, out, opened, closed, committed):
@@ -573,6 +577,10 @@ def main():
     p.add_argument("--seed", type=int, default=0x5C10)
     p.add_argument("--ram", type=int, default=12, help="the RAM disk's limit, GiB")
     a = p.parse_args()
+    if a.sync_times and (a.drive or a.slow < 1):
+        p.error("--sync-times goes with neither --drive, whose recording would hold both, nor --slow 0")
+    if a.plan and not a.sync_times:
+        p.error("--plan changes the times of --sync-times: give both")
     # Inside, this is process 1 of its own process namespace, which ends every process with the run.
     if os.environ.get("KESTREL_MEASURE") != "inside" or os.getpid() != 1:
         os.environ["KESTREL_MEASURE"] = "inside"

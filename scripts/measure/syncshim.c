@@ -58,7 +58,8 @@ __attribute__((constructor)) static void start(void) {
         char *rest = strdup(plan), *item;
         while ((item = strsep(&rest, ","))) {
             char *n = strchr(item, '=');
-            if (planned == PLANS || !n || n == item || n[1] < '0' || n[1] > '9') _exit(96);
+            size_t digits = n ? strspn(n + 1, "0123456789") : 0;
+            if (planned == PLANS || n == item || digits < 1 || digits > 2 || n[1 + digits]) _exit(96);
             *n = 0;
             plans[planned].start = item;
             plans[planned++].waits = (unsigned)atoi(n + 1);
@@ -67,16 +68,20 @@ __attribute__((constructor)) static void start(void) {
     if (from) {
         FILE *f = fopen(from, "re");
         if (!f) _exit(97);
-        unsigned us;
-        char kind[16];
-        while (fscanf(f, "%u %15s", &us, kind) == 2) {
+        char line[64], kind[16], end;
+        while (fgets(line, sizeof line, f)) {
+            unsigned us;
             size_t k = 0;
+            /* A whole line, of at most 99 seconds. */
+            size_t digits = strspn(line, "0123456789");
+            if (digits < 1 || digits > 8 || sscanf(line, "%8u %15s%c", &us, kind, &end) != 3 || end != '\n')
+                _exit(98);
             while (k < KINDS && strcmp(kind, kinds[k])) k++;
-            if (k == KINDS) _exit(98);
-            if (!pools[k].times) pools[k].times = malloc(MAX * sizeof us);
-            if (pools[k].times && pools[k].count < MAX) pools[k].times[pools[k].count++] = us;
+            if (k == KINDS || pools[k].count == MAX) _exit(98);
+            if (!pools[k].times && !(pools[k].times = malloc(MAX * sizeof us))) _exit(98);
+            pools[k].times[pools[k].count++] = us;
         }
-        if (!feof(f)) _exit(98);
+        if (ferror(f)) _exit(98);
         fclose(f);
         for (size_t k = 0; k < KINDS; k++) {
             if (!pools[k].count) _exit(98);
