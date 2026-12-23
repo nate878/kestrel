@@ -49,7 +49,7 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Nightly long simulations
 
-- **Shortened (owner, 2026-12-22):** the nine loaded 13-validator long runs (`t10_t11_n13_long_*`, `t10_t11_extra_n13_long_*`) measure 200 simulated seconds each, was 300, to fit a 16 GB machine. That loses 15 of the 50 simulated minutes these ten runs measured; the idle run stays at 300 s. In the one-third cut, the cut lasts 67 s, was 100 s.
+- **Shortened (owner, 2026-12-22):** the nine loaded 13-validator long runs (`t10_t11_n13_long_*`, `t10_t11_extra_n13_long_*`) measure 200 simulated seconds each, was 300, to fit a 16 GB machine. That loses 15 of the 50 simulated minutes these ten runs measured; the idle run stays at 300 s. In the one-third cut, the cut lasts 67 s, was 100 s. By the same rule (150 s for a run still over about 14 GiB), `t10_t11_extra_n13_long_first_sends` measures 150 s since #135: with its load fixed it peaked at 18.2 GiB at 200 s and ran out of memory in CI; at 150 s it peaks at 13.6 GiB. That loses 50 more simulated seconds.
 - **Local-only runs:** `m1_rebuild_depth_thirty_minutes`, about 15.2 GiB at its peak and 10 minutes on the development machine. Run it by hand: `cargo nextest run -p kestrel-sim --run-ignored only -E 'test(m1_rebuild_depth_thirty_minutes)'`. Its memory grows with the stall as expected: Simplex keeps every view above the last finalization (F6) and releases them once finalization resumes; the rest is the simulated disks and the tests' own record of certificates. Its 3-minute version runs on every pull request.
 
 ## Follow-ups
@@ -63,7 +63,6 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Questions for the owner
 
-- A bar for first-time senders (simulated, half the transfers first sends)? Proposed: finality p50 at most 400 ms at n = 7 and 600 ms at n = 13, payment p50 at most 600 and 950 ms, with the design's finality p99 (1 s) and upload (25 Mbps). Measured with the fixed load: finality 350 and 552 ms, payment 554 and 861 ms, upload 17.1 and 20.5 Mbps (20 s window at n = 7, 200 s at n = 13). Until then these figures are reported, not enforced.
 - KSTL supply and the staking reward rate (needed by M3).
 - The fee floor and the account-creation fee in KSTL.
 - Launch committee: 7 validators proposed.
