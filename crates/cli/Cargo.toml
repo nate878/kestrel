@@ -12,6 +12,12 @@ publish.workspace = true
 name = "kestrel"
 path = "src/main.rs"
 
+# The real-process measurement's node (M1 PR 10), for `scripts/measure.py`; never installed.
+[[bin]]
+name = "kestrel-measure"
+path = "src/measure/main.rs"
+required-features = ["measure"]
+
 [lints]
 workspace = true
 
@@ -20,6 +26,8 @@ workspace = true
 # its writer in `devnet init`, and the `DEVNET` labels. Never in a release build (CI's
 # `release_has_no_devnet`).
 devnet = []
+# Builds `kestrel-measure`, by hand only.
+measure = ["dep:commonware-parallel", "dep:commonware-storage"]
 
 [dependencies]
 # Parsing and `kestrel help <command>` with examples (decision 0054, D-6).
@@ -30,6 +38,9 @@ clap_complete = "4.6.12"
 comfy-table = { version = "8.0.1", default-features = false }
 commonware-cryptography = "=2026.11.0"
 commonware-p2p = "=2026.11.0"
+# `kestrel-measure` names the node's store types.
+commonware-parallel = { version = "=2026.11.0", optional = true }
+commonware-storage = { version = "=2026.11.0", default-features = false, features = ["std"], optional = true }
 commonware-runtime = "=2026.11.0"
 # SIGINT and SIGTERM for a public devnet node, which removes its port mappings (network D5).
 tokio = { version = "1.54.1", features = ["signal"] }

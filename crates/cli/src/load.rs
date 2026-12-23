@@ -11,8 +11,12 @@
 //!   committed nonce, replacing the unconfirmed one (T1).
 //!
 //! Every 10 s it prints how many of its transfers have committed.
+//!
+//! With `--first-sends` (M1 PR 10; the sim's `Load::FIRST_SENDS`), the accounts fund new
+//! accounts instead of paying each other, and each new account, once its funding commits, sends
+//! its first transfer, carrying its keys: about half the transfers then carry keys.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +27,8 @@ use commonware_runtime::{Clock as _, tokio};
 use futures::future::{self, Either};
 use kestrel_consensus::handshake::{HandshakeSigner, set_process_chain};
 use kestrel_consensus::key::ValidatorKey;
+use kestrel_crypto::address::Address;
+use kestrel_crypto::composite::{CompositePurpose, CompositeSigningKey};
 use kestrel_execution::ledger::execute::Params;
 use kestrel_execution::ledger::records::BalanceLeaf;
 use kestrel_execution::ledger::validity::Chain;
@@ -31,6 +37,7 @@ use kestrel_node::channels::Limits;
 use kestrel_node::config::Devnet;
 use kestrel_node::net::{self, Channel};
 use kestrel_protocol::header::Header;
+use kestrel_protocol::tx::Keys;
 use kestrel_wallet::frame::{Kind, Query, Reply, Request, Status};
 use kestrel_wallet::proof::StateProof;
 use kestrel_wallet::tx::Transfer;
@@ -59,6 +66,21 @@ const TIPS: Duration = Duration::from_secs(30);
 /// How often the committed count is printed.
 const REPORT: Duration = Duration::from_secs(10);
 
+/// What a new account is funded with: its first send's fees, with room.
+const FUNDING: u64 = 10_000_000;
+/// The recovery fingerprint every new account names (its recovery key is never used).
+const RECOVERY: [u8; 32] = [0x9a; 32];
+
+/// New account `j`'s spending key and address, as the sim's load makes them.
+fn fresh(j: u64) -> Result<(CompositeSigningKey, Address), String> {
+    let mut seed = [0x5f; 64];
+    seed[..8].copy_from_slice(&j.to_be_bytes());
+    let key = CompositeSigningKey::from_bytes(&seed, CompositePurpose::AccountSpending)
+        .map_err(|e| format!("new account {j}: {e:?}"))?;
+    let address = Address::wallet_account_from_fingerprint(&key.public_key(), &RECOVERY);
+    Ok((key, address))
+}
+
 struct Sender {
     account: Account,
     /// The committed nonce, once a proof has shown it.
@@ -86,10 +108,17 @@ struct Load {
     poll_cursor: usize,
     sent: u64,
     polled: u64,
+    first_sends: bool,
+    /// First sends: new accounts funded, oldest first, each with the sender and nonce that
+    /// fund it; and the next to fund.
+    funded: VecDeque<(usize, u64, u64)>,
+    funded_next: u64,
+    /// The first sends made.
+    firsts: u64,
 }
 
 /// Runs the load against the devnet in `dir` until it stops.
-pub fn run(dir: &Path) -> Result<(), String> {
+pub fn run(dir: &Path, first_sends: bool) -> Result<(), String> {
     let devnet = Devnet::load(dir, crate::output::devnet())?;
     let genesis = std::fs::read(dir.join(&devnet.genesis))
         .map_err(|e| format!("cannot read the genesis: {e}"))?;
@@ -134,9 +163,22 @@ pub fn run(dir: &Path) -> Result<(), String> {
             poll_cursor: 0,
             sent: 0,
             polled: 0,
+            first_sends,
+            funded: VecDeque::new(),
+            // New accounts are this run's own: a restarted load funds others.
+            funded_next: now_ms(),
+            firsts: 0,
         };
         load.run(client.proofs.1).await
     })
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl Load {
@@ -174,8 +216,13 @@ impl Load {
             .filter_map(|s| s.committed?.checked_sub(s.first?))
             .sum();
         let height = self.tips.values().map(|(h, ..)| *h).max().unwrap_or(0);
+        let firsts = if self.first_sends {
+            format!(", {} first sends sent", self.firsts)
+        } else {
+            String::new()
+        };
         crate::output::out(&format!(
-            "load: {committed} transfers committed, height {height}"
+            "load: {committed} transfers committed, height {height}{firsts}"
         ));
     }
 
@@ -298,14 +345,43 @@ impl Load {
         }
     }
 
+    /// First sends: the oldest new account sends once its funder's committed nonce has passed the
+    /// funding transfer's.
+    fn first_send(&mut self, recent: Digest) -> Option<Vec<u8>> {
+        let &(funder, nonce, j) = self.funded.front()?;
+        if self.senders[funder].committed? <= nonce {
+            return None;
+        }
+        self.funded.pop_front();
+        let (key, sender) = fresh(j).ok()?;
+        let transfer = Transfer {
+            sender,
+            nonce: 0,
+            recent,
+            keys: Some(Keys {
+                public_key: *key.public_key().as_bytes(),
+                recovery: RECOVERY,
+            }),
+            to: self.senders[funder].account.address,
+            amount: 1,
+            tip: 0,
+        };
+        let tx = transfer.sign(&key, &self.params).ok()?;
+        self.firsts += 1;
+        Some(tx.encode())
+    }
+
     /// The next transfer: from the first account, after the last one served, that may send.
     fn next(&mut self, now: SystemTime) -> Option<Vec<u8>> {
         let recent = self.recent(now)?;
+        if let Some(first) = self.first_send(recent) {
+            return Some(first);
+        }
         let n = self.senders.len();
         for _ in 0..n {
             let i = self.send_cursor;
             self.send_cursor = (i + 1) % n;
-            let to = self.senders[(i + 1) % n].account.address;
+            let next = self.senders[(i + 1) % n].account.address;
             let sender = &mut self.senders[i];
             let Some(committed) = sender.committed else {
                 continue;
@@ -321,13 +397,24 @@ impl Load {
             if sender.next.saturating_sub(committed) >= window || sender.next == u64::MAX {
                 continue;
             }
+            let (to, amount) = if self.first_sends {
+                let j = self.funded_next;
+                let Ok((_, address)) = fresh(j) else {
+                    continue;
+                };
+                self.funded_next += 1;
+                self.funded.push_back((i, sender.next, j));
+                (address, FUNDING)
+            } else {
+                (next, 1)
+            };
             let transfer = Transfer {
                 sender: sender.account.address,
                 nonce: sender.next,
                 recent,
                 keys: (!sender.has_keys).then(|| sender.account.keys.clone()),
                 to,
-                amount: 1,
+                amount,
                 tip: 0,
             };
             let Ok(tx) = transfer.sign(&sender.account.key, &self.params) else {

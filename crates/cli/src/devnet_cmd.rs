@@ -59,7 +59,12 @@ pub enum Command {
         dir: PathBuf,
     },
     #[command(hide = true)]
-    Load { dir: PathBuf },
+    Load {
+        dir: PathBuf,
+        /// Half the transfers are new accounts' first sends, carrying their keys (M1 PR 10).
+        #[arg(long)]
+        first_sends: bool,
+    },
     /// Flood every node's ingress channels from client <CLIENT> until stopped (CI only).
     #[command(hide = true)]
     Flood { dir: PathBuf, client: usize },
@@ -169,8 +174,8 @@ pub fn run(command: Command) -> ExitCode {
             ),
             Err(e) => moved(Err(e), "", ""),
         },
-        Command::Load { dir } => {
-            let stop = crate::load::run(&dir);
+        Command::Load { dir, first_sends } => {
+            let stop = crate::load::run(&dir, first_sends);
             err(&format!(
                 "load stopped: {}",
                 stop.err().unwrap_or_else(|| "done".into())
