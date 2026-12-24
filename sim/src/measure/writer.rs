@@ -39,11 +39,11 @@ const N: u64 = 7;
 /// The block interval under load (STATUS: about 0.3 s when busy).
 const VIEW: Duration = Duration::from_millis(300);
 
-struct Times {
-    build: Duration,
-    certify: Duration,
-    deliver: Duration,
-    txs: usize,
+pub(super) struct Times {
+    pub build: Duration,
+    pub certify: Duration,
+    pub deliver: Duration,
+    pub txs: usize,
 }
 
 fn mean(xs: &[Duration]) -> Duration {
@@ -52,7 +52,7 @@ fn mean(xs: &[Duration]) -> Duration {
 
 /// `BLOCKS` blocks on genesis, each holding one transfer from every wallet (none when
 /// `empty`): the leader builds, another store certifies, and both deliver.
-fn run_case(empty: bool) -> Times {
+pub(super) fn run_case(empty: bool) -> Times {
     let dir = TempDir::new(if empty { "writer-empty" } else { "writer-full" });
     dir.runner().start(|ctx| async move {
         let recovery = SlhSigningKey::from_seed(&[9; 48], SlhPurpose::AccountRecovery).public_key();
