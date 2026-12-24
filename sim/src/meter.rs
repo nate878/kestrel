@@ -38,6 +38,8 @@ pub struct Built {
     pub height: u64,
     /// The transfers it carries.
     pub payments: u32,
+    /// How many of them carry their sender's keys: accounts' first sends.
+    pub first_sends: u32,
     /// When each of its load's transfers was submitted (ms), for the payment proxy.
     pub arrivals: Vec<u64>,
 }
@@ -97,6 +99,7 @@ impl Meter {
         if entry.height == 0 {
             entry.height = built.height;
             entry.payments = built.payments;
+            entry.first_sends = built.first_sends;
             entry.arrivals = built.arrivals;
         }
     }

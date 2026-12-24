@@ -257,6 +257,7 @@ impl<S: LimitedSender> CheckedSender for SentChecked<'_, S> {
                     at: now,
                     height: 0,
                     payments: 0,
+                    first_sends: 0,
                     arrivals: Vec::new(),
                 };
                 self.votes.meter.built(block, built);

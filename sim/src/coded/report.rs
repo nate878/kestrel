@@ -18,6 +18,7 @@ impl Coded {
         let mut payment = Vec::new();
         let mut final_blocks = 0;
         let mut payments = 0u64;
+        let mut first_sends = 0u64;
         let mut unreported = Vec::new();
         for (block, b) in &built {
             let reached = (0..n).filter_map(|i| self.meter.finalized_at(i, block));
@@ -27,6 +28,7 @@ impl Coded {
             }
             final_blocks += 1;
             payments += u64::from(b.payments);
+            first_sends += u64::from(b.first_sends);
             finality.extend(at);
             unreported.extend(
                 (0..n)
@@ -70,6 +72,7 @@ impl Coded {
             built: built.len(),
             final_blocks,
             payments,
+            first_sends,
             missing_finality: expected.saturating_sub(finality.len()),
             unreported,
             missing_delivery: expected.saturating_sub(delivery.len()),
@@ -118,6 +121,8 @@ pub struct Report {
     pub built: usize,
     pub final_blocks: usize,
     pub payments: u64,
+    /// How many of `payments` carry their sender's keys: accounts' first sends.
+    pub first_sends: u64,
     /// Samples expected per measure (finalized blocks times live members), and how many of the
     /// finality reports and marshal deliveries were missing at the end of the tail: those the
     /// percentiles leave out.
@@ -163,8 +168,8 @@ impl fmt::Display for Report {
         };
         writeln!(
             f,
-            "n={} views {} blocks built {} finalized {} payments {}",
-            self.n, self.views, self.built, self.final_blocks, self.payments
+            "n={} views {} blocks built {} finalized {} payments {} ({} first sends)",
+            self.n, self.views, self.built, self.final_blocks, self.payments, self.first_sends
         )?;
         writeln!(f, "  block finality   {}", q(&self.finality))?;
         writeln!(f, "  block delivered  {}", q(&self.delivery))?;

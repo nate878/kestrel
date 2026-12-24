@@ -7,7 +7,7 @@
 //! - **One at a time until the keys commit** (decision 0039, D-1): an account whose keys are not
 //!   yet in state sends its next transfer only once the last one committed. With its keys
 //!   stored, it keeps up to `WINDOW` nonces in flight.
-//! - **Stale sends:** an account whose oldest uncommitted transfer is `STALE` old sends again
+//! - **Stale sends:** an account none of whose transfers has committed for `STALE` sends again
 //!   from its committed nonce, replacing the unconfirmed one by reusing its nonce (T1): at most
 //!   one of them commits.
 //! - **`recent`** names the lowest committed tip among running members, which every one of them
@@ -17,12 +17,13 @@
 //! - **First sends** (`fresh`): genesis allows at most 512 accounts, so a run cannot fund a
 //!   fresh account per transfer at genesis. Instead the genesis accounts fund new accounts, and
 //!   each new account, once its funding commits, sends its first transfer, carrying its keys.
-//!   About half the transfers then carry keys.
+//!   About half the transfers then carry keys. A funding sent again funds the same account, and
+//!   a funder that never commits holds up only the accounts it funds.
 //!
 //! Signing is hedged, as a wallet signs, with randomness from the run's seed so the run stays
 //! reproducible (`sign_hedged_for_test`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,7 +55,7 @@ pub const FUNDS: u64 = 1_000_000_000_000;
 const ACCOUNTS: usize = 64;
 /// Nonces in flight per account once its keys are stored (T2 allows 64).
 const WINDOW: u64 = 16;
-/// An uncommitted transfer this old is sent again from the committed nonce.
+/// An account that has waited this long for a commit sends again from its committed nonce.
 const STALE: Duration = Duration::from_secs(10);
 /// How often the generator sends what is due.
 const TICK: Duration = Duration::from_millis(10);
@@ -218,8 +219,64 @@ pub type Arrivals = Arc<Mutex<BTreeMap<[u8; 32], u64>>>;
 #[derive(Clone, Copy, Default)]
 struct Sending {
     next: u64,
-    /// When the oldest transfer still uncommitted was sent (ms).
+    /// The highest committed nonce seen.
+    committed: u64,
+    /// When it last had nothing uncommitted, or saw a transfer commit (ms).
     since: u64,
+}
+
+impl Sending {
+    /// Takes the account's committed nonce as `read` at `now`, and moves `next` back to it when
+    /// the account has waited `STALE` for a commit. A committed nonce never falls: a lower one
+    /// is read when the most advanced member went down.
+    fn update(&mut self, read: u64, now: u64) {
+        let committed = read.max(self.committed);
+        if committed > self.committed {
+            self.committed = committed;
+            self.since = now;
+        }
+        let stale = now.saturating_sub(self.since) > STALE.as_millis() as u64;
+        if self.next < committed || (self.next > committed && stale) {
+            self.next = committed;
+        }
+        if self.next == committed {
+            self.since = now;
+        }
+    }
+
+    /// Whether its keys are stored: a load account starts without them, and its first transfer
+    /// to commit stores them.
+    const fn has_keys(&self) -> bool {
+        self.committed > 0
+    }
+
+    /// Whether the nonces in flight leave room for `next`.
+    const fn may_send(&self) -> bool {
+        self.next - self.committed < if self.has_keys() { WINDOW } else { 1 }
+    }
+}
+
+/// The new accounts funded and not yet sending, oldest first: funder, its nonce, the account.
+type Funded = VecDeque<(usize, u64, usize)>;
+
+/// The new account that `funder`'s transfer at `nonce` funds: when that nonce is sent again, the
+/// same account as before, so whichever copy commits funds it.
+fn fund(funded: &mut Funded, next: &mut usize, funder: usize, nonce: u64) -> usize {
+    if let Some(&(.., j)) = funded.iter().find(|&&(f, n, _)| (f, n) == (funder, nonce)) {
+        return j;
+    }
+    let j = *next;
+    *next += 1;
+    funded.push_back((funder, nonce, j));
+    j
+}
+
+/// Takes the oldest new account whose funder's committed nonce has passed its funding's.
+fn ready(funded: &mut Funded, committed: impl Fn(usize) -> u64) -> Option<usize> {
+    let at = funded
+        .iter()
+        .position(|&(funder, nonce, _)| committed(funder) > nonce)?;
+    funded.remove(at).map(|(.., j)| j)
 }
 
 struct Generator {
@@ -233,9 +290,9 @@ struct Generator {
     rng: StdRng,
     sending: Vec<Sending>,
     cursor: usize,
-    /// First sends: the next new account to fund, and those funded, oldest first.
+    /// First sends: the next new account to fund, and those waiting for their funding.
     funded_next: usize,
-    funded: std::collections::VecDeque<usize>,
+    funded: Funded,
 }
 
 /// Starts the load: `rate` transfers a second to every running member, from now on.
@@ -267,7 +324,7 @@ pub fn spawn(
             sending: vec![Sending::default(); n],
             cursor: 0,
             funded_next: 0,
-            funded: std::collections::VecDeque::new(),
+            funded: VecDeque::new(),
         };
         let start = ms(generator.context.current());
         let mut sent = 0u64;
@@ -318,52 +375,37 @@ impl Generator {
             state: store.state(),
             parent: None,
         };
-        // First sends: the oldest new account whose funding committed sends first.
+        // First sends: a new account whose funding committed sends first.
         if self.load.fresh
-            && let Some(&j) = self.funded.front()
+            && let Some(j) = ready(&mut self.funded, |i| self.sending[i].committed)
         {
             let (key, address) = fresh(j);
-            if view.account(&address).await.ok().flatten().is_some() {
-                self.funded.pop_front();
-                let to = self.wallets.addresses[j % n];
-                let keys = Some(Keys {
-                    public_key: *key.public_key().as_bytes(),
-                    recovery: RECOVERY,
-                });
-                return Some(self.sign_with(&key, address, 0, recent, keys, to, 1));
-            }
+            let to = self.wallets.addresses[j % n];
+            let keys = Some(Keys {
+                public_key: *key.public_key().as_bytes(),
+                recovery: RECOVERY,
+            });
+            return Some(self.sign_with(&key, address, 0, recent, keys, to, 1));
         }
         for _ in 0..n {
             let i = self.cursor;
             self.cursor = (i + 1) % n;
             let address = self.wallets.addresses[i];
             let account = view.account(&address).await.ok()??;
-            let committed = account.leaf.nonce;
             let sending = &mut self.sending[i];
-            if sending.next < committed
-                || (sending.next > committed
-                    && now.saturating_sub(sending.since) > STALE.as_millis() as u64)
-            {
-                sending.next = committed;
-            }
-            if sending.next == committed {
-                sending.since = now;
-            }
-            let window = if account.leaf.has_keys { WINDOW } else { 1 };
-            if sending.next - committed >= window {
+            sending.update(account.leaf.nonce, now);
+            if !sending.may_send() {
                 continue;
             }
             let nonce = sending.next;
             sending.next += 1;
-            let keys = (!account.leaf.has_keys).then(|| Keys {
+            let keys = (!sending.has_keys()).then(|| Keys {
                 public_key: *self.wallets.keys[i].public_key().as_bytes(),
                 recovery: RECOVERY,
             });
             let (to, amount) = if self.load.fresh {
                 // Fund the next new account.
-                let j = self.funded_next;
-                self.funded_next += 1;
-                self.funded.push_back(j);
+                let j = fund(&mut self.funded, &mut self.funded_next, i, nonce);
                 (fresh(j).1, FUNDING)
             } else {
                 (self.wallets.addresses[(i + 1) % n], 1)
@@ -444,3 +486,7 @@ fn sign(
         .expect("an account key signs transfers");
     tx
 }
+
+#[cfg(test)]
+#[path = "load_tests.rs"]
+mod tests;

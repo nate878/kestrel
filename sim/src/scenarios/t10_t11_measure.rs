@@ -31,10 +31,19 @@ const FINALITY_P50_MS: u64 = 350;
 const FINALITY_P99_MS: u64 = 1_000;
 const UPLOAD_MBPS: f64 = 25.0;
 
-/// The payment p50 bar at `n` validators: 500 ms at 7, 600 ms at 13 (owner; decision 0058).
-const fn payment_p50_ms(n: usize) -> u64 {
-    if n <= 7 { 500 } else { 600 }
+/// The finality and payment p50 bars (ms) at `n` validators: for plain transfers the design's
+/// and decision 0058's, for half first sends decision 0062's (owner).
+const fn p50_bars(n: usize, load: Load) -> (u64, u64) {
+    match (load.fresh, n <= 7) {
+        (false, true) => (FINALITY_P50_MS, 500),
+        (false, false) => (FINALITY_P50_MS, 600),
+        (true, true) => (400, 600),
+        (true, false) => (600, 950),
+    }
 }
+
+/// The least share of the offered transfers that commit as first sends in a run that offers half.
+const FIRST_SENDS_MIN_PERCENT: u64 = 45;
 
 const WARM_UP: Duration = Duration::from_secs(10);
 /// Time after the window for its last blocks to finalize everywhere.
@@ -189,8 +198,9 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
         "{name}: upload {:.2} Mbps over {UPLOAD_MBPS}",
         mbps(report.upload_max)
     );
+    let (finality_bar, payment_bar) = p50_bars(report.n, load);
     assert!(
-        report.finality.p50 <= FINALITY_P50_MS && report.finality.p99 <= FINALITY_P99_MS,
+        report.finality.p50 <= finality_bar && report.finality.p99 <= FINALITY_P99_MS,
         "{name}: finality p50 {} ms, p99 {} ms",
         report.finality.p50,
         report.finality.p99
@@ -203,10 +213,9 @@ fn assert_bars(name: &str, report: &Report, load: Load) {
             "{name}: {} payment samples of {expected}",
             report.payment.count
         );
-        let bar = payment_p50_ms(report.n);
         assert!(
-            report.payment.p50 <= bar,
-            "{name}: payment p50 {} ms over {bar} ms",
+            report.payment.p50 <= payment_bar,
+            "{name}: payment p50 {} ms over {payment_bar} ms",
             report.payment.p50
         );
     }
@@ -243,8 +252,16 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
                     "{name}: own votes refused at the rate limit: {refused:?}"
                 );
             }
-            // The bars are the design's, for plain transfers on healthy links.
-            if matches!(fault, Fault::None) && !load.fresh {
+            // The load is what the run's name says: about half of what it offers, first sends.
+            if load.fresh {
+                let (first, offered) = (report.first_sends, load.rate * window.as_secs());
+                assert!(
+                    first * 100 >= offered * FIRST_SENDS_MIN_PERCENT,
+                    "{name}: {first} first sends of {offered} transfers offered"
+                );
+            }
+            // The bars are for healthy links.
+            if matches!(fault, Fault::None) {
                 assert_bars(&name, report, load);
             }
             if let Fault::Cut = fault {
@@ -262,9 +279,10 @@ fn run_all(n: usize, window: Duration, sets: &[&[Run]]) {
             ));
         }
     }
+    let (plain, first) = (p50_bars(n, Load::LOADED), p50_bars(n, Load::FIRST_SENDS));
     println!(
-        "bars: finality p50 <= {FINALITY_P50_MS} ms, p99 <= {FINALITY_P99_MS} ms; payment p50 <= {} ms; upload <= {UPLOAD_MBPS} Mbps",
-        payment_p50_ms(n)
+        "bars: finality p50 <= {} ms, payment p50 <= {} ms ({} and {} with half first sends); finality p99 <= {FINALITY_P99_MS} ms; upload <= {UPLOAD_MBPS} Mbps",
+        plain.0, plain.1, first.0, first.1
     );
     for (name, f, p, up, (views, finalized)) in lines {
         println!(
@@ -293,6 +311,9 @@ const LONG: Duration = Duration::from_secs(300);
 /// members' disks are in RAM: at 300 s the healthy run alone peaked at 15.7 GiB, too near CI's
 /// 16 GB.
 const LONG_13: Duration = Duration::from_secs(200);
+/// The same for the run whose transfers are half first sends, which stores more: at 200 s it
+/// peaked at 18.2 GiB (owner's rule for a run over about 14 GiB, 2026-12-22).
+const LONG_13_FIRST_SENDS: Duration = Duration::from_secs(150);
 
 /// Nightly: `cargo nextest run -p kestrel-sim --run-ignored only t10_t11`, every run at both
 /// sizes: 5 minutes per run at n = 7.
@@ -342,7 +363,7 @@ n13_long! {
     t10_t11_n13_long_cut: "loaded 1/3 cut", LONG_13;
     t10_t11_n13_long_loss_only: "loaded loss only", LONG_13;
     t10_t11_n13_long_jitter_only: "loaded jitter only", LONG_13;
-    t10_t11_extra_n13_long_first_sends: "loaded healthy, half first sends", LONG_13;
+    t10_t11_extra_n13_long_first_sends: "loaded healthy, half first sends", LONG_13_FIRST_SENDS;
     t10_t11_extra_n13_long_skip_on: "loaded 1 off, skip on", LONG_13;
     t10_t11_extra_n13_long_skip_off: "loaded 1 off, skip off", LONG_13;
 }

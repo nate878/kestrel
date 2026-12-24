@@ -4,7 +4,7 @@ One page: where the project stands now. The plan is `docs/ROADMAP.md`; the recor
 
 **Milestone:** M1, local devnet (decision 0033). Every PR is merged, the last being PR 10's real-process run (#134). Left: the M1 tag.
 
-**Next step:** tag M1 on the `main` commit of the next green scheduled nightly that includes #134, and report the production line count. Meanwhile decision 0060's two follow-ups, each its own draft PR: the simulated first-send load, and the count of disk syncs.
+**Next step:** tag M1 on the `main` commit of the next green scheduled nightly that includes #134, and report the production line count. Meanwhile decision 0060's count of disk syncs, in its own draft PR.
 
 ## Open pull requests
 
@@ -43,17 +43,16 @@ Full text: `docs/history/2026-12.md`, "Open findings".
 
 ## Nightly long simulations
 
-- **Shortened (owner, 2026-12-22):** the nine loaded 13-validator long runs (`t10_t11_n13_long_*`, `t10_t11_extra_n13_long_*`) measure 200 simulated seconds each, was 300, to fit a 16 GB machine. That loses 15 of the 50 simulated minutes these ten runs measured; the idle run stays at 300 s. In the one-third cut, the cut lasts 67 s, was 100 s.
+- **Shortened (owner, 2026-12-22):** the nine loaded 13-validator long runs (`t10_t11_n13_long_*`, `t10_t11_extra_n13_long_*`) measure 200 simulated seconds each, was 300, to fit a 16 GB machine. That loses 15 of the 50 simulated minutes these ten runs measured; the idle run stays at 300 s. In the one-third cut, the cut lasts 67 s, was 100 s. By the same rule (150 s for a run still over about 14 GiB), `t10_t11_extra_n13_long_first_sends` measures 150 s since #135: with its load fixed it peaked at 18.2 GiB at 200 s and ran out of memory in CI; at 150 s it peaks at 13.6 GiB. That loses 50 more simulated seconds.
 - **Local-only runs:** `m1_rebuild_depth_thirty_minutes`, about 15.2 GiB at its peak and 10 minutes on the development machine. Run it by hand: `cargo nextest run -p kestrel-sim --run-ignored only -E 'test(m1_rebuild_depth_thirty_minutes)'`. Its memory grows with the stall as expected: Simplex keeps every view above the last finalization (F6) and releases them once finalization resumes; the rest is the simulated disks and the tests' own record of certificates. Its 3-minute version runs on every pull request.
 
 ## Follow-ups
 
-- The simulated "half first sends" load stops making first sends at the first resend, about 12 s in: `sim/src/load.rs` waits for the oldest funded account, and a resend can replace that account's funding. `t10_t11_extra_n13_long_first_sends` has so measured mostly plain transfers. Its own PR, then a bar proposed from the new figures (decision 0060, D-2).
 - `scripts/measure.py`, before the disk-write figures are used (#134, Codex round 3): one final block for coverage, rate and payment times, taken after the window closes, with a check from the block before the window; and each send time written before its transfer leaves.
 - Disk writes: payment p50 misses the bar at n = 13 on a consumer QLC drive, and at both sizes in its slow state (#134). Measure the syncs per block and per payment by source, then choose what to cut; no faster-drive requirement for now (decision 0060, D-1).
 - Sync serving: p99 was 86, 98, 204 and 282 ms over four short runs on the emulated consumer drive, against 187.5 ms. The tool left out part of the disk time, so the real figures may be higher. The limit stays for M2; measure again after the disk-write work (decision 0061).
 - `kestrel node start` cannot sync a validator that lost its stores; only the measuring tool can. M2 needs it (ROADMAP step 2). Several 30-minute starts are acceptable there (decision 0060, D-3).
-- Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.54 s at 13 (decision 0058).
+- Design: the estimates of about 0.4 s for a payment are below the simulated p50, 0.44 s at 7 validators and 0.55 s at 13 (decision 0058).
 - CI does not run the tooling tests (`python3 -m unittest discover -s .claude/hooks`, and the same for `scripts`).
 - CI has no check that node builds, release and joint debug, leave out Commonware's `mocks` and `test-hedged-vote` (consensus spec H1).
 - Owner: file `docs/research/cw-channel-frame-limit-issue.md` with Commonware (a size limit per channel; decision 0057).

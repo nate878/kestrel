@@ -215,6 +215,7 @@ impl Probe {
                 .filter_map(|tx| arrivals.get(&tx.id()).copied())
                 .collect()
         };
+        let first_sends = txs.iter().filter(|tx| tx.keys.is_some()).count();
         self.ledger
             .record_parent(digest, (context.round.view(), header.parent));
         self.meter.contents(
@@ -225,6 +226,7 @@ impl Probe {
                 at: header.timestamp_ms,
                 height: header.height,
                 payments: u32::try_from(txs.len()).unwrap_or(u32::MAX),
+                first_sends: u32::try_from(first_sends).unwrap_or(u32::MAX),
                 arrivals,
             },
         );
